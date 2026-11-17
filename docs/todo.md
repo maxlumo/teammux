@@ -144,6 +144,16 @@
   section A's second item (`sniff_*` lives in `src-tauri/src/backends/`,
   dispatched through `Backend::sniff`).
 
+- [ ] `hub/board-drafts.svelte.ts`: `editIssue()` and the issue target's
+  `ensure()` create a record with base time 0 when none exists. Such a record
+  would accept any later-arriving stale read and move its base BACKWARDS
+  relative to the text the editor showed (the class #148's review fixed for
+  Save answers). Unreachable through today's doors (`openIssue()` and
+  `refetchSel()` observe first, which creates the record with the read's
+  time). Reviewer on #148 (note 74, P2-B, 2026-11-17): make it unreachable by
+  construction: pass the shown issue's `updated_at` into both for
+  `makeIssue`, or assert that the record exists. One line each.
+
 ## C. Quality Debt (P2)
 
 - [x] Hub decomposition (#114 family, through #136, 2026-09-09):
