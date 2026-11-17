@@ -1,0 +1,12 @@
+# `pnpm run test:e2e:docker -- --keep` only (board #138, leader note 5): a kept
+# rig publishes each gateway on a LOOPBACK port the kernel picks (the empty host
+# port), read back with `docker compose port`, so a person at this machine opens
+# a browser on 127.0.0.1 and two kept rigs never clash. A run without --keep
+# never loads this file and publishes nothing.
+services:
+  gw-a:
+    ports: ["127.0.0.1::9899"]
+  gw-b:
+    ports: ["127.0.0.1::9899"]
+  gw-c:
+    ports: ["127.0.0.1::9899"]

@@ -498,56 +498,78 @@ made by `tmm spawn`, not `project create --with-agent`: measured in `gw-a`
 on 2026-10-12, `--with-agent kiro` seeds a plain shell slot (`tmm agent list`
 shows `kiro (shell)`, `managed: false`, no `/work/.tmm/agents/` home), which
 is not what the multi-server pass reads. The image builds
-THIS checkout's web UI, `tmm` and `server` inside the container (`embed-ui`),
-as the Dockerfile's `gateway` stage, named by `target: gateway` in
+THIS checkout's web UI, `tmm` and `server` inside the container (`embed-ui`;
+cargo with `--jobs 2`, because an image build is one heavy run, § Host
+capacity), as the Dockerfile's `gateway` stage, named by `target: gateway` in
 compose.yaml: compose builds the LAST stage when none is named, and since
 #55 S3 (2026-11-06) that is the live rig, so the smoke's gateways ran
 `live-check` and the run failed reading `config.toml` (measured
 2026-11-09 05:25);
 no host binary, host path or host socket is ever mounted, and the script runs
-no tmux, no systemctl and not the host's `tmm`. The smoke then logs in from the
-host through each published `127.0.0.1` port, which answers with that
-machine's id; checks `demo` is up, `/` serves the web UI and the agent is
-managed and running; checks the three ids and tokens differ and each id is the
-one in that container's file; runs one probe command twice inside `gw-a` —
-`tmm --server … project list` against its OWN gateway, which must list (the
-probe works), and against the host (the network's gateway address, read from
-docker, never from the owner's config), which must end with tmm's own "server
-not reachable" (exit 2) or "auth rejected" (exit 3) and nothing else: a probe
-that did not run (spawn error, signal, `timeout`'s 124, exec codes) is a
-failed run, not evidence (the issue's negative control: a test that depends
-on the host gateway must fail inside the network); restarts
-`gw-b` and requires the same identity, project and agent back — the mechanism
-the browser matrix will use for "server dies" and "reconnect reaches another
-machine". Teardown is part of the verdict: `down -v --remove-orphans` runs
-before `up` (fresh machines — a kept environment from an earlier `--keep` has
-stopped agents and written rooms), after a pass and after a failure; a `down`
-that fails fails the run, PASS is printed only once the machines are gone,
-and SIGINT/SIGTERM run the down themselves (JS `finally` does not run on a
-signal). Every compose call carries `-p tmm-e2e`, which outranks a
-`COMPOSE_PROJECT_NAME` in the caller's shell, so the down can never be aimed
-at another local project; one fixed name also means one environment per
-host — two checkouts running it at once would tear each other down. So a
-kept environment is EXCLUSIVE: while someone holds one (`--keep`), nobody
-else on the host runs `pnpm run test:e2e:docker` or a compose `down` on
-`tmm-e2e` — say so in the room before starting, and ask before ending one
-you did not start (incident 2026-10-12 16:19: the validator's kept
-environment on the review tip was torn down by the builder's own P2 check,
-and the live run had to begin again). A
-container's health is "ready", not "listening": the entrypoint drops a marker
-at start and writes it after the project and agent are in place, and the
-health check needs the marker, so `compose --wait` returns usable machines on
-a slow cold start or restart. `--keep` leaves the machines up and prints
-each `ws://` address and token for a browser session by hand. The image is
+no tmux, no systemctl and not the host's `tmm`.
+
+**Every assertion runs in a container (board #138).** The host process only
+orchestrates: `docker compose` up, restart and down, the facts it reads with
+`docker exec` INSIDE each gateway (its token, its `machine_id` file, `tmm
+agent list`, and the host probe below, run inside `gw-a`) and `docker network
+inspect`. It opens no socket to a gateway and judges nothing. The facts go as
+JSON on STDIN (a token is never in an argv or an environment) to the `smoke`
+service, the Dockerfile's `smoke` stage (`node:22-trixie-slim` and
+`scripts/e2e-docker.mjs` alone, run `--inside`), a container on the rig's own
+network started by `compose run` (its profile keeps `up` from starting it).
+`--inside` runs only where the image's own marker `/etc/teammux-e2e-smoke`
+exists (made as root in that stage); anywhere else it refuses, exit 96, before
+it reads its facts or opens anything, and says to start the smoke with
+`pnpm run test:e2e:docker` (validator-2, #138 note 13).
+It logs in to each gateway BY SERVICE NAME (`ws://gw-a:9899`), which answers
+with that machine's id; checks `demo` is up, `/` serves the web UI and the
+agent is managed and running; checks the three ids and tokens differ and each
+id is the one in that container's file; and judges the probe: `tmm --server …
+project list` against `gw-a`'s OWN gateway must list (the probe works), and
+against the host (the network's gateway address, read from docker, never from
+the owner's config) must end with tmm's own "server not reachable" (exit 2) or
+"auth rejected" (exit 3) and nothing else: a probe that did not run (spawn
+error, signal, `timeout`'s 124, exec codes) is a failed run, not evidence (the
+issue's negative control: a test that depends on the host gateway must fail
+inside the network). Then the host restarts `gw-b` and a second smoke run
+requires the same identity, token, project and agent back — the mechanism the
+browser matrix will use for "server dies" and "reconnect reaches another
+machine". The smoke's exit is the run's.
+
+**One rig per run, nothing published.** Every run is its own compose project,
+`tmm-e2e-<8 hex>`, passed as `-p` on every call (it outranks a
+`COMPOSE_PROJECT_NAME` in the caller's shell, so a down can never be aimed at
+another local project), and its images are tagged with it (`TMM_E2E_TAG`), so
+two rigs run side by side and never touch each other, and every run starts
+from fresh machines by construction. No port is published. Teardown is part of
+the verdict: `--profile smoke down -v --remove-orphans --rmi all` (containers,
+network, volumes and the run's own images) runs after a pass and after a
+failure; a `down` that fails fails the run, PASS is printed only once the
+machines are gone, and SIGINT/SIGTERM run the down themselves (JS `finally`
+does not run on a signal). A container's health is "ready", not "listening":
+the entrypoint drops a marker at start and writes it after the project and
+agent are in place, and the health check needs the marker, so `compose --wait`
+returns usable machines on a slow cold start or restart.
+
+**`--keep` is for two readers** (leader, #138 note 5). It leaves the rig up
+and prints both ways in, with each machine's token: the network
+(`<project>_tmm`) and the in-network addresses (`ws://gw-a:9899`), for an
+agent's browser rig that joins it (`docker run --network <project>_tmm …`,
+how agents' browser checks run), and a loopback port per gateway, published
+on `--keep` ONLY (`docker/validator/compose.keep.yaml`, `127.0.0.1::9899`: the
+kernel picks the host port and the script reads it back, so two kept rigs
+never clash) for a person's browser at this machine. It prints the one `down`
+command that ends it; a kept rig belongs to whoever started it. The image is
 built from the CHECKOUT THAT RUNS THE SCRIPT — the build context is the repo
-root the script resolves from its own path — so the UI the containers serve
-is that checkout's: to verify a branch's UI in the browser (the ③ pass needs
-the Aggregate UI), run `pnpm run test:e2e:docker -- --keep` FROM that branch's
-worktree, not from main. The first run compiles
-tmm + server in release inside the image (minutes; the cargo registry and
-target are BuildKit cache mounts, so later builds are incremental); a warm
-run is ≈ 45 s. Measured on Docker 25.0.14 / Compose v5.5.0, host
-tmux session count unchanged across every run.
+root the script resolves from its own path — so the UI the containers serve is
+that checkout's: to verify a branch's UI in the browser (the ③ pass needs the
+Aggregate UI), run `pnpm run test:e2e:docker -- --keep` FROM that branch's
+worktree, not from main. The first run compiles tmm + server in release inside
+the image (minutes; the cargo registry and target are BuildKit cache mounts, so
+later builds are incremental). Measured on #138 (Docker 29.9.2, Compose 5.6.1,
+cargo with two jobs, the host shared with other runs): `up --build --wait` took
+129 to 165 s on four runs, a whole passing run about 3 minutes; the host's tmux
+session count was unchanged across every run.
 
 **The image knows what it was built from (board #368).** `.dockerignore` keeps
 `.git` out of the context, on purpose, so inside the image there is no git and

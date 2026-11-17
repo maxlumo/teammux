@@ -43,7 +43,7 @@ ARG SOURCE_TIME=
 ENV SOURCE_COMMIT=$SOURCE_COMMIT SOURCE_TIME=$SOURCE_TIME
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/src-tauri/target \
-    cargo build --locked --manifest-path src-tauri/Cargo.toml \
+    cargo build --locked --jobs 2 --manifest-path src-tauri/Cargo.toml \
       --no-default-features --features embed-ui --release --bins \
     && install -D -t /out src-tauri/target/release/tmm src-tauri/target/release/server
 
@@ -64,6 +64,17 @@ EXPOSE 9899
 HEALTHCHECK --interval=2s --timeout=5s --start-period=3s --retries=30 \
     CMD ["tmm-e2e", "health"]
 ENTRYPOINT ["tmm-e2e"]
+
+# --- 3b. the smoke (board #138): the e2e assertions, inside the rig's network -------
+# scripts/e2e-docker.mjs runs this with the facts the host read by `docker exec` on stdin; it
+# logs in to each gateway by service name (ws://gw-a:9899), fetches its UI and judges everything.
+# Node's own WebSocket and fetch; the script imports node: builtins only. No port, no mount.
+FROM node:22-trixie-slim AS smoke
+COPY scripts/e2e-docker.mjs /smoke/e2e-docker.mjs
+# The marker --inside requires (board #138 ruling 12): only this image has it.
+RUN : > /etc/teammux-e2e-smoke
+USER node
+ENTRYPOINT ["node", "/smoke/e2e-docker.mjs", "--inside"]
 
 # --- 4. the Docker LIVE rig (board #55): real agent CLIs, no host --------------
 # The ONE place a live check with a real agent CLI runs (owner, 2026-11-06 15:07: no test on this

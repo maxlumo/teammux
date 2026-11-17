@@ -731,11 +731,15 @@ it.** A bare `node --test <file>` is Node's own and cannot be guarded: it is
 covered by the rule above, not by the guard. `pnpm run check`,
 `pnpm run check:android` and the Docker entries (`test:e2e:docker`,
 `test:live:docker`, which build their own containers) are not guarded.
-`pnpm run test:e2e:docker` (`scripts/e2e-docker.mjs`) does run on the HOST
-itself: Node assertions over WebSocket and fetch against the gateways it starts
-in Docker, through their published 127.0.0.1 ports, plus `docker compose` and
-`docker exec`; no suite, no cargo and no agent CLI. The guard does not cover
-it, and under the rule above agents do not run it (the validators' practice).
+`pnpm run test:e2e:docker` (`scripts/e2e-docker.mjs`, board #138) runs every
+assertion INSIDE Docker: the host process only orchestrates (`docker compose`
+up, restart and down, `docker exec` reads inside the gateways, `docker network
+inspect`), opens no socket to a gateway and judges nothing; a `smoke` container
+on the rig's own network logs in by service name and gives the verdict. It
+publishes no port (only `--keep` publishes loopback ports, for a person's
+browser), so agents run it like the other Docker entries; its image build is
+one heavy run, cargo with two jobs (testing.md § Host capacity). The isolated
+runner cannot start it: by rule it has no Docker socket.
 The live checks:
 
 ```bash

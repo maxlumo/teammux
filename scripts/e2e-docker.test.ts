@@ -2,13 +2,15 @@
 // and the shape of the compose/Dockerfile pair, pinned without Docker. The
 // environment itself is exercised by `pnpm run test:e2e:docker`.
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
-import { posix } from 'node:path';
+import { tmpdir } from 'node:os';
+import { join, posix } from 'node:path';
 import test from 'node:test';
 import {
   AGENT, PORT, PROJECT, SERVICES, composeArgs, composeFile, fetchUi, hostPortOf,
   judgeDistinct, judgeHostOutOfReach, judgeMachine, loginAndList, runE2E, tokenOf,
-  COMPOSE_PROJECT, NETWORK, dockerEnv, sourceRevisionEnv,
+  PROJECT_PREFIX, DOWN, SMOKE_MARKER, downCommand, inside, keepFile, networkOf, newProject, dockerEnv, smoke, sourceRevisionEnv,
 } from './e2e-docker.mjs';
 
 const read = (rel: string) => readFile(new URL(`../${rel}`, import.meta.url), 'utf8');
@@ -18,29 +20,66 @@ test('pnpm run test:e2e:docker is the harness', async () => {
   assert.equal(pkg.scripts['test:e2e:docker'], 'node scripts/e2e-docker.mjs');
 });
 
-test('every compose call names the one compose file AND the one project, whatever the shell says', () => {
-  assert.deepEqual(composeArgs(['up', '-d']), ['compose', '-p', 'tmm-e2e', '-f', 'docker/validator/compose.yaml', 'up', '-d']);
+test('every compose call names the compose file AND this run\'s own project, whatever the shell says', () => {
+  const p = 'tmm-e2e-0a1b2c3d';
+  assert.equal(newProject(Buffer.from([0x0a, 0x1b, 0x2c, 0x3d])), p);
+  assert.match(newProject(), /^tmm-e2e-[0-9a-f]{8}$/u);
+  assert.notEqual(newProject(), newProject(), 'two runs, two projects');
+  assert.equal(PROJECT_PREFIX, 'tmm-e2e');
+  assert.deepEqual(composeArgs(p, ['up', '-d']), ['compose', '-p', p, '-f', 'docker/validator/compose.yaml', 'up', '-d']);
+  assert.deepEqual(composeArgs(p, ['up'], { keep: true }), ['compose', '-p', p, '-f', 'docker/validator/compose.yaml', '-f', 'docker/validator/compose.keep.yaml', 'up']);
   assert.equal(composeFile, 'docker/validator/compose.yaml');
-  assert.equal(COMPOSE_PROJECT, 'tmm-e2e');
-  assert.equal(NETWORK, 'tmm-e2e_tmm');
+  assert.equal(networkOf(p), 'tmm-e2e-0a1b2c3d_tmm');
+  assert.deepEqual(DOWN, ['--profile', 'smoke', 'down', '-v', '--remove-orphans', '--rmi', 'all'], 'containers, network, volumes and this run\'s images, the smoke\'s included');
+  assert.equal(downCommand(p), `TMM_E2E_TAG=${p} docker compose -p ${p} -f docker/validator/compose.yaml --profile smoke down -v --remove-orphans --rmi all`);
   // Belt and braces: the compose variables that re-aim a project never reach docker.
   const env = dockerEnv({ COMPOSE_PROJECT_NAME: 'owner-stack', COMPOSE_FILE: 'x.yml', COMPOSE_PROFILES: 'p', PATH: '/bin', HOME: '/h' });
   assert.deepEqual(env, { PATH: '/bin', HOME: '/h' });
 });
 
-test('the compose file declares the services the harness smokes, host-loopback ports, nothing mounted', async () => {
+test('the compose file publishes NO port and mounts nothing; images are tagged by the run; the smoke is a profile service on the same network', async () => {
   const yaml = await read(composeFile);
-  assert.match(yaml, new RegExp(`^name: ${COMPOSE_PROJECT}$`, 'm'), 'the same project name for a human running compose by hand');
-  for (const svc of SERVICES) assert.match(yaml, new RegExp(`^  ${svc}:$`, 'm'));
-  // Every published port binds 127.0.0.1 — a browser on this host, nobody on the LAN.
-  const ports = [...yaml.matchAll(/ports: \["([^"]+)"\]/g)].map((m) => m[1]);
-  assert.equal(ports.length, SERVICES.length);
-  for (const p of ports) assert.match(p, new RegExp(`^127\\.0\\.0\\.1:\\$\\{TMM_E2E_PORT_[ABC]:-\\d+\\}:${PORT}$`));
-  // No host path reaches a container: no bind mounts, no volumes section.
+  assert.doesNotMatch(yaml, /^name:/m, 'no fixed project name: every run names its own');
+  for (const svc of [...SERVICES, 'smoke']) assert.match(yaml, new RegExp(`^  ${svc}:$`, 'm'));
+  assert.doesNotMatch(yaml, /^\s+ports:/m, 'a test run publishes nothing on the host (board #138)');
   assert.doesNotMatch(yaml, /^\s+volumes:/m, 'a mounted host path is a road to the owner\'s tmux or config');
   assert.doesNotMatch(yaml, /network_mode:\s*host/, 'host networking would share the owner\'s ports');
-  // Not internal: published ports do not work on an internal network (measured, Docker 25).
-  assert.doesNotMatch(yaml, /internal:\s*true/);
+  assert.doesNotMatch(yaml, /internal:\s*true/, 'one shape of rig: a kept rig\'s ports need a plain bridge');
+  assert.match(yaml, /image: tmm-e2e-gateway:\$\{TMM_E2E_TAG:\?[^}]*\}/u);
+  // `down --rmi all` removes every service image: safe only because each one is THIS run's tag (leader, #138).
+  const images = [...yaml.matchAll(/^\s+image: (.+)$/gm)].map((m) => m[1]!);
+  assert.equal(images.length, 2);
+  for (const i of images) assert.match(i, /^tmm-e2e-(gateway|smoke):\$\{TMM_E2E_TAG:\?/u, `a per-run tag: ${i}`);
+  assert.match(yaml, /image: tmm-e2e-smoke:\$\{TMM_E2E_TAG:\?[^}]*\}/u);
+  const smokeSvc = yaml.slice(yaml.indexOf('  smoke:'));
+  assert.match(smokeSvc, /target: smoke/);
+  assert.match(smokeSvc, /profiles: \[smoke\]/, '`up` never starts it');
+  assert.match(smokeSvc, /networks: \[tmm\]/, 'the rig\'s own network: gateways by name');
+});
+
+test('--keep only: compose.keep.yaml publishes each gateway on an EPHEMERAL LOOPBACK port, nothing else', async () => {
+  const yaml = await read(keepFile);
+  const ports = [...yaml.matchAll(/^\s+ports: \["([^"]+)"\]$/gm)].map((m) => m[1]);
+  assert.deepEqual(ports, SERVICES.map(() => `127.0.0.1::${PORT}`), 'loopback, the host port left to the kernel so two kept rigs never clash');
+  for (const svc of SERVICES) assert.match(yaml, new RegExp(`^  ${svc}:$`, 'm'));
+  assert.doesNotMatch(yaml, /volumes:|network_mode|image:|build:/u, 'it adds ports and nothing else');
+});
+
+test('the smoke stage holds the script alone and runs it --inside, unprivileged, not last', async () => {
+  const df = await read('docker/validator/Dockerfile');
+  const stage = df.slice(df.indexOf('AS smoke'), df.indexOf('FROM', df.indexOf('AS smoke')));
+  assert.match(df, /^FROM node:22-trixie-slim AS smoke$/m);
+  assert.deepEqual([...stage.matchAll(/^COPY (.+)$/gm)].map((m) => m[1]), ['scripts/e2e-docker.mjs /smoke/e2e-docker.mjs']);
+  assert.match(stage, /^USER node$/m);
+  // The image carries the smoke's marker (board #138 ruling 12), made as root before USER: nobody else has it.
+  assert.equal(SMOKE_MARKER, '/etc/teammux-e2e-smoke');
+  assert.match(stage, /^RUN : > \/etc\/teammux-e2e-smoke$/m);
+  assert.ok(stage.indexOf('teammux-e2e-smoke') < stage.indexOf('USER node'));
+  assert.match(stage, /^ENTRYPOINT \["node", "\/smoke\/e2e-docker\.mjs", "--inside"\]$/m);
+  assert.ok(df.indexOf('AS smoke') < df.indexOf('AS live'), 'the live rig stays the last stage (live-docker builds it by default)');
+  // The script it carries needs nothing but node's own modules.
+  const script = await read('scripts/e2e-docker.mjs');
+  for (const m of script.matchAll(/^import .* from '([^']+)';$/gm)) assert.match(m[1]!, /^node:/u, `only node: builtins in the smoke image: ${m[1]}`);
 });
 
 test('the image copies every local module the vite build loads (board #493: #472 added one and the build broke)', async () => {
@@ -65,7 +104,7 @@ test('the image copies every local module the vite build loads (board #493: #472
 
 test('the image builds this checkout inside the container and copies no host binary', async () => {
   const df = await read('docker/validator/Dockerfile');
-  assert.match(df, /cargo build --locked --manifest-path src-tauri\/Cargo\.toml[\s\\]+--no-default-features --features embed-ui --release --bins/);
+  assert.match(df, /cargo build --locked --jobs 2 --manifest-path src-tauri\/Cargo\.toml[\s\\]+--no-default-features --features embed-ui --release --bins/, 'two jobs: an image build is one heavy run (testing.md § Host capacity)');
   assert.match(df, /^RUN pnpm exec vite build$/m, 'the web UI is built in the image, then embedded');
   // The only COPY from outside the build context's sources is from the build stages.
   for (const line of df.split('\n').filter((l) => /^COPY /.test(l))) {
@@ -219,175 +258,207 @@ test('the negative control: only a probe that RAN and got tmm\'s refusal is evid
 });
 
 /** A fake docker: a healthy three-machine environment, with knobs for the
- * failures the harness must report. Records every argv and the env it got. */
-function fakeDocker(opts: { preDown?: number; postDown?: number; up?: number; hostProbe?: { status: number; stderr: string } } = {}) {
+ * failures the harness must report. Records every argv, the env and the stdin
+ * it got. The smoke container is a fake too: its verdict is a knob. */
+const P = 'tmm-e2e-feedf00d';
+function fakeDocker(opts: { down?: number; up?: number; smoke?: number[]; hostProbe?: { status: number; stderr: string }; onRestart?: () => void } = {}) {
   const calls: string[][] = [];
   const envs: Array<Record<string, string> | undefined> = [];
+  const inputs: Array<string | undefined> = [];
   const machineIds: Record<string, string> = { 'gw-a': 'm-a', 'gw-b': 'm-b', 'gw-c': 'm-c' };
-  let current = '';
-  let downs = 0;
+  let smokes = 0;
   let isUp = false;
-  const spawn = (cmd: string, args: string[], o?: { env?: Record<string, string> }) => {
+  const spawn = (cmd: string, args: string[], o?: { env?: Record<string, string>; input?: string }) => {
     calls.push([cmd, ...args]);
     envs.push(o?.env);
+    inputs.push(o?.input);
     if (cmd === 'docker' && args[0] === 'network') return { status: 0, stdout: '240.11.0.1\n', stderr: '' };
     if (args[1] === 'version') return { status: 0, stdout: 'v5', stderr: '' };
-    if (args.includes('down')) {
-      downs += 1;
-      const code = downs === 1 ? (opts.preDown ?? 0) : (opts.postDown ?? 0);
-      if (code === 0) isUp = false;
-      return { status: code, stdout: '', stderr: code ? 'down failed' : '' };
-    }
+    if (args.includes('down')) { const code = opts.down ?? 0; if (code === 0) isUp = false; return { status: code, stdout: '', stderr: code ? 'down failed' : '' }; }
+    if (args.includes('restart')) opts.onRestart?.();
+    if (args.includes('run')) { const code = opts.smoke?.[smokes] ?? 0; smokes += 1; return { status: code, stdout: '', stderr: '' }; }
     if (args.includes('up')) { isUp = true; return { status: opts.up ?? 0, stdout: '', stderr: '' }; }
-    if (args.includes('port')) { current = args[args.indexOf('port') + 1]; return { status: 0, stdout: `127.0.0.1:1990${current.charCodeAt(3) - 96}\n`, stderr: '' }; }
+    if (args.includes('port')) { const svc = args[args.indexOf('port') + 1]!; return { status: 0, stdout: `127.0.0.1:3276${svc.charCodeAt(3) - 96}\n`, stderr: '' }; }
     if (args.includes('exec')) {
-      const cmdline = args[args.length - 1];
-      if (/config\.toml/.test(cmdline)) return { status: 0, stdout: `token = "tok-${current}"\n`, stderr: '' };
-      if (/machine_id/.test(cmdline)) return { status: 0, stdout: `${machineIds[current]}\n`, stderr: '' };
+      const svc = args[args.indexOf('-T') + 1]!;
+      const cmdline = args[args.length - 1]!;
+      if (/config\.toml/.test(cmdline)) return { status: 0, stdout: `token = "tok-${svc}"\n`, stderr: '' };
+      if (/machine_id/.test(cmdline)) return { status: 0, stdout: `${machineIds[svc]}\n`, stderr: '' };
       if (/agent list/.test(cmdline)) return { status: 0, stdout: JSON.stringify({ agents: [{ name: 'kiro', managed: true, state: 'running' }] }), stderr: '' };
       if (/--server ws:\/\/127\.0\.0\.1/.test(cmdline)) return { status: 0, stdout: '{"projects":[]}', stderr: '' };
       if (/--server ws:/.test(cmdline)) return { status: opts.hostProbe?.status ?? 2, stdout: '', stderr: opts.hostProbe?.stderr ?? 'tmm: server not reachable at ws://240.11.0.1:9899' };
     }
     return { status: 0, stdout: '', stderr: '' };
   };
-  const login = async (url: string) => ({ machineId: machineIds[`gw-${String.fromCharCode(96 + Number(url.slice(-1)))}`], sessions: ['demo'] });
-  const ui = async () => ({ status: 200, html: true });
   const logs: string[] = [];
   const run = (argv: string[] = [], extra: Record<string, unknown> = {}) =>
-    runE2E({ argv, spawn: spawn as never, log: (s: string) => logs.push(s), loginAndList: login, fetchUi: ui, env: { PATH: '/bin' }, onSignal: () => {}, ...extra });
-  return { calls, envs, logs, run, isUp: () => isUp };
+    runE2E({ argv, spawn: spawn as never, log: (s: string) => logs.push(s), env: { PATH: '/bin' }, onSignal: () => {}, project: P, ...extra });
+  const smokeInputs = () => calls.flatMap((c, i) => (c.includes('run') ? [JSON.parse(inputs[i]!)] : []));
+  return { calls, envs, inputs, logs, run, smokeInputs, isUp: () => isUp };
 }
 
 const composeCalls = (calls: string[][]) => calls.filter((c) => c[0] === 'docker' && c[1] === 'compose' && c[2] !== 'version');
 
-test('a passing run: down before up, PASS only after the final down, every compose call pinned to tmm-e2e', async () => {
+test('a passing run: up, the smoke twice with the facts on stdin, PASS only after the final down; every call pinned to THIS run\'s project', async () => {
   const f = fakeDocker();
   assert.equal(await f.run(), 0, f.logs.join('\n'));
   const downs = f.calls.filter((c) => c.includes('down'));
   const upAt = f.calls.findIndex((c) => c.includes('up'));
-  assert.equal(downs.length, 2);
-  assert.ok(f.calls.indexOf(downs[0]) < upAt && f.calls.indexOf(downs[1]) > upAt);
-  for (const d of downs) assert.ok(d.includes('-v') && d.includes('--remove-orphans'));
+  assert.equal(downs.length, 1, 'no pre-down: a new project is fresh by construction');
+  assert.ok(f.calls.indexOf(downs[0]!) > upAt);
+  for (const x of DOWN) assert.ok(downs[0]!.includes(x), `down carries ${x}`);
   const passAt = f.logs.findIndex((l) => /PASS/.test(l));
-  const lastDownAt = f.logs.findIndex((l) => /compose down .*\(done\)/.test(l));
+  const lastDownAt = f.logs.findIndex((l) => /compose down \(done\)/.test(l));
   assert.ok(lastDownAt >= 0 && passAt > lastDownAt, 'PASS is said after the machines are gone');
   assert.ok(!f.isUp());
-  // P1-A: every compose verb — down, up, port, exec, restart, logs — carries -p tmm-e2e -f <file>.
-  for (const c of composeCalls(f.calls)) assert.deepEqual(c.slice(1, 6), ['compose', '-p', 'tmm-e2e', '-f', 'docker/validator/compose.yaml'], c.join(' '));
-  assert.ok(f.calls.some((c) => c[0] === 'docker' && c[1] === 'network' && c.includes('tmm-e2e_tmm')));
+  for (const c of composeCalls(f.calls)) assert.deepEqual(c.slice(1, 6), ['compose', '-p', P, '-f', 'docker/validator/compose.yaml'], c.join(' '));
+  for (const c of composeCalls(f.calls)) assert.ok(!c.includes('docker/validator/compose.keep.yaml'), `nothing is published without --keep: ${c.join(' ')}`);
+  for (const e of f.envs.filter(Boolean)) assert.equal(e!.TMM_E2E_TAG, P, 'the images are tagged by the run');
+  assert.ok(f.calls.some((c) => c[0] === 'docker' && c[1] === 'network' && c.includes(`${P}_tmm`)));
+  // The smoke: phase 1 builds its image and gets all three machines and the probe; phase 2 gets gw-b and what it was.
+  const runs = f.calls.filter((c) => c.includes('run'));
+  assert.deepEqual(runs.map((c) => c.slice(6)), [['run', '--build', '--rm', '-T', 'smoke'], ['run', '--rm', '-T', 'smoke']]);
+  const [one, two] = f.smokeInputs();
+  assert.deepEqual(one.machines.map((m: { name: string }) => m.name), SERVICES);
+  assert.deepEqual(one.machines[0], { name: 'gw-a', token: 'tok-gw-a', fileId: 'm-a', agents: { agents: [{ name: 'kiro', managed: true, state: 'running' }] } });
+  assert.equal(one.probe.hostAddr, '240.11.0.1');
+  assert.deepEqual([one.probe.control.status, one.probe.host.status], [0, 2]);
+  assert.deepEqual(two, { machines: [{ name: 'gw-b', token: 'tok-gw-b', fileId: 'm-b', agents: { agents: [{ name: 'kiro', managed: true, state: 'running' }] } }], before: { name: 'gw-b', fileId: 'm-b', token: 'tok-gw-b' } });
+  const restartAt = f.calls.findIndex((c) => c.includes('restart'));
+  assert.ok(f.calls.indexOf(runs[0]!) < restartAt && restartAt < f.calls.indexOf(runs[1]!));
+});
+
+test('the host opens no socket and judges nothing, and a token is never in an argv or an environment', async () => {
+  const src = await read('scripts/e2e-docker.mjs');
+  const host = src.slice(src.indexOf('export async function runE2E('), src.indexOf('const isMain = '));
+  assert.doesNotMatch(host, /\blogin\(|getUi\(|loginAndList\(|fetchUi\(|WebSocket|fetch\(|judge[A-Z]\w*\(/u, 'every network assertion and every verdict is the smoke container\'s');
+  const f = fakeDocker();
+  assert.equal(await f.run(), 0);
+  for (const c of f.calls) assert.ok(!c.join(' ').includes('tok-gw'), `no token in an argv: ${c.join(' ')}`);
+  for (const e of f.envs) assert.ok(!Object.values(e ?? {}).some((v) => String(v).includes('tok-gw')), 'no token in an environment');
+  assert.ok(f.inputs.some((i) => i?.includes('tok-gw-a')), 'the tokens travel on the smoke\'s stdin');
 });
 
 test('a hostile COMPOSE_PROJECT_NAME in the shell never reaches docker, and -p still pins every call', async () => {
   const f = fakeDocker();
   assert.equal(await f.run([], { env: { PATH: '/bin', COMPOSE_PROJECT_NAME: 'owner-stack', COMPOSE_FILE: 'owner.yml' } }), 0, f.logs.join('\n'));
   for (const e of f.envs) { assert.equal(e?.COMPOSE_PROJECT_NAME, undefined); assert.equal(e?.COMPOSE_FILE, undefined); }
-  for (const c of composeCalls(f.calls)) assert.ok(c.includes('-p') && c[c.indexOf('-p') + 1] === 'tmm-e2e', c.join(' '));
+  for (const c of composeCalls(f.calls)) assert.ok(c.includes('-p') && c[c.indexOf('-p') + 1] === P, c.join(' '));
 });
 
-test('a failed fresh-start down refuses to start anything', async () => {
-  const f = fakeDocker({ preDown: 1 });
-  assert.equal(await f.run(), 1);
-  assert.ok(!f.calls.some((c) => c.includes('up')), 'no up after a failed down');
-  assert.ok(f.logs.some((l) => /down exited 1/.test(l)), f.logs.join('\n'));
-  assert.ok(!f.logs.some((l) => /PASS/.test(l)));
+test('a red smoke fails the run with the phase named, and still tears down', async () => {
+  for (const [smokes, want] of [[[1, 0], /the smoke exited 1/], [[0, 1], /after the restart: the smoke exited 1/]] as Array<[number[], RegExp]>) {
+    const f = fakeDocker({ smoke: smokes });
+    assert.equal(await f.run(), 1);
+    assert.ok(f.logs.some((l) => want.test(l)), f.logs.join('\n'));
+    assert.ok(!f.logs.some((l) => /PASS/.test(l)));
+    assert.ok(f.calls.some((c) => c.includes('down')), 'still torn down');
+    assert.ok(!f.isUp());
+  }
 });
 
 test('a smoke that passed but whose down failed is a FAIL that names both', async () => {
-  const f = fakeDocker({ postDown: 1 });
+  const f = fakeDocker({ down: 1 });
   assert.equal(await f.run(), 1);
   assert.ok(f.logs.some((l) => /FAIL: the smoke passed but down exited 1/.test(l)), f.logs.join('\n'));
-  assert.ok(f.logs.some((l) => /docker compose -p tmm-e2e -f docker\/validator\/compose\.yaml down -v --remove-orphans/.test(l)), 'the clean-up command is printed');
+  assert.ok(f.logs.some((l) => l.includes(downCommand(P))), 'the clean-up command is printed');
   assert.ok(!f.logs.some((l) => /PASS/.test(l)));
 });
 
 test('up failed and the down after it failed too: non-zero, logs shown, both errors kept', async () => {
-  const f = fakeDocker({ up: 1, postDown: 1 });
+  const f = fakeDocker({ up: 1, down: 1 });
   assert.equal(await f.run(), 1);
   assert.ok(f.calls.some((c) => c.includes('logs')), 'the failing machines\' logs are shown');
   assert.ok(f.logs.some((l) => /compose up exited 1/.test(l)));
   assert.ok(f.logs.some((l) => /down exited 1/.test(l)));
-});
-
-test('a host probe that did not run fails the run (P1-C end to end)', async () => {
-  const f = fakeDocker({ hostProbe: { status: 124, stderr: '' } });
-  assert.equal(await f.run(), 1);
-  assert.ok(f.logs.some((l) => /did not reach a verdict/.test(l)), f.logs.join('\n'));
-  assert.ok(f.calls.some((c) => c.includes('down')), 'still torn down');
+  assert.ok(!f.calls.some((c) => c.includes('run')), 'no smoke on machines that never came up');
 });
 
 test('runE2E refuses without compose', async () => {
   const none = (cmd: string, args: string[]) => (args[1] === 'version' ? { status: 1, stdout: '', stderr: 'no plugin' } : { status: 0, stdout: '' });
   const logs: string[] = [];
-  assert.equal(await runE2E({ argv: [], spawn: none as never, log: (s: string) => logs.push(s), env: {}, onSignal: () => {} }), 1);
-  assert.match(logs[0], /docker compose is not available/);
+  assert.equal(await runE2E({ argv: [], spawn: none as never, log: (s: string) => logs.push(s), env: {}, onSignal: () => {}, project: P }), 1);
+  assert.match(logs[0]!, /docker compose is not available/);
 });
 
-test('--keep leaves the machines up and prints how to reach them', async () => {
+test('--keep publishes loopback ports, leaves the rig up and prints both ways in and the down that ends it', async () => {
   const f = fakeDocker();
   assert.equal(await f.run(['--keep']), 0, f.logs.join('\n'));
-  const downs = f.calls.filter((c) => c.includes('down'));
-  const upAt = f.calls.findIndex((c) => c.includes('up'));
-  assert.equal(downs.length, 1, '--keep: the only down is the one BEFORE up (fresh machines), none after');
-  assert.ok(f.calls.indexOf(downs[0]) < upAt);
+  assert.ok(!f.calls.some((c) => c.includes('down')), '--keep: no down');
   assert.ok(f.isUp());
-  assert.ok(f.logs.some((l) => /gw-a\s+ws:\/\/127\.0\.0\.1:19901\s+token tok-gw-a/.test(l)), f.logs.join('\n'));
-  assert.ok(f.logs.some((l) => /docker compose -p tmm-e2e -f .* down -v --remove-orphans/.test(l)), 'how to end it');
-  assert.ok(f.logs.some((l) => /restarting gw-b/.test(l)));
+  for (const c of composeCalls(f.calls)) assert.deepEqual(c.slice(4, 8), ['-f', 'docker/validator/compose.yaml', '-f', 'docker/validator/compose.keep.yaml'], c.join(' '));
+  assert.ok(f.logs.some((l) => l.includes(`network ${P}_tmm`)), f.logs.join('\n'));
+  assert.ok(f.logs.some((l) => /gw-a\s+ws:\/\/gw-a:9899\s+ws:\/\/127\.0\.0\.1:32761\s+token tok-gw-a/.test(l)), 'the in-network address, the loopback port read back from docker, the token');
+  assert.ok(f.logs.some((l) => l.includes(downCommand(P, true))), 'how to end it');
   assert.ok(!f.logs.some((l) => /after this failure/.test(l)), 'a pass is not a failure');
 });
 
 test('--keep after a FAILURE says the machines are still up and how to end them', async () => {
-  const f = fakeDocker({ hostProbe: { status: 124, stderr: '' } });
+  const f = fakeDocker({ smoke: [1] });
   assert.equal(await f.run(['--keep']), 1);
-  assert.ok(f.logs.some((l) => /--keep: the machines stay up after this failure; end them with docker compose -p tmm-e2e/.test(l)), f.logs.join('\n'));
+  assert.ok(f.logs.some((l) => l.includes(`--keep: the machines stay up after this failure; end them with ${downCommand(P, true)}`)), f.logs.join('\n'));
   assert.ok(f.isUp());
 });
 
-test('a signal mid-run tears down (unless --keep) and exits 130', async () => {
-  for (const [argv, expectDown] of [[[], true], [['--keep'], false]] as Array<[string[], boolean]>) {
-    const f = fakeDocker();
+test('a signal mid-run tears down (unless --keep) and exits 130; a down that fails there names the clean-up', async () => {
+  for (const [argv, down, expectDown] of [[[], 0, true], [['--keep'], 0, false], [[], 1, true]] as Array<[string[], number, boolean]>) {
     let handler: ((sig: string) => void) | undefined;
+    let afterHandler: string[] = [];
+    const f = fakeDocker({ down, onRestart: () => { handler?.('SIGTERM'); afterHandler = [...f.logs]; } });
     const exits: number[] = [];
     const realExit = process.exit;
     (process as unknown as { exit: (c: number) => void }).exit = (c: number) => { exits.push(c); };
     try {
-      // Fire the signal right after up, from inside the login the harness awaits.
-      const login = async (url: string) => { if (url.endsWith('19901') && handler) handler('SIGINT'); return { machineId: `m-${url.slice(-1)}`, sessions: ['demo'] }; };
-      await f.run(argv, { onSignal: (h: (sig: string) => void) => { handler = h; }, loginAndList: login });
+      await f.run(argv, { onSignal: (h: (sig: string) => void) => { handler = h; } });
     } finally {
       process.exit = realExit;
     }
     assert.deepEqual(exits, [130], JSON.stringify(argv));
-    const downsAfterUp = f.calls.slice(f.calls.findIndex((c) => c.includes('up'))).filter((c) => c.includes('down') && c.includes('-v'));
-    assert.equal(downsAfterUp.length > 0, expectDown, `${JSON.stringify(argv)}: ${f.logs.join('\n')}`);
+    const at = afterHandler.findIndex((l) => /\[e2e:docker\] SIGTERM/.test(l));
+    assert.ok(at >= 0);
+    const fromHandler = afterHandler.slice(at);
+    assert.equal(fromHandler.some((l) => /compose down \(SIGTERM\)/.test(l)), expectDown, `${JSON.stringify(argv)}: ${fromHandler.join('\n')}`);
+    if (down) assert.ok(fromHandler.some((l) => l.includes(`down exited 1; the environment may be left behind — ${downCommand(P)}`)), fromHandler.join('\n'));
   }
-  // A down that fails on the signal path names the error and the clean-up
-  // command — from the HANDLER (reviewer evidence P2 on 0d33d801). The
-  // handler is called synchronously from inside `login`, so the logs it
-  // wrote are exactly those present when `handler()` returns; a snapshot
-  // taken there cannot contain anything the final down logs later.
-  const f = fakeDocker({ postDown: 1 });
-  let handler: ((sig: string) => void) | undefined;
-  let afterHandler: string[] | undefined;
-  const realExit = process.exit;
-  (process as unknown as { exit: (c: number) => void }).exit = () => {};
-  try {
-    const login = async (url: string) => {
-      if (url.endsWith('19901') && handler) { handler('SIGTERM'); afterHandler = [...f.logs]; }
-      return { machineId: `m-${url.slice(-1)}`, sessions: ['demo'] };
-    };
-    await f.run([], { onSignal: (h: (sig: string) => void) => { handler = h; }, loginAndList: login });
-  } finally {
-    process.exit = realExit;
-  }
-  assert.ok(afterHandler);
-  const at = afterHandler.findIndex((l) => /\[e2e:docker\] SIGTERM/.test(l));
-  assert.ok(at >= 0);
-  assert.deepEqual(afterHandler.slice(at), [
-    '[e2e:docker] SIGTERM',
-    '[e2e:docker] compose down -v --remove-orphans (SIGTERM)',
-    '[e2e:docker] down exited 1; the environment may be left behind — docker compose -p tmm-e2e -f docker/validator/compose.yaml down -v --remove-orphans',
-  ], 'the handler itself logged the down failure and the clean-up command');
+});
+
+// ── Board #138: the smoke's half, in the rig's network ──
+
+test('the smoke logs in to each gateway BY NAME on the rig\'s network and judges what the host read', async () => {
+  const urls: string[] = [];
+  const login = async (url: string, token: string) => { urls.push(`${url} ${token}`); return { machineId: `m-${url.slice(5, 9).slice(-1)}`, sessions: ['demo'] }; };
+  const getUi = async (url: string) => { urls.push(url); return { status: 200, html: true }; };
+  const agents = { agents: [{ name: 'kiro', managed: true, state: 'running' }] };
+  const machines = SERVICES.map((name) => ({ name, token: `tok-${name}`, fileId: `m-${name.slice(-1)}`, agents }));
+  const probe = { hostAddr: '240.11.0.1', control: { status: 0, stdout: '{"projects":[]}', stderr: '' }, host: { status: 2, stdout: '', stderr: 'tmm: server not reachable at ws://240.11.0.1:9899' } };
+  const logs: string[] = [];
+  assert.deepEqual(await smoke({ machines, probe }, { login, getUi, log: (l: string) => logs.push(l) }), [], logs.join('\n'));
+  assert.deepEqual(urls, SERVICES.flatMap((n) => [`ws://${n}:9899 tok-${n}`, `http://${n}:9899/`]));
+  // Each judgement still holds: a wrong id, a shared token, a host that answered.
+  const wrong = await smoke({ machines: [{ ...machines[0]!, fileId: 'm-z' }] }, { login, getUi, log: () => {} });
+  assert.match(wrong[0]!, /gw-a: login says machine m-a, the container's file says m-z/);
+  const shared = await smoke({ machines: [machines[0]!, { ...machines[1]!, token: 'tok-gw-a' }] }, { login, getUi, log: () => {} });
+  assert.deepEqual(shared, ['gw-b and gw-a share a token']);
+  const reached = await smoke({ machines: [], probe: { ...probe, host: { status: 0, stdout: '{"projects":[]}', stderr: '' } } }, { login, getUi, log: () => {} });
+  assert.match(reached[0]!, /LISTED the host gateway/);
+  const dead = await smoke({ machines: [machines[0]!] }, { login: async () => { throw new Error('ws://gw-a:9899: websocket error (nothing listening, or not a websocket)'); }, getUi, log: () => {} });
+  assert.deepEqual(dead, ['gw-a: ws://gw-a:9899: websocket error (nothing listening, or not a websocket)'], 'a gateway that does not answer is a problem, not a crash');
+});
+
+test('phase 2: the restarted machine keeps its id and its token', async () => {
+  const getUi = async () => ({ status: 200, html: true });
+  const agents = { agents: [{ name: 'kiro', managed: true, state: 'running' }] };
+  const after = { name: 'gw-b', token: 'tok-gw-b', fileId: 'm-b', agents };
+  const before = { name: 'gw-b', fileId: 'm-b', token: 'tok-gw-b' };
+  const same = async () => ({ machineId: 'm-b', sessions: ['demo'] });
+  assert.deepEqual(await smoke({ machines: [after], before }, { login: same, getUi, log: () => {} }), []);
+  const other = async () => ({ machineId: 'm-new', sessions: ['demo'] });
+  const moved = await smoke({ machines: [{ ...after, fileId: 'm-new' }], before }, { login: other, getUi, log: () => {} });
+  assert.deepEqual(moved, ['gw-b: machine_id changed across a restart (m-b → m-new)']);
+  const retok = await smoke({ machines: [{ ...after, token: 'tok-new' }], before }, { login: same, getUi, log: () => {} });
+  assert.deepEqual(retok, ['gw-b: token changed across a restart']);
+  const lost = await smoke({ machines: [{ ...after, agents: { agents: [] } }], before }, { login: same, getUi, log: () => {} });
+  assert.match(lost[0]!, /^gw-b after restart: no agent "kiro"/);
 });
 
 // ── Board #368 review P2-C: the image has no .git, so it is handed the revision ──
@@ -426,3 +497,23 @@ test('sourceRevisionEnv: the checkout\'s short commit and the UTC minute; the ca
   const junk = sourceRevisionEnv({ SOURCE_COMMIT: 'not a hash; rm -rf /' }, (() => ({ status: 0, stdout: 'zzz' })) as any, at);
   assert.equal(junk.SOURCE_COMMIT, undefined, 'a value that is not a hash never reaches a build arg');
 });
+
+test('--inside outside the smoke image refuses BEFORE it reads its facts or opens anything, and says how the smoke is started', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'e2e-inside-'));
+  try {
+    let read = false;
+    const stdin = { async *[Symbol.asyncIterator]() { read = true; yield '{"machines":[]}'; } };
+    const logs: string[] = [];
+    assert.equal(await inside({ stdin, log: (l: string) => logs.push(l), marker: join(dir, 'absent') }), 96);
+    assert.equal(read, false, 'the facts on stdin are not read');
+    assert.match(logs.join('\n'), /REFUSED.*smoke container.*pnpm run test:e2e:docker/su);
+    assert.ok(!logs.some((l) => /smoke\] ok/.test(l)), 'never "ok"');
+    // Marked (the image's file): it reads its facts and judges them.
+    writeFileSync(join(dir, 'marker'), '');
+    const marked: string[] = [];
+    assert.equal(await inside({ stdin, log: (l: string) => marked.push(l), marker: join(dir, 'marker') }), 0);
+    assert.equal(read, true);
+    assert.deepEqual(marked, ['[e2e:smoke] ok']);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+

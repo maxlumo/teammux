@@ -13,70 +13,88 @@
 // address, and no path at all to the owner's tmux: nothing from the host is
 // mounted, and this script never runs tmux, systemctl or the host's tmm.
 //
-// What it does, in order, and always tears down (`--keep` leaves the machines
-// up for a validator to use by hand; the next run tears them down first, so
-// every run starts from fresh machines):
-//   1. `docker compose up -d --build --wait` on docker/validator/compose.yaml
-//      (the image builds THIS checkout's web UI, tmm and server inside the
-//      container; a host binary never enters);
-//   2. for each gateway, from the HOST through its published 127.0.0.1 port:
-//      a real WebSocket login with the token read out of the container, which
-//      answers with that machine's id; `list_sessions` names the project the
-//      entrypoint brought up; GET / serves the embedded web UI (what a browser
-//      loads); `tmm agent list` inside the container shows the
-//      MANAGED agent (isolated home, launch recipe) running;
-//   3. the ids and tokens differ across gateways, and each id is the one in
-//      that container's machine_id file;
-//   4. the host's gateway is OUT OF REACH from inside the network: the same
+// Two halves (board #138: no test runs on this host). The HOST half only
+// orchestrates: compose up / restart / down, the facts it reads with
+// `docker exec` INSIDE the gateways (each one's token, machine_id file and
+// `tmm agent list`; the host probe run inside gw-a), and `docker network
+// inspect`. It opens no socket to a gateway and judges nothing. The facts go
+// as JSON on STDIN (a token is never in an argv or an environment) to the
+// `smoke` service, a container on the rig's own network (`--inside`, the same
+// file), which logs in to each gateway by service name, fetches its UI and
+// gives the verdict; its exit is the run's. In order:
+//   1. `docker compose up -d --build --wait` (the image builds THIS checkout's
+//      web UI, tmm and server inside the container, cargo with two jobs; a
+//      host binary never enters);
+//   2. smoke, phase 1, for each gateway: a real WebSocket login with its token,
+//      which answers with that machine's id; `list_sessions` names the project
+//      the entrypoint brought up; GET / serves the embedded web UI; the
+//      MANAGED agent (isolated home, launch recipe) runs; the ids and tokens
+//      differ, and each id is the one in that container's machine_id file;
+//   3. the host's gateway is OUT OF REACH from inside the network: the same
 //      `tmm --server … project list` first lists gw-a's OWN gateway (the
 //      probe works), then, aimed at the network's gateway address (the host)
 //      on the default port, ends with tmm's own "server not reachable" or
 //      "auth rejected" — anything else, including a probe that did not run,
-//      fails (the issue's negative control — a test that depends on the host
-//      gateway must fail here);
-//   5. a container restart keeps the machine's identity and brings its project
-//      and agent back — the mechanism the ③ matrix uses for "server dies" and
-//      "reconnect reaches another machine".
+//      fails (the issue's negative control);
+//   4. gw-b is restarted, and smoke phase 2 requires the same identity, token,
+//      project and agent back — the mechanism the ③ matrix uses for "server
+//      dies" and "reconnect reaches another machine".
 //
-// Teardown is part of the verdict: a failed `down` (before up, after a pass,
-// after a failure) makes the run fail, PASS is said only once the machines
-// are gone, and SIGINT/SIGTERM run the down themselves. Every compose call
-// carries `-p tmm-e2e`, so no COMPOSE_PROJECT_NAME in the caller's shell can
-// aim the down at another project.
+// Every run is its own compose project `tmm-e2e-<8 hex>` (-p on EVERY call,
+// which outranks a COMPOSE_PROJECT_NAME in the caller's shell) and tags its
+// images with that name, so two rigs never touch each other and a run starts
+// from fresh machines by construction. No port is published; `--keep` (leave
+// the rig up for a reader) adds compose.keep.yaml, which publishes each
+// gateway on an ephemeral 127.0.0.1 port, and prints both ways in: the
+// network and in-network addresses for a rig that joins it, and the loopback
+// ports for a person's browser. Teardown is part of the verdict: a failed
+// `down` (after a pass, after a failure) makes the run fail, PASS is said only
+// once the machines are gone, and SIGINT/SIGTERM run the down themselves.
 //
-// Known limit, on purpose: the compose network is NOT `internal` — Docker does
-// not forward published ports on an internal network (measured here on Docker
-// 25.0.14: the host could not connect at all), and a browser on the host must
-// reach each gateway. So a container CAN route to the host's bridge address;
+// Known limit, on purpose: the compose network is NOT `internal` — a kept
+// rig's published ports need an ordinary bridge (Docker does not forward
+// published ports on an internal network; measured on Docker 25.0.14), and one
+// rig has one shape. So a container CAN route to the host's bridge address;
 // what keeps the host gateway out is that it binds 127.0.0.1 (as on this host)
-// and that no container holds its token. Step 4 asserts the outcome, not the
+// and that no container holds its token. Step 3 asserts the outcome, not the
 // route.
 import { spawnSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 export const composeFile = 'docker/validator/compose.yaml';
+/** Loaded on --keep only: ephemeral loopback ports for a person's browser. */
+export const keepFile = 'docker/validator/compose.keep.yaml';
 export const SERVICES = ['gw-a', 'gw-b', 'gw-c'];
 /** What the entrypoint declares in every machine (docker/validator/entrypoint.sh). */
 export const PROJECT = 'demo';
 export const AGENT = 'kiro';
 /** The gateway's port INSIDE every container (compose.yaml publishes it). */
 export const PORT = 9899;
-/** The compose project: the prefix of every container and network this script
- * may touch. Passed as `-p` on EVERY compose call (reviewer P1-A): `-p`
- * outranks `COMPOSE_PROJECT_NAME`, so a shell whose environment names some
- * other local project cannot turn our `down --remove-orphans` into that
- * project's. compose.yaml's `name:` is the same value for a human running
- * compose by hand. One fixed name = one environment per host; two checkouts
- * running this at once would tear each other down, and that is on purpose
- * (the validator's kept environment is THE environment). */
-export const COMPOSE_PROJECT = 'tmm-e2e';
-export const NETWORK = `${COMPOSE_PROJECT}_tmm`;
+/** Every run's own compose project (board #138): `tmm-e2e-<8 hex>`, the
+ * prefix of every container and network it makes and the tag of its images.
+ * Passed as `-p` on EVERY compose call (reviewer P1-A on #352): `-p` outranks
+ * `COMPOSE_PROJECT_NAME`, so a shell whose environment names some other local
+ * project cannot turn our `down --remove-orphans` into that project's. */
+export const PROJECT_PREFIX = 'tmm-e2e';
+export function newProject(bytes = randomBytes(4)) {
+  return `${PROJECT_PREFIX}-${Buffer.from(bytes).toString('hex')}`;
+}
+export const networkOf = (project) => `${project}_tmm`;
 
-/** `docker compose -p tmm-e2e -f <file> <args>`, the one spelling every call uses. */
-export function composeArgs(args) {
-  return ['compose', '-p', COMPOSE_PROJECT, '-f', composeFile, ...args];
+/** `docker compose -p <project> -f <file> [-f <keep file>] <args>`, the one spelling every call uses. */
+export function composeArgs(project, args, { keep = false } = {}) {
+  return ['compose', '-p', project, '-f', composeFile, ...(keep ? ['-f', keepFile] : []), ...args];
+}
+
+/** The one teardown: containers, the network, the volumes and THIS run's
+ * images (the smoke's included, so its profile is named). */
+export const DOWN = ['--profile', 'smoke', 'down', '-v', '--remove-orphans', '--rmi', 'all'];
+export function downCommand(project, keep = false) {
+  return `TMM_E2E_TAG=${project} docker ${composeArgs(project, DOWN, { keep }).join(' ')}`;
 }
 
 /** The environment a docker child gets: the caller's, minus the compose
@@ -232,19 +250,79 @@ export function judgeHostOutOfReach({ control, host }) {
   return [`the host probe ended with exit ${host.status ?? `signal ${host.signal}`} (${err || 'no error text'}) — neither tmm's "not reachable" nor "auth rejected"; the probe did not reach a verdict`];
 }
 
+/** The smoke's verdict on the facts the host read (the half that runs in
+ * the `smoke` container): logs in to each gateway BY NAME on the rig's
+ * network, fetches its UI, and judges. Phase 1 has all three machines and the
+ * host probe; phase 2 (after gw-b's restart) has gw-b and what it was before. */
+export async function smoke(facts, { login = loginAndList, getUi = fetchUi, log = console.log } = {}) {
+  const problems = [];
+  const seen = [];
+  for (const f of facts.machines ?? []) {
+    const label = facts.before ? `${f.name} after restart` : f.name;
+    const url = `ws://${f.name}:${PORT}`;
+    let m;
+    try {
+      m = { ...(await login(url, f.token)), ui: await getUi(`http://${f.name}:${PORT}/`) };
+    } catch (e) {
+      problems.push(`${label}: ${e.message}`);
+      continue;
+    }
+    problems.push(...judgeMachine(label, { ...m, fileId: f.fileId, agents: f.agents }));
+    seen.push({ name: f.name, machineId: m.machineId, token: f.token });
+    log(`[e2e:smoke] ${label}  ${url}  machine ${m.machineId}  sessions ${JSON.stringify(m.sessions)}`);
+  }
+  if (seen.length > 1) problems.push(...judgeDistinct(seen));
+  if (facts.probe) {
+    problems.push(...judgeHostOutOfReach(facts.probe));
+    log(`[e2e:smoke] host gateway from ${SERVICES[0]} (ws://${facts.probe.hostAddr}:${PORT}): exit ${facts.probe.host.status} — ${(facts.probe.host.stderr ?? '').trim() || 'no error text'} (own gateway: exit ${facts.probe.control.status})`);
+  }
+  if (facts.before) {
+    const b = facts.before;
+    const again = seen.find((m) => m.name === b.name);
+    if (again && again.machineId !== b.fileId) problems.push(`${b.name}: machine_id changed across a restart (${b.fileId} → ${again.machineId})`);
+    const token = (facts.machines ?? []).find((m) => m.name === b.name)?.token;
+    if (token !== b.token) problems.push(`${b.name}: token changed across a restart`);
+  }
+  return problems;
+}
+
+/** The smoke image's own marker (Dockerfile stage `smoke`, made as root before USER): `--inside`
+ * runs only where it exists (board #138 ruling 12), like the live rig's /etc/teammux-live-rig. */
+export const SMOKE_MARKER = '/etc/teammux-e2e-smoke';
+
+/** `--inside`: the smoke container's entry. Outside the smoke image it refuses before it reads its
+ * facts or opens anything; inside, the facts arrive on stdin. */
+export async function inside({ stdin = process.stdin, log = console.log, marker = SMOKE_MARKER } = {}) {
+  if (!existsSync(marker)) {
+    log(`[e2e:smoke] REFUSED: --inside runs only in the rig's smoke container (no ${marker} here); start the smoke with pnpm run test:e2e:docker`);
+    return 96;
+  }
+  let text = '';
+  for await (const chunk of stdin) text += chunk;
+  let facts;
+  try { facts = JSON.parse(text); } catch { log('[e2e:smoke] FAIL: the facts on stdin are not JSON'); return 1; }
+  const problems = await smoke(facts, { log });
+  if (problems.length) {
+    log('[e2e:smoke] FAIL');
+    for (const p of problems) log(`  - ${p}`);
+    return 1;
+  }
+  log('[e2e:smoke] ok');
+  return 0;
+}
+
 export async function runE2E({
   argv = process.argv.slice(2),
   spawn = spawnSync,
   log = console.log,
   env = process.env,
   onSignal = (handler) => { for (const s of ['SIGINT', 'SIGTERM']) process.once(s, handler); },
-  loginAndList: login = loginAndList,
-  fetchUi: getUi = fetchUi,
   revision = (base) => sourceRevisionEnv(base),
+  project = newProject(),
 } = {}) {
   const keep = argv.includes('--keep');
-  const denv = revision(dockerEnv(env));
-  const sh = (args, opts = {}) => spawn('docker', composeArgs(args), { cwd: repoRoot, encoding: 'utf8', env: denv, ...opts });
+  const denv = { ...revision(dockerEnv(env)), TMM_E2E_TAG: project };
+  const sh = (args, opts = {}) => spawn('docker', composeArgs(project, args, { keep }), { cwd: repoRoot, encoding: 'utf8', env: denv, ...opts });
   const must = (args, what) => {
     const r = sh(args);
     if (r.error) throw new Error(`${what}: docker: ${r.error.message}`);
@@ -257,13 +335,19 @@ export async function runE2E({
     if (r.status !== 0) throw new Error(`${svc}: ${cmd}: exit ${r.status}\n${r.stderr ?? ''}`);
     return (r.stdout ?? '').trim();
   };
-  /** `down -v --remove-orphans` on OUR project; its exit is the verdict. */
+  /** The run's own teardown; its exit is the verdict. */
   const down = (why) => {
-    log(`[e2e:docker] compose down -v --remove-orphans (${why})`);
-    const r = sh(['down', '-v', '--remove-orphans'], { stdio: ['ignore', 'inherit', 'inherit'] });
+    log(`[e2e:docker] compose down (${why})`);
+    const r = sh(DOWN, { stdio: ['ignore', 'inherit', 'inherit'] });
     if (r.error) return `down: docker: ${r.error.message}`;
-    if (r.status !== 0) return `down exited ${r.status}; the environment may be left behind — docker compose -p ${COMPOSE_PROJECT} -f ${composeFile} down -v --remove-orphans`;
+    if (r.status !== 0) return `down exited ${r.status}; the environment may be left behind — ${downCommand(project, keep)}`;
     return null;
+  };
+  /** One smoke run in the rig's network, the facts on its stdin. */
+  const runSmoke = (facts, build) => {
+    const r = sh(['run', ...(build ? ['--build'] : []), '--rm', '-T', 'smoke'], { input: JSON.stringify(facts), stdio: ['pipe', 'inherit', 'inherit'] });
+    if (r.error) return `smoke: docker: ${r.error.message}`;
+    return r.status === 0 ? null : `the smoke exited ${r.status}`;
   };
 
   const version = spawn('docker', ['compose', 'version'], { encoding: 'utf8', env: denv });
@@ -288,66 +372,45 @@ export async function runE2E({
 
   const problems = [];
   try {
-    // Fresh machines every run (reviewer P1-B: a failed clean-up is a
-    // failure, not a warning): a kept environment from an earlier `--keep`,
-    // its agents stopped and its rooms written on, is torn down first, and
-    // if that down fails nothing is started — a verdict on machines whose
-    // state.db an earlier session wrote is not a verdict.
-    const stale = down('fresh machines');
-    if (stale) throw new Error(stale);
-    log('[e2e:docker] compose up --build --wait (the first build compiles tmm + server inside the image; minutes)');
+    log(`[e2e:docker] ${project}: compose up --build --wait (the first build compiles tmm + server inside the image, two jobs; minutes)`);
     const t0 = Date.now();
-    const upRun = sh(['up', '-d', '--build', '--wait'], { stdio: ['ignore', 'inherit', 'inherit'] });
     up = true;
+    const upRun = sh(['up', '-d', '--build', '--wait'], { stdio: ['ignore', 'inherit', 'inherit'] });
     if (upRun.status !== 0) {
       log(sh(['logs', '--no-color', '--tail', '40']).stdout ?? '');
       throw new Error(`compose up exited ${upRun.status}`);
     }
     log(`[e2e:docker] up in ${Math.round((Date.now() - t0) / 1000)} s`);
 
-    const describe = async (name) => {
-      const hostPort = hostPortOf(must(['port', name, String(PORT)], `${name} port`));
-      const token = tokenOf(inside(name, 'cat "$HOME/.config/tmux-mobile/config.toml"'));
-      const fileId = inside(name, 'cat "$HOME/.config/tmux-mobile/machine_id"');
-      const url = `ws://127.0.0.1:${hostPort}`;
-      const { machineId, sessions } = await login(url, token);
-      const ui = await getUi(`http://127.0.0.1:${hostPort}/`);
-      const agents = JSON.parse(inside(name, `tmm agent list --project ${PROJECT} --output json`));
-      return { name, hostPort, url, token, machineId, fileId, sessions, agents, ui };
-    };
-
-    const machines = [];
-    for (const name of SERVICES) {
-      const m = await describe(name);
-      machines.push(m);
-      problems.push(...judgeMachine(name, m));
-      log(`[e2e:docker] ${name}  ${m.url}  machine ${m.machineId}  sessions ${JSON.stringify(m.sessions)}`);
-    }
-    problems.push(...judgeDistinct(machines));
-
-    // 4. The host gateway, from inside: the network's gateway address IS the
+    // The docker-side facts, each read INSIDE its gateway.
+    const facts = (name) => ({
+      name,
+      token: tokenOf(inside(name, 'cat "$HOME/.config/tmux-mobile/config.toml"')),
+      fileId: inside(name, 'cat "$HOME/.config/tmux-mobile/machine_id"'),
+      agents: JSON.parse(inside(name, `tmm agent list --project ${PROJECT} --output json`)),
+    });
+    const machines = SERVICES.map(facts);
+    // The host gateway, from inside: the network's gateway address IS the
     // host. Read from docker, never from the owner's config. The control run
     // (same command, the container's own gateway) proves the probe works.
-    const net = spawn('docker', ['network', 'inspect', '-f', '{{(index .IPAM.Config 0).Gateway}}', NETWORK], { encoding: 'utf8', env: denv });
+    const net = spawn('docker', ['network', 'inspect', '-f', '{{(index .IPAM.Config 0).Gateway}}', networkOf(project)], { encoding: 'utf8', env: denv });
     const hostAddr = (net.stdout ?? '').trim();
-    if (net.status !== 0 || !hostAddr) problems.push(`could not read ${NETWORK}'s gateway address: ${net.stderr ?? ''}`);
+    let probe;
+    if (net.status !== 0 || !hostAddr) problems.push(`could not read ${networkOf(project)}'s gateway address: ${net.stderr ?? ''}`);
     else {
       const probeCmd = (addr) => `timeout 5 tmm --server ws://${addr}:${PORT} project list --output json`;
-      const control = exec(SERVICES[0], probeCmd('127.0.0.1'));
-      const host = exec(SERVICES[0], probeCmd(hostAddr));
-      problems.push(...judgeHostOutOfReach({ control, host }));
-      log(`[e2e:docker] host gateway from ${SERVICES[0]} (ws://${hostAddr}:${PORT}): exit ${host.status} — ${(host.stderr ?? '').trim() || 'no error text'} (own gateway: exit ${control.status})`);
+      const pick = (r) => ({ status: r.status ?? null, signal: r.signal ?? null, stdout: r.stdout ?? '', stderr: r.stderr ?? '', ...(r.error ? { error: { message: r.error.message } } : {}) });
+      probe = { hostAddr, control: pick(exec(SERVICES[0], probeCmd('127.0.0.1'))), host: pick(exec(SERVICES[0], probeCmd(hostAddr))) };
     }
+    const first = runSmoke({ machines, probe }, true);
+    if (first) problems.push(first);
 
-    // 5. A restart keeps identity and brings the project back.
     const victim = machines[1];
     log(`[e2e:docker] restarting ${victim.name} (the "server dies" mechanism)`);
     must(['restart', victim.name], `restart ${victim.name}`);
     must(['up', '-d', '--wait', '--no-build', victim.name], `wait for ${victim.name}`);
-    const again = await describe(victim.name);
-    if (again.machineId !== victim.machineId) problems.push(`${victim.name}: machine_id changed across a restart (${victim.machineId} → ${again.machineId})`);
-    if (again.token !== victim.token) problems.push(`${victim.name}: token changed across a restart`);
-    problems.push(...judgeMachine(`${victim.name} after restart`, again));
+    const second = runSmoke({ machines: [facts(victim.name)], before: { name: victim.name, fileId: victim.fileId, token: victim.token } }, false);
+    if (second) problems.push(`after the restart: ${second}`);
 
     if (problems.length) {
       log('[e2e:docker] FAIL');
@@ -356,9 +419,12 @@ export async function runE2E({
     }
     if (keep) {
       log('[e2e:docker] PASS: 3 gateways answer with 3 machine ids and serve the UI, 3 managed agents, host out of reach, restart keeps identity');
-      log('[e2e:docker] --keep: the machines stay up. Connect a browser to each (token per machine):');
-      for (const m of machines) log(`  ${m.name}  ${m.url}  token ${m.token}`);
-      log(`  down: docker compose -p ${COMPOSE_PROJECT} -f ${composeFile} down -v --remove-orphans`);
+      log(`[e2e:docker] --keep: ${project} stays up. A rig that joins network ${networkOf(project)} reaches each gateway by name; a browser on this machine uses the loopback port (token per machine):`);
+      for (const m of machines) {
+        const port = hostPortOf(must(['port', m.name, String(PORT)], `${m.name} port`));
+        log(`  ${m.name}  ws://${m.name}:${PORT}  ws://127.0.0.1:${port}  token ${m.token}`);
+      }
+      log(`  down: ${downCommand(project, true)}`);
       passed = true;
       return 0;
     }
@@ -380,10 +446,10 @@ export async function runE2E({
       const left = down('after failure');
       if (left) log(`[e2e:docker] ${left}`);
     } else if (up && keep && !passed) {
-      log(`[e2e:docker] --keep: the machines stay up after this failure; end them with docker compose -p ${COMPOSE_PROJECT} -f ${composeFile} down -v --remove-orphans`);
+      log(`[e2e:docker] --keep: the machines stay up after this failure; end them with ${downCommand(project, true)}`);
     }
   }
 }
 
 const isMain = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
-if (isMain) runE2E().then((code) => { process.exitCode = code; });
+if (isMain) (process.argv.includes('--inside') ? inside() : runE2E()).then((code) => { process.exitCode = code; });
