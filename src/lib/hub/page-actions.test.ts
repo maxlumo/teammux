@@ -6,7 +6,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
 import { agentNames } from './names.ts';
-import { assemble, formLines, PAGE_ACTION_MAX } from './page-actions.ts';
+import { assemble, formFields, formLines, PAGE_ACTION_MAX } from './page-actions.ts';
 
 const roster = [
   { name: 'composer', managed: true, team: 'band/composer' },
@@ -29,6 +29,10 @@ bass</textarea>
   </form>`).window.document;
   assert.deepEqual(formLines(d.getElementById('f') as HTMLFormElement), ['mix: 4', 'note: louder\nbass', 'take: 2', 'final: yes', 'pick: b', 'h: hidden']);
   assert.deepEqual(formLines(null), []);
+  // Board #162: what a Send acknowledges is every one of those fields, an unchecked box or radio too.
+  assert.deepEqual(formFields(d.getElementById('f') as HTMLFormElement).map((el) => `${el.getAttribute('name')}=${el.value}`),
+    ['mix=4', 'note=louder\nbass', 'take=2', 'final=yes', 'extra=x', 'pick=a', 'pick=b', 'h=hidden']);
+  assert.deepEqual(formFields(null), []);
 });
 
 test('the envelope: the declared recipient, the text, the fields; every recipient the post reaches', () => {

@@ -397,6 +397,36 @@ test('a field typed while the roster was read is still an edit after Send (#112 
   } finally { await app.close(); }
 });
 
+// Board #162 (reviewer R5 on #112): a Send acknowledges the sent form's whole state, its unchecked
+// boxes and radios too (they give no line, but their state is part of what the form said). Before,
+// only the controls with a line were acknowledged: the radio left unchecked kept its load-time
+// "checked", so the page stayed edited after the Send, asked on leaving and held a newer revision.
+const CHOICES = '<form><label><input type=radio name=pick value=A checked>A</label><label><input type=radio name=pick value=B>B</label>'
+  + '<label><input type=checkbox name=urgent value=yes checked>urgent</label>'
+  + '<button data-tmm-send="@robin choose">Choose</button></form>';
+for (const [what, change, line] of [
+  ['a radio group changed A to B', (d: Document) => { (d.querySelector('[name=pick][value=B]') as HTMLInputElement).checked = true; }, '@robin choose\npick: B\nurgent: yes'],
+  ['a box unticked', (d: Document) => { (d.querySelector('[name=urgent]') as HTMLInputElement).checked = false; }, '@robin choose\npick: A'],
+] as const) test(`${what}, sent: the page is clean, leaving asks nothing and a newer revision is adopted (#162)`, async (context) => {
+  const posts: string[] = [];
+  let rev = 1;
+  const app = await (await compiled).mount(context, { props: { session: 'fixture', visible: true }, setup: setup(), modules: [rpc({
+    dashboard: async () => dash(rev), pageLoad: async (_s: string, want?: number) => loaded(want ?? rev, CHOICES),
+    hubPost: async (_s: string, b: string) => { posts.push(b); return {}; },
+  })] });
+  try {
+    await flush(app);
+    change(inject(app));
+    await activate(app, { act: 0 });
+    sendBtn(app).click(); await flush(app);
+    assert.deepEqual(posts, [line], 'control: the lines keep their checked filter');
+    rev = 2; await app.advance(20000); await flush(app);
+    assert.equal(app.document.querySelector('.page-refresh'), null, 'the newer revision is adopted, not held behind an edit');
+    await pick(app, 'other');
+    assert.ok(!asks(app), 'what was sent is acknowledged, unchecked controls included');
+  } finally { await app.close(); }
+});
+
 test('a newer revision adopted during preparation: nothing of it is marked clean by the Send (#112 R1)', async (context) => {
   const posts: string[] = [];
   let release: (() => void) | null = null;

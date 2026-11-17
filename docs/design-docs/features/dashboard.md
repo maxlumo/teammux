@@ -659,9 +659,13 @@ sent. Nothing is sent by a page on its own, on load, by an adoption, or twice.
   record although only the activated form's lines were sent: a field in
   another form, or one typed after the gesture, was then lost at the next
   adoption with no question). At the gesture, with the envelope, the state of
-  each control whose line entered it is captured (`formControls`, the one
-  list `formLines` is built on); at a successful Send the snapshot advances
-  ONLY at those controls, to those states, and only while they are this
+  each of the form's available named controls is captured (`formFields`:
+  checked or not, buttons excluded; `formLines` keeps only the checked boxes
+  and radios of that list; board #162, reviewer R5: acknowledging only the
+  controls with a line left the radio a person moved away from at its
+  load-time "checked", so the page stayed edited after the Send, asked on
+  leaving and held the agent's next revision); at a successful Send the
+  snapshot advances ONLY at those controls, to those states, and only while they are this
   document's (a revision adopted meanwhile has none of them); every other
   control and the kept record stay as they were, and "edited" is measured
   again. A page whose only edits were sent is clean, so the agent's next

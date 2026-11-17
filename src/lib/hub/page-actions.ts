@@ -19,15 +19,22 @@ export type Assembled =
  * stripped. A person does not type them. */
 const BIDI = /[\u202A-\u202E\u2066-\u2069]/u;
 
-/** The form controls whose lines enter an action, in document order, as they are NOW: a
- * checked checkbox or radio, a named text, textarea or select; an unavailable field (disabled,
- * hidden, inert), a field with no name, an unchecked box and a button or submit give nothing. */
-export function formControls(form: HTMLFormElement | null): (HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement)[] {
+/** A form's fields, in document order: its named, available controls (an unavailable one is
+ * disabled, hidden or inert), checked or not; a button, submit, image or file input is none. This
+ * is what a successful Send acknowledges (board #162): an unchecked box or radio gives no line, but
+ * its state is part of what the form said. */
+export function formFields(form: HTMLFormElement | null): (HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement)[] {
   if (!form) return [];
   return [...form.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>('input, textarea, select')].filter((el) => {
     if (!el.getAttribute('name') || el.disabled || controlUnavailable(el)) return false;
+    return !['submit', 'button', 'reset', 'image', 'file'].includes((el.getAttribute('type') ?? '').toLowerCase());
+  });
+}
+
+/** The fields whose lines enter an action, as they are NOW: every field but an unchecked box or radio. */
+function formControls(form: HTMLFormElement | null): (HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement)[] {
+  return formFields(form).filter((el) => {
     const type = (el.getAttribute('type') ?? '').toLowerCase();
-    if (['submit', 'button', 'reset', 'image', 'file'].includes(type)) return false;
     return !((type === 'checkbox' || type === 'radio') && !(el as HTMLInputElement).checked);
   });
 }

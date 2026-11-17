@@ -22,7 +22,7 @@
   import ConfirmDialog from '../ui/ConfirmDialog.svelte';
   import { preparePreview, routePreviewHref, watchPreviewLinks, type PreviewLinks, type PreviewScope } from '../files/file-preview.ts';
   import { capExpiry, contentHeight, controlsOf, decide, editedFields, fieldSnapshot, inProgress, namesOf, pageSheet, snapshotOf, staleness, writeSnapshot, type FieldSnapshot, type PageHead } from './project-page.ts';
-  import { assemble, formControls, formLines } from './page-actions.ts';
+  import { assemble, formFields, formLines } from './page-actions.ts';
   import { pageFields, pageFieldsKey } from './page-fields.ts';
   import { agentNames } from './names.ts';
   import { OwnedToken } from '../core/owned-token.ts';
@@ -236,7 +236,7 @@
    * THERE and the envelope frozen there; every later step (the history settle, the roster read,
    * the route, the dialog, Send) carries that token and none mints another. */
   // Round 3 (reviewer R1, leader's amended rule): `acked` is what a successful Send acknowledges:
-  // each control whose line entered the envelope, with its state at the gesture.
+  // the sent form's fields (#162: checked or not), each with its state at the gesture.
   type Acked = { el: Element; state: string }[];
   let pendingAct: { token: number; declared: string; lines: string[]; acked: Acked; session: string; api: typeof api } | null = null;
   function seen(k: number, d: Document) {
@@ -246,7 +246,7 @@
     // F8: eligibility is read at the gesture: a server that cannot confirm recipients gets nothing.
     if (!actionsOn) { acts.retire(); pendingAct = null; actLine = t('dashActNoCap'); return; }
     const form = d.querySelector(`[data-tmm-act="${k}"]`)?.closest('form') ?? null;
-    const sent = formControls(form);
+    const sent = formFields(form);
     const states = snapshotOf(sent);
     pendingAct = { token: acts.begin(actOwner()), declared, lines: formLines(form), acked: sent.map((el, i) => ({ el, state: states[i]! })), session, api };
   }
@@ -295,7 +295,7 @@
         ...missed.map((o) => t('dashActOffline').replace('{name}', `@${shown(o.name)}`).replace('{why}', o.why)),
       ].filter(Boolean).join(' ');
       // Round 3 (reviewer R1, leader's amended rule): a Send acknowledges exactly what it sent.
-      // The snapshot advances only at the controls whose lines entered the envelope, to their
+      // The snapshot advances only at the sent form's fields (#162: checked or not), to their
       // states at the gesture, and only while they are this document's (a revision replaced
       // meanwhile has none of them); every other control and the kept record are left alone.
       for (const { el, state } of p.acked) { const i = liveControls.indexOf(el); if (i >= 0) snap[i] = state; }
