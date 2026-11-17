@@ -901,9 +901,15 @@ flaky wall-clock assertions in the test.
   or that the calls a row counts are the same ones it counted before; a reviewer still reads
   each new marker. A wait for a negative (something must not happen) first
   waits for the positive fact that makes it mean something (the worker has started, reached its
-  door, finished), through a `cfg(test)` seam where none exists. Reason: #136 and #140 each shipped a fixed sleep standing for "the
-  fork / the thread has happened" that passed on unfixed code; 382 unmarked sleeps were counted
-  when the pin landed.
+  door, finished), through a `cfg(test)` seam where none exists. A phased test's witness covers
+  its next OPERATION, not only its next assertion (reviewer, #142 notes 31 and 40): where "no new
+  work" is followed by a restart, wait for the owned lifecycle to END (readiness: the flight's
+  slot is empty); a preparation counter plus a grace cannot prove that it ended. A shell-prompt
+  prerequisite uses the existing `tmux::wait_for_shell_on` on the exact pane: a pane whose
+  current command reads `sh` may be the running script, not a shell at its prompt (#142 note
+  14: ten red repeats). Reason: #136 and #140 each shipped a fixed sleep standing for "the
+  fork / the thread has happened" that passed on unfixed code; 382 unmarked sleep lines were
+  counted when the pin was first written, 374 remained when it merged (their batches: #159).
   An ORDER the test means is made, never raced: board #140, the same test
   failed 1 in 20 isolated runs because the timer's first look could land
   between its prompt and its second empty end, answer Gone and exit (forced
