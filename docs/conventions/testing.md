@@ -894,7 +894,10 @@ flaky wall-clock assertions in the test.
   the row. The scan is text, not a parser: a comment that names a sleep is counted too (a visible
   red, never a hidden sleep; the pin's own fixtures are assembled from its `word()`, so its file
   has no row). Accepted limits, none writable by accident: a comment between the word and the
-  parenthesis or the `as`, a function pointer to it, and a macro that hides the call. The rows
+  parenthesis or the `as`, a function pointer to it, and a macro that hides the call. Also outside
+  the grammar (reviewer's confirming review, #142 note 44): a timed primitive that is not spelled
+  with that word (`sleep_until`, `park_timeout`); none exists in the tree at 2bb411f7, and
+  `recv_timeout` / `wait_timeout` wait for a fact, so there is nothing to count. The rows
   follow the code: a move-only commit that takes code to a sibling `*_tests.rs` moves its count
   to the new file's row, the sum unchanged. What the pin is: a syntactic count ratchet inside
   that grammar. What it is not (reviewer, #142 note 31): proof that a marker's reason is true,
