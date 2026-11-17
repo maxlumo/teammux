@@ -50,11 +50,11 @@ pub type NotificationHub = Arc<AgentNotificationHub>;
 /// holding the command for the agent's idle edge and answering `waiting`. An older server ignores the
 /// key and types the command at once, into a turn that may be running, so `tmm send --when-idle` sends
 /// nothing without it. `dashboard_page` (board #111): the `page_*` doors exist and `hub_dashboard` carries the
-/// page head; `tmm dashboard publish|unpublish` sends nothing and the Dashboard draws no page without it. An older server announces no `caps` at all, and a client that
+/// page head; `tmm dashboard publish|unpublish` sends nothing and the Dashboard draws no page without it. `page_actions` (board #112): `hub_post` honours `expect_to` (the confirmed recipients); without it the project page offers no action. An older server announces no `caps` at all, and a client that
 /// needs one refuses the write instead of saving a label nobody acts on. The
 /// phone's server has no Hub, so it announces none.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-pub(crate) const LOGIN_CAPS: &[&str] = &["board_dispatch", "board_notify", "spawn_join", "agent_team", "hub_files", "mcp_masked", "backends_check", "board_blocks", "board_agreement", "command_when_idle", "omp_tools", "asks", "dashboard", "dashboard_page", "path_find"];
+pub(crate) const LOGIN_CAPS: &[&str] = &["board_dispatch", "board_notify", "spawn_join", "agent_team", "hub_files", "mcp_masked", "backends_check", "board_blocks", "board_agreement", "command_when_idle", "omp_tools", "asks", "dashboard", "dashboard_page", "path_find", "page_actions"];
 #[cfg(any(target_os = "android", target_os = "ios"))]
 pub(crate) const LOGIN_CAPS: &[&str] = &[];
 

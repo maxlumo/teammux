@@ -102,6 +102,28 @@ fn a_published_page_is_the_dashboards_head_and_loads_with_its_door() {
     assert!(doc.starts_with("HTTP/1.1 403"), "never a document off the door: {doc}");
 }
 
+/// Board #112: `page_load` with a revision serves a live one (here the retired first, whose
+/// cap is signed for less than the door's lifetime), answers `gone` for one that is not live,
+/// and refuses a rev that is not a number.
+#[test]
+fn page_load_of_a_revision_serves_a_live_one_and_says_gone_otherwise() {
+    let Some(rig) = Rig::start("page-rpc-rev") else { return };
+    let dir = rig.bundle("<h1>one</h1>");
+    rig.call("page_publish", json!({ "dir": dir, "who": "dev" })).unwrap();
+    std::fs::write(std::path::Path::new(&dir).join("index.html"), "<h1>two</h1>").unwrap();
+    rig.call("page_publish", json!({ "dir": dir, "who": "dev" })).unwrap();
+    let cur = rig.call("page_load", json!({ "rev": 2 })).unwrap();
+    assert_eq!((cur["page"]["rev"].as_u64(), cur["page"]["html"].as_str()), (Some(2), Some("<h1>two</h1>")));
+    let old = rig.call("page_load", json!({ "rev": 1 })).unwrap();
+    assert_eq!((old["page"]["rev"].as_u64(), old["page"]["html"].as_str()), (Some(1), Some("<h1>one</h1>")));
+    let exp = |b: &str| b.trim_start_matches("/dl/s/").split('/').next().unwrap().parse::<u64>().unwrap();
+    let (e_old, e_cur) = (exp(old["page"]["base"].as_str().unwrap()), exp(cur["page"]["base"].as_str().unwrap()));
+    assert!(e_old <= e_cur, "the retired revision's cap ends no later than the current one's ({e_old} <= {e_cur})");
+    assert_eq!(rig.call("page_load", json!({ "rev": 9 })).unwrap(), json!({ "page": null, "gone": true }));
+    assert!(rig.call("page_load", json!({ "rev": "one" })).is_err());
+    assert_eq!(rig.call("page_load", json!({})).unwrap()["page"]["rev"].as_u64(), Some(2), "without rev: the current page, as before");
+}
+
 #[test]
 fn the_publisher_is_checked_at_the_door_and_a_refusal_writes_nothing() {
     let Some(rig) = Rig::start("page-who") else { return };

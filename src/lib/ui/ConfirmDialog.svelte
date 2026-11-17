@@ -25,6 +25,9 @@
     open = false,
     title = '',
     note = '',
+    /** Text shown verbatim under the note, in a scrollable block (board #112: the exact message
+     * a project page proposes). */
+    detail = '',
     confirmLabel = '',
     confirmIcon = 'check',
     cancelLabel = '',
@@ -57,6 +60,7 @@
   bind:this={shell} bind:element={dialogEl} oncancel={() => oncancel()}>
   <h2>{title}</h2>
   {#if note}<p class="dlg-note">{note}</p>{/if}
+  {#if detail}<pre class="dlg-detail">{detail}</pre>{/if}
   {#if error}<p class="config-error dlg-error" id={errorId} role="alert">{error}</p>{/if}
   <div class="dlg-actions">
     <CommandButton label={cancelLabel || t('cancel')} disabled={busy}

@@ -273,6 +273,70 @@ pub fn load(ws: &Path, mint: &mut dyn FnMut(&str, &[String]) -> Result<String, S
     }))
 }
 
+/// What a load of ONE revision found (board #112).
+#[derive(Debug)]
+pub enum LoadOf {
+    Page(Loaded),
+    /// The store has no page at all.
+    NoPage,
+    /// That revision is not live: never published, collected, or at its collection instant.
+    Gone,
+}
+
+/// Load revision `rev`, for a typed field restored into the page it was typed in (board #112,
+/// leader note 4 (2)). #111's rule was that a cap is minted for the CURRENT revision only; this
+/// door also serves a LIVE retired one, so the rule becomes: a cap never outlives the revision's
+/// collection. `mint(root, dir, deadline)` gets an ABSOLUTE deadline in unix seconds (leader note
+/// 15, F5: never a lifetime added to a later clock reading): `None` for the current revision (the
+/// door's own lifetime), else the LAST WHOLE SECOND the cap may be accepted in. The signed door
+/// (`download::verify_scope`) compares whole seconds and refuses only `exp < now`, so a cap with
+/// `exp = s` is accepted until the end of second `s`; round 2 (validator's HOLD at 7124e1f0: with
+/// `exp = end_ms / 1000` a cap still answered 200 135 ms after the revision was collected) mints
+/// `end_ms / 1000 - 1`, so the last instant accepted, `(exp + 1) * 1000`, is never after the
+/// collection instant `end_ms`, however long the read before the mint took. A revision that is not live
+/// mints nothing. The read and the mint hold the store's lock, as `load` does, so a publication
+/// cannot collect the revision between them.
+pub fn load_revision(ws: &Path, rev: u64, keep_ms: u64, now: &dyn Fn() -> u64, mint: &mut dyn FnMut(&str, &[String], Option<u64>) -> Result<String, String>) -> Result<LoadOf, String> {
+    let (root_path, root) = root_of(ws)?;
+    let Some(store) = store_of(&root, false)? else { return Ok(LoadOf::NoPage) };
+    let _held = lock(&store)?;
+    let m = read_manifest(&store)?;
+    if m.current.is_none() && m.revisions.is_empty() {
+        return Ok(LoadOf::NoPage);
+    }
+    let Some(meta) = m.revisions.iter().find(|r| r.rev == rev) else { return Ok(LoadOf::Gone) };
+    let t = now();
+    let deadline = if m.current == Some(rev) {
+        None
+    } else {
+        let Some(retired) = meta.retired_ms else { return Ok(LoadOf::Gone) };
+        let end_ms = retired.saturating_add(keep_ms);
+        if end_ms <= t || (end_ms / 1000).saturating_mul(1000) <= t {
+            return Ok(LoadOf::Gone);
+        }
+        Some((end_ms / 1000).saturating_sub(1))
+    };
+    let name = rev.to_string();
+    let Ok(dir) = store.open_dir(&name) else { return Ok(LoadOf::Gone) };
+    let Ok(mut f) = dir.open_file("index.html", libc::O_RDONLY | libc::O_NONBLOCK, 0) else { return Ok(LoadOf::Gone) };
+    let st = f.metadata().map_err(io("index.html"))?;
+    if !st.is_file() || st.len() > INDEX_MAX_BYTES {
+        return Ok(LoadOf::Gone);
+    }
+    let mut bytes = Vec::new();
+    f.read_to_end(&mut bytes).map_err(io("index.html"))?;
+    let segs: Vec<String> = REVISION_DIR.iter().map(|s| s.to_string()).chain([name.clone()]).collect();
+    let base = mint(&root_path, &segs, deadline)?;
+    Ok(LoadOf::Page(Loaded {
+        rev,
+        by: meta.by.clone(),
+        at_ms: meta.at_ms,
+        html: String::from_utf8_lossy(&bytes).into_owned(),
+        dir: format!("{root_path}/{}", segs.join("/")),
+        base,
+    }))
+}
+
 struct Budget {
     files: usize,
     bytes: u64,

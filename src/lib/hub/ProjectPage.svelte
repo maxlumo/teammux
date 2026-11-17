@@ -1,3 +1,11 @@
+<script lang="ts" module>
+  // Board #112: an api object's identity in a page action's owner (a new server scope is a new
+  // owner). Weak: an api dropped with its scope is not held.
+  const apiIds = new WeakMap<object, number>();
+  let nextApiId = 0;
+  export const apiId = (api: object): number => { let id = apiIds.get(api); if (id === undefined) { id = ++nextApiId; apiIds.set(api, id); } return id; };
+</script>
+
 <script lang="ts">
   // The project page (board #111; docs/design-docs/features/dashboard.md
   // § The project page): the Dashboard's last section. The document is the
@@ -13,7 +21,11 @@
   import { agoShort } from './hub.ts';
   import ConfirmDialog from '../ui/ConfirmDialog.svelte';
   import { preparePreview, routePreviewHref, watchPreviewLinks, type PreviewLinks, type PreviewScope } from '../files/file-preview.ts';
-  import { capExpiry, contentHeight, decide, editedFields, fieldSnapshot, inProgress, pageSheet, staleness, type FieldSnapshot, type PageHead } from './project-page.ts';
+  import { capExpiry, contentHeight, controlsOf, decide, editedFields, fieldSnapshot, inProgress, namesOf, pageSheet, snapshotOf, staleness, writeSnapshot, type FieldSnapshot, type PageHead } from './project-page.ts';
+  import { assemble, formControls, formLines } from './page-actions.ts';
+  import { pageFields, pageFieldsKey } from './page-fields.ts';
+  import { agentNames } from './names.ts';
+  import { OwnedToken } from '../core/owned-token.ts';
 
   type Loaded = { rev: number; by: string; at: number; html: string; dir: string; base: string; scope: PreviewScope };
 
@@ -28,9 +40,25 @@
     onOpenFile = (_path: string) => {},
     onEdited = (_edited: boolean) => {},
     onGuard = (_editedNow: (() => boolean) | null) => {},
+    host = 'tab',
+    server = '',
+    onOpenIssue = (_id: number) => {},
+    actionsOn = false,
   }: {
-    /** The RPC of the server whose scope holds the Board (AC7). */
-    api: { pageLoad: (session: string) => Promise<Loaded | null> };
+    /** The RPC of the server whose scope holds the Board (AC7); #112 sends through it. */
+    api: {
+      pageLoad: (session: string, rev?: number) => Promise<Loaded | null | { gone: true }>;
+      hubPost?: (session: string, body: string, from?: string, re?: string, expectTo?: readonly string[]) => Promise<unknown>;
+      hubAgents?: (session: string) => Promise<{ agents: { name: string; managed: boolean; team?: string | null }[]; labels?: unknown }>;
+    };
+    /** Board #112: which host draws this page (the Board tab or the Hub drawer) and on which
+     * server: the key of the typed fields kept while the host is not drawn. */
+    host?: 'tab' | 'drawer';
+    server?: string;
+    /** Board #112: the server honours a confirmed post (`page_actions`); otherwise no action is offered. */
+    actionsOn?: boolean;
+    /** Board #112: a `tmm:issue/N` link opens issue N in this host's Board. */
+    onOpenIssue?: (id: number) => void;
     session: string;
     /** The dashboard read's head: the current revision, or undefined when the
      * read could not say (a page_error keeps the last). */
@@ -62,6 +90,20 @@
   let snap: FieldSnapshot = [];
   let failed = $state('');
   let confirming = $state(false);
+  // ── Board #112: page actions. ONE owned operation (core/owned-token.ts) per gesture: minted
+  // for this page's owner (the project, the server's api, the host shown) at the gesture, retired
+  // by a newer gesture, by the owner becoming another (an edge) and by the section's end. ──
+  type Proposal = { token: number; session: string; api: typeof api; text: string; recipients: string[]; acked: { el: Element; state: string }[] };
+  let proposal = $state<Proposal | null>(null);
+  let sending = $state(false);
+  let sendError = $state('');
+  let actLine = $state('');
+  let replaced = $state(false);
+  const acts = new OwnedToken();
+  // Round 2 (validator's HOLD at 7124e1f0, F8): the server's page_actions capability is one of the
+  // owner's facts, read live: a reconnect to a server without it retires a pending action.
+  const actOwner = () => `${apiId(api)}|${session}|${visible ? 'on' : 'off'}|${actionsOn ? 'acts' : 'no-acts'}`;
+  const fieldsKey = () => pageFieldsKey(host, server, session);
   // A load belongs to the generation it started in: a project switch, a new
   // api (another owner, #335) or the section's end bumps it, and an answer of
   // an older one is dropped (AC7).
@@ -69,12 +111,17 @@
   let loading = false;
   let failedAt = 0;
   let keepScroll: { el: Element; top: number } | null = null;
+  let restoring: import('./page-fields.ts').FieldRecord | null = null;
+  /** #112 (F2): the controls of the document this section wired last, kept as elements: when the
+   * host goes, its frame is already out of the page and its document emptied, but these elements
+   * still hold what the person typed. */
+  let liveControls: Element[] = [];
 
   const frameDoc = () => frameEl?.contentDocument ?? null;
   /** THE answers every decision reads, live: a field differs from the page as it
    * loaded / that, or media plays. The cached `edited` is for the header only. */
   const editedNow = () => { const d = frameDoc(); return !!d && editedFields(d, snap) > 0; };
-  const busyNow = () => inProgress(frameDoc(), snap);
+  const busyNow = () => !!proposal || inProgress(frameDoc(), snap);
   const isDark = () => document.documentElement.getAttribute('data-theme') !== 'light';
   /** The frame ELEMENT's colour scheme equals its document's: when they differ,
    * the browser paints an opaque canvas behind the page (measured in Chromium
@@ -101,16 +148,28 @@
     loading = true;
     const mine = ++gen;
     const s = session;
+    // #112: typed fields kept for this host, server and project load THEIR revision (never the
+    // newest) on a first entry; a revision that is gone loads the newest and says so once.
+    const kept = !doc && !confirmed ? pageFields.get(fieldsKey()) : undefined;
     try {
-      const r = await api.pageLoad(s);
+      let r = kept ? await api.pageLoad(s, kept.rev) : await api.pageLoad(s);
       if (mine !== gen) return;
+      if (kept && (!r || 'gone' in r)) {
+        pageFields.delete(fieldsKey());
+        replaced = true;
+        r = await api.pageLoad(s);
+        if (mine !== gen) return;
+      }
+      if (r && 'gone' in r) r = null;
       failed = '';
       if (doc && !confirmed && busyNow()) return;
+      if (confirmed) { pageFields.delete(fieldsKey()); replaced = false; }
       if (!r) { doc = null; srcdoc = null; return; }
       const scroller = frameEl ? scrollParent(frameEl) : null;
       keepScroll = scroller ? { el: scroller, top: scroller.scrollTop } : null;
       doc = { rev: r.rev, by: r.by, at: r.at, exp: capExpiry(r.scope.url, r.scope.prefix), dir: r.dir };
-      const prepared = preparePreview(r.html, r.scope, undefined, sheet());
+      restoring = kept && kept.rev === r.rev ? kept : null;
+      const prepared = preparePreview(r.html, r.scope, undefined, sheet(), { acts: actionsOn });
       links = prepared.links;
       srcdoc = prepared.html;
     } catch (e) {
@@ -132,6 +191,7 @@
       // The edited-field state is READ from the document on this clock: WebKit
       // runs no listener in a script-less frame, whoever registered it (#111 W1).
       edited = editedNow();
+      keepFields();
       if (failed && n - failedAt < 20000) return;
       const busy = busyNow();
       if (decide(doc, h, busy, n) === 'load') void load();
@@ -140,10 +200,113 @@
   // A new project or a new owner: the old document is dropped at once.
   $effect(() => {
     void session; void api;
+    const left = fieldsKey();
     // Everything the old frame had pending goes with it (S1): its link
     // watcher, a link seen and waiting for its own back, the own-back mark.
-    return () => { gen++; loading = false; unwire(); unwire = () => {}; doc = null; srcdoc = null; height = 0; edited = false; snap = []; failed = ''; };
+    // #112: a project or server left drops its kept fields (it was left through the discard
+    // confirm); the section's END keeps them (the host stopped being drawn), see below.
+    return () => {
+      // #112 (leader note 15, F2): the fields are kept HERE, synchronously, before the document
+      // and its snapshot are cleared, on every way this section's owner goes. A project or
+      // server left then drops them (the discard confirm stood in front of that); the section's
+      // end (the host no longer drawn) keeps them.
+      keepFields(left);
+      gen++; loading = false; unwire(); unwire = () => {}; doc = null; srcdoc = null; height = 0; edited = false; snap = []; failed = ''; replaced = false; actLine = ''; liveControls = [];
+      queueMicrotask(() => { if (!ended) pageFields.delete(left); });
+    };
   });
+  // #112: the owner of a page action follows the project, the server and the host shown; any
+  // other owner retires it (an edge: away and back stays dead), and its dialog closes unsent.
+  $effect(() => { const now = actOwner(); untrack(() => { if (acts.own(now)) { const open = !!proposal; closeProposal(); pendingAct = null; if (open && !actionsOn) actLine = t('dashActNoCap'); } }); });
+  let ended = false;
+  $effect(() => () => { ended = true; acts.retire(); });
+  /** Keep this host's typed fields: each control's whole state (fieldSnapshot's representation)
+   * and its name, with the revision they are in, read from the document this section wired.
+   * `key` given: the teardown's write only; else the page clock's, which also drops a record
+   * once nothing is edited. */
+  function keepFields(key?: string) {
+    if (!doc || !liveControls.length) return;
+    const states = snapshotOf(liveControls);
+    if (states.some((st, i) => st !== (snap[i] ?? ''))) pageFields.set(key ?? fieldsKey(), { rev: doc.rev, names: namesOf(liveControls), states });
+    else if (key === undefined) pageFields.delete(fieldsKey());
+  }
+  function closeProposal() { proposal = null; sending = false; sendError = ''; }
+  /** #112 (leader note 15, F1): an action is OWNED FROM THE GESTURE. The watcher reports the
+   * activation the moment it first sees it (`seen`), before its history step: the token is minted
+   * THERE and the envelope frozen there; every later step (the history settle, the roster read,
+   * the route, the dialog, Send) carries that token and none mints another. */
+  // Round 3 (reviewer R1, leader's amended rule): `acked` is what a successful Send acknowledges:
+  // each control whose line entered the envelope, with its state at the gesture.
+  type Acked = { el: Element; state: string }[];
+  let pendingAct: { token: number; declared: string; lines: string[]; acked: Acked; session: string; api: typeof api } | null = null;
+  function seen(k: number, d: Document) {
+    if (proposal || !links?.acts) return; // one at a time: a request while a confirm stands is dropped
+    const declared = links.acts[k];
+    if (declared === undefined) return;
+    // F8: eligibility is read at the gesture: a server that cannot confirm recipients gets nothing.
+    if (!actionsOn) { acts.retire(); pendingAct = null; actLine = t('dashActNoCap'); return; }
+    const form = d.querySelector(`[data-tmm-act="${k}"]`)?.closest('form') ?? null;
+    const sent = formControls(form);
+    const states = snapshotOf(sent);
+    pendingAct = { token: acts.begin(actOwner()), declared, lines: formLines(form), acked: sent.map((el, i) => ({ el, state: states[i]! })), session, api };
+  }
+  /** The routed activation: the one minted at `seen`, under its own token. */
+  async function act() {
+    const pa = pendingAct;
+    pendingAct = null;
+    if (!pa || proposal || !acts.live(pa.token)) return;
+    const { token, declared, lines, acked, session: s, api: a } = pa;
+    actLine = '';
+    try {
+      const roster = await a.hubAgents?.(s);
+      if (!acts.live(token)) return;
+      const r = assemble(declared, lines, roster?.agents ?? [], agentNames(roster?.labels ?? []));
+      if (!r.ok) { actLine = t(`dashAct_${r.why}`).replace('{name}', r.name ?? ''); return; }
+      proposal = { token, session: s, api: a, text: r.text, recipients: r.recipients, acked };
+    } catch (e) {
+      if (acts.live(token)) actLine = t('dashActFailed').replace('{error}', String((e as Error)?.message ?? e));
+    }
+  }
+  async function send() {
+    const p = proposal;
+    if (!p || sending || !acts.live(p.token)) return;
+    // F8: and again at Send.
+    if (!actionsOn) { acts.retire(); closeProposal(); actLine = t('dashActNoCap'); return; }
+    sending = true;
+    sendError = '';
+    try {
+      const answer = await p.api.hubPost?.(p.session, p.text, 'human', undefined, [...p.recipients]) as { recipients_changed?: string[]; offline?: { name: string; why: string }[] } | undefined;
+      if (!acts.live(p.token)) return; // its owner went: the result is dropped, nothing again
+      sending = false;
+      // #112 (F4): the server reaches another set now: nothing was sent; the person confirms the
+      // new set (the same text) again.
+      if (answer?.recipients_changed) {
+        proposal = { ...p, recipients: answer.recipients_changed };
+        sendError = t('dashActChanged');
+        return;
+      }
+      proposal = null;
+      // #112 (F6): the line says what hub_post answered: who was reached, and who was not and why.
+      const missed = answer?.offline ?? [];
+      const reached = p.recipients.filter((n) => !missed.some((o) => o.name === n));
+      actLine = [
+        // Round 3 (reviewer R4): the names the dialog used (shown()), one language on the surface.
+        reached.length ? t('dashActSent').replace('{names}', reached.map((n) => `@${shown(n)}`).join(', ')) : '',
+        ...missed.map((o) => t('dashActOffline').replace('{name}', `@${shown(o.name)}`).replace('{why}', o.why)),
+      ].filter(Boolean).join(' ');
+      // Round 3 (reviewer R1, leader's amended rule): a Send acknowledges exactly what it sent.
+      // The snapshot advances only at the controls whose lines entered the envelope, to their
+      // states at the gesture, and only while they are this document's (a revision replaced
+      // meanwhile has none of them); every other control and the kept record are left alone.
+      for (const { el, state } of p.acked) { const i = liveControls.indexOf(el); if (i >= 0) snap[i] = state; }
+      edited = editedNow();
+      if (!edited) pageFields.delete(fieldsKey());
+    } catch (e) {
+      if (!acts.live(p.token)) return;
+      sending = false;
+      sendError = String((e as Error)?.message ?? e);
+    }
+  }
   $effect(() => { onEdited(edited); });
   $effect(() => { onGuard(editedNow); return () => onGuard(null); });
   $effect(() => () => onEdited(false));
@@ -161,7 +324,13 @@
     const open = onOpenFile;
     // The pipeline's ONE link mechanism: the frame's hash, read by the parent.
     const removeLinks = links
-      ? watchPreviewLinks(frameEl, links, (href, doc) => { if (mine === gen) routePreviewHref(doc, href, (ref) => open(resolvePathRef(dir, ref))); }, { active: () => visible })
+      ? watchPreviewLinks(frameEl, links, (href, doc) => {
+        if (mine !== gen) return;
+        if (/^tmm-act:\d+$/u.test(href)) { void act(); return; }
+        const issue = /^tmm:issue\/(\d+)$/u.exec(href.trim());
+        if (issue) { onOpenIssue(Number(issue[1])); return; }
+        routePreviewHref(doc, href, (ref) => open(resolvePathRef(dir, ref)));
+      }, { active: () => visible, seen: (href, d) => { const k = /^tmm-act:(\d+)$/u.exec(href); if (k && mine === gen) seen(Number(k[1]), d); } })
       : () => {};
     // A document being replaced reads 0: the last height stays until the new
     // one is measured, so the Dashboard's scroll is never clamped meanwhile.
@@ -175,6 +344,16 @@
     measure();
     snap = fieldSnapshot(d);
     edited = false;
+    liveControls = controlsOf(d);
+    // #112: the fields kept for THIS revision are written back by name (never into another).
+    // A load of a document with no named field yet (an engine's initial empty document) does not
+    // spend them.
+    const back = restoring;
+    if (back && doc?.rev === back.rev && d.querySelector('input, textarea, select')) {
+      restoring = null;
+      writeSnapshot(d, back.states, back.names);
+      edited = editedNow();
+    }
     // After the new height is in the DOM, never before it (WebKit clamped the
     // scroll to 0 here, measured in the #111 rig).
     const keep = keepScroll;
@@ -203,7 +382,10 @@
   });
 
   const standing = $derived(doc && head ? staleness(doc, head, now) : 'current');
+  /** #112 (F1, S1): Refresh and its Discard are the person's newer intent: a pending action
+   * and a standing confirm go with them. */
   function refresh() {
+    acts.retire(); pendingAct = null; closeProposal();
     if (editedNow()) confirming = true;
     else void load(true);
   }
@@ -219,6 +401,8 @@
       </div>
     {/if}
     {#if failed}<div class="page-meta" role="status">{t('dashPageFailed')}: {failed}</div>{/if}
+    {#if replaced}<div class="page-meta" role="status">{t('dashPageReplaced')}</div>{/if}
+    {#if actLine}<div class="page-meta" role="status">{actLine}</div>{/if}
     <iframe
       class="page-frame"
       bind:this={frameEl}
@@ -231,10 +415,15 @@
     ></iframe>
   </section>
 {/if}
+<ConfirmDialog open={!!proposal} danger={false} {compact} busy={sending} error={sendError}
+  title={t('dashActTitle')} note={proposal ? t('dashActTo').replace('{names}', proposal.recipients.map((n) => `@${shown(n)}`).join(', ')) : ''}
+  detail={proposal?.text ?? ''} confirmLabel={t('dashActSend')} confirmIcon="send"
+  onconfirm={() => { void send(); }}
+  oncancel={() => { if (!sending) closeProposal(); }} />
 <ConfirmDialog open={confirming} danger={false} {compact}
   title={t('confirmDiscardTitle')} note={t('dashPageDiscardNote')}
   confirmLabel={t('confirmDiscard')} cancelLabel={t('configKeepEditing')}
-  onconfirm={() => { confirming = false; void load(true); }}
+  onconfirm={() => { confirming = false; acts.retire(); pendingAct = null; closeProposal(); void load(true); }}
   oncancel={() => { confirming = false; }} />
 
 <style>

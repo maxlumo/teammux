@@ -4,8 +4,9 @@
 //!
 //! - `page_publish` {session, dir, who?}: `dir` absolute; the SERVER reads it
 //! - `page_unpublish` {session, who?}
-//! - `page_load` {session}: the pointer, the document and the cap in one
-//!   critical section (AC2)
+//! - `page_load` {session, rev?}: the pointer, the document and the cap in one
+//!   critical section (AC2); with `rev` (board #112) that revision while it is
+//!   live, its cap ending no later than its collection, else `gone: true`
 //!
 //! `who` is checked as `hub_ask` checks `from` (R8): the ONE name resolution
 //! (`projects::names::resolve`: a label reaches the physical agent), then a
@@ -13,7 +14,7 @@
 //! same-uid caller on the gateway socket can name anyone, as on every other
 //! door; no authentication is claimed.
 
-use super::download::{scope_base, DL_STREAM_TTL_SECS};
+use super::download::{scope_base, scope_base_for, DL_STREAM_TTL_SECS};
 use super::rpc::RpcError;
 use crate::projects::page;
 use serde_json::{json, Value};
@@ -78,6 +79,18 @@ pub(super) fn handle(method: &str, p: &Value, token: &str) -> Result<Value, RpcE
         "page_load" => {
             if too_wide(&ws) {
                 return Ok(json!({ "page": null }));
+            }
+            let wanted = match p.get("rev") {
+                None | Some(Value::Null) => None,
+                Some(v) => Some(v.as_u64().ok_or_else(|| RpcError::InvalidParams("rev: a revision number".into()))?),
+            };
+            if let Some(rev) = wanted {
+                let got = page::load_revision(ws_path, rev, KEEP_MS, &page::now_ms, &mut |root, dir, deadline| scope_base_for(token, root, dir, deadline)).map_err(RpcError::Internal)?;
+                return Ok(match got {
+                    page::LoadOf::Page(l) => json!({ "page": { "rev": l.rev, "by": l.by, "at": l.at_ms, "html": l.html, "dir": l.dir, "base": l.base } }),
+                    page::LoadOf::NoPage => json!({ "page": null }),
+                    page::LoadOf::Gone => json!({ "page": null, "gone": true }),
+                });
             }
             let loaded = page::load(ws_path, &mut |root, dir| scope_base(token, root, dir)).map_err(RpcError::Internal)?;
             Ok(match loaded {

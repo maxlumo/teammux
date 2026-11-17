@@ -453,3 +453,76 @@ test('a base stylesheet leads the author styles, marked, on both paths (#111)', 
   const without = parse(basedPreviewDoc('<p>x</p>', SCOPE, new new JSDOM('').window.DOMParser()));
   assert.equal(without.querySelector('style[data-tmm-base]'), null, 'the Files preview passes none and gets none');
 });
+
+// Board #112: a project page's action (data-tmm-send) rides the ONE link mechanism. With
+// `acts`, each such element becomes a link to the srcdoc's own fragment whose table entry is
+// `tmm-act:<k>`; the text is kept by the parent (links.acts[k]) and the live element is found by
+// its data-tmm-act="k". A button becomes an <a role=button class=tmm-act> with its children;
+// a disabled one and any element without `acts` stays inert; an author's own data-tmm-act is
+// never trusted.
+test('a page action becomes a link of the one mechanism, its text kept by the parent (#112)', () => {
+  const P = new new JSDOM('').window.DOMParser();
+  const html = '<form id=f><input name=mix value=4><button id=b class=big data-tmm-send="@composer approve" type=submit>Approve <b>4</b></button></form>'
+    + '<a href="#x" data-tmm-send="@lead go">Go</a><input type=submit data-tmm-send="@lead ship" value="Ship it">'
+    + '<button disabled data-tmm-send="@lead no">No</button><span data-tmm-act="0">forged</span><a href="r.md">r</a>';
+  const { html: out, links } = preparePreview(html, SCOPE, P, undefined, { acts: true });
+  assert.deepEqual(links.acts, ['@composer approve', '@lead go', '@lead ship']);
+  const d = parse(out);
+  const acts = [...d.querySelectorAll('[data-tmm-act]')];
+  assert.deepEqual(acts.map((e) => [e.tagName, e.getAttribute('data-tmm-act')]), [['A', '0'], ['A', '1'], ['A', '2']], 'only ours carry the mark; the forged one lost it');
+  const [b, go, ship] = acts as [HTMLAnchorElement, HTMLAnchorElement, HTMLAnchorElement];
+  assert.equal(b.getAttribute('role'), 'button');
+  assert.match(b.className, /\bbig\b/u); assert.match(b.className, /\btmm-act\b/u);
+  assert.equal(b.id, 'b');
+  assert.equal(b.innerHTML, 'Approve <b>4</b>', 'its children kept');
+  assert.equal(b.closest('form')?.id, 'f', 'still inside its form');
+  assert.ok(!b.hasAttribute('type') && !b.hasAttribute('data-tmm-send'));
+  assert.equal(ship.textContent, 'Ship it', 'a submit input becomes a link reading its value');
+  assert.equal(go.getAttribute('role'), 'button');
+  for (const [i, el] of acts.entries()) {
+    const n = Number(/#tmm-link-[0-9a-f]+-(\d+)$/u.exec(el.getAttribute('href')!)![1]);
+    assert.equal(links.hrefs[n], `tmm-act:${i}`, 'one table, one nonce');
+  }
+  assert.ok(d.querySelector('button[disabled]'), 'a disabled button stays a button');
+  assert.equal(d.querySelector('button[disabled]')!.hasAttribute('data-tmm-send'), false, 'and inert');
+  assert.ok(links.hrefs.includes('r.md'), 'ordinary links unchanged');
+  // Without acts (the Files preview): nothing becomes an action.
+  const plain = preparePreview(html, SCOPE, P);
+  assert.deepEqual(plain.links.acts, []);
+  assert.equal(parse(plain.html).querySelectorAll('[data-tmm-act]').length, 0);
+  assert.ok(!plain.links.hrefs.some((h) => h.startsWith('tmm-act:')));
+  // An act's entry routes nowhere through the link logic: only the project page reads it.
+  assert.equal(routePreviewHref(null, 'tmm-act:0', () => assert.fail('no path')), 'dead');
+});
+
+// Board #112 round 1 (validator F7, leader note 15): disabled is what a form submission honours: a
+// control inside <fieldset disabled> (not in its first legend) is disabled, is not rewritten into
+// an action, and gives no form line.
+test('a control disabled by its fieldset stays inert (#112 F7)', async () => {
+  const { formLines } = await import('../hub/page-actions.ts');
+  const P = new new JSDOM('').window.DOMParser();
+  const html = '<form><fieldset disabled><legend><button data-tmm-send="@dev ok">In the legend</button></legend><input name=x value=secret><button data-tmm-send="@dev go">No</button></fieldset><input name=y value=kept></form>';
+  const out = preparePreview(html, SCOPE, P, undefined, { acts: true });
+  assert.deepEqual(out.links.acts, ['@dev ok'], 'only the legend\u2019s button is enabled');
+  const d = new JSDOM(html).window.document;
+  assert.deepEqual(formLines(d.querySelector('form')), ['y: kept'], 'a disabled field gives nothing');
+});
+
+// Board #112 round 3 (reviewer R2): ONE rule for "unavailable" (disabled, hidden, inert, on the
+// element or an ancestor): such an action is not rewritten and such a field gives no line; and an
+// action keeps its accessible name and state (aria-*) through the rewrite.
+test('a hidden or inert action stays inert, a hidden or inert field gives no line, aria-* is carried (#112 R2)', async () => {
+  const { formLines } = await import('../hub/page-actions.ts');
+  const P = new new JSDOM('').window.DOMParser();
+  const html = '<form><div hidden><button data-tmm-send="@dev hid">H</button><input name=a value=1></div>'
+    + '<div inert><button data-tmm-send="@dev inert">I</button><input name=b value=2></div>'
+    + '<input name=c value=3 hidden><button data-tmm-send="@dev ok" aria-label="Approve the mix" aria-describedby="why">\u2713</button><input name=d value=4></form>';
+  const out = preparePreview(html, SCOPE, P, undefined, { acts: true });
+  assert.deepEqual(out.links.acts, ['@dev ok'], 'only the available action');
+  const d = P.parseFromString(out.html, 'text/html');
+  const a = d.querySelector('a.tmm-act')!;
+  assert.deepEqual([a.getAttribute('aria-label'), a.getAttribute('aria-describedby'), a.getAttribute('role')], ['Approve the mix', 'why', 'button']);
+  assert.equal(d.querySelectorAll('[hidden] button, [inert] button').length, 2, 'the unavailable ones stay buttons, inert');
+  const f = new JSDOM(html).window.document.querySelector('form');
+  assert.deepEqual(formLines(f), ['d: 4'], 'hidden and inert fields give nothing');
+});

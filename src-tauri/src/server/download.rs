@@ -501,6 +501,13 @@ fn verify_scope(token: &str, exp: u64, dev: u64, ino: u64, root: &str, sig: &str
 /// root is pinned by the (dev, ino) of the directory itself, not following a
 /// symlink.
 pub(super) fn scope_base(token: &str, root: &str, dir: &[String]) -> Result<String, String> {
+    scope_base_for(token, root, dir, None)
+}
+
+/// `scope_base` ending no later than `deadline` (unix seconds; board #112, leader note 15 F5: a
+/// page revision's cap ends at the revision's collection instant, an absolute time, whenever it
+/// is minted); the door's own lifetime from now is the ceiling.
+pub(super) fn scope_base_for(token: &str, root: &str, dir: &[String], deadline: Option<u64>) -> Result<String, String> {
     use base64::Engine;
     #[cfg(unix)]
     use std::os::unix::fs::MetadataExt;
@@ -511,7 +518,8 @@ pub(super) fn scope_base(token: &str, root: &str, dir: &[String]) -> Result<Stri
     let (dev, ino) = (meta.dev(), meta.ino());
     #[cfg(not(unix))]
     let (dev, ino) = (0u64, 0u64);
-    let exp = unix_now() + DL_STREAM_TTL_SECS;
+    let door = unix_now() + DL_STREAM_TTL_SECS;
+    let exp = deadline.map_or(door, |d| d.min(door));
     let sig = sign_scope(token, exp, dev, ino, root);
     let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(root.as_bytes());
     let mut out = format!("/dl/s/{exp}/{dev}.{ino}/{sig}/{b64}/");
@@ -672,6 +680,44 @@ mod motion_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Board #112 (leader note 15, F5): a cap minted for a page revision ends at the revision's
+    /// own collection instant, an ABSOLUTE deadline: minted late (after a slow read) it does not
+    /// end later; with no deadline it is the door's lifetime from now.
+    #[test]
+    fn a_revision_cap_ends_at_its_deadline_however_late_it_is_minted() {
+        let root = crate::config::test_scratch("tmm-112-scope");
+        std::fs::create_dir_all(&root).unwrap();
+        let root = root.canonicalize().unwrap().to_string_lossy().into_owned();
+        let exp = |base: &str| base.trim_start_matches("/dl/s/").split('/').next().unwrap().parse::<u64>().unwrap();
+        let deadline = unix_now() + 90;
+        let a = scope_base_for("tok", &root, &["d".into()], Some(deadline)).unwrap();
+        assert_eq!(exp(&a), deadline, "the deadline itself, not a lifetime from now");
+        let far = unix_now() + DL_STREAM_TTL_SECS + 1000;
+        let b = scope_base_for("tok", &root, &["d".into()], Some(far)).unwrap();
+        assert!(exp(&b) <= unix_now() + DL_STREAM_TTL_SECS, "never past the door's own lifetime");
+        let c = scope_base_for("tok", &root, &["d".into()], None).unwrap();
+        assert!(exp(&c) >= unix_now() + DL_STREAM_TTL_SECS - 2, "no deadline: the door's lifetime");
+    }
+
+    /// Board #112 round 2 (validator's HOLD at 7124e1f0, F5): the door compares whole seconds
+    /// and accepts a cap through the END of its `exp` second, which is why a page revision's cap
+    /// names the second BEFORE its collection instant (projects::page::load_revision). Measured on
+    /// the real clock: `exp` = this second is still accepted; `exp` = the previous second is not.
+    #[test]
+    fn the_door_accepts_a_cap_through_the_end_of_its_exp_second() {
+        let root = crate::config::test_scratch("tmm-112-door");
+        std::fs::create_dir_all(&root).unwrap();
+        let root = root.canonicalize().unwrap().to_string_lossy().into_owned();
+        let (dev, ino) = { use std::os::unix::fs::MetadataExt; let m = std::fs::metadata(&root).unwrap(); (m.dev(), m.ino()) };
+        // Start early in a second, so the two checks below read the same second.
+        let ms = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() % 1000;
+        crate::test_wait::until("the clock in the first half of a second", std::time::Duration::from_secs(2), || ms() <= 500);
+        let now = unix_now();
+        let ok = |exp: u64| verify_scope("tok", exp, dev, ino, &root, &sign_scope("tok", exp, dev, ino, &root));
+        assert!(ok(now), "exp = now: accepted for the rest of this second");
+        assert!(!ok(now - 1), "exp = the second before: refused");
+    }
 
     #[test]
     fn media_declare_their_real_type_everything_else_stays_a_download() {

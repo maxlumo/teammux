@@ -354,9 +354,13 @@ export function createWsApi(connection: Connection) {
   const projectDelete = (id: string) => call('project_delete', { id });
   const projectAutostart = (id: string, autostart: boolean) => call('project_autostart', { id, autostart });
   /** `re` (board #290): the id or seq of a message of this room to quote;
-   * the server puts its quote token after the body's leading addresses. */
-  const hubPost = (session: string, body: string, from = 'human', re?: string) =>
-    call('hub_post', re ? { session, body, from, re } : { session, body, from });
+   * the server puts its quote token after the body's leading addresses. `expectTo` (board #112,
+   * leader note 15 F4): a project page's post, delivered ONLY if the server resolves the body to
+   * that set now; otherwise `{ recipients_changed }` and nothing stored. */
+  const hubPost = (session: string, body: string, from = 'human', re?: string, expectTo?: readonly string[]) =>
+    call<{ seq?: number; offline?: { name: string; why: string }[]; recipients_changed?: string[] }>('hub_post', {
+      session, body, from, ...(re ? { re } : {}), ...(expectTo ? { expect_to: [...expectTo] } : {}),
+    });
   /** Type a slash command into an agent's pane VERBATIM — no stamp, no sender, no
    * @address. `/model`, `/clear`, `/compact` are interpreted by the agent's CLI and
    * only when they are the whole line, so they cannot go through hub_post's
@@ -757,10 +761,11 @@ export function createWsApi(connection: Connection) {
    * revision, its document and its door, read and minted in ONE server
    * operation. The base gets this connection's origin and the door's prefix,
    * exactly as `fsPreviewBase`'s does. */
-  function pageLoad(session: string) {
+  function pageLoad(session: string, rev?: number) {
     const origin = connection.url();
-    return call<{ page: null | { rev: number; by: string; at: number; html: string; dir: string; base: string } }>('page_load', { session }).then(({ page }) => {
-      if (!page) return null;
+    // Board #112: with `rev`, that revision while it is live; `{ gone: true }` when it is not.
+    return call<{ page: null | { rev: number; by: string; at: number; html: string; dir: string; base: string }; gone?: boolean }>('page_load', rev == null ? { session } : { session, rev }).then(({ page, gone }) => {
+      if (!page) return gone ? ({ gone: true } as const) : null;
       if (!page.base.startsWith('/dl/s/')) throw new Error('page_load: not a scope path');
       const http = httpOriginForWs(origin!);
       return { ...page, scope: { url: http + page.base, prefix: http + '/dl/s/' } };

@@ -38,7 +38,7 @@
   import { feedbackPosition } from '../ui/feedback-position.ts';
   import { copyText } from '../core/clipboard.ts';
   import { scheduleCompletion } from '../ui/feedback-lifetime.ts';
-  import { ASKS, BOARD_AGREEMENT, BOARD_BLOCKS, BOARD_DISPATCH, DASHBOARD, DASHBOARD_PAGE, lacksCap } from '../core/login-caps.ts';
+  import { ASKS, BOARD_AGREEMENT, BOARD_BLOCKS, BOARD_DISPATCH, DASHBOARD, DASHBOARD_PAGE, PAGE_ACTIONS, lacksCap } from '../core/login-caps.ts';
   import { keepBoardDrafts, type IssueRecord, type NewRecord } from './board-drafts.svelte.ts';
   import { draftOf, draftDirty, draftValid, draftPatch, isSubmitChord, issueRef, countsOf, applyCounts, visibleBoards, roomOf, boardTitle, chipCols, assigneeView, rememberBackends, countColor } from './board.ts';
   import { messageActsSet, messageActsCopyLanded, messageActsCopyFailed, messageActsExpired, MESSAGE_ACTS_IDLE, type MessageActsState } from './message-actions.ts';
@@ -1276,7 +1276,7 @@
       onJump={(m) => onJumpMessage?.(cur, m)}
       onOpenChat={() => onOpenChat?.(cur)}
       onOpenFile={(path) => onOpenFile?.(cur, path)}
-      onOpenIssue={(id) => void openIssue(id)} foldKey={embedded ? DRAWER_FOLD_KEY : BOARD_FOLD_KEY}
+      onOpenIssue={(id) => void openIssue(id)} foldKey={embedded ? DRAWER_FOLD_KEY : BOARD_FOLD_KEY} host={embedded ? 'drawer' : 'tab'} server={serverId} actionsOn={!!loginCaps?.includes(PAGE_ACTIONS)}
       onPageEdited={(e) => { pageEdited = e; }} onPageGuard={(fn) => { pageEditedNow = fn; }} />
     </div>
   {/if}

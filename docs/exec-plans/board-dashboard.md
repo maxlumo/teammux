@@ -330,6 +330,8 @@ agent acts, publishes again ◀── pane ◀── confirm: To @composer — "
 Every arrow is one of the three primitives the shell already has: a file in
 the workspace, text typed into a pane, `tmm` invoked by the agent.
 
+Built (board #112): the actions, as [dashboard.md § Page actions](../design-docs/features/dashboard.md#page-actions-a-button-or-form-proposes-a-message-board-112), with the leader's seven conditions (#112 note 4: every recipient by the one parser, a revision load bounded by its collection, a restore into the same revision only, an owned operation, the keyboard measured, both hosts and the fold tested, both languages).
+
 Built (board #111): the store, its lock and the doors are
 [dashboard.md § The project page](../design-docs/features/dashboard.md#the-project-page-board-111);
 `tmm dashboard unpublish` was added there (leader, R6), so "no page" is

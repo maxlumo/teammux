@@ -61,6 +61,9 @@ const GLOBAL: Record<string, Record<string, string>> = {
   // The app's own history.back() for a preview link (board #111): bounded to
   // a few hundred ms and consumed by the one popstate router; the window's, not a server's.
   'core/own-back.ts': { marked: 'a bounded mark of the window\'s own back(), consumed once' },
+  // What the person typed into a project page while its host is not drawn (board #112): keyed
+  // by host, SERVER and project, so a record is only ever read back for its own server's page.
+  'hub/page-fields.ts': { records: 'keyed by host, server and project; read only for its own server' },
   'app/shortcuts.svelte.ts': { state: 'a preference' },
   // The person's and the window's Hub preferences (feed level, tool-row cap,
   // sidebar collapse). ONE owner however many servers are on screen, which is

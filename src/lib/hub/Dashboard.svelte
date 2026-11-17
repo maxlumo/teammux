@@ -42,7 +42,9 @@
     hubAskList: (session: string, all?: boolean) => Promise<{ asks: AskRow[] }>;
     hubAskAnswer: (session: string, seq: number, option?: string, text?: string) => Promise<AskClose>;
     hubAskDismiss: (session: string, seq: number) => Promise<AskClose>;
-    pageLoad?: (session: string) => Promise<any>;
+    pageLoad?: (session: string, rev?: number) => Promise<any>;
+    hubPost?: (session: string, body: string, from?: string, re?: string, expectTo?: readonly string[]) => Promise<unknown>;
+    hubAgents?: (session: string) => Promise<any>;
   };
   type Pushed = { room?: string; kind?: unknown; id?: unknown };
 
@@ -64,6 +66,9 @@
     onOpenBoard = () => {},
     onOpenIssue = (_id: number) => {},
     foldKey = BOARD_FOLD_KEY,
+    host = 'tab',
+    actionsOn = false,
+    server = '',
     onOpenAgent = (_name: string) => {},
     onJump = (_m: Note) => {},
     onOpenChat = () => {},
@@ -101,6 +106,11 @@
     onOpenIssue?: (id: number) => void;
     /** Where this host remembers its fold (the Board tab's, or the drawer's board's). */
     foldKey?: string;
+    /** Board #112: which host draws this Dashboard and on which server (the page's kept fields). */
+    host?: 'tab' | 'drawer';
+    /** Board #112: the server announces `page_actions`. */
+    actionsOn?: boolean;
+    server?: string;
     onOpenAgent?: (name: string) => void;
     onJump?: (m: Note) => void;
     onOpenChat?: () => void;
@@ -380,7 +390,7 @@
     {#if pageOn && pageHead && api.pageLoad}
       <!-- The LAST section (board #111): it can neither draw over Needs you nor push it away. -->
       <ProjectPage api={api as { pageLoad: NonNullable<Api['pageLoad']> }} {session} head={data.page_error == null ? pageHead : undefined} {visible} {now} {compact}
-        shown={(n) => labels.shown(n)} {onOpenFile} onEdited={onPageEdited} onGuard={onPageGuard} />
+        shown={(n) => labels.shown(n)} {onOpenFile} onEdited={onPageEdited} onGuard={onPageGuard} {host} {server} {onOpenIssue} {actionsOn} />
     {/if}
   {/if}
 </div>

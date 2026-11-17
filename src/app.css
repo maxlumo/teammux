@@ -1097,6 +1097,8 @@ button.side-win:hover { background: var(--surface2); color: var(--text); }
 .dlg h2 { margin: 0; font-size: var(--fs-title); }
 .dlg h2, .dlg-note, .dlg-error { overflow-wrap: anywhere; }
 .dlg-note { margin: 0; color: var(--text2); font-size: var(--fs-ui); line-height: 1.55; }
+/* Board #112: a confirm's verbatim text (the message a project page proposes), never markdown. */
+.dlg-detail { margin: 0; max-height: 40vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: var(--fs-ui)/1.5 var(--font-mono); color: var(--text); background: var(--surface2); border-radius: var(--ui-radius-control); padding: var(--tool-inset-block) var(--menu-item-padding-x); }
 .dlg-error { margin: 0; }
 .dlg-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 6px; }
 /* The phone sheet's 44px touch floor (design-language §1), for whatever the

@@ -584,3 +584,94 @@ fn a_fault_in_collections_rewrite_is_a_warning_and_deletes_nothing_listed() {
     assert_eq!(head(&w).unwrap(), None);
     assert!(store(&w).join("1").is_dir(), "listed, so kept");
 }
+
+// ── Board #112 (leader note 4 (2)): a load OF A REVISION, for a typed field restored into the
+// page it was typed in. #111's rule was "a cap is never minted for a revision that is no longer
+// current"; a revision that is still LIVE (current, or retired within the door's lifetime) may
+// now be loaded, and its cap never outlives the revision's collection.
+
+/// The mint as `load_revision` calls it: the dir and the cap's ABSOLUTE deadline, unix seconds
+/// (None: the door's own lifetime). #112 round 1 (F5): old 'the lifetime the cap may have'.
+fn mint_ttl(seen: &Mutex<Vec<Option<u64>>>) -> impl FnMut(&str, &[String], Option<u64>) -> Result<String, String> + '_ {
+    move |root, dir, deadline| { seen.lock().unwrap().push(deadline); Ok(format!("/dl/s/{deadline:?}/{root}/{}/", dir.join("/"))) }
+}
+
+#[test]
+fn a_live_revision_loads_with_a_cap_bounded_by_its_remaining_life() {
+    let w = ws("rev");
+    let src = bundle(&w.join("p"), &[]);
+    publish(&w, &src, "a", H, &clock(1_000)).unwrap();
+    std::fs::write(src.join("index.html"), "<h1>two</h1>").unwrap();
+    publish(&w, &src, "b", H, &clock(10_000_000)).unwrap(); // rev 1 retired at 10 000 s
+    let seen = Mutex::new(Vec::new());
+    // The current revision: the door's whole lifetime.
+    let LoadOf::Page(cur) = load_revision(&w, 2, H, &clock(10_000_000), &mut mint_ttl(&seen)).unwrap() else { panic!("current") };
+    assert_eq!((cur.rev, cur.html.as_str()), (2, "<h1>two</h1>"));
+    // The retired one, an hour later: three hours left, so a three-hour cap, never four.
+    let LoadOf::Page(old) = load_revision(&w, 1, H, &clock(10_000_000 + 3_600_000), &mut mint_ttl(&seen)).unwrap() else { panic!("live") };
+    assert_eq!((old.rev, old.by.as_str(), old.html.as_str()), (1, "a", "<h1>status</h1>"));
+    assert!(old.dir.ends_with("/.tmm/dashboard/1"), "{}", old.dir);
+    // Old: lifetimes [4 h, 3 h]. Round 1: no deadline for the current one; for the retired one
+    // its own collection instant, retired 10 000 s + 4 h = 24 400 s, whenever the load runs.
+    // Round 2: the last whole second accepted, 24 399, since the door accepts all of `exp`'s
+    // second; its last accepted instant is 24 400.000 s, the collection instant itself.
+    assert_eq!(*seen.lock().unwrap(), vec![None, Some(24_399)]);
+    let LoadOf::Page(_) = load_revision(&w, 1, H, &clock(10_000_000 + 3 * 3_600_000), &mut mint_ttl(&seen)).unwrap() else { panic!("live") };
+    assert_eq!(seen.lock().unwrap().last(), Some(&Some(24_399)), "the same deadline from a later reading");
+}
+
+#[test]
+fn a_revision_that_is_not_live_is_gone_and_mints_nothing() {
+    let w = ws("gone");
+    let src = bundle(&w.join("p"), &[]);
+    publish(&w, &src, "a", H, &clock(1_000)).unwrap();
+    publish(&w, &src, "b", H, &clock(2_000)).unwrap(); // rev 1 retired at 2 s
+    let seen = Mutex::new(Vec::new());
+    // At its collection instant and after it, and a revision never published.
+    for (rev, t) in [(1, 2_000 + H), (1, 2_000 + H + 1), (9, 3_000)] {
+        assert!(matches!(load_revision(&w, rev, H, &clock(t), &mut mint_ttl(&seen)).unwrap(), LoadOf::Gone), "rev {rev} at {t}");
+    }
+    // Collected by a later publish: gone too.
+    publish(&w, &src, "c", H, &clock(2_000 + H + 5)).unwrap();
+    assert!(matches!(load_revision(&w, 1, H, &clock(2_000 + H + 6), &mut mint_ttl(&seen)).unwrap(), LoadOf::Gone));
+    assert!(seen.lock().unwrap().is_empty(), "nothing was minted for a revision that is not live");
+    // No page at all is not 'gone'.
+    let empty = ws("gone-empty");
+    assert!(matches!(load_revision(&empty, 1, H, &clock(1), &mut mint_ttl(&seen)).unwrap(), LoadOf::NoPage));
+}
+
+/// The same ordering as #111's load (AC2): the read and the mint are one critical section
+/// against publish AND collection. While the mint of a retired revision runs, a publish that
+/// would COLLECT it is started; it must wait, so no cap is minted for a removed revision, and
+/// the cap the mint got ends no later than the collection the waiting publish then does.
+#[test]
+fn a_collection_racing_a_revision_load_waits_for_its_mint() {
+    let w = ws("rev-race");
+    let src = bundle(&w.join("p"), &[]);
+    publish(&w, &src, "a", H, &clock(1_000)).unwrap();
+    publish(&w, &src, "b", H, &clock(2_000)).unwrap(); // rev 1 retired at 2 s
+    let at = 2_000 + H - 60_000; // one minute of life left
+    let collected = Arc::new(Mutex::new(false));
+    let mut racer = None;
+    let mut ttl_got = None;
+    let got = load_revision(&w, 1, H, &clock(at), &mut |root: &str, dir: &[String], ttl: Option<u64>| {
+        let (w2, src2, c2) = (w.clone(), src.clone(), collected.clone());
+        let started = Arc::new(Barrier::new(2));
+        let s2 = started.clone();
+        racer = Some(std::thread::spawn(move || {
+            s2.wait();
+            publish(&w2, &src2, "c", H, &clock(2_000 + H)).unwrap(); // collects rev 1
+            *c2.lock().unwrap() = true;
+        }));
+        started.wait();
+        std::thread::sleep(std::time::Duration::from_millis(300)); // grace: the collecting publish must not run while the cap is minted
+        assert!(!*collected.lock().unwrap(), "the collection waited for the mint");
+        assert!(std::fs::metadata(store(&w).join("1/index.html")).is_ok(), "the revision is still there while its cap is minted");
+        ttl_got = ttl;
+        mint_ok(root, dir)
+    }).unwrap();
+    racer.unwrap().join().unwrap();
+    assert!(matches!(got, LoadOf::Page(ref p) if p.rev == 1));
+    assert_eq!(ttl_got, Some((2_000 + H) / 1000 - 1), "the cap ends at the collection instant: the last whole second before it (old: a 60 s lifetime; round 1: the collection second itself)");
+    assert!(std::fs::metadata(store(&w).join("1")).is_err(), "then collected");
+}

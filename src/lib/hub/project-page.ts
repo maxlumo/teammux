@@ -58,7 +58,44 @@ function stateOf(el: Element): string | null {
 }
 
 export function fieldSnapshot(doc: Document): FieldSnapshot {
-  return [...doc.querySelectorAll(CONTROLS)].map((el) => stateOf(el) ?? '');
+  return snapshotOf(controlsOf(doc));
+}
+
+/** Board #112 (F2): the document's controls, in order: a script-less page cannot add or remove
+ * one, so the elements themselves can be read again later, when their frame is already gone. */
+export const controlsOf = (doc: Document): Element[] => [...doc.querySelectorAll(CONTROLS)];
+/** The snapshot of controls held as elements (fieldSnapshot's representation). */
+export const snapshotOf = (els: readonly Element[]): FieldSnapshot => els.map((el) => stateOf(el) ?? '');
+export const namesOf = (els: readonly Element[]): string[] => els.map((el) => el.getAttribute('name') ?? '');
+
+/** Board #112 (leader note 15, F3): each control's name, in the same document order as its
+ * snapshot, so a kept snapshot is written back only onto the control it came from. */
+export function fieldNames(doc: Document): string[] {
+  return namesOf(controlsOf(doc));
+}
+
+/** Write a snapshot back: exactly the state `stateOf` read (every selected option, a box or a
+ * radio checked, a text's value), control by control in document order, skipping one whose name
+ * is not the one kept beside it and a file input (no script can set one). Returns how many. */
+export function writeSnapshot(doc: Document, snap: FieldSnapshot, names: readonly string[]): number {
+  let n = 0;
+  [...doc.querySelectorAll(CONTROLS)].forEach((el, i) => {
+    const state = snap[i];
+    if (state === undefined || (el.getAttribute('name') ?? '') !== names[i]) return;
+    if (el.tagName === 'SELECT') {
+      const opts = [...(el as HTMLSelectElement).options];
+      if (state.length !== opts.length) return;
+      opts.forEach((o, j) => { o.selected = state[j] === '1'; });
+    } else if (el.tagName === 'TEXTAREA') (el as HTMLTextAreaElement).value = state;
+    else {
+      const input = el as HTMLInputElement;
+      if (SKIPPED.includes(input.type) || input.type === 'file') return;
+      if (input.type === 'checkbox' || input.type === 'radio') input.checked = state === '1';
+      else input.value = state;
+    }
+    n++;
+  });
+  return n;
 }
 
 /** The controls whose state differs from the snapshot (by document order: a
@@ -129,6 +166,9 @@ const BASE_SHEET = [
   'audio{width:100%}',
   'progress,meter{accent-color:var(--accent);vertical-align:middle}',
   'input,select,textarea,button{font:inherit;color:inherit;background:var(--input-bg);border:1px solid var(--input-border);border-radius:var(--ui-radius-control)}',
+  // A page action (#112): rewritten from a button to a link of the one mechanism, it keeps
+  // the look the sheet gives a button.
+  'a.tmm-act{display:inline-block;padding:0.2em 0.8em;text-decoration:none;cursor:pointer;color:inherit;background:var(--input-bg);border:1px solid var(--input-border);border-radius:var(--ui-radius-control)}',
   ':focus-visible{outline:2px solid var(--accent);outline-offset:2px}',
 ].join('');
 

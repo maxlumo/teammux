@@ -359,6 +359,31 @@ fn dispatch_hub(req: &Request, notifications: Option<&crate::agent_notifications
             // for setting this when the origin is a hook.
             let record_only =
                 is_status || p.get("record_only").and_then(|v| v.as_bool()).unwrap_or(false);
+            // Board #112 (leader note 15, F4): a project page's action is CONFIRMED with the set of
+            // agents it reaches. `expect_to` carries that set; the post goes only if the server's
+            // own resolution of the body, now, is the same set, and otherwise nothing is stored or
+            // typed and the answer names the set it would reach, for the person to confirm again.
+            //
+            // Round 2 (validator's HOLD at 7124e1f0, leader note 22): the comparison alone was not
+            // atomic, because the delivery resolved `@all` AGAIN later and an agent that appeared
+            // between the two received the line. THE CONFIRMED LIST IS THE ROUTE: the post is
+            // stored with those recipients and delivered to exactly those names through the one
+            // delivery path, never by a second resolution of the text; one that went away is
+            // reported not reached, with why. The comparison stays as the door's refusal.
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            let mut confirmed: Option<Vec<String>> = None;
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            if let Some(expect) = p.get("expect_to") {
+                let mut want: Vec<String> = expect.as_array().ok_or_else(|| RpcError::InvalidParams("expect_to: a list of names".into()))?
+                    .iter().map(|v| v.as_str().map(str::to_string)).collect::<Option<_>>().ok_or_else(|| RpcError::InvalidParams("expect_to: a list of names".into()))?;
+                want.sort();
+                want.dedup();
+                let now = reached(session, &body).map_err(RpcError::Internal)?;
+                if now != want {
+                    return Ok(serde_json::json!({ "recipients_changed": now }));
+                }
+                confirmed = Some(want);
+            }
             let msg = if record_only {
                 let recipients = addressed(session, &body);
                 rooms::post_routed(&room, from, &body, &recipients).map_err(RpcError::Internal)?
@@ -375,6 +400,10 @@ fn dispatch_hub(req: &Request, notifications: Option<&crate::agent_notifications
                 // so its copy is typed like a wake's. A courtesy flag, as
                 // `from` is: the skip only stops a turn looping into itself.
                 let detached = p.get("detached").and_then(|v| v.as_bool()).unwrap_or(false);
+                #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                if let Some(to) = confirmed {
+                    return post_and_deliver_routed(session, &room, from, &body, detached, Some(to)).map(|(msg, _)| msg).map_err(RpcError::Internal);
+                }
                 post_and_deliver(session, &room, from, &body, detached).map_err(RpcError::Internal)?
             };
             Ok(msg)
@@ -2117,13 +2146,28 @@ fn deliver_issued(session: &str, room: &str, from: &str, mut msg: serde_json::Va
 /// `board note --notify` reports it as what it ATTEMPTED.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn post_and_deliver_found(session: &str, room: &str, from: &str, body: &str, detached: bool) -> Result<(serde_json::Value, Vec<String>), String> {
+    post_and_deliver_routed(session, room, from, body, detached, None)
+}
+
+/// `post_and_deliver_found` with an optional ROUTE (board #112 round 2): `None` reads the
+/// recipients from the body, as every post does; `Some(names)` is the set a person confirmed,
+/// and it is both the stored row's recipients and the delivery's `to`, through the one routed
+/// path. A name in it that no live managed pane holds is reported offline with why.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub(super) fn post_and_deliver_routed(session: &str, room: &str, from: &str, body: &str, detached: bool, to: Option<Vec<String>>) -> Result<(serde_json::Value, Vec<String>), String> {
     use crate::projects::rooms;
 
-    let recipients = addressed(session, body);
+    let recipients = to.clone().unwrap_or_else(|| addressed(session, body));
     let mut msg = rooms::post_routed(room, from, body, &recipients)?;
     let seq = msg.get("seq").and_then(|v| v.as_i64());
     let id = msg.get("id").and_then(|v| v.as_str()).unwrap_or_default().to_string();
-    let (found, offline) = deliver_mentions(session, from, body, room, seq, &id, detached);
+    let (found, offline) = match to {
+        None => deliver_mentions(session, from, body, room, seq, &id, detached),
+        Some(to) => {
+            let names = crate::projects::names::names(session);
+            deliver_routed_with(Routed { session, from, body, room, before_seq: seq, msg_id: &id, to_sender: detached, names, to, home: None }, crate::tmux::list_panes)
+        }
+    };
     if !offline.is_empty() {
         // The answer carries it so the CALLER can say it where its user is
         // looking — `tmm send` on stderr (#347).
@@ -2725,6 +2769,19 @@ fn live_agent(session: &str, p: &serde_json::Value) -> Result<String, RpcError> 
 /// `Names::addressed`. What is stored as `to`.
 fn addressed(session: &str, body: &str) -> Vec<String> {
     crate::projects::names::names(session).addressed(body)
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+/// Board #112: the managed agents of the project a body reaches, as delivery reads it (each
+/// address through the one name resolution; `@all` as every managed agent), sorted.
+fn reached(session: &str, body: &str) -> Result<Vec<String>, String> {
+    let ws = crate::projects::project_for_session(session)?.map(|p| p.path);
+    let managed = match ws { Some(w) => crate::projects::managed_names_in(&w)?, None => Vec::new() };
+    let to = addressed(session, body);
+    let mut out: Vec<String> = if to.iter().any(|a| a == "all") { managed } else { to.into_iter().filter(|a| managed.contains(a)).collect() };
+    out.sort();
+    out.dedup();
+    Ok(out)
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -9274,146 +9331,6 @@ while True:
         assert_eq!(r.result.expect("result")["has_more"], true);
     }
 
-    /// `crate::projects` is compiled out on android/ios, so every item in
-    /// these files that reads it MUST carry the desktop cfg gate. Nothing in
-    /// the normal loop catches a missing one: `cargo test`, `cargo build` and
-    /// the dev server all target the desktop, where the module exists — the
-    /// error only appears in `pnpm run build:android`, which nobody runs per
-    /// change. It broke exactly that way (board #16): `deliver_chat_line` was
-    /// inserted directly beneath `deliver_mentions`' `#[cfg]`, adopted the
-    /// gate (a doc comment between an attribute and its item is legal, so the
-    /// attribute binds to whatever item follows), and left `deliver_mentions`
-    /// ungated — 10 errors, two commits before anyone noticed. `chrono` is a
-    /// desktop-gated dependency exactly like `crate::projects` (Cargo.toml
-    /// target block) and broke the build the same silent way on 2026-09-09
-    /// (context_stamp/delivered_chat_line, found by the board #100 smoke
-    /// build).
-    ///
-    /// Since board #129 the same contract holds for `src/backends/*.rs` (an
-    /// UNGATED leaf: the enum and the hook payload dialects compile on the
-    /// phone, while render/sniff/refresh/known reach into `crate::projects`
-    /// and gate themselves item by item) and for `agent_notifications.rs`
-    /// (the inbox consumer the phone compiles). So the guard is a source
-    /// contract, checked on the desktop where it is cheap, instead of a
-    /// cross-compile nobody runs. Negative control on 2026-09-09: removing
-    /// the gate above `kiro::render_kiro` failed this test naming it.
-    #[test]
-    fn projects_readers_are_desktop_gated() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let mut files: Vec<std::path::PathBuf> =
-            vec![root.join("server/hub_rpc.rs"), root.join("agent_notifications.rs")];
-        let mut backends: Vec<_> = std::fs::read_dir(root.join("backends"))
-            .expect("src/backends exists")
-            .map(|e| e.unwrap().path())
-            .filter(|p| p.extension().is_some_and(|x| x == "rs"))
-            .collect();
-        backends.sort();
-        assert!(backends.len() >= 6, "expected the five backend files + mod/shared, found {}", backends.len());
-        files.extend(backends);
-
-        let mut total = 0usize;
-        let mut ungated: Vec<String> = Vec::new();
-        for path in &files {
-            let src = std::fs::read_to_string(path).unwrap();
-            let (checked, bad) = ungated_desktop_readers(&src);
-            total += checked;
-            let name = path.strip_prefix(&root).unwrap().display().to_string();
-            ungated.extend(bad.into_iter().map(|l| format!("{name}: {l}")));
-        }
-
-        assert!(
-            ungated.is_empty(),
-            "these read crate::projects / chrono with no desktop gate, so they break the Android build: {ungated:#?}"
-        );
-        // A guard that silently stops finding anything is not a guard. hub_rpc
-        // alone holds the three delivery helpers the regression hit, and every
-        // backend file gates at least its renderer; if the scan stops matching,
-        // this count is the tripwire that says so.
-        assert!(
-            total >= 12,
-            "expected at least 12 gated projects readers across these files, found {total} — did the scan stop matching?"
-        );
-    }
-
-    /// The scan behind `projects_readers_are_desktop_gated`: every top-level
-    /// item (`fn`, `use`, `impl` method) whose text reaches `crate::projects`
-    /// or `chrono::` must have the desktop gate somewhere in the contiguous
-    /// run of attributes and comments above it — the rule is "gated", not
-    /// "gated on a particular line". Column-0 items and the methods of a
-    /// column-0 `impl` are checked; anything deeper inherits its parent's
-    /// gate, and the file's `#[cfg(test)]` module (column 0, always last) ends
-    /// the scan. A gate on the item's own statements is also accepted (the
-    /// inbox consumer's shape). Returns (items checked, offending signatures).
-    fn ungated_desktop_readers(src: &str) -> (usize, Vec<String>) {
-        const GATE: &str = "target_os = \"android\"";
-        let lines: Vec<&str> = src.lines().collect();
-        let end = lines.iter().position(|l| l.starts_with("#[cfg(test)]")).unwrap_or(lines.len());
-        let is_fn = |t: &str| {
-            ["fn ", "pub fn ", "pub(crate) fn ", "pub(super) fn "].iter().any(|p| t.starts_with(p))
-        };
-        let reaches = |text: &str| text.contains("crate::projects") || text.contains("chrono::");
-
-        let mut checked = 0usize;
-        let mut ungated = Vec::new();
-        let mut depth = 0i32;
-        let mut in_impl = false;
-        for (i, line) in lines[..end].iter().enumerate() {
-            let indent = line.len() - line.trim_start().len();
-            let t = line.trim_start();
-            if depth == 0 && t.starts_with("impl ") {
-                in_impl = true;
-            }
-            let top_use = depth == 0 && (t.starts_with("use ") || t.starts_with("pub use ") || t.starts_with("pub(crate) use "));
-            let item_fn = is_fn(t) && (depth == 0 || (depth == 1 && in_impl && indent == 4));
-            if top_use || item_fn {
-                // The item's text: a `use` is its line(s) up to `;`, a fn runs
-                // until its braces balance again.
-                let mut body = String::new();
-                let mut d = 0i32;
-                for l in &lines[i..] {
-                    body.push_str(l);
-                    body.push('\n');
-                    d += l.chars().filter(|c| *c == '{').count() as i32;
-                    d -= l.chars().filter(|c| *c == '}').count() as i32;
-                    if top_use && l.contains(';') && d <= 0 {
-                        break;
-                    }
-                    if item_fn && d <= 0 && body.contains('{') {
-                        break;
-                    }
-                }
-                if reaches(&body) {
-                    checked += 1;
-                    // A body that gates its own statements (`consume_file`
-                    // reaches telemetry only under `#[cfg]` blocks) is the
-                    // other legal shape; the cross-compile is what proves it
-                    // covers every reference, this guard only rejects the
-                    // wholly ungated item.
-                    let mut gated = body.contains(GATE);
-                    for l in lines[..i].iter().rev() {
-                        let a = l.trim_start();
-                        if !(a.starts_with('#') || a.starts_with("//")) {
-                            break;
-                        }
-                        if a.contains(GATE) {
-                            gated = true;
-                            break;
-                        }
-                    }
-                    if !gated {
-                        ungated.push(t.to_string());
-                    }
-                }
-            }
-            depth += line.chars().filter(|c| *c == '{').count() as i32;
-            depth -= line.chars().filter(|c| *c == '}').count() as i32;
-            if depth <= 0 {
-                in_impl = false;
-            }
-        }
-        (checked, ungated)
-    }
-
     /// Board #383 (reviewer P2): an absent or null `as` is "not given"; an empty,
     /// blank or non-string one is refused, never answered with an automatic name.
     #[test]
@@ -9533,3 +9450,7 @@ mod door_tests;
 /// Board #122: a wake's claim and its room line are one store transaction.
 #[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
 mod wake_tests;
+
+/// The desktop-gate source contract, moved whole from `tests` (board #112 round 2).
+#[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
+mod gate_tests;

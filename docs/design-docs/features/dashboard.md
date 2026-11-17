@@ -326,6 +326,29 @@ rule), so an agent whose sandbox cannot write `.tmm/` still publishes.
   outside the lock (measured: the mutation turns it red). The unseamed
   stress test beside it checks the same invariant over 120 loads and 45
   publications, but its windows are too small to catch the mutation alone.
+- **A live revision loads by number; its cap never outlives its collection**
+  (board #112, leader note 4 (2)). #111 minted caps for the CURRENT revision
+  only. A typed field restored after the drawer stopped being drawn belongs to
+  the revision it was typed into, so `page_load {rev}` also serves a retired
+  revision while it is live. The rule above becomes: a cap never outlives
+  the revision's collection. `page::load_revision` reads and mints under the
+  same flock and signs the cap with an ABSOLUTE deadline, `(retired_ms +
+  DL_STREAM_TTL_SECS) / 1000 - 1` (`download::scope_base_for`; none for the
+  current one, which gets the door's lifetime). #112 round 1 (validator F5):
+  a lifetime read before a slow file read and added to the mint's own clock
+  outlived the collection by that read's delay; a deadline from the
+  revision's own retirement cannot. Round 2 (validator F5 again): the signed
+  door (`verify_scope`) compares whole seconds and refuses only `exp < now`,
+  so a cap is accepted through the END of its `exp` second, and with `exp =
+  end_ms / 1000` one still answered 200 135 ms after the collection. The mint
+  names the second BEFORE: the last instant accepted, `(exp + 1) * 1000`, is
+  never after the collection instant. `verify_scope` stays as it is for the
+  other scopes, whose `exp` is a lifetime from now, not a deadline something
+  else is collected at (`the_door_accepts_a_cap_through_the_end_of_its_exp_second`).
+  A revision that is not live (never published,
+  collected, or at its collection instant) answers `gone: true` and mints
+  nothing. `a_collection_racing_a_revision_load_waits_for_its_mint` starts
+  the collecting publish from inside the mint.
 - **Collection uses the door's own lifetime.** At each publish and unpublish,
   a revision retired at least `DL_STREAM_TTL_SECS` ago goes, folder and
   entry, however many publications came between; `page.json` lists only
@@ -441,10 +464,11 @@ the same `Dashboard`, `AskCard`, reads and `ProjectPage`; nothing is copied.
   board's Keep/Discard; clean closes at once. A room switch while it holds an
   edit leaves the drawer open on the old project (the Board does not follow
   until saved or discarded) and the drawer's head names the project the
-  board shows. **Residual (leader note 5):** the drawer's page, its typed
-  fields and its playing media end when the drawer stops being drawn
-  without a close (a window narrowed past its fit, #132; a fold): a resize
-  cannot ask. The same loss of an unsaved issue edit is its own bug, #148.
+  board shows. When the drawer stops being drawn without a close (a window
+  narrowed past its fit, #132; a fold), a resize cannot ask: its typed page
+  fields are KEPT and written back at the next entry (#112, § Page actions:
+  "What the person typed survives the host not being drawn"), and an unsaved
+  issue edit is kept by #148; its playing media still end.
 - **Links**: a page link opens the file in the drawer's Files partition, as a
   chat path does on desktop; where the app owns Back, Files peels its
   layers and the next Back returns to the board partition, the SAME kept
@@ -536,6 +560,140 @@ wiring only.
   new api drops a late answer; `page_error` keeps the last head; no head
   means no section.
 
+### Page actions: a button or form PROPOSES a message (board #112)
+
+The owner approved it on 2026-11-17 08:54; the plan is board-dashboard.md § 6,
+with the leader's seven conditions (#112 note 4). The page stays script-less:
+an action is declared in markup and read by the PARENT, and the person always
+sees and confirms the exact text and everyone it reaches before anything is
+sent. Nothing is sent by a page on its own, on load, by an adoption, or twice.
+
+- **Declared, heard through the one link mechanism.** `data-tmm-send="@name
+  text"` on a `<button>`, a submit `<input>` or an `<a>`. `preparePreview(…,
+  { acts: true })` (the project page only, and only on a server that announces
+  `page_actions`) turns each into an `<a role=button
+  class=tmm-act data-tmm-act=k>` whose link-table entry is `tmm-act:k` and
+  keeps the text in the parent (`links.acts[k]`). A button keeps its
+  children, id, class and style, and the base sheet gives `a.tmm-act` the look
+  a button has, and its `aria-*` (its accessible name and state, round 3
+  R2). An author's own `data-tmm-act` is removed; an UNAVAILABLE element
+  (`controlUnavailable`: `hidden` or `inert` on it or an ancestor, round 3
+  R2, or a disabled control
+  (its own `disabled`, or a `<fieldset disabled>` ancestor unless it is in that
+  fieldset's first legend: what a form submission honours, `controlDisabled`,
+  round 1 F7)), and every element in the Files preview, stays inert (`tmm-act:`
+  routes as dead there); an unavailable field gives no line. WebKit runs no listener in a script-less frame (#111 W1), so a
+  click is the frame's hash, as for any link.
+- **The envelope is frozen at the gesture** (`page-actions.ts`). The text is
+  the declared one, then each named field of the element's `<form>` as a
+  `name: value` line, in document order and as the person left it (an
+  unchecked box or radio, a disabled field and an unnamed one give nothing).
+  The project, the server's api and the revision are captured with it; an
+  edit after the gesture, a newer revision or a project switch cannot change
+  what is sent.
+- **Every recipient is what the post reaches** (condition 1). The declared
+  recipient must be a managed agent of this project (by name or label), a
+  team of it (its managed members, as the composer's team target reaches
+  them) or `all`. The FINAL text is read by the one mention parser
+  (`mentionSpans`): every address in it, a field's included, must be one the
+  composer could address (`@human` names the person and reaches no pane).
+  The dialog lists everyone `mentionedAgents` finds, and the post CARRIES that
+  set (`hub_post {expect_to}`, round 1 F4): the server delivers only if its
+  own resolution now (`@all` as every managed agent) is the same set, and
+  otherwise stores and types nothing and answers `{recipients_changed}`; the
+  dialog then shows the new set, "nothing was sent", to confirm again. **The
+  confirmed list is the route** (round 2, validator's HOLD at 7124e1f0, F4:
+  the comparison came first and the delivery resolved `@all` again later, so
+  an agent spawned between the two received the line, measured against the
+  real handler): a post with `expect_to` is stored with those recipients and
+  delivered to exactly those names through the one routed delivery path
+  (`post_and_deliver_routed` -> `deliver_routed_with`), never by a second
+  reading of the text, so an agent that appears after the confirmation is no
+  recipient by construction, and a listed one that went away is reported not
+  reached with why. Nothing depends on the comparison's timing any more. What
+  this does NOT mean: a team agent that joins later still sees the line in the
+  room's record, as background in its team context, as it sees every line;
+  that is reading the room, not a delivery. A post without `expect_to` routes
+  as it always has.
+- **Refused before any dialog**, as one line under the section's header: no
+  recipient first, a recipient outside this project, a text beginning with
+  `/` (a CLI would run it), nothing to say, more than 4000 characters
+  (`PAGE_ACTION_MAX`; the composer has no limit of its own), or an address the
+  composer could not reach, or a direction-control character anywhere in the
+  final text (U+202A to U+202E, U+2066 to U+2069; round 3, reviewer R3: it
+  makes the verbatim block READ differently from the bytes sent; refused with
+  its own line, never stripped).
+- **The confirm is the app's one** (`ui/ConfirmDialog`, outside the frame):
+  "To @a, @b" on its own line and the text verbatim in a scrollable block
+  (`detail`, the dialog's new verbatim slot: never markdown). Never
+  remembered or skipped. One at a time: an activation while it stands is
+  dropped. While it stands the page is "in progress", so no adoption
+  replaces the document under it.
+- **An owned operation** (condition 4, `core/owned-token.ts`), owned FROM THE
+  GESTURE (round 1 F1/S1): the token is minted when the link watcher first
+  sees the activation (`watchPreviewLinks`' `seen`, before its history step),
+  with the envelope frozen there, for the page's owner (the api, the project,
+  the host shown, and the server's `page_actions` capability, read live:
+  round 2 F8); every later step (the history settle, the roster read, the
+  route, the dialog, Send) carries that token and none mints another. It is
+  retired by a newer gesture, by that owner becoming another (an edge: the
+  host hidden and shown again stays retired), by Refresh and its Discard (the
+  person's newer intent), and by the section's end. Its doors: the roster read before the dialog, the Send.
+  **Eligibility is a door** (round 2 F8: a page loaded while the server had
+  `page_actions`, then a reconnect to one without it, kept a live action whose
+  Send posted with no set check): the capability is read live at the gesture
+  and again at Send; without it the action is retired, nothing is posted and
+  the line says "This server cannot confirm who an action reaches; nothing was
+  sent." The door table (`ProjectPage.actions.mount.test.ts`) drives {hidden,
+  hidden and back, another project, another project and back, the capability
+  withdrawn, the section unmounted, Refresh and Discard} x {settle, roster,
+  send} x {late answer, late error}; the server changing and the same-update
+  orders are the owned-token helper's rows, bound to this section by
+  `ProjectPage.actions.source.test.ts`. A
+  Send in flight when its owner goes HAS been sent: its answer is dropped,
+  nothing is sent twice (Send is disabled while in flight) and nothing is
+  sent after the owner went. A failed Send keeps the dialog with its error.
+- **A Send acknowledges exactly what it sent** (round 3, reviewer R1; the
+  leader amended its own design sentence, "Send moves the snapshot to the
+  current values", which marked the WHOLE page clean and deleted its kept
+  record although only the activated form's lines were sent: a field in
+  another form, or one typed after the gesture, was then lost at the next
+  adoption with no question). At the gesture, with the envelope, the state of
+  each control whose line entered it is captured (`formControls`, the one
+  list `formLines` is built on); at a successful Send the snapshot advances
+  ONLY at those controls, to those states, and only while they are this
+  document's (a revision adopted meanwhile has none of them); every other
+  control and the kept record stay as they were, and "edited" is measured
+  again. A page whose only edits were sent is clean, so the agent's next
+  revision is adopted by the one rule above; an unsent edit stays an edit the
+  guard asks about. The line says what `hub_post` answered (round 1 F6), in
+  the names the dialog used (`shown`, round 3 R4): "Sent to @a." for those
+  reached and "@b was not reached (stopped)." for each `offline` row; never
+  "Sent" for an agent the post did not reach.
+- **`tmm:issue/N`** opens issue N in this host's Board through the
+  Dashboard's issue door (`openIssue`, #150).
+- **What the person typed survives the host not being drawn** (leader note 1,
+  condition 3). `page-fields.ts` keeps ONE record per host (the tab, the
+  drawer), server and project: the revision and each control's WHOLE state in
+  `fieldSnapshot`'s one representation (every selected option of a multiple
+  select, every box and radio; round 1 F3) with its name, written on the page
+  clock and SYNCHRONOUSLY in the teardown before the document is cleared
+  (round 1 F2): read from the control elements this section wired, which
+  still hold what was typed when the frame is already gone. A project or server
+  left drops it (the discard confirm stood in front of that); the end of the
+  section (the drawer narrowed away, a fold) keeps it. The next entry loads
+  THAT revision (`page_load {rev}`, § The store) and writes each control's state
+  back, in order, onto the control with the same name (`writeSnapshot`); if it
+  is gone, the newest loads and the page says once that what was typed could
+  not be kept. Values are never written into another revision.
+- **Keyboard** (condition 5), measured in Chromium 148 and WebKit 26.4
+  (Playwright 1.60, the #112 rig): the rewritten element is a link with
+  `role=button`, so a screen reader names it a button; Tab reaches it from
+  the field before it; Enter opens the confirm; Space does NOT (a link has no
+  Space activation and the frame can run no script to add one). Safari's own
+  setting may keep Tab off links unless "Press Tab to highlight each item" is
+  on: inferred, not measured on a Mac.
+
 ### AC8: which backends can publish from their sandbox
 
 Per backend (leader ruling, #111 note 29), with `node scripts/live-docker.mjs
@@ -581,4 +739,5 @@ the door. The native result is the owner's look, recorded on #111.
 
 ## Not here
 
-The bell and the bubble (#107, hub-feed.md); page actions (#112).
+The bell and the bubble (#107, hub-feed.md). Page actions are built (#112, §
+Page actions above).

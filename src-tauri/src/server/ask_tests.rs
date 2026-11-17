@@ -550,3 +550,55 @@ fn the_ask_doors_resolve_labels_and_the_list_carries_them() {
     let said = crate::projects::asks::cli::outcome(&refused).unwrap_err();
     assert!(said.contains(" robert: q4") && said.contains("already answered"), "{said}");
 }
+
+/// Board #112 (leader note 15, F4): a project page's post is confirmed with the agents it
+/// reaches; `expect_to` makes the server deliver ONLY that set, read by its own resolution at that
+/// moment (@all as every managed agent), and otherwise store and type nothing and name the set.
+#[test]
+fn a_post_with_expect_to_goes_only_to_the_set_the_person_confirmed() {
+    let Some(rig) = Rig::start("expect-to") else { return };
+    let before = rig.room_bodies().len();
+    let changed = rig.call("hub_post", json!({ "body": "@dev approve the mix", "expect_to": ["dev", "qa"] })).unwrap();
+    assert_eq!(changed, json!({ "recipients_changed": ["dev"] }), "a set that differs: refused, naming the server's");
+    assert_eq!(rig.room_bodies().len(), before, "nothing stored");
+    // An agent added after the confirm: @all now reaches it too, so the old confirmation refuses.
+    let qa = rig.ws.join(".tmm/agents/qa");
+    std::fs::create_dir_all(&qa).unwrap();
+    crate::projects::spawn::LaunchRecipe { backend: "codex", env: &[], cmd: "true", spawned_by: "", team: None, agent_def: "", member: "", from_member: "", input_mode: "" }.write(&qa).unwrap();
+    let all = rig.call("hub_post", json!({ "body": "@all stop", "expect_to": ["dev"] })).unwrap();
+    assert_eq!(all, json!({ "recipients_changed": ["dev", "qa"] }));
+    assert_eq!(rig.room_bodies().len(), before);
+    // The same set: delivered as any post.
+    let ok = rig.call("hub_post", json!({ "body": "@dev approve the mix", "expect_to": ["dev"] })).unwrap();
+    assert!(ok["seq"].as_i64().is_some(), "{ok}");
+    assert!(rig.room_bodies().iter().any(|b| b == "@dev approve the mix"));
+    assert!(rig.call("hub_post", json!({ "body": "@dev x", "expect_to": "dev" })).is_err(), "a list, or nothing");
+}
+
+/// Board #112 round 2 (validator's HOLD at 7124e1f0, F4; leader note 22): the confirmed list IS
+/// the route. A live managed `qa` (a `cat` pane that echoes whatever is typed) is NOT in the list,
+/// though the body says `@all`: the line, stored and delivered through the one path, reaches the
+/// listed `dev` only, and `qa` gets nothing. This is what an agent that appears between the door's
+/// comparison and the delivery is: present at the delivery, absent from the confirmation.
+#[test]
+fn a_confirmed_post_is_delivered_to_its_list_never_to_a_second_reading_of_all() {
+    let Some(rig) = Rig::start("expect-route") else { return };
+    let qa = rig.ws.join(".tmm/agents/qa");
+    std::fs::create_dir_all(&qa).unwrap();
+    crate::projects::spawn::LaunchRecipe { backend: "codex", env: &[], cmd: "cat", spawned_by: "", team: None, agent_def: "", member: "", from_member: "", input_mode: "" }.write(&qa).unwrap();
+    crate::tmux::new_named_window(&rig.session, "qa", &rig.ws.to_string_lossy()).unwrap();
+    crate::tmux::send_command(&format!("{}:qa", rig.session), "cat").unwrap();
+    let room = crate::projects::project_for_session(&rig.session).unwrap().unwrap().room;
+    let (msg, found) = super::hub_rpc::post_and_deliver_routed(&rig.session, &room, "human", "@dev route-marker @all", false, Some(vec!["dev".into()])).unwrap();
+    assert_eq!(found, ["dev"], "found: only the list");
+    assert!(msg["seq"].as_i64().is_some(), "{msg}");
+    assert!(wait(&|| rig.submits("route-marker") == 1, 10000), "dev got it: {:?}", rig.screen());
+    std::thread::sleep(std::time::Duration::from_millis(1500)); // grace: qa must NOT receive it
+    let theirs = crate::tmux::capture_pane_plain(&format!("{}:qa", rig.session), Some(200)).unwrap_or_default();
+    assert!(!theirs.contains("route-marker"), "never typed into an agent outside the list: {theirs:?}");
+    let rows = crate::projects::telemetry::recent_events(&rig.session, 0).into_iter().filter(|e| e.kind == "prompt" && e.text.contains("route-marker")).map(|e| e.window).collect::<Vec<_>>();
+    assert!(rows.iter().all(|w| w == "dev"), "delivery rows for the list only: {rows:?}");
+    // A name in the list that no live pane holds is reported, not dropped.
+    let (gone, _) = super::hub_rpc::post_and_deliver_routed(&rig.session, &room, "human", "@dev @ghost gone-marker", false, Some(vec!["dev".into(), "ghost".into()])).unwrap();
+    assert!(gone["offline"].as_array().is_some_and(|o| o.iter().any(|r| r["name"] == "ghost")), "{gone}");
+}

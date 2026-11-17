@@ -150,8 +150,9 @@ export function basedPreviewDoc(content: string, scope: PreviewScope | null, par
 
 /** The author's link targets, kept by the PARENT from the serialization: the
  * frame's links are rewritten to `about:srcdoc#tmm-link-<nonce>-<n>` and the
- * page never holds the table (board #111, leader note 16). */
-export interface PreviewLinks { nonce: string; hrefs: string[] }
+ * page never holds the table (board #111, leader note 16). `acts` (board #112):
+ * the project page's action texts, by `tmm-act:<k>` entries of `hrefs`. */
+export interface PreviewLinks { nonce: string; hrefs: string[]; acts?: string[] }
 
 /** `basedPreviewDoc`, with the link table. ONE link mechanism in every engine
  * (board #111 W1, measured): WebKit runs no event listener in a script-less
@@ -159,7 +160,7 @@ export interface PreviewLinks { nonce: string; hrefs: string[] }
  * door and the page was gone. A same-document fragment of the srcdoc keeps the
  * document, its fields and its media in Chromium and WebKit alike, and the
  * parent reads it from the frame's hash (`watchPreviewLinks`). */
-export function preparePreview(content: string, scope: PreviewScope | null, parser: DOMParser = new DOMParser(), baseStyle?: string): { html: string; links: PreviewLinks } {
+export function preparePreview(content: string, scope: PreviewScope | null, parser: DOMParser = new DOMParser(), baseStyle?: string, { acts = false }: { acts?: boolean } = {}): { html: string; links: PreviewLinks } {
   let prefix: string | null = null;
   const scopeUrl = scope?.url ?? null;
   if (scope != null) {
@@ -182,7 +183,34 @@ export function preparePreview(content: string, scope: PreviewScope | null, pars
   // Links: every a[href] and area[href] becomes a fragment of the srcdoc; the
   // author's href goes to the parent's table. A target, download or ping
   // would make the click something other than that fragment, so they go.
-  const links: PreviewLinks = { nonce: linkNonce(), hrefs: [] };
+  const actTexts: string[] = [];
+  const links: PreviewLinks = { nonce: linkNonce(), hrefs: [], acts: actTexts };
+  // Board #112: a project page's action (`data-tmm-send`) is a link of THIS mechanism, so the
+  // parent hears it in every engine with no script. Only the project page asks for it (`acts`);
+  // the text is kept here, and the live element is found again by its `data-tmm-act`. An
+  // author's own mark is never trusted; a disabled control, or any without `acts`, is inert.
+  for (const el of doc.querySelectorAll('[data-tmm-act]')) el.removeAttribute('data-tmm-act');
+  for (const el of [...doc.querySelectorAll('[data-tmm-send]')]) {
+    const text = el.getAttribute('data-tmm-send') ?? '';
+    el.removeAttribute('data-tmm-send');
+    if (!acts || controlUnavailable(el)) continue;
+    let a = el;
+    const tag = el.tagName.toLowerCase();
+    if (tag === 'button' || (tag === 'input' && /^(submit|button)$/iu.test(el.getAttribute('type') ?? ''))) {
+      a = doc.createElement('a');
+      for (const attr of ['id', 'class', 'style', 'title', 'lang', 'dir']) { const v = el.getAttribute(attr); if (v != null) a.setAttribute(attr, v); }
+      // Round 3 (reviewer R2): its accessible name and state travel with it.
+      for (const { name, value } of [...el.attributes]) if (name.startsWith('aria-')) a.setAttribute(name, value);
+      if (tag === 'input') a.textContent = el.getAttribute('value') ?? '';
+      else while (el.firstChild) a.appendChild(el.firstChild);
+      el.replaceWith(a);
+    } else if (tag !== 'a') continue;
+    a.setAttribute('role', 'button');
+    a.classList.add('tmm-act');
+    a.setAttribute('data-tmm-act', String(actTexts.length));
+    a.setAttribute('href', `tmm-act:${actTexts.length}`);
+    actTexts.push(text);
+  }
   for (const el of doc.querySelectorAll('a[href], area[href]')) {
     links.hrefs.push(el.getAttribute('href') ?? '');
     el.setAttribute('href', `about:srcdoc#tmm-link-${links.nonce}-${links.hrefs.length - 1}`);
@@ -245,6 +273,27 @@ export function preparePreview(content: string, scope: PreviewScope | null, pars
   return { html: out, links };
 }
 
+/** Is a page element UNAVAILABLE to the person (board #112): the one rule for an action and a
+ * field alike. Round 3 (reviewer R2): `hidden` or `inert` on it or an ancestor, as well as the
+ * effective disabled state below. An unavailable action is not rewritten; an unavailable field
+ * gives no line. */
+export function controlUnavailable(el: Element): boolean {
+  return !!el.closest('[hidden], [inert]') || controlDisabled(el);
+}
+
+/** A control's EFFECTIVE disabled state as a form submission reads it (board #112, leader
+ * note 15 F7): its own `disabled`, or a `<fieldset disabled>` ancestor unless the control is in
+ * that fieldset's first `<legend>`. Read from markup, so it works on a parsed document. */
+function controlDisabled(el: Element): boolean {
+  if (!/^(button|input|select|textarea)$/iu.test(el.tagName)) return false;
+  if (el.hasAttribute('disabled')) return true;
+  for (let f = el.parentElement?.closest('fieldset[disabled]'); f; f = f.parentElement?.closest('fieldset[disabled]') ?? null) {
+    const legend = [...f.children].find((c) => c.tagName === 'LEGEND');
+    if (!legend || !legend.contains(el)) return true;
+  }
+  return false;
+}
+
 function linkNonce(): string {
   const bytes = new Uint8Array(6);
   globalThis.crypto.getRandomValues(bytes);
@@ -270,6 +319,7 @@ export function scrollToFragment(doc: Document, href: string): void {
 export function routePreviewHref(doc: Document | null, href: string, openPath: (path: string) => void, openWeb: (url: string) => unknown = openExternalUrl): 'fragment' | 'path' | 'web' | 'dead' {
   const raw = href.trim();
   if (raw.startsWith('#')) { if (doc) scrollToFragment(doc, raw); return 'fragment'; }
+  if (raw.startsWith('tmm-act:')) return 'dead'; // a page action: only the project page reads it (#112)
   const path = pathRef(raw);
   if (path) { openPath(path); return 'path'; }
   // `//host/x` is a network reference: the scheme of the gateway it came from.
@@ -287,7 +337,10 @@ export function routePreviewHref(doc: Document | null, href: string, openPath: (
  * confirmed the hash is replaced, so the same link works again, and the
  * leftover history entry is the documented cost. Latency is the period. */
 export function watchPreviewLinks(frame: HTMLIFrameElement, links: PreviewLinks, route: (href: string, doc: Document | null) => void,
-  { active = () => true, periodMs = 50, settleMs = 400, history: hist = globalThis.history }: { active?: () => boolean; periodMs?: number; settleMs?: number; history?: History } = {}): () => void {
+  { active = () => true, periodMs = 50, settleMs = 400, history: hist = globalThis.history, seen }: { active?: () => boolean; periodMs?: number; settleMs?: number; history?: History;
+    /** Board #112 (leader note 15, F1): the moment a click is FIRST seen, before the history
+     * step: the gesture's instant, where an owned operation begins. */
+    seen?: (href: string, doc: Document) => void } = {}): () => void {
   const prefix = `#tmm-link-${links.nonce}-`;
   let pending: { href: string; hash: string; until: number } | null = null;
   const tick = () => {
@@ -310,6 +363,7 @@ export function watchPreviewLinks(frame: HTMLIFrameElement, links: PreviewLinks,
     const href = Number.isInteger(n) ? links.hrefs[n] : undefined;
     if (href === undefined) return;
     pending = { href, hash, until: Date.now() + settleMs };
+    if (doc) seen?.(href, doc);
     markOwnBack(pending.until);
     hist.back();
   };

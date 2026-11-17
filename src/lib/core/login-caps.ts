@@ -56,6 +56,10 @@ export const DASHBOARD = 'dashboard';
  * `hub_dashboard`. Without it the Dashboard draws no project page. */
 export const DASHBOARD_PAGE = 'dashboard_page';
 
+/** Board #112: `hub_post` honours `expect_to` (a project page's confirmed recipients). Without it
+ * the project page offers no action: its buttons stay inert. */
+export const PAGE_ACTIONS = 'page_actions';
+
 /** An agent's question to the person, open until one explicit act closes it (boards #106, #107).
  * Without it the chat draws no ask affordance: an ask is then the plain message an older
  * client shows. */
