@@ -263,6 +263,13 @@
 - [x] npm is aliased to pnpm and `package-lock.json` is stale: the project
   uses pnpm with one `pnpm-lock.yaml` (board #33, development.md § package
   manager).
+- [ ] `gateway/service.rs` has three copies of one counted polling loop
+  (`ready`, `released`, `observed`: the step, the start, the slept and busy
+  accounting, the check before a poll). Reviewer on #156 (note 23, Q2,
+  2026-11-17): acceptable for that fix, whose scope was the owner's machine
+  path; the risk is drift in the accounting. On the next change in that file,
+  extract ONE `poll_within(budget, step, poll)` that takes the predicate and
+  returns its last reason; the three predicates and their tests stay apart.
 - [ ] Files Markdown escapes inline HTML, turning README badges into text.
   Accept this cost of one safe renderer or design an allowlist.
 

@@ -363,6 +363,8 @@ It is `scripts/target-lock.mjs` (`lockedCommand`): the host's own perl takes a `
 
 **A standalone probe links the lib it was built against, not the one `--lib` tests just rebuilt.** `cargo test --lib` rebuilds the TEST harness; the crate's ordinary lib `.rlib`, which a hand-written `rustc --extern <crate>=…` probe links, stays at whatever source last built it. Incident (#81 note 15, 2026-11-08): the validator's production-seam probe reproduced round 0's defect against round 1's tree until `cargo build --no-default-features --lib` rebuilt the rlib; one wasted round. A probe command therefore begins with that build step, in the same isolated invocation.
 
+**A copied Android target names the worktree it was built in.** A `check:android` whose target directory was COPIED from another worktree (to save a cold compile) fails in tauri's build script, not in rustc: "failed to read plugin permissions: failed to read file '<the OTHER worktree>/src-tauri/target/aarch64-linux-android/debug/build/tauri-…/out/permissions/…': No such file or directory". The build output records absolute paths, so a copy is only valid in the tree that made it. Incident (#156 note 12, 2026-11-17): validator's frozen round-1 worktree reused the previous worktree's Android output; one failed gate and a clean recompile (2m37s at two jobs). The repair is a fresh target for this worktree. It is not a Rust diagnostic and is never excused as one; exposing the old checkout to the runner so the path resolves is not a repair either.
+
 ## Host capacity: two heavy runs, one node suite (owner, 2026-11-17)
 
 This host is shared with other projects' jobs (renders, encoders). On

@@ -949,9 +949,11 @@ fn replace_migrates_a_running_legacy_service() {
     std::fs::remove_dir_all(&home).ok();
 }
 
-/// Board #156, clawdbjs 2026-11-17 11:27: `launchctl bootout` returned while the old gateway was
-/// still exiting; its listener accepted and spoke no WebSocket, and the port check refused. The
-/// replace now waits (bounded) for the stopped process's own pid to go and the port to be free.
+/// Board #156, clawdbjs 2026-11-17 11:27. MEASURED there: after the old service was stopped the
+/// port check refused ("is not a WebSocket server") and the restore put it back. INFERRED, and
+/// what this row builds: `launchctl bootout` returned while the old gateway was still exiting,
+/// its listener accepting without WebSocket. The replace now waits (bounded) for the stopped
+/// process's own pid to go and the port to be free.
 #[test]
 fn replace_waits_for_the_stopped_service_to_release_the_port() {
     let home = scratch("dying");
