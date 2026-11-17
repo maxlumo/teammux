@@ -129,6 +129,8 @@ export interface ServerMark { seq: number; ts: number }
 export interface BoardSaveAnswer {
   ok: boolean;
   id: number;
+  /** The server's `updated_at` this save wrote (board #148; absent from an older server). */
+  updated_at?: number;
   dispatch?: 'sent' | 'offline' | 'failed';
   dispatch_error?: string;
   /** `hub_post`'s own rows (#347): which names no pane received, and why. */

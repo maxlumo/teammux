@@ -116,9 +116,24 @@ pub fn board_save(
     assignee: Option<&str>,
     who: &str,
 ) -> Result<i64, String> {
+    board_save_at(session, id, title, body, status, assignee, who).map(|(id, _)| id)
+}
+
+/// `board_save`, answering also the `updated_at` this save wrote (board #148: a client orders the
+/// base it keeps by the server's time, so a late answer of an older save moves nothing).
+#[allow(clippy::too_many_arguments)]
+pub fn board_save_at(
+    session: &str,
+    id: Option<i64>,
+    title: Option<&str>,
+    body: Option<&str>,
+    status: Option<&str>,
+    assignee: Option<&str>,
+    who: &str,
+) -> Result<(i64, i64), String> {
     board_status_ok(status)?;
     let now = chrono::Utc::now().timestamp();
-    with_store(|store| store.issue_save(session, id, title, body, status, assignee, who, now))
+    with_store(|store| store.issue_save(session, id, title, body, status, assignee, who, now)).map(|id| (id, now))
 }
 
 pub fn board_note(session: &str, id: i64, author: &str, body: &str) -> Result<i64, String> {

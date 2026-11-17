@@ -1815,10 +1815,12 @@ fn board_save(session: &str, room: &str, p: &serde_json::Value, hand: &HandOff) 
         return Err(RpcError::InvalidParams("blocked_by is set when an issue is filed; edit it with hub_board_block".into()));
     }
     let prev = issue_id.and_then(|iid| crate::projects::board_get(session, iid).ok());
-    let saved = if blocked_by.is_empty() {
-        crate::projects::board_save(session, issue_id, s("title"), s("body"), s("status"), assignee, who)
+    // The time this save wrote travels in the answer (board #148): a client orders the base it
+    // keeps by it. A create with blockers answers none (no client keeps a base for it).
+    let (saved, written_at) = if blocked_by.is_empty() {
+        crate::projects::board_save_at(session, issue_id, s("title"), s("body"), s("status"), assignee, who).map(|(id, at)| (id, Some(at)))
     } else {
-        crate::projects::board_create_blocked(session, s("title"), s("body"), s("status"), assignee, who, &blocked_by)
+        crate::projects::board_create_blocked(session, s("title"), s("body"), s("status"), assignee, who, &blocked_by).map(|id| (id, None))
     }
     .map_err(RpcError::InvalidParams)?;
     // EVERYTHING from here on is the "saved" branch (board #377 review, P1-A
@@ -1858,6 +1860,9 @@ fn board_save(session: &str, room: &str, p: &serde_json::Value, hand: &HandOff) 
     // the ANSWER, never an error: a failed post must not read as a failed
     // save (a form kept open for a retry would file the issue twice).
     let mut answer = serde_json::json!({ "ok": true, "id": saved });
+    if let Some(at) = written_at {
+        answer["updated_at"] = serde_json::json!(at);
+    }
     let wants = p.get("dispatch").and_then(|v| v.as_bool()) == Some(true);
     if let (true, Some(name)) = (wants, board_assign_target(assignee, who)) {
         let outcome = board_dispatch(name, (hand.managed)(name), || {
@@ -3303,6 +3308,10 @@ fn stopped_teams_in(ws: Option<&str>, live: &[String], current: impl Fn(&str, &s
 }
 
 #[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
+#[path = "board_counts_tests.rs"]
+mod board_counts_tests;
+
+#[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
 mod tests {
     use super::super::test_util::req;
     use super::*;
@@ -4240,7 +4249,8 @@ mod tests {
         // Not asked to hand it over: still an ordinary saved answer.
         let plain = serde_json::json!({ "session": session, "id": id, "status": "doing", "who": "lead" });
         let answer = super::board_save(&session, &room_name, &plain, &unreadable).expect("saved");
-        assert_eq!(answer, serde_json::json!({ "ok": true, "id": id }));
+        let at = crate::projects::board_get(&session, id).unwrap()["updated_at"].clone();
+        assert_eq!(answer, serde_json::json!({ "ok": true, "id": id, "updated_at": at }), "the time this save wrote, board #148");
 
         // A save that did NOT happen is an error, with nothing created.
         let gone = serde_json::json!({ "session": session, "id": 9999, "title": "No such issue", "who": "lead" });
@@ -4594,24 +4604,6 @@ mod tests {
             n,
             "[board #31 reply] issue标题可以为空，截前几个字显示 — note 1: ok. Whole note: `tmm board show 31 --note 1`. Reply on the issue with `tmm board note 31 \"...\"`."
         );
-    }
-
-    #[test]
-    fn board_counts_answers_without_a_session_like_hub_rooms() {
-        crate::projects::tests::use_test_store();
-        let session = format!("counts-rpc-{}", uuid::Uuid::new_v4());
-        crate::projects::board_save(&session, None, Some("count me"), None, None, None, "human").unwrap();
-        // NO `session` in params, by design: the method is about EVERY board,
-        // so it must answer BEFORE the session gate — a "session required"
-        // error here means it slid below the gate (the hub_rooms precedent).
-        let r = handle_hub_request(&req("hub_board_counts", serde_json::json!({})), None);
-        assert!(r.error.is_none(), "{:?}", r.error.map(|e| e.message));
-        let v = r.result.expect("result");
-        let counts = v["counts"].as_object().expect("counts object");
-        let row = counts.get(&session).expect("the seeded board is present");
-        assert_eq!(row["todo"], 1);
-        assert_eq!(row["doing"], 0, "zero-filled vocabulary over the wire");
-        assert_eq!(row["total"], 1, "emptiness is one explicit field");
     }
 
     /// Board #322: the unread summary answers before the session gate, per

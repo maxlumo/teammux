@@ -5,14 +5,16 @@ import { readFile } from 'node:fs/promises';
 const source = await readFile(new URL('./Board.svelte', import.meta.url), 'utf8');
 const lines = await readFile(new URL('./board-lines.ts', import.meta.url), 'utf8');
 const boardTs = await readFile(new URL('./board.ts', import.meta.url), 'utf8');
+const boardCard = await readFile(new URL('./board-card.ts', import.meta.url), 'utf8');
+const boardDrafts = await readFile(new URL('./board-drafts.svelte.ts', import.meta.url), 'utf8');
 const appCss = await readFile(new URL('../../app.css', import.meta.url), 'utf8');
 
 test('the issue detail is a DRAFT: explicit save, clean cancel, guarded exits (board #11)', () => {
   // Only the explicit Save persists the text fields — the inputs bind the
   // draft, never sel, and the save routes through draftPatch so untouched
   // fields stay off the wire.
-  assert.match(source, /<input class="d-title-input" bind:value=\{draft\.title\}/u, 'the title edits the draft');
-  assert.match(source, /<textarea class="d-body-edit" bind:this=\{bodyEl\} bind:value=\{draft\.body\}/u, 'the body edits the draft');
+  assert.match(source, /<input class="d-title-input" bind:value=\{\(\) => draft\.title, \(v\) => editIssue\('edit', \(r\) => \{ r\.draft\.title = v; \}\)\}/u, 'the title edits the draft');
+  assert.match(source, /<textarea class="d-body-edit" bind:this=\{bodyEl\} bind:value=\{\(\) => draft\.body, \(v\) => editIssue\('edit', \(r\) => \{ r\.draft\.body = v; \}\)\}/u, 'the body edits the draft');
   assert.match(source, /const patch = draftPatch\(saved, draftBase\);/u,
     'save diffs against the draft BASE — diffing the live issue ships stale untouched fields (#11 review)');
   assert.match(source, /onclick=\{saveDraft\}/u, 'save is a button, not a side effect');
@@ -21,7 +23,8 @@ test('the issue detail is a DRAFT: explicit save, clean cancel, guarded exits (b
   // through the same guard every exit uses, and the dialog's confirm is the
   // one place that restores the base.
   assert.match(source, /onclick=\{\(\) => guard\(\(\) => \{\}\)\}/u, 'cancel asks before discarding');
-  assert.match(source, /draft = \{ \.\.\.draftBase \};/u,
+  // #148: the confirmed Discard resets the record, in the store (board-drafts resetEdit).
+  assert.match(boardDrafts, /r\.draft = \{ \.\.\.r\.base \};/u,
     'confirming restores the draft BASE — the server text the user started from, kept fresh by the rebase');
   // Every exit that would drop a dirty draft goes through the confirm
   // dialect: the back button, Escape, the phone's back gesture, a sidebar
@@ -48,7 +51,9 @@ test('the issue detail is a DRAFT: explicit save, clean cancel, guarded exits (b
   // A refetch REBASES three-way: untouched fields follow the server, touched
   // fields keep the user's text (#11 review) — never a blind draft reset.
   const refetch = source.slice(source.indexOf('async function refetchSel'), source.indexOf('// Assigning DOES'));
-  assert.match(refetch, /const r = rebaseDraft\(draft, draftBase, draftOf\(fresh\)\);/u, 'refetchSel rebases');
+  // #148: the rebase is the store's (observe → moveBase → rebaseDraft), forward only.
+  assert.match(refetch, /drafts\.observe\(ctx\.session, ctx\.id, draftOf\(fresh\), fresh\.updated_at\);/u, 'refetchSel rebases');
+  assert.match(boardDrafts, /const next = rebaseDraft\(r\.draft, r\.base, server\);/u);
   assert.ok(!refetch.includes('draft = draftOf(sel)'), 'and never blindly resets the draft');
 });
 
@@ -164,7 +169,8 @@ test('a board\u2019s first fill unfolds its columns; a poll is a cut (motion.md 
 test('a card\u2019s hover card says only what the card does not (motion.md principle 16, board #284)', () => {
   assert.match(source, /<button class="card" animate:flip=\{\{ duration: moveMs\(\) \}\} onclick=\{\(\) => openIssue\(i\.id\)\} use:hoverInfo=\{\(\) => cardInfo\(i\)\} use:infoPress=\{\(\) => cardInfo\(i\)\}>/u, // #125: the same card by a long-press
     'the card wears use:hoverInfo');
-  const info = /function cardInfo\(i: BoardIssue\) \{([\s\S]*?)\n  \}/u.exec(source)?.[1] ?? '';
+  // cardInfo moved unchanged to board-card.ts (board #148); the pin reads it there.
+  const info = /function cardInfo\(i: BoardIssue\) \{([\s\S]*?)\n\}/u.exec(boardCard)?.[1] ?? '';
   assert.ok(info, 'cardInfo exists');
   // Owner 2026-09-30: "不要做重复内容展示". The card already shows each of
   // these; the hover repeats none (the column header is the status).
@@ -300,7 +306,7 @@ test('the boxes ADAPT to their content (owner, 2026-08-29)', () => {
   // Editors grow with what is typed OR what openIssue swaps in; the display
   // box hugs its content instead of banding full-width blank.
   assert.match(source, /function autoGrow\(el: HTMLTextAreaElement/u, 'one grow helper');
-  assert.match(source, /bind:value=\{draft\.body\} use:autoGrow=\{draft\.body\}/u, 'the body editor wears it');
+  assert.match(source, /bind:value=\{\(\) => draft\.body, \(v\) => editIssue\('edit', \(r\) => \{ r\.draft\.body = v; \}\)\} use:autoGrow=\{draft\.body\}/u, 'the body editor wears it');
   // The create form's body does NOT autoGrow: it FILLS the leftover height
   // and scrolls inside itself (owner, 2026-08-29 follow-up).
   const style = source.slice(source.indexOf('<style>'));
@@ -315,7 +321,7 @@ test('the create form: one-line growing title, assign, then a filling body (owne
   const iAssign = form.indexOf('<Select value={nAssignee}');
   const iBody = form.indexOf('class="d-body-edit fill"');
   assert.ok(iTitle >= 0 && iAssign > iTitle && iBody > iAssign, 'title, then assign, then the body');
-  assert.match(form, /rows="1"[^>]*bind:value=\{nTitle\}[\s\S]{0,80}?use:autoGrow=\{nTitle\}/u,
+  assert.match(form, /rows="1"(?:[^>]|=>)*bind:value=\{\(\) => nTitle, \(v\) => editNew\(\(r\) => \{ r\.title = v; \}\)\}[\s\S]{0,80}?use:autoGrow=\{nTitle\}/u,
     'the title starts as ONE line and grows with its text');
   const style = source.slice(source.indexOf('<style>'));
   assert.match(style, /\.n-title\.one-line \{ flex: none; resize: none; overflow: hidden; \}/u,
@@ -351,12 +357,12 @@ test('the detail speaks board #15: project-named page, status slider, confirmed 
   const seg = /\.seg \{([^}]*)\}/u.exec(source)?.[1] ?? '';
   assert.match(seg, /position: relative/u, 'the track is the pill\u2019s offset parent');
   assert.match(/\.seg-b \{([^}]*)\}/u.exec(source)?.[1] ?? '', /position: relative; z-index: 1;/u, 'the stops sit above the pill');
-  assert.match(source, /onclick=\{\(\) => \{ if \(!submitting\) draft\.status = st; \}\}/u, 'tapping a stop picks it — into the DRAFT');
+  assert.match(source, /onclick=\{\(\) => \{ if \(!submitting\) editIssue\('edit', \(r\) => \{ r\.draft\.status = st; \}\); \}\}/u, 'tapping a stop picks it — into the DRAFT');
   assert.ok(!source.includes('Select value={sel.status}'), 'the status Select is retired');
   // ③ The assignee edits the draft too — dirty raises the head\u2019s ✓/undo,
   // and only saveDraft dispatches.
   assert.match(source, /<Select value=\{draft\.assignee\}/u, 'the picker shows the draft');
-  assert.match(source, /onchange=\{\(v: string\) => \{ if \(!submitting\) draft\.assignee = v; \}\}/u, 'changing it is an edit, not a write');
+  assert.match(source, /onchange=\{\(v: string\) => \{ if \(!submitting\) editIssue\('edit', \(r\) => \{ r\.draft\.assignee = v; \}\); \}\}/u, 'changing it is an edit, not a write');
 });
 
 test('the four areas use the whole width; only the detail keeps a reading cap (board #96)', () => {
@@ -499,9 +505,9 @@ test('the note reply wraps and grows — one autoGrow, chat keyboard semantics (
   // the reply was a single-line <input> that scrolled horizontally. It is now
   // a textarea in the input's exact clothes — soft wrap is the element's
   // default, autoGrow raises it, one line at rest.
-  assert.match(source, /<textarea class="note-input" rows="1"[^>]*bind:value=\{noteText\}/su,
+  assert.match(source, /<textarea class="note-input" rows="1"(?:[^>]|=>)*bind:value=\{\(\) => noteText, \(v\) => editIssue\('note', \(r\) => \{ r\.note = v; \}\)\}/su,
     'the reply is a one-line-at-rest textarea');
-  assert.match(source, /class="note-input"[^>]*use:autoGrow=\{noteText\}/su, 'it grows through the SHARED action');
+  assert.match(source, /class="note-input"(?:[^>]|=>)*use:autoGrow=\{noteText\}/su, 'it grows through the SHARED action');
   assert.ok(!/<input[^>]*noteText/su.test(source), 'the single-line input is gone');
   assert.equal([...source.matchAll(/function autoGrow/g)].length, 1, 'ONE autoGrow — no second copy');
   // Keyboard: Enter sends, Shift+Enter is a real newline (no preventDefault
@@ -509,11 +515,13 @@ test('the note reply wraps and grows — one autoGrow, chat keyboard semantics (
   // never the note. preventDefault on the send path keeps the sent text free
   // of a trailing newline.
   assert.match(source,
-    /note-input[^>]*onkeydown=\{\(e\) => \{ if \(e\.key === 'Enter' && !e\.shiftKey && !e\.isComposing\) \{ e\.preventDefault\(\); addNote\(\); \} \}\}/su,
+    /note-input(?:[^>]|=>)*onkeydown=\{\(e\) => \{ if \(e\.key === 'Enter' && !e\.shiftKey && !e\.isComposing\) \{ e\.preventDefault\(\); addNote\(\); \} \}\}/su,
     'Enter sends; Shift+Enter and IME Enter do not');
   // Sending clears the bound value, and autoGrow's update refits — that is
   // the shrink-back path, so both halves must exist.
-  assert.match(source, /noteText = ''; noteStage\.clear\(\); \/\/ persisted\s*await refetchSel\(ctx\);/u, 'send clears the value');
+  // #148: the store's posted() resets the note in the record (board-drafts resetNote: r.note = ''), then the refetch.
+  assert.match(source, /drafts\.posted\(ctx\.session, id, sent\);[^\n]*\n\s*if \(!owns\(ctx\)\) return;[^\n]*\n\s*await refetchSel\(ctx\);/u, 'send clears the value');
+  assert.match(boardDrafts, /const resetNote = \(r: IssueRecord\) => \{ r\.note = '';/u);
   assert.match(source, /update: \(_v: string\) => fit\(\)/u, 'the action refits when the bound value changes');
   // The dress is the input's own (shared rule with the create title), the
   // box never shows a scrollbar while measuring, and the send button rides
@@ -531,7 +539,7 @@ test('the create form submits from the keyboard: title Enter, body Cmd/Ctrl+Ente
   // pair every chat product speaks. Both modifiers, one definition:
   // isSubmitChord (board.ts, #348) — metaKey OR ctrlKey, never mid-IME.
   assert.match(source,
-    /d-body-edit fill[^>]*onkeydown=\{onChord\(createIssue\)\}/su,
+    /d-body-edit fill(?:[^>]|=>)*onkeydown=\{onChord\(createIssue\)\}/su,
     'the create body submits on Cmd/Ctrl+Enter only — a bare or Shift Enter falls through to a real newline');
   // The IME guard is load-bearing on BOTH create inputs: a composition's
   // Enter commits the candidate text, never the issue (the note box set the
@@ -539,7 +547,7 @@ test('the create form submits from the keyboard: title Enter, body Cmd/Ctrl+Ente
   // the guard — a CJK title committed by Enter would have created the issue
   // mid-composition.
   assert.match(source,
-    /n-title one-line[^>]*onkeydown=\{\(e\) => \{ if \(e\.key === 'Enter' && !e\.shiftKey && !e\.isComposing\) \{ e\.preventDefault\(\); createIssue\(\); \} \}\}/su,
+    /n-title one-line(?:[^>]|=>)*onkeydown=\{\(e\) => \{ if \(e\.key === 'Enter' && !e\.shiftKey && !e\.isComposing\) \{ e\.preventDefault\(\); createIssue\(\); \} \}\}/su,
     "the title's Enter submit carries the same isComposing guard");
   // Same createIssue as the ✓ button — the chord is a trigger, not a second
   // submit path (createIssue itself holds the not-contentless + busy gates,
@@ -562,12 +570,12 @@ test('the detail editor saves from the keyboard with the SAME chord as create: C
   assert.match(source, /const onChord = \(run: \(\) => void\) => \(e: KeyboardEvent\) => \{\s*if \(isSubmitChord\(e\)\) \{ e\.preventDefault\(\); run\(\); \}\s*\};/u);
   // Both edit fields (the title input and the body textarea) bind it to the
   // same guarded saveDraft the ✓ button runs — a trigger, not a second save.
-  assert.match(source, /<input class="d-title-input"[^>]*onkeydown=\{onChord\(saveDraft\)\}/su, 'the detail title input saves on the chord');
-  assert.match(source, /<textarea class="d-body-edit" bind:this=\{bodyEl\}[^>]*onkeydown=\{onChord\(saveDraft\)\}/su, 'the detail body saves on the chord');
+  assert.match(source, /<input class="d-title-input"(?:[^>]|=>)*onkeydown=\{onChord\(saveDraft\)\}/su, 'the detail title input saves on the chord');
+  assert.match(source, /<textarea class="d-body-edit" bind:this=\{bodyEl\}(?:[^>]|=>)*onkeydown=\{onChord\(saveDraft\)\}/su, 'the detail body saves on the chord');
   assert.equal([...source.matchAll(/onChord\(saveDraft\)/g)].length, 2, 'title and body, nothing else');
   assert.match(source, /onclick=\{saveDraft\}/u, 'the ✓ button shares the one save');
   // The note box keeps its own plain Enter (a one-line reply, board #28).
-  assert.match(source, /note-input[^>]*onkeydown=\{\(e\) => \{ if \(e\.key === 'Enter' && !e\.shiftKey && !e\.isComposing\) \{ e\.preventDefault\(\); addNote\(\); \} \}\}/su,
+  assert.match(source, /note-input(?:[^>]|=>)*onkeydown=\{\(e\) => \{ if \(e\.key === 'Enter' && !e\.shiftKey && !e\.isComposing\) \{ e\.preventDefault\(\); addNote\(\); \} \}\}/su,
     'the note field is not part of the chord');
 });
 
@@ -719,7 +727,7 @@ test('every destructive/discarding path confirms through the SHARED dialog (boar
     'the back gesture asks too');
   assert.match(source, /if \(pendingDelete\) \{ if \(!busy\) pendingDelete = null; return true; \}/u,
     '#167: pending Back is consumed; only an idle confirmation can dismiss');
-  assert.match(source, /pendingDiscard = null; draft = \{ \.\.\.draftBase \}; nTitle = ''; nBody = ''; nAssignee = '';/u,
+  assert.match(source, /if \(sel && cur\) drafts\.discardIssue\(cur, sel\.id\); else if \(creating && cur\) drafts\.discardNew\(cur\);\s*pendingDiscard = null; go\?\.\(\);/u,
     'a confirmed discard actually clears the create fields');
   assert.match(source, /<ConfirmDialog open=\{!!pendingDiscard\} danger=\{false\} compact=\{narrowVp\}/u,
     'discard confirms in neutral tone, phone-sheet aware');
@@ -782,9 +790,9 @@ test('locked issue text is static selectable prose; the workflow stays live (boa
   // Editable keeps the REAL inputs; locked renders the ORIGINAL text as a
   // static div — never a disabled input (an input is an edit affordance
   // whether or not it accepts keys).
-  assert.match(branches[0]![1]!, /<input class="d-title-input" bind:value=\{draft\.title\}/u, 'editable title is the input');
+  assert.match(branches[0]![1]!, /<input class="d-title-input" bind:value=\{\(\) => draft\.title, \(v\) => editIssue\('edit', \(r\) => \{ r\.draft\.title = v; \}\)\}/u, 'editable title is the input');
   assert.match(branches[0]![1]!, /\{:else if sel\.title\.trim\(\)\}\s*<div class="d-title-static">\{sel\.title\}<\/div>/u, 'locked title is static text');
-  assert.match(branches[1]![1]!, /<textarea class="d-body-edit" bind:this=\{bodyEl\} bind:value=\{draft\.body\}/u, 'editable body is the textarea');
+  assert.match(branches[1]![1]!, /<textarea class="d-body-edit" bind:this=\{bodyEl\} bind:value=\{\(\) => draft\.body, \(v\) => editIssue\('edit', \(r\) => \{ r\.draft\.body = v; \}\)\}/u, 'editable body is the textarea');
   // trim() may only GATE the render — the output is the original, verbatim:
   // a CLI-written body's leading/trailing newlines are history too, and
   // pre-wrap makes them real (review blocker on ebda03b).
@@ -1020,12 +1028,12 @@ test('every submit acts on its frozen context, never the live cur/sel; the page 
 });
 
 test('the whole draft is locked while it is submitted, and a saved draft adopts what was sent (board #329 review)', () => {
-  assert.match(source, /<input class="d-title-input" bind:value=\{draft\.title\} placeholder=\{t\('boardTitlePh'\)\} readonly=\{submitting\}\s*onkeydown=\{onChord\(saveDraft\)\} \/>/u, 'the locked title input also carries the #348 chord');
-  assert.match(source, /disabled=\{submitting\} onclick=\{\(\) => \{ if \(!submitting\) draft\.status = st; \}\}/u);
+  assert.match(source, /<input class="d-title-input" bind:value=\{\(\) => draft\.title, \(v\) => editIssue\('edit', \(r\) => \{ r\.draft\.title = v; \}\)\} placeholder=\{t\('boardTitlePh'\)\} readonly=\{submitting\}\s*onkeydown=\{onChord\(saveDraft\)\} \/>/u, 'the locked title input also carries the #348 chord');
+  assert.match(source, /disabled=\{submitting\} onclick=\{\(\) => \{ if \(!submitting\) editIssue\('edit', \(r\) => \{ r\.draft\.status = st; \}\); \}\}/u);
   assert.equal([...source.matchAll(/<Select value=\{(?:draft\.assignee|nAssignee)\} dense disabled=\{submitting \|\| assignBlocked\(\)\}/gu)].length, 2);
   assert.equal([...source.matchAll(/onremove=\{\(i\) => \{ if \(!submitting\) \w+Stage\.remove\(i\); \}\}/gu)].length, 3);
-  assert.match(source, /for \(const f of Object\.keys\(patch\) as \(keyof typeof saved\)\[\]\) \{ draft\[f\] = saved\[f\]; draftBase\[f\] = saved\[f\]; \}\s*bodyStage\.clear\(\);/u,
-    'the snapshot is adopted BEFORE the map is cleared and the refetch rebases');
+  assert.match(source, /drafts\.saved\(ctx\.session, id, Object\.fromEntries\(Object\.keys\(patch\)\.map\(\(f\) => \[f, saved\[f as keyof typeof saved\]\]\)\), sent, answer\.updated_at\);/u,
+    'the SENT snapshot (refs, not tokens) becomes the base in the store, ordered by the time the server wrote, which then resets the edit and its images (#148: board-drafts saved())');
   assert.match(source, /onviewstart=\{claimView\} onview=\{acceptView\}/u, 'each tap claims for itself');
 });
 
@@ -1085,7 +1093,7 @@ test('a landing is HELD until the board can take it, newest wins, and ONE eligib
   // The transaction boundary: the question the LANDING parked is re-checked
   // BEFORE the discard clears the draft / note / attachments — not only before
   // the final navigation — and only the landing's own question is restricted.
-  assert.match(source, /if \(go && go === landingParked && landingParkedOk && !landingParkedOk\(\)\) \{ voidLanding\(\); return; \}\s*pendingDiscard = null; draft = \{ \.\.\.draftBase \};/u, 'the check precedes every side effect of the Discard');
+  assert.match(source, /if \(go && go === landingParked && landingParkedOk && !landingParkedOk\(\)\) \{ voidLanding\(\); return; \}\s*if \(sel && cur\) drafts\.discardIssue\(cur, sel\.id\); else if \(creating && cur\) drafts\.discardNew\(cur\);\s*pendingDiscard = null; go\?\.\(\);/u, 'the check precedes every side effect of the Discard, the kept copy\'s drop included (#148)');
   assert.match(source, /landingParkedOk = \(\) => gen === landingGen && eligible\(\);/u);
 });
 
@@ -1116,4 +1124,19 @@ test('the open-ask chip leads the count line in the chip language (board #108)',
   assert.ok(!/\.side-win\.asks \.b-count \{[^}]*color/u.test(appCss), 'no copied ink: the atom carries it');
   assert.ok(source.indexOf('class="side-win asks"') < source.indexOf('{#each STATUSES as st (st)}', source.indexOf('class="side-wins grid"')), 'before the four status chips');
   assert.match(appCss, /\.side-wins\.grid > \.side-win\.asks \{ grid-column: 1 \/ -1; \}/u, 'its own full-width row: never 2+2+1');
+});
+
+// Board #148 (leader's rulings 13 and 16, condition 4): ONE working copy. The Board holds no local
+// draft, base, note, agreement or new-form field; they are views of the store's record, and every
+// write goes through the record's edit door, so a second copy cannot come back unnoticed.
+test('the Board keeps no local copy of an editor: its fields are views of the one record (#148)', () => {
+  for (const name of ['draft', 'draftBase', 'noteText', 'noteAgreement', 'nTitle', 'nBody', 'nAssignee']) {
+    assert.doesNotMatch(source, new RegExp(`\\blet ${name}\\b`, 'u'), `no local ${name}`);
+  }
+  assert.match(source, /const draft = \$derived\(rIssue\?\.draft \?\? draftOf\(sel\)\);/u);
+  assert.match(source, /const draftBase = \$derived\(rIssue\?\.base \?\? draftOf\(sel\)\);/u);
+  assert.match(source, /const noteText = \$derived\(rIssue\?\.note \?\? ''\), noteAgreement = \$derived\(rIssue\?\.agreement \?\? false\);/u);
+  assert.match(source, /const nTitle = \$derived\(rNew\?\.title \?\? ''\), nBody = \$derived\(rNew\?\.body \?\? ''\), nAssignee = \$derived\(rNew\?\.assignee \?\? ''\);/u);
+  assert.doesNotMatch(source, /bind:value=\{(draft\.|nTitle|nBody|noteText)/u, 'every field binds through the record\'s edit door');
+  for (const st of ['createStage', 'bodyStage', 'noteStage']) assert.match(source, new RegExp(`const ${st} = createStager\\(\\{ api: guardOwner\\.api, ws: projectPath, target: `, 'u'), `${st} stages into the record`);
 });

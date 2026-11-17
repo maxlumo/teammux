@@ -39,7 +39,21 @@ export const FILE_CAP = 32 * 1024 * 1024;
  * failures of the same file are two chips). `n` is the token number the
  * text carries at the INSERTION POINT (owner, 2026-08-26: "要让我能够看到图
  * 片插入的相对位置在哪里"); `thumb` an object URL for a picked image. */
-export type Attachment = { key: string; path: string; kind: 'image' | 'file'; name: string; n: number; thumb: string; error?: string };
+export type Attachment = { key: string; path: string; kind: 'image' | 'file'; name: string; n: number; thumb: string; error?: string; uploading?: boolean; waiting?: boolean };
+/** Board #148: an upload's own transfer-slot wait, reported to the job's entry. */
+export type JobWatch = { waiting(on: boolean): void };
+
+/** Board #148: a staged set and its text OWNED BY A STORE (the board's working copy), not by the
+ * stager. `id` names the record and field it edits (stable across calls while that record lives). */
+export type StagedTarget = { id: string; entries(): Attachment[]; update(fn: (entries: Attachment[]) => Attachment[]): void; text(): string; setText(text: string): void; home(): JobHome | null };
+/** An upload job's home: the ONE record it was staged into. It writes only while that record is still
+ * the one under its key; `settle` answers false (and writes nothing) once the job's entry is gone. */
+export type JobHome = { id: string; add(entries: Attachment[]): void; settle(key: string, next: Attachment): boolean; text(): string; setText(text: string): void; entries(): Attachment[];
+  /** The ONE liveness question a job asks before every request it starts: its record is the one it
+   * was staged into and its own entry is still there (board #148 ruling 36). */
+  live(key: string): boolean;
+  /** The job's state on its entry (waiting for a slot or not), read by every host; not an edit. */
+  mark(key: string, patch: Partial<Attachment>): void };
 
 export type StagerHost = {
   /** The RPCs the uploads go through, the host's own server's (board #335
@@ -53,6 +67,10 @@ export type StagerHost = {
   /** Where the tokens land: the caret's last position, else the end. */
   caret?: () => number | null | undefined;
   focus?: () => void;
+  /** Board #148: when given, the staged set and its text are this target's (the store's record),
+   * captured when a stage starts: a job lands into its own target by its own id, whoever is
+   * mounted by then, and ends done or failed. Without it the stager keeps its own set (the chat). */
+  target?: () => StagedTarget | null;
 };
 
 async function encodeImage(file: File): Promise<{ blob: Blob; ext: string }> {
@@ -90,17 +108,18 @@ export function createStager(host: StagerHost) {
   // uploading, while one is. Booked PER GENERATION like the stage jobs (validator #134): a stale job's
   // upload still waits, but it is not the composer on screen, so it says nothing there.
   let waitingGens = $state<number[]>([]);
-  const put = async (dest: string, blob: Blob, gen: number) => {
+  const put = async (dest: string, blob: Blob, gen: number, watch?: JobWatch) => {
     let waits = false;
     const done = () => {
       if (!waits) return;
       waits = false;
+      watch?.waiting(false);
       const at = waitingGens.indexOf(gen);
       if (at >= 0) waitingGens = waitingGens.filter((_, i) => i !== at);
     };
     try {
       await uploadFile({ dest, size: blob.size, source: async (start, end) => blob.slice(start, end), api,
-        onWaiting: () => { waits = true; waitingGens = [...waitingGens, gen]; },
+        onWaiting: () => { waits = true; waitingGens = [...waitingGens, gen]; watch?.waiting(true); },
         onProgress: done });
     } finally { done(); }
   };
@@ -112,15 +131,18 @@ export function createStager(host: StagerHost) {
   // one fails, the next stage finds it missing and writes it.
   // `gen` is the stage job's (validator #134): the stat may answer after a clear(), and the wait it then
   // books must be that job's, never the live set's.
-  const ignoreSelf = async (path: string, gen: number) => {
+  const ignoreSelf = async (path: string, gen: number, live: () => boolean = () => true, watch?: JobWatch) => {
     if (await fsStat(path).then(() => true, () => false)) return;
     // The stat answered after a clear(): this job is stale, and its completion is a no-op (leader #134
-    // note 15). The next stage writes the file if it is still missing.
-    if (gen !== attachGen) return;
+    // note 15). The next stage writes the file if it is still missing. A store-owned job also stops once
+    // none of its own entries is live (board #148).
+    if (gen !== attachGen || !live()) return;
     try {
-      await put(path, new Blob(['*\n']), gen);
+      await put(path, new Blob(['*\n']), gen, watch);
     } catch (err) {
       if (/upload in progress/.test(errText(err))) return;
+      // The recovery stat is a request too: a retired store-owned job starts none (board #148 round 3).
+      if (!live()) return;
       if (await fsStat(path).then(() => true, () => false)) return;
       throw err;
     }
@@ -145,6 +167,8 @@ export function createStager(host: StagerHost) {
     name: f.name, n: 0, thumb: '', error,
   });
 
+  // A store-owned set's jobs take the generation at their stage (clear() never bumps it in that mode).
+  if (host.target) return targetStager(host, host.target, () => attachGen, put, ignoreSelf, failedAttachment);
   return {
     get pending() { return pending; },
     set pending(v: Attachment[]) { pending = v; },
@@ -257,3 +281,87 @@ export function createStager(host: StagerHost) {
 }
 
 export type Stager = ReturnType<typeof createStager>;
+
+/** Board #148: the stager over a store-owned set. Every staged file is a JOB with its own id: its
+ * entry enters the target as uploading at the stage, and the same entry becomes done (its token
+ * written into the target's text) or failed. Nothing goes stale with the host: the target was
+ * captured before the first await, and the job lands there. */
+function targetStager(host: StagerHost, of: () => StagedTarget | null, genNow: () => number, put: (dest: string, blob: Blob, gen: number, watch?: JobWatch) => Promise<void>,
+  ignoreSelf: (path: string, gen: number, live?: () => boolean, watch?: JobWatch) => Promise<void>, failedAttachment: (f: File, error: string) => Attachment) {
+  const entries = () => of()?.entries() ?? [];
+  return {
+    get pending() { return entries(); },
+    get attaching() { return entries().some((a) => a.uploading); },
+    /** #134: a job of the record this host shows waits for a transfer slot: its entry says so, for every host. */
+    get waiting() { return entries().some((a) => a.waiting); },
+    get failed() { return entries().some((a) => a.error); },
+    sendable(text: string) { return !!text.trim() || entries().some((a) => !a.error && !a.uploading); },
+    body(raw: string) { return attachmentBody(raw, entries()); },
+    resetSeq() {},
+    remove(i: number) {
+      const into = of(), a = into?.entries()[i];
+      if (!into || !a) return;
+      if (a.n) { const tok = attachToken(a); into.setText(into.text().replace(new RegExp(`\\s?${tok.replace(/[[\]]/g, '\\$&')}`), '')); }
+      into.update((l) => l.filter((x) => x !== a));
+    },
+    /** The set is the store's: an editor going away clears nothing. */
+    clear() {},
+    async stage(files: File[]) {
+      const ws = host.ws(), gen = genNow();
+      // The job's home and the paste-time insertion point, taken BEFORE the first await: the
+      // answer belongs to that record (ruling 29), and lands at that caret while the editor that
+      // started it is still the live one (judged by its record and field), else at the end.
+      const home = ws && files.length ? of()?.home() ?? null : null;
+      if (!ws || !home) return;
+      let at = host.caret?.() ?? home.text().length;
+      const jobs = files.map((f) => ({ f, key: `job-${imageId()}`, image: !!f.type?.startsWith('image/') })); // unique across instances
+      home.add(jobs.map((j) => ({ key: j.key, path: '', kind: (j.image ? 'image' : 'file') as Attachment['kind'], name: j.f.name, n: 0, thumb: '', uploading: true })));
+      const fail = (key: string, f: File, error: string) => home.settle(key, { ...failedAttachment(f, error), key });
+      // Before EVERY request it starts, the job asks whether it is still alive (ruling 36); a request
+      // already sent may finish (its file then an orphan in .tmm/uploads), but nothing starts after it.
+      const anyLive = () => jobs.some((j) => home.live(j.key));
+      try {
+        if (!anyLive()) return;
+        await host.api.fsMkdir(`${ws}/.tmm/uploads`);
+        if (!anyLive()) return;
+        // The uploads dir's own file waits for a slot on behalf of the stage's jobs: they say so.
+        await ignoreSelf(`${ws}/.tmm/uploads/.gitignore`, gen, anyLive, { waiting: (on) => { for (const j of jobs) home.mark(j.key, { waiting: on }); } });
+      } catch (err) {
+        for (const j of jobs) fail(j.key, j.f, t('hubAttachFailed').replace('{err}', errText(err)));
+        return;
+      }
+      for (const j of jobs) {
+        let item: Attachment;
+        const watch: JobWatch = { waiting: (on) => home.mark(j.key, { waiting: on }) };
+        try {
+          if (!home.live(j.key)) continue;
+          if (j.image) {
+            const { blob, ext } = await encodeImage(j.f);
+            if (!home.live(j.key)) continue;
+            const path = uploadImagePath(ws, imageId(), ext);
+            await put(path, blob, gen, watch);
+            item = { key: j.key, path, kind: 'image', name: j.f.name, n: 0, thumb: URL.createObjectURL(j.f) };
+          } else {
+            if (j.f.size > FILE_CAP) { fail(j.key, j.f, t('hubAttachTooLarge').replace('{mb}', String(FILE_CAP / 1024 / 1024))); continue; }
+            const path = uploadFilePath(ws, imageId(), j.f.name);
+            await put(path, j.f, gen, watch);
+            item = { key: j.key, path, kind: 'file', name: j.f.name, n: 0, thumb: '' };
+          }
+        } catch (err) {
+          fail(j.key, j.f, t('hubAttachFailed').replace('{err}', errText(err)));
+          continue;
+        }
+        // The token's number follows the record's own set. A retired job (its chip removed, its record
+        // discarded) settles nothing and writes no token.
+        item.n = Math.max(0, ...home.entries().map((a) => a.n)) + 1;
+        if (!home.settle(j.key, item)) continue;
+        const tok = attachToken(item), text = home.text();
+        const here = of()?.id === home.id ? Math.min(at, text.length) : text.length;
+        const pre = text.slice(0, here), post = text.slice(here), sep = pre && !/\s$/.test(pre) ? ' ' : '';
+        home.setText(`${pre}${sep}${tok}${post}`);
+        at = here + sep.length + tok.length;
+      }
+      if (of()?.id === home.id) host.focus?.();
+    },
+  };
+}

@@ -972,3 +972,11 @@ test('compact layouts keep their pages: no drawer where it does not fit, the but
   assert.match(source, /if \(mobile \|\| noDrawer\) \{ openFilesTab\?\.\(selected, drawerFilesDir \|\| projectPath\); return; \}/u);
   assert.match(source, /function routePageFile\(file\) \{\n\s*if \(mobile \|\| noDrawer\) \{ openFilesTab\?\.\(selected, '', file\); return; \}/u, 'a page link where there is no drawer opens the Files tab, as a chat path does');
 });
+
+// Board #148 (condition 3): the chat composer's stager keeps its OWN staged set; only the Board's
+// editors stage into a store-owned record (the stager's target mode).
+test('the chat composer stages into its own list, never a store target (#148)', async () => {
+  const block = /const stager = createStager\(\{[\s\S]*?\}\);/u.exec(source)?.[0] ?? '';
+  assert.ok(block, 'the composer creates its stager');
+  assert.doesNotMatch(block, /target:/u);
+});

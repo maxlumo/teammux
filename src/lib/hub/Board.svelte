@@ -10,7 +10,7 @@
      terminal and Files. */
   import type { BoardIssue, BoardCountRow, HubAgent } from '../core/ws.ts';
   import { projectAgeLabel, sortRows } from '../projects/projects.ts';
-  import { localWhen, splitImages } from './hub.ts';
+  import { ago, cardInfo, cardText, withImages } from './board-card.ts';
   import { createStager, attachPaste, type Stager } from './attachments.svelte.ts';
   import AttachStrip from './AttachStrip.svelte';
   import ChatImage from './ChatImage.svelte';
@@ -39,7 +39,8 @@
   import { copyText } from '../core/clipboard.ts';
   import { scheduleCompletion } from '../ui/feedback-lifetime.ts';
   import { ASKS, BOARD_AGREEMENT, BOARD_BLOCKS, BOARD_DISPATCH, DASHBOARD, DASHBOARD_PAGE, lacksCap } from '../core/login-caps.ts';
-  import { draftOf, draftDirty, draftValid, draftPatch, isSubmitChord, rebaseDraft, issueRef, countsOf, applyCounts, visibleBoards, roomOf, boardTitle, chipCols, assigneeView, rememberBackends, countColor } from './board.ts';
+  import { keepBoardDrafts, type IssueRecord, type NewRecord } from './board-drafts.svelte.ts';
+  import { draftOf, draftDirty, draftValid, draftPatch, isSubmitChord, issueRef, countsOf, applyCounts, visibleBoards, roomOf, boardTitle, chipCols, assigneeView, rememberBackends, countColor } from './board.ts';
   import { messageActsSet, messageActsCopyLanded, messageActsCopyFailed, messageActsExpired, MESSAGE_ACTS_IDLE, type MessageActsState } from './message-actions.ts';
   import { scrollFade } from '../core/scrollFade.ts';
   import { flip } from 'svelte/animate';
@@ -64,6 +65,8 @@
   const guardOwner = scope.runtime;
   const serverId = guardOwner.id;
   const catalog = scope.state.backends;
+  // The board's unsaved work is ONE record in the server's state, the editor of every instance (#148).
+  const drafts = scope.state.board;
   const backendIcon = catalog.icon;
   const { boardList, boardGet, boardSave, boardNote, boardDelete, boardBlock, boardCounts, askCounts, projectList, hubAgents, hubRooms } = guardOwner.api;
   /** The capabilities of THIS server's current authenticated socket (board
@@ -493,8 +496,8 @@
     const id = sel?.id ?? null;
     if (id === stagedFor) return;
     stagedFor = id;
-    // The note text and its images have ONE owner, the issue: they go together.
-    untrack(() => { opGen++; closeShot(); bodyStage.clear(); noteStage.clear(); noteText = ''; noteAgreement = false; });
+    // The note text and its images have ONE owner, the issue's record (#148): nothing to reset here.
+    untrack(() => { opGen++; closeShot(); bodyStage.clear(); noteStage.clear(); });
   });
   let wasDrilled = false;
   $effect(() => { if (drilled !== wasDrilled) { drillAnim = drilled ? 'fwd' : 'back'; wasDrilled = drilled; } });
@@ -503,14 +506,15 @@
    * thread itself is history. Notes append and are never removed in the
    * UI, so the count is a stable gate. */
   let notesBase = $state(0);
-  let nTitle = $state('');
-  let nBody = $state('');
-  let nAssignee = $state('');
-  let noteText = $state('');
-  /** Board #44: the note box's "as the current agreement" toggle. Part of the
-   * note draft: it clears with the text (a successful note, a discard, the
-   * issue changing), so a later note is plain unless asked again. */
-  let noteAgreement = $state(false);
+  // The editors' fields are VIEWS of the one record (#148): every instance that shows the same
+  // editor renders and edits the same object, through one edit door per part; nothing is copied.
+  // (Board #44's agreement toggle is part of the note: it clears with it.)
+  const rNew = $derived(cur ? drafts.peekNew(cur) : undefined);
+  const rIssue = $derived(sel && cur ? drafts.peekIssue(cur, sel.id) : undefined);
+  const nTitle = $derived(rNew?.title ?? ''), nBody = $derived(rNew?.body ?? ''), nAssignee = $derived(rNew?.assignee ?? '');
+  const noteText = $derived(rIssue?.note ?? ''), noteAgreement = $derived(rIssue?.agreement ?? false);
+  const editNew = (fn: (r: NewRecord) => void) => { if (cur) drafts.editNew(cur, fn); };
+  const editIssue = (part: 'edit' | 'note', fn: (r: IssueRecord) => void) => { if (sel && cur) drafts.editIssue(cur, sel.id, draftOf(sel), part, fn); };
   let busy = $state(false);
   /** A save, create or note request is running: its editors are locked and
    * nothing navigates under it (board #329 review). Delete keeps #167's rule
@@ -529,9 +533,9 @@
   let createEl = $state<HTMLTextAreaElement | null>(null);
   let bodyEl = $state<HTMLTextAreaElement | null>(null);
   let noteEl = $state<HTMLTextAreaElement | null>(null);
-  const createStage = createStager({ api: guardOwner.api, ws: projectPath, getText: () => nBody, setText: (v) => { nBody = v; }, caret: () => createEl?.selectionStart, focus: () => createEl?.focus() });
-  const bodyStage = createStager({ api: guardOwner.api, ws: projectPath, getText: () => draft.body, setText: (v) => { draft.body = v; }, caret: () => bodyEl?.selectionStart, focus: () => bodyEl?.focus() });
-  const noteStage = createStager({ api: guardOwner.api, ws: projectPath, getText: () => noteText, setText: (v) => { noteText = v; }, caret: () => noteEl?.selectionStart, focus: () => noteEl?.focus() });
+  const createStage = createStager({ api: guardOwner.api, ws: projectPath, target: () => (cur ? drafts.newTarget(cur) : null), getText: () => nBody, setText: () => {}, caret: () => createEl?.selectionStart, focus: () => createEl?.focus() });
+  const bodyStage = createStager({ api: guardOwner.api, ws: projectPath, target: () => (sel && cur ? drafts.issueTarget(cur, sel.id, draftOf(sel), 'body') : null), getText: () => draft.body, setText: () => {}, caret: () => bodyEl?.selectionStart, focus: () => bodyEl?.focus() });
+  const noteStage = createStager({ api: guardOwner.api, ws: projectPath, target: () => (sel && cur ? drafts.issueTarget(cur, sel.id, draftOf(sel), 'note') : null), getText: () => noteText, setText: () => {}, caret: () => noteEl?.selectionStart, focus: () => noteEl?.focus() });
   /** Staged or still uploading: unsaved work the guard protects. */
   const holds = (st: Stager) => st.pending.length > 0 || st.attaching;
   /** Not submittable while an upload runs or a failed chip stands. */
@@ -583,23 +587,17 @@
   const acceptView = (u: string, c: ReturnType<typeof claimView> | undefined, ref: string | null = null) => {
     if (eligible() && viewClaim.accept(c)) showShot(viewerOpen(u, ref));
   };
-  /** Body/note text and its images (the feed's own parser). Text without an
-   * image is returned BYTE-FOR-BYTE — history is shown verbatim (#28/#11);
-   * only a text that carries images is split. */
-  function withImages(text: string): { text: string; images: string[] } {
-    const parts = splitImages(text);
-    return parts.images.length ? parts : { text, images: [] };
-  }
   // ── The DRAFT (board #11): opening an issue edits a COPY; only the explicit
   // Save persists, Cancel restores, and every path that would drop unsaved
   // edits (back, Esc, sidebar switch, the phone's back gesture) goes through
   // the app's confirm dialect instead of losing them silently.
-  let draft = $state(draftOf(null));
+  const draft = $derived(rIssue?.draft ?? draftOf(sel));
   // The draft's BASE: the server text the user started from (or last saved/
   // rebased onto). Dirty and the save patch are measured against IT, never
   // the live issue — a concurrent refetch moves the live copy, and diffing
   // against that would ship stale fields the user never touched (#11 review).
-  let draftBase = $state(draftOf(null));
+  // It moves only forward, in the store (#148: store.observe, the server's updated_at).
+  const draftBase = $derived(rIssue?.base ?? draftOf(sel));
   let pendingDiscard = $state<null | (() => void)>(null);
   const dirty = $derived(sel ? draftDirty(draft, draftBase) || holds(bodyStage) : false);
   // The note box is a draft too (board #329 review): typed text or a staged
@@ -664,6 +662,8 @@
       if (!ready) unfold(); // the first answer for this board, not a poll
       issues = r.issues;
       ready = true;
+      // The list read is a read of each listed issue: the base of every kept record moves forward (#148).
+      for (const i of issues) if (drafts.peekIssue(s, i.id)) drafts.observe(s, i.id, draftOf(i), i.updated_at, true);
       err = '';
       // The fresh list IS this board's counts: fold them into the bulk map
       // at once (board #39: "删除最后一条立即从 sidebar 消失，创建第一条立即
@@ -705,7 +705,7 @@
   $effect(() => {
     void cur;
     viewGeneration++;
-    sel = null; creating = false; ready = false; issues = []; noteText = ''; noteAgreement = false; nTitle = ''; nBody = ''; nAssignee = ''; pendingDiscard = null; pendingDelete = null;
+    sel = null; creating = false; ready = false; issues = []; pendingDiscard = null; pendingDelete = null;
     closeShot(); opGen++;
     err = ''; resend = null; // the old board's error line and its Reassign belong to it
     untrack(() => { createStage.clear(); bodyStage.clear(); noteStage.clear(); });
@@ -740,7 +740,7 @@
     if (!segEl || submitting) return;
     const r = segEl.getBoundingClientRect();
     const i = Math.min(STATUSES.length - 1, Math.max(0, Math.floor(((e.clientX - r.left) / r.width) * STATUSES.length)));
-    draft.status = STATUSES[i]!;
+    editIssue('edit', (r) => { r.draft.status = STATUSES[i]!; });
   }
   function segDown(e: PointerEvent) {
     if (submitting) return; // the draft is locked while it is being saved
@@ -766,13 +766,22 @@
       const got = await boardGet(session, id);
       if (!current()) return;
       sel = got;
+      drafts.observe(session, id, draftOf(got), got.updated_at); // the record's base, forward only (#148)
       notesBase = Array.isArray(sel.notes) ? sel.notes.length : 0;
-      draft = draftOf(sel);
-      draftBase = draftOf(sel);
       setNoteActions(-1); // a different issue, a fresh slate (board #46)
       err = '';
     } catch (e) { if (current()) err = String((e as Error)?.message ?? e); }
   }
+  keepBoardDrafts(drafts, {
+    host: untrack(() => embedded) ? 'drawer' : 'tab', cur: () => cur,
+    editor: () => (creating ? 'new' : sel?.id ?? null), occupied: () => !!opening || creating || !!sel,
+    resume: (ed) => { if (ed === 'new') toCreate(); else void openIssue(ed); },
+  });
+  // Shown again with an issue open, the instance reads it: the record's base follows the server NOW (#148).
+  let shownWas = untrack(() => visible);
+  $effect(() => { const v = visible; if (v !== shownWas) { shownWas = v; if (v && sel) untrack(() => void refetchSel()); } });
+  // A twin's issue deleted (here or elsewhere): its editor closes in the same tick (#148, ruling 21).
+  $effect(() => { if (sel && cur && drafts.isGone(cur, sel.id)) untrack(() => { sel = null; }); });
   /** Re-fetch the open issue and REBASE the draft three-way: untouched
    * fields follow the server (an agent's new body shows up mid-edit),
    * touched fields keep the user's text (#11 review). */
@@ -780,11 +789,9 @@
     if (sel && ctx.id != null) {
       try {
         const fresh = await boardGet(ctx.session, ctx.id);
+        drafts.observe(ctx.session, ctx.id, draftOf(fresh), fresh.updated_at); // #11's rebase, in the store, forward only
         if (!owns(ctx)) return; // another issue, project or server by now
         sel = fresh;
-        const r = rebaseDraft(draft, draftBase, draftOf(fresh));
-        draft = r.draft;
-        draftBase = r.base;
         err = '';
       } catch (e) { if (owns(ctx)) err = String((e as Error)?.message ?? e); }
     }
@@ -808,6 +815,7 @@
     const ctx = freeze();
     const id = sel.id;
     const saved = { ...draft, body: bodyStage.body(draft.body) };
+    const sent = drafts.sentIssue(ctx.session, id, 'edit'); // the record and revision this save sends (#148)
     const patch = draftPatch(saved, draftBase);
     if (!patch) return;
     busy = true; submitting = true;
@@ -819,6 +827,9 @@
       // refuse or hold, before anything is sent — the catch keeps the draft.
       const answer = await boardSave(ctx.session, patch.assignee ? { id, ...patch, dispatch: true } : { id, ...patch });
       const untold = dispatchLine(answer, patch.assignee ?? '');
+      // Saved, even with this instance gone (#148): the base takes what was sent; the edit resets only
+      // while it is still that revision; newer work stays on the moved base.
+      drafts.saved(ctx.session, id, Object.fromEntries(Object.keys(patch).map((f) => [f, saved[f as keyof typeof saved]])), sent, answer.updated_at);
       if (!owns(ctx)) return;
       // Any saved CHANGE of this issue's assignee — to someone else, or cleared —
       // ends the old Reassign (board #377), whether or not the answer carries a
@@ -830,8 +841,6 @@
       // the materialized fields (refs, not [img:n] — the map is about to be
       // cleared), so the three-way refetch never reads a committed token as
       // a new edit. The note box is not part of this save and is untouched.
-      for (const f of Object.keys(patch) as (keyof typeof saved)[]) { draft[f] = saved[f]; draftBase[f] = saved[f]; }
-      bodyStage.clear(); // persisted
       // The ✓ ANSWERS the edit (board #48 v2: back to the board) — unless the
       // NOTE box still holds a draft: the body save is not the note's, so the
       // detail stays, rebased on the saved body, with the note as it was.
@@ -858,6 +867,7 @@
     const title = nTitle.trim();
     const body = createStage.body(nBody).trim(); // the one materialized body
     const assignee = nAssignee;
+    const sent = drafts.sentNew(ctx.session);
     busy = true; submitting = true;
     let created: { id: number; dispatch?: string; dispatch_error?: string };
     try {
@@ -873,7 +883,8 @@
     }
     // The issue EXISTS from here on: the form closes — a retryable form after
     // a successful create is how duplicate issues are born (#11 review).
-    if (owns(ctx)) { nTitle = ''; nBody = ''; nAssignee = ''; creating = false; createStage.clear(); }
+    drafts.created(ctx.session, sent); // the form's record goes while it is what was sent (#148)
+    if (owns(ctx)) creating = false;
     if (alive && cur === ctx.session) await load();
     // A hand-off that failed is reported; the issue is saved and can be
     // assigned again from its detail. After the reload, which clears `err`.
@@ -944,12 +955,13 @@
     const id = sel.id;
     const body = noteStage.body(noteText).trim(); // frozen before the await
     const agreement = noteAgreement; // board #44: frozen with the text it belongs to
+    const sent = drafts.sentIssue(ctx.session, id, 'note');
     busy = true; submitting = true;
     try {
       if (agreement) await boardNote(ctx.session, id, body, { agreement: true });
       else await boardNote(ctx.session, id, body);
-      if (!owns(ctx)) return; // the note is saved; another issue's box is not ours to clear
-      noteAgreement = false; noteText = ''; noteStage.clear(); // persisted
+      drafts.posted(ctx.session, id, sent); // the note part resets while it is what was sent (#148)
+      if (!owns(ctx)) return; // the note is saved
       await refetchSel(ctx);
     } catch (e) {
       // The text and the agreement intent stay for the retry (board #44 P2-R2): a server
@@ -992,6 +1004,7 @@
       if (opening && opens.live(opening.token) && opening.session === cap.session && opening.id === cap.id) {
         opens.retire();
       }
+      drafts.deleted(cap.session, cap.id); // its record goes; a twin's editor closes (#148)
       issues = issues.filter(issue => issue.id !== cap.id);
       countsMap = applyCounts(countsMap, cap.session, issues);
       await load();
@@ -1086,18 +1099,6 @@
     if (sel || creating) { toList(); e.stopPropagation(); }
   }
 
-  /** A card never shows a path (board #329): image refs leave the preview,
-   * and a body that was ONLY images reads as the localized word for one. */
-  function cardText<I extends { id?: number; title?: string; body?: string }>(i: I): I {
-    if (!i.body) return i;
-    const parts = withImages(i.body);
-    if (!parts.images.length) return i;
-    // The shared parser keeps a bare path INSIDE a sentence in the text (the
-    // feed shows it as prose and the picture below); a card shows the word.
-    let text = parts.text;
-    for (const src of parts.images) text = text.split(src).join(`[${t('hubImage')}]`);
-    return { ...i, body: text || `[${t('hubImage')}]` };
-  }
   const statusLabel = (s: string) => t(`boardStatus_${s}`);
   /** Dynamic chip layout (owner, 2026-09-01: "如果一行能 放下放一行也行，甚
    * 至两行放不下，就放一列，动态适配" — layered on 不要 3+1): a hidden GHOST
@@ -1120,25 +1121,6 @@
   const cols = $derived(chipCols(winsW, Math.max(...chipWs), CHIP_GAP_X));
   const col = (s: string) => issues.filter((i) => i.status === s);
   const noteCount = (i: BoardIssue) => (typeof i.notes === 'number' ? i.notes : i.notes.length);
-  /** The card's hover card (motion.md principle 16; board #284, owner
-   * 2026-09-30: "不要做重复内容展示"): ONLY what the card does not say. The
-   * card already shows the title, the body preview, #N, reporter, assignee,
-   * the note count and the age; the column is the status. What it lacks is
-   * WHEN: it gives the update as a relative age and the creation not at all,
-   * so the hover gives both as absolute local times (`localWhen`, the wake
-   * row's form), the update only when it differs. A clamped body needs no
-   * hover: the card is the door to the detail (the preview's own rule). No
-   * time, nothing to say: no card. */
-  function cardInfo(i: BoardIssue) {
-    if (!i.created_at) return null;
-    const lines = [{ label: t('boardHoverCreated'), value: localWhen(i.created_at) }];
-    if (i.updated_at > i.created_at) lines.push({ label: t('boardHoverUpdated'), value: localWhen(i.updated_at) });
-    return { lines };
-  }
-  const ago = (ts: number) => {
-    const d = Math.max(0, Date.now() / 1000 - ts);
-    return d < 3600 ? `${Math.max(1, Math.round(d / 60))}m` : d < 86400 ? `${Math.round(d / 3600)}h` : `${Math.round(d / 86400)}d`;
-  };
 </script>
 
 {#snippet viewSwitch()}<Segmented options={[{ value: 'dashboard', label: t('dashView') }, { value: 'board', label: t('dashBoardView') }]} value={boardView} onchange={setBoardView} ariaLabel={t('dashView')} />{/snippet}
@@ -1343,7 +1325,7 @@
            edit" — a disabled input would be the same lie). The workflow
            stays live either way: status slider, assignee, note reply. -->
       {#if sel.editable}
-        <input class="d-title-input" bind:value={draft.title} placeholder={t('boardTitlePh')} readonly={submitting}
+        <input class="d-title-input" bind:value={() => draft.title, (v) => editIssue('edit', (r) => { r.draft.title = v; })} placeholder={t('boardTitlePh')} readonly={submitting}
           onkeydown={onChord(saveDraft)} />
       {:else if sel.title.trim()}
         <div class="d-title-static">{sel.title}</div>
@@ -1365,12 +1347,12 @@
           <span class="slide-pill" aria-hidden="true"></span>
           {#each STATUSES as st (st)}
             <button class="seg-b" class:on={draft.status === st} role="radio" aria-checked={draft.status === st}
-              disabled={submitting} onclick={() => { if (!submitting) draft.status = st; }}>{statusLabel(st)}</button>
+              disabled={submitting} onclick={() => { if (!submitting) editIssue('edit', (r) => { r.draft.status = st; }); }}>{statusLabel(st)}</button>
           {/each}
         </div>
         <Select value={draft.assignee} dense disabled={submitting || assignBlocked()}
           options={[{ value: '', label: t('boardUnassigned') }, ...agents.map((a) => ({ value: a.name, label: names.shown(a.name), icon: backendIcon(a.agent) ?? undefined }))]}
-          onchange={(v: string) => { if (!submitting) draft.assignee = v; }} />
+          onchange={(v: string) => { if (!submitting) editIssue('edit', (r) => { r.draft.assignee = v; }); }} />
         {#if assignBlocked()}<span class="meta-bit">{t('boardAssignOldServer')}</span>{/if}
         {#if sel.created_by}<span class="meta-bit">{t('boardOpenedBy')} <span class="m-name">{names.shown(sel.created_by)}</span></span>{/if}
       </div>
@@ -1394,7 +1376,7 @@
         </div>
       {/if}
       {#if sel.editable}
-        <textarea class="d-body-edit" bind:this={bodyEl} bind:value={draft.body} use:autoGrow={draft.body} placeholder={t('boardBodyPh')} rows="3"
+        <textarea class="d-body-edit" bind:this={bodyEl} bind:value={() => draft.body, (v) => editIssue('edit', (r) => { r.draft.body = v; })} use:autoGrow={draft.body} placeholder={t('boardBodyPh')} rows="3"
           onkeydown={onChord(saveDraft)} onpaste={pasteInto(bodyStage)} readonly={submitting}></textarea>
         <div class="attach-line">
           <CommandButton variant="icon" icon="plus" label={bodyStage.waiting ? t('hubAttachWaiting') : t('hubAttach')} disabled={submitting || bodyStage.attaching}
@@ -1485,7 +1467,7 @@
       {#if !agreementLocked() || noteAgreement}
         <div class="note-opts">
           <Switch checked={noteAgreement} label={t('boardPostAgreement')} disabled={submitting}
-            onchange={(on: boolean) => { if (!submitting && (!on || !agreementLocked())) noteAgreement = on; }} />
+            onchange={(on: boolean) => { if (!submitting && (!on || !agreementLocked())) editIssue('note', (r) => { r.agreement = on; }); }} />
           {#if agreementLocked()}<span class="meta-bit">{t('boardAgreementOldServer')}</span>{/if}
         </div>
       {/if}
@@ -1500,7 +1482,7 @@
              composition's Enter commits the composition, never the note);
              clearing on send shrinks the box back through autoGrow's
              update. -->
-        <textarea class="note-input" rows="1" placeholder={t('boardNotePh')} bind:this={noteEl} bind:value={noteText}
+        <textarea class="note-input" rows="1" placeholder={t('boardNotePh')} bind:this={noteEl} bind:value={() => noteText, (v) => editIssue('note', (r) => { r.note = v; })}
           use:autoGrow={noteText}
           onkeydown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); addNote(); } }}
           onpaste={pasteInto(noteStage)} readonly={submitting}></textarea>
@@ -1526,7 +1508,7 @@
            with its text; assign comes next; the body takes whatever height is
            left and scrolls INSIDE itself. -->
       <!-- svelte-ignore a11y_autofocus -->
-      <textarea class="n-title one-line" rows="1" placeholder={t('boardTitlePh')} bind:value={nTitle} autofocus readonly={submitting}
+      <textarea class="n-title one-line" rows="1" placeholder={t('boardTitlePh')} bind:value={() => nTitle, (v) => editNew((r) => { r.title = v; })} autofocus readonly={submitting}
         use:autoGrow={nTitle}
         onkeydown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); createIssue(); } }}></textarea>
       <!-- Assign at birth: the same dispatch as the detail picker — the agent
@@ -1534,7 +1516,7 @@
       <div class="d-meta">
         <Select value={nAssignee} dense disabled={submitting || assignBlocked()}
           options={[{ value: '', label: t('boardUnassigned') }, ...agents.map((a) => ({ value: a.name, label: names.shown(a.name), icon: backendIcon(a.agent) ?? undefined }))]}
-          onchange={(v: string) => { if (!submitting) nAssignee = v; }} />
+          onchange={(v: string) => { if (!submitting) editNew((r) => { r.assignee = v; }); }} />
         {#if assignBlocked()}<span class="meta-bit">{t('boardAssignOldServer')}</span>{/if}
       </div>
       <!-- The body is MULTI-LINE, so Enter must stay a newline — the submit
@@ -1544,7 +1526,7 @@
            the ✓ — a trigger, not a second submit path — and an IME
            composition's Enter commits the candidate text, never the issue
            (the note box's precedent, board #28). -->
-      <textarea class="d-body-edit fill" placeholder={t('boardBodyPh')} bind:this={createEl} bind:value={nBody}
+      <textarea class="d-body-edit fill" placeholder={t('boardBodyPh')} bind:this={createEl} bind:value={() => nBody, (v) => editNew((r) => { r.body = v; })}
         onkeydown={onChord(createIssue)}
         onpaste={pasteInto(createStage)} readonly={submitting}></textarea>
       <div class="attach-line">
@@ -1651,7 +1633,8 @@
       // 0b50b8c7). Other parked actions (leave walks, Back) are not the
       // landing's and keep their legitimate Discard.
       if (go && go === landingParked && landingParkedOk && !landingParkedOk()) { voidLanding(); return; }
-      pendingDiscard = null; draft = { ...draftBase }; nTitle = ''; nBody = ''; nAssignee = ''; noteText = ''; noteAgreement = false; createStage.clear(); bodyStage.clear(); noteStage.clear(); go?.(); }}
+      if (sel && cur) drafts.discardIssue(cur, sel.id); else if (creating && cur) drafts.discardNew(cur);
+      pendingDiscard = null; go?.(); }}
     oncancel={cancelDiscard} />
   <!-- Deleting is the DANGER confirmation (board #29): the dialog names the
        captured issue, nothing reaches boardDelete before the confirm, and

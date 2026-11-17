@@ -84,7 +84,9 @@ for (const [door, target, lands] of rows) for (const end of ['answer', 'error'] 
       assert.equal(writes, 1, 'control: the mutation completed');
       assert.ok(dashVisible(app), 'control: the completion returned to the Dashboard');
       release(); await flush(app);
-      if (lands && end === 'answer') assert.match(shown(app), /PENDING ANSWER/u, 'the person\u2019s last ask still opens');
+      // #148 (ruling 20): the open still lands; for the issue just SAVED, its answer was asked before the
+      // Save, so it cannot move the record's base back: the editor opens on the saved text.
+      if (lands && end === 'answer') assert.match(shown(app), door === 'save' && target === 7 ? /SAVED/u : /PENDING ANSWER/u, 'the person\u2019s last ask still opens');
       if (lands && end === 'error') assert.match(error(app), /PENDING ERROR/u, 'and its own error is said');
       if (!lands) {
         assert.ok(!shown(app).includes('PENDING ANSWER'), 'an old read cannot reopen the issue just deleted');

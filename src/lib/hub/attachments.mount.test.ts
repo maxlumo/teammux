@@ -82,10 +82,12 @@ test('a stage job whose .gitignore stat answers after clear() books its wait to 
 
 test('put takes the stage job\'s generation and has no default: a missing one is a type error, not the live value (#134)', async () => {
   const src = await readFile(new URL('./attachments.svelte.ts', import.meta.url), 'utf8');
-  assert.match(src, /const put = async \(dest: string, blob: Blob, gen: number\) =>/u);
+  // #148: an optional watch reports the job's own slot wait to its entry; the generation stays required.
+  assert.match(src, /const put = async \(dest: string, blob: Blob, gen: number, watch\?: JobWatch\) =>/u);
   assert.doesNotMatch(src, /gen: number = attachGen/u, 'no live-generation default');
   assert.match(src, /await ignoreSelf\(`\$\{ws\}\/\.tmm\/uploads\/\.gitignore`, gen\);/u, 'the gen goes through ignoreSelf');
   const calls = src.split('\n').filter((line) => /await put\(/u.test(line));
-  assert.equal(calls.length, 3, 'the three uploads: .gitignore, an image, a file');
-  for (const line of calls) assert.match(line, /, gen\);\s*$/u, `every put passes its gen: ${line.trim()}`);
+  assert.equal(calls.length, 5, 'the three uploads: .gitignore, an image, a file; and the store-owned set\'s image and file (#148)');
+  for (const line of calls) assert.match(line, /, gen(?:, watch)?\)/u, `every put names its job's generation: ${line.trim()}`);
+  for (const line of calls) assert.match(line, /, gen(?:, watch)?\);\s*$/u, `every put passes its gen: ${line.trim()}`);
 });

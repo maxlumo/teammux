@@ -32,6 +32,7 @@ import { SUSPEND } from '../files/download.ts';
 import { createBackendCatalog, type BackendCatalog } from '../core/agents.ts';
 import { createReviewState, type ReviewState } from '../files/review-state.ts';
 import { createAgentsDraft, type AgentsDraftStore } from '../hub/agents-draft.svelte.ts';
+import { createBoardDrafts, type BoardDrafts } from '../hub/board-drafts.svelte.ts';
 
 type Store = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 
@@ -58,6 +59,8 @@ export interface ServerState {
   /** The Agents editor's working copy (board #124): both of its hosts read it, so a fold or an unfold that
    * moves the editor keeps an unsaved definition. Memory only. */
   agents: AgentsDraftStore;
+  /** The board's unsaved work (board #148): a new issue, an edit, a note, kept by an unmount. */
+  board: BoardDrafts;
 }
 
 /** Re-read what a server's state keeps of its slots (board #335 ③b): an
@@ -77,6 +80,7 @@ export function createServerState(storage: Store): ServerState {
     backends: createBackendCatalog(),
     review: createReviewState(),
     agents: createAgentsDraft(),
+    board: createBoardDrafts(),
   };
 }
 

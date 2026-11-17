@@ -4,6 +4,69 @@ The `issues`/`issue_notes` board: fixed columns, per-project numbering, dispatch
 
 ## Rules and their reasons
 
+### An unmount is not a way out: the board's unsaved work is ONE record in the server's state (board #148, 2026-11-17)
+
+The Hub draws its drawer only while it fits (#132), so narrowing the window past that fit, or
+folding the phone, unmounted the drawer's embedded Board, and a new issue, an edit or a note
+being written there was gone with no question (builder's #147 note 4; reproduced on main 00ff58c6
+in a mount test and in real Chromium at 1280 → 700 → 1280). A first fix kept a copy in each Board
+and synchronised it with a store at chosen moments; two copies of one text drifted (validator-2's
+HOLD on 46b82967: a twin kept what was created, saved or discarded elsewhere; an old success
+cleared newer work; a twin adopted over a stale server snapshot), so the rule is now **one working
+copy** (leader's rulings 13, 16, 20, 21). `hub/board-drafts.svelte.ts` holds, per server and keyed
+by the board's project and "new" or the issue id, ONE record: the new form (title, body, assignee,
+images) or an issue's edit (the four fields WITH their base, #11) and its note (text, agreement,
+images). The record IS the editor's state for every instance that shows it: the Board derives
+its fields from the record by key and binds them through Svelte's function bindings to one edit
+door per part; it keeps only which editor is open, the caret and the scroll (a source pin says no
+local field exists). **Identity** (validator-2's round-1 HOLD, ruled note 29): the keys are data (a Map, so a project
+named `constructor` is a project), and every record gets an EPOCH from one counter of the store
+that never restarts, so a record made later under the same key is another record. **Revisions**:
+every edit of a part bumps that part's revision; a Save, a note post and a Create capture (epoch,
+revision) with their payload and, on success, act only on that record and reset the part only
+while the revision is still the one sent, so newer work stays (a Save still moves the base): a
+late Create of a discarded form cannot clear the new form typed after it. **The base
+moves only forward**, by the server's own `updated_at` kept on the record, for EVERY way it moves
+(one test, `behind`; review P2-R1): a read answers the issue's time, and a Save's answer carries the
+`updated_at` that save wrote (`hub_board_save`). An answer older than the base is dropped, a list
+read must be strictly newer, and after a Save only a strictly newer answer moves it again, so a
+read that began before a Save, in either instance, cannot undo it, and the late answer of an older
+Save (its sender unmounted, a twin saving newer text meanwhile) moves nothing; its part's reset
+still follows its own revision, and a committed save is never shown as a failure. An older server
+answers a Save with no time: the base takes what was saved, as before. A field the person did not
+change follows the base (#11's rebase), for every instance at once. Residual: the server's time is
+in seconds, so two changes of one issue inside one second whose answers cross can leave the older
+base until the next change (two Saves inside one second: the first answer to arrive moves it, the
+other is behind it); no text is lost. **Clears** happen in the record, so a
+mounted twin sees them in the same tick: Create removes the new record (the twin shows an empty
+form), a confirmed Discard from any guarded exit (#147's close of the drawer included) resets the
+open parts to the base, a Save shows the saved text clean, and a delete removes the issue's record
+and closes a twin's editor of it (the store remembers it is gone, and nothing recreates it). Clean
+records are not pruned; a remounted host reopens the editor it had only when its record is dirty.
+**Uploads are the store's jobs** (ruling 20, replacing ruling 4's Q1; ruling 29): each staged file
+has its own id and belongs to the record it was staged into (taken before its first await); it
+writes its entry and its token only while that record is still the one under its key and its own
+entry is still there, so a removed chip or a Discard retires it and its answer writes nothing (it
+never creates a record). A Board unmount does not retire it: it ends done or failed, and its token
+is written at the paste-time offset, which survives an involuntary unmount (ruling 33); only when
+the text is now shorter than that offset does it go at the end. A retired job writes nothing. While it waits for
+a transfer slot its ENTRY says Waiting (#134), so every host showing that record says it, and a host
+showing another record does not (ruling 36). Before each request of its own (the uploads folder,
+the `.gitignore`'s two stats, the image's encoding) and before each call into the transfer layer
+(the `.gitignore` and each file's upload) a job asks one liveness question, its record is the one
+it was staged into and its own entry is still there, and a retired job starts nothing more of its
+own (ruling 36 as amended, note 45). The exceptions (ruling 33): a request already sent may finish,
+and a file it already committed stays in `.tmm/uploads` as an orphan, referenced by nothing; and
+what one upload does once called (its wait for a transfer slot, the begin, the chunks, a resume) is
+the transfer's own sequence, which the stager does not cancel, in this composer or the chat's, so a
+job retired while its upload waits for a slot still begins that upload when one frees (one orphan
+file, nothing written into a draft; the remedy, the transfer layer's own cancel for both composers,
+is #158). The
+chat composer keeps its own staged set. Not kept: the caret, the selection, the scroll, the undo
+stack; drafts across an app restart; the project page's typed fields (#147's residual). Pins:
+`Board.drafts.mount.test.ts`, validator-2's `doors.test.ts` rows, `board-drafts.test.ts`, and
+`Board.source.test.ts` (no local editor field).
+
 ### An issue knows when it was done (board #108, 2026-11-11)
 
 `issues.done_at` (schema v41) is when the issue last ENTERED done: the move

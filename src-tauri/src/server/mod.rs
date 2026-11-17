@@ -682,6 +682,9 @@ mod ask_tests;
 mod dashboard_tests;
 
 #[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
+mod board_save_tests;
+
+#[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
 mod find_tests;
 
 #[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
