@@ -154,6 +154,15 @@
   construction: pass the shown issue's `updated_at` into both for
   `makeIssue`, or assert that the record exists. One line each.
 
+- [ ] The team editor's draft keeps the rev it was read at (`base`) and what
+  was read (`read`) as TWO optional fields, guarded by `configValid` ("a rev
+  without what was read is not saveable"). Every writer sets both together
+  today, so the guard never fires; the better shape is ONE field
+  (`{rev, description, members}`), so a writer cannot set one without the
+  other and the guard becomes a type fact. Leader's ruling 21 and reviewer's
+  note 25 on #155 (2026-11-17): `hub/config-draft.ts`, `AgentsPage.svelte`
+  (`teamEditor`, `rebaseRefusedTeam`). No behaviour change.
+
 ## C. Quality Debt (P2)
 
 - [x] Hub decomposition (#114 family, through #136, 2026-09-09):
