@@ -1,6 +1,7 @@
 <script>
   import CommandButton from '../ui/CommandButton.svelte';
   import { onDestroy, untrack, tick as settled } from 'svelte';
+  import { JUMP_HIT_MS } from '../ui/motion.ts';
   import Icon from '../ui/Icon.svelte';
   import ChatImage from './ChatImage.svelte';
   import TurnRail from './TurnRail.svelte';
@@ -444,7 +445,7 @@
     syncAsk(askDir, true);
     hitId = String(id);
     clearTimeout(hitTimer);
-    hitTimer = setTimeout(() => { hitId = ''; }, 1600);
+    hitTimer = setTimeout(() => { hitId = ''; }, JUMP_HIT_MS);
     return true;
   }
   onDestroy(() => clearTimeout(hitTimer));
@@ -1213,10 +1214,9 @@
      of the feed's 10px (9px compact) gap: one speaker, one block. */
   .msg.cont { margin-top: -6px; }
   :global(.hub-root.compact) .msg.cont { margin-top: -5px; }
-  /* The centre's jump landed here (board #322): one accent ring that fades
-     out on the shared tempo — no new keyframe, no layout change. */
+  /* The centre's jump landed here (board #322): the app's one jump mark (.jump-hit, app.css)
+     fades out on the shared tempo — no new keyframe, no layout change. */
   .msg, .sys-item { transition: box-shadow var(--t-move) ease; }
-  .jump-hit { box-shadow: 0 0 0 2px var(--accent-ink); border-radius: var(--ui-radius-control); }
   /* Both sides hug their content (default column-flex STRETCH made every
      agent bubble 76% wide, leaving a short line's inline time stranded at
      the far right). */

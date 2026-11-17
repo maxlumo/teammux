@@ -1298,6 +1298,11 @@ button.side-win:hover { background: var(--surface2); color: var(--text); }
   corner-shape: round;
 }
 
+/* The ONE jump-landing mark: what a jump landed on (a message, board #322; a file's row, board
+   #151) carries it for JUMP_HIT_MS (ui/motion.ts). An accent ring, no layout change; the host fades
+   it with its own box-shadow transition on --t-move. */
+.jump-hit { box-shadow: 0 0 0 2px var(--accent-ink); border-radius: var(--ui-radius-control); }
+
 /* Rendered-markdown bodies (chat bubbles, skill previews). Compact rhythm —
    these live inside small containers, not documents. */
 .md :is(p, ul, ol, pre, blockquote, table) { margin: 0.35em 0; }

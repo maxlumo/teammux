@@ -32,6 +32,10 @@ export function fastMs(): number {
   return reducedMotion() ? 0 : T_FAST_MS;
 }
 
+/** How long the ONE jump-landing mark (`.jump-hit`, app.css) stays on what a jump landed on: a
+ * message (board #322) or a file's row (board #151). */
+export const JUMP_HIT_MS = 1600;
+
 /** The stagger the `.reveal*` atoms add to their last rows (app.css: 7 × 30ms). */
 export const REVEAL_STAGGER_MS = 210;
 

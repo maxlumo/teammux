@@ -34,6 +34,7 @@
   import ConfirmDialog from '../ui/ConfirmDialog.svelte';
   import PathChooser from './PathChooser.svelte';
   import { PathFind } from './path-find.svelte.ts';
+  import { OwnedToken } from '../core/owned-token.ts';
   import { entryInfo, entryKind, fileIcon, formatDate, formatSize } from './file-format.ts';
   import OperationFeedback from '../ui/OperationFeedback.svelte';
   import { createFeedbackLifetime } from '../ui/feedback-lifetime.ts';
@@ -47,7 +48,8 @@
   import SideHandle from '../ui/SideHandle.svelte';
   import GitPanel from './GitPanel.svelte';
   import { hoverInfo } from '../ui/hover.ts';
-  import { revealMs } from '../ui/motion.ts';
+  import { JUMP_HIT_MS, revealMs } from '../ui/motion.ts';
+  import { blockStrayDrops, dragHasFiles, listHit } from './list-drop.ts';
   import { createPersistedList } from './persisted-list.ts';
   import { t } from '../core/i18n.svelte.ts';
   import { layout } from '../app/layout.svelte.ts';
@@ -262,6 +264,7 @@
     localDir = '/storage/emulated/0/Download/TmuxMobile/';
   }
   async function openLocalFiles() {
+    reveals.retire(); // the tap ends a pending Show in folder, before this door's own read (#151)
     try {
       await readDownloads();
       view = 'local';
@@ -625,7 +628,7 @@
   });
 
   function openGitView() {
-    view = 'git';
+    reveals.retire(); view = 'git';
     navPush();
   }
 
@@ -774,7 +777,7 @@
     loadDir(path);
   }
   function popDir() {
-    const prev = fileNav.popDirectory(cwd);
+    reveals.retire(); const prev = fileNav.popDirectory(cwd);
     navTick++;
     if (prev == null) return false;
     // A directory link's step (board #431): back to the preview it was
@@ -787,7 +790,7 @@
   /** Forward undoes the last Back — the browser pair (board #187, owner:
    * "类似浏览器后退前进的按钮，方便我跳转位置后快速回来"). */
   function fwdDir() {
-    const next = fileNav.forwardDirectory(cwd);
+    reveals.retire(); const next = fileNav.forwardDirectory(cwd);
     navTick++;
     if (next == null) return false;
     pendingSlide = 'fwd';
@@ -1024,14 +1027,18 @@
   let revealTimer = null;
   let pendingSlide = ''; // 'fwd' | 'back' — set by the navigation, consumed when its answer lands
   let loadSeq = 0;
-  async function loadDir(path, purpose = 'navigate') {
-    if (purpose === 'navigate') { fileNav.nextFile(); fileNav.resetFiles(); pathFind.retire(); }
+  /** `land` (board #151): an act that owns this listing; `current()` says it still does, `apply()`
+   * runs just before the listing shows. A stale land shows and says nothing. */
+  async function loadDir(path, purpose = 'navigate', land = null) {
+    if (purpose === 'navigate') { fileNav.nextFile(); fileNav.resetFiles(); pathFind.retire(); reveals.retire(); }
     const my = ++loadSeq; // several callers can navigate concurrently around a
     loading = true;       // session switch — the NEWEST intent wins (DirPicker's rule)
     error = '';
     try {
       const r = await fsList(path, showHidden);
       if (my !== loadSeq) return;
+      if (land && !land.current()) { loading = false; return; }
+      land?.apply();
       const navigated = path !== cwd;
       if (navigated && pendingSlide) navAnim(pendingSlide);
       revealDir = navigated || !entries.length ? path : '';
@@ -1047,6 +1054,7 @@
       ({ view, currentFile } = directoryLoadState({ view, currentFile }, purpose));
     } catch (e) {
       if (my !== loadSeq) return;
+      if (land && !land.current()) { loading = false; return; }
       error = e.message;
     }
     pendingSlide = '';
@@ -1062,6 +1070,29 @@
     window.addEventListener('ws-reconnected', onReconn);
     return () => window.removeEventListener('ws-reconnected', onReconn);
   });
+
+  // Board #151: the file's folder, its row given the one jump mark; an OWNED reveal (core/owned-token), minted at the TAP.
+  let markPath = $state(''), markTimer = 0; const reveals = new OwnedToken();
+  function showInFolder() {
+    const file = currentFile; if (!file) return;
+    const token = reveals.begin(ownerNow());
+    const go = () => {
+      if (!alive || !reveals.live(token)) return;
+      const single = !listShown;
+      if (single && view === 'edit') view = 'preview'; // the edit was discarded: the editor goes, as on every guarded exit
+      const previous = fileLocation(), parent = file.path.replace(/\/[^/]+\/?$/u, '') || '/';
+      if (file.name.startsWith('.')) showHidden = true; // in no listing without them: the one setting turns on, visibly
+      const current = () => alive && reveals.live(token) && !(single && isEdited); // belt: never closes unsaved text
+      void loadDir(parent, 'reveal', { current, apply: () => {
+        navPush(); fileNav.rememberLink(previous); // Back: where the person was (its listing and preview), both layouts
+        if (single) { fileNav.nextFile(); currentFile = null; view = 'list'; }
+        navTick++;
+        markPath = file.path; clearTimeout(markTimer); markTimer = setTimeout(() => { markPath = ''; }, JUMP_HIT_MS);
+        void tick().then(() => fileListEl?.querySelector('.file-row.jump-hit')?.scrollIntoView({ block: 'center' }));
+      } });
+    };
+    if (listShown) go(); else leaveEditor(go);
+  }
 
   function goUp() {
     const parent = cwd.replace(/\/[^/]+\/?$/, '') || '/';
@@ -1175,8 +1206,8 @@
   // Files' owner (a session, the server, its scope either way): a find is minted FOR the owner it
   // was raised under and retires when Files' owner becomes anything else, or Files goes (#144).
   const ownerNow = () => `${session}|${scope.runtime.id}|${scope.eligible?.() ?? true}`;
-  $effect(() => { const now = ownerNow(); untrack(() => pathFind.own(now)); });
-  $effect(() => () => pathFind.retire());
+  $effect(() => { const now = ownerNow(); untrack(() => { pathFind.own(now); reveals.own(now); }); });
+  $effect(() => () => { pathFind.retire(); reveals.retire(); clearTimeout(markTimer); });
 
   function openPreviewRef(ref) {
     const docDir = currentFile?.path ? currentFile.path.slice(0, currentFile.path.lastIndexOf('/')) : cwd;
@@ -1189,7 +1220,7 @@
   async function openEntry(entry, linked = false) {
     // Another entry, a file or a directory: an older reference's find ends (#144 note 24); this
     // operation's own token is taken here, before its first await (note 29).
-    const findToken = pathFind.begin(untrack(ownerNow));
+    const findToken = pathFind.begin(untrack(ownerNow)); reveals.retire(); // a newer open ends a reveal (#151)
     if (entry.type === 'dir') {
       navPush();
       navTo(entry.path, 'fwd');
@@ -1323,7 +1354,7 @@
   }
 
   function startEdit() {
-    loadHljs(); // the editor's highlight overlay follows the same lazy load
+    reveals.retire(); loadHljs(); // a newer intent ends a pending Show in folder (#151); the overlay loads lazily
     // An unsaved working copy of this file, left by an instance that was unmounted
     // (the drawer when the Hub turns compact, board #126), is the editor's again.
     const kept = memory.draft(session, currentFile.path);
@@ -1420,7 +1451,7 @@
   }
 
   function backToList() {
-    applyFileBack(fileNav.backFromPreview({ cwd, currentFile, fromGit }));
+    reveals.retire(); applyFileBack(fileNav.backFromPreview({ cwd, currentFile, fromGit }));
   }
 
   function applyFileBack(step) {
@@ -1731,7 +1762,6 @@
   let dragOver = $state(false);
   let fileListEl = $state(null);
 
-  const dragHasFiles = (e) => Array.from(e.dataTransfer?.types || []).includes('Files');
   function onListDragOver(e) {
     if (!dragHasFiles(e)) return;
     e.preventDefault();
@@ -1752,44 +1782,9 @@
     if (files.length) await uploadBlobFiles(files);
   }
 
-  // A missed drop must not NAVIGATE the tab to the file (which tears down the
-  // whole app, socket included). While Files is visible in a browser, stray
-  // drags over the window are neutralized; the listing's own handlers still
-  // run first in the bubble.
-  $effect(() => {
-    // Only the desktop app takes drops natively (#474): the Android app's
-    // drops are the HTML5 ones, so it guards stray drops as a browser does.
-    if (!visible || isTauriDesktop) return;
-    const block = (e) => { if (dragHasFiles(e)) e.preventDefault(); };
-    window.addEventListener('dragover', block);
-    window.addEventListener('drop', block);
-    return () => {
-      window.removeEventListener('dragover', block);
-      window.removeEventListener('drop', block);
-    };
-  });
-
-  // The desktop app's half: the listener EXISTS only while this instance is
-  // visible — that is the real gate against the parked page-layer twin (App's
-  // hidden layer keeps LAYOUT under visibility:hidden, and bare
-  // checkVisibility() does NOT check the visibility property — its
-  // visibilityProperty option defaults false — so a rect test alone, or a
-  // bare checkVisibility, would still let the hidden instance double-claim a
-  // drop). The in-test visibility check stays as defense in depth, with the
-  // option set and a computed-style fallback for engines without the API.
-  function listHit(pos) {
-    const el = fileListEl;
-    if (!el) return false;
-    const shown = el.checkVisibility
-      ? el.checkVisibility({ visibilityProperty: true, checkVisibilityCSS: true })
-      : getComputedStyle(el).visibility !== 'hidden';
-    if (!shown) return false;
-    // The webview reports PHYSICAL pixels; client rects are CSS pixels.
-    const dpr = window.devicePixelRatio || 1;
-    const x = pos.x / dpr, y = pos.y / dpr;
-    const r = el.getBoundingClientRect();
-    return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
-  }
+  // Only the desktop app takes drops natively (#474); elsewhere stray drops are guarded (list-drop.ts).
+  $effect(() => { if (visible && !isTauriDesktop) return blockStrayDrops(window); });
+  // The desktop app's half: the listener EXISTS only while this instance is visible (list-drop.ts).
   $effect(() => {
     // The DESKTOP app only (#474): wry 0.54.2 has no Android drop handler, and
     // its paths there would be content:// URIs named like the picker's were.
@@ -1800,7 +1795,7 @@
       const un = await tauriWebview.getCurrentWebview().onDragDropEvent((ev) => {
         const t = ev.payload.type;
         if (t === 'leave') { dragOver = false; return; }
-        const hit = listHit(ev.payload.position);
+        const hit = listHit(fileListEl, ev.payload.position);
         if (t === 'enter' || t === 'over') dragOver = hit;
         else if (t === 'drop') {
           dragOver = false;
@@ -2004,7 +1999,7 @@
         <div class="loading">{t('loading')}</div>
       {:else}
         {#each entries as entry (entry.path)}
-          <div class="file-row" class:broken={entry.type === 'broken'} oncontextmenu={(event) => contextFile(event, entry)}
+          <div class="file-row" class:broken={entry.type === 'broken'} class:jump-hit={entry.path === markPath} oncontextmenu={(event) => contextFile(event, entry)}
             use:longpress={{ onlongpress: (at) => openFileMenu(at, 'entry', entry) }}>
             <button class="file-main" onclick={() => { if (!selecting()) rowHandlers.open(entry); }} use:hoverInfo={() => entryInfo(entry)}>
               <span class="file-icon" class:is-link={entry.is_symlink}>
@@ -2034,6 +2029,8 @@
     </div>
 {/snippet}
 
+{#snippet folderDoor()}<CommandButton variant="icon" icon="folder" label={t('filesShowInFolder')} onclick={showInFolder} />{/snippet}
+
 {#snippet previewPanel()}
     <!-- File preview -->
     <div class="preview-header compact-tools">
@@ -2041,6 +2038,7 @@
       {#if !listShown}{@render serverDoor()}{/if}
       <span class="preview-name" title={currentFile.name}>{currentFile.name}</span>
       <div class="preview-actions">
+        {@render folderDoor()}
         {#if isLinedPreview}
           <CommandButton variant="icon" icon={wrapLines ? 'wrap-text' : 'no-wrap'} label={t('editorWrap')}
             pressed={wrapLines} onclick={() => wrapLines = !wrapLines} />
@@ -2052,9 +2050,9 @@
           pressed={isBookmarked(currentFile.path)} onclick={() => toggleBookmark(currentFile.path)} />
         <CommandButton variant="icon" icon="download" label={t('filesDownload')} onclick={() => handleDownload(currentFile.path)} />
         <CommandButton variant="icon" icon="refresh" label={t('filesRefresh')} onclick={() => reloadPreview(true)} />
-        <CommandButton variant="icon" icon="info" label={t('filesInfo')} onclick={() => { view = 'info'; navPush(); }} />
+        <CommandButton variant="icon" icon="info" label={t('filesInfo')} onclick={() => { reveals.retire(); view = 'info'; navPush(); }} />
         {#if readingEligible}
-          <CommandButton variant="icon" icon="maximize" label={t('filesReading')} onclick={() => { reading = true; navPush(); }} />
+          <CommandButton variant="icon" icon="maximize" label={t('filesReading')} onclick={() => { reveals.retire(); reading = true; navPush(); }} />
         {/if}
       </div>
     </div>
@@ -2083,6 +2081,7 @@
       <span class="preview-name" title={currentFile.name}>{currentFile.name}</span>
       {#if isEdited}<span class="preview-dirty">*</span>{/if}
       <div class="preview-actions">
+        {@render folderDoor()}
         <CommandButton variant="icon" icon={wrapLines ? 'wrap-text' : 'no-wrap'} label={t('editorWrap')} pressed={wrapLines}
           onclick={() => { wrapLines = !wrapLines; requestAnimationFrame(syncEditorScroll); }} />
         <CommandButton variant="icon" icon="undo" label={t('filesUndo')} onclick={undo} disabled={!undoStack.length && editContent === editOriginal} />
@@ -2477,6 +2476,7 @@
   .file-list.panel-open { overflow: hidden; touch-action: none; }
   .file-row {
     display: flex; align-items: center; border-bottom: 1px solid var(--border2);
+    transition: box-shadow var(--t-move) ease; /* the jump mark fades as in the chat (#151) */
   }
   /* A running download in the Downloads view is the slot's own card, inset
      like the list's rows. */

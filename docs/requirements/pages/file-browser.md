@@ -57,6 +57,7 @@ directory, or the server's home directory when no session is open yet.
 - Tap the server door → App's server popover (rail / Settings dialect); pick a server → focus moves there, Files shows that server's tree
 - Tap directory → navigate into it
 - Tap file → preview (or info page if not previewable, or if file size > 5 MB and the kind is not streamed — video and audio stream at any size)
+- **Show in folder** / **在文件夹中显示** (board #151, owner 2026-11-17): the first button of the preview's and the editor's head, wherever the file came from (the list, a chat path, a #144 match, a project-page link, a bookmark, the search; inside or outside the project). It lists the file's folder and marks the file's row with the chat's jump mark for 1.6 s, scrolled to the middle. Where the list and the preview show side by side (the split) the preview stays; elsewhere (phone, the drawer, a narrow window) the preview closes once the folder is listed, and Back returns to that preview. An unsaved edit asks first (the editor's Keep / Discard). A folder that cannot be listed shows the usual error and keeps the preview. Back returns to where the person was in both layouts (in the split, with the preview still open). A hidden file (a name starting with ".") turns Files' show-hidden setting on, visibly, so its row is listed and marked.
 - Review comments (board #434, `design-docs/pages/files-review.md`): in a code
   or markdown preview of a file inside a project, selecting text offers
   "＋ Comment"; the comment is a card beside the preview (or folded under it

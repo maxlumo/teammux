@@ -6,6 +6,8 @@ import { readFile } from 'node:fs/promises';
 const source = await readFile(new URL('./Files.svelte', import.meta.url), 'utf8');
 // The download attempt moved out of Files (board #447): its rules are pinned where the text lives.
 const saveFile = await readFile(new URL('./save-file.ts', import.meta.url), 'utf8');
+// Files' drop helpers, moved unchanged by board #151 (the pins below read them where they live).
+const listDrop = await readFile(new URL('./list-drop.ts', import.meta.url), 'utf8');
 
 test('copy and download feedback share the UI owner and never restore private toast/ring chrome (#167)', () => {
   // The slots may coexist, but two absolutely positioned toasts overlapped.
@@ -144,7 +146,7 @@ test('an OS drag onto the listing uploads into the CURRENT directory (board #22)
   // internal drag carries no Files type and must pass through untouched).
   assert.match(source, /ondragover=\{onListDragOver\} ondragleave=\{onListDragLeave\} ondrop=\{onListDrop\}/u,
     'the listing is the drop target');
-  assert.match(source, /Array\.from\(e\.dataTransfer\?\.types \|\| \[\]\)\.includes\('Files'\)/u,
+  assert.match(listDrop, /Array\.from\(e\.dataTransfer\?\.types \|\| \[\]\)\.includes\('Files'\)/u,
     'only real OS file drags engage');
   assert.match(source, /if \(e\.currentTarget\.contains\(e\.relatedTarget\)\) return;/u,
     'entering a child row is not leaving the listing');
@@ -156,16 +158,17 @@ test('an OS drag onto the listing uploads into the CURRENT directory (board #22)
   // 82da1c9) and .page-layer.hidden is exactly visibility:hidden.
   assert.match(source, /if \(!isTauriDesktop \|\| !visible\) return;[\s\S]{0,700}?onDragDropEvent/u,
     'the webview listener mounts only while visible (and only in the desktop app, #474), and unmounts with it');
-  assert.match(source, /checkVisibility\(\{ visibilityProperty: true, checkVisibilityCSS: true \}\)/u,
+  assert.match(source, /const hit = listHit\(fileListEl, ev\.payload\.position\);/u, 'the webview drop asks the list helper about THIS instance\'s list');
+  assert.match(listDrop, /checkVisibility\(\{ visibilityProperty: true, checkVisibilityCSS: true \}\)/u,
     'the defense-in-depth check names the option — a bare call ignores visibility:hidden');
-  assert.match(source, /getComputedStyle\(el\)\.visibility !== 'hidden'/u,
+  assert.match(listDrop, /getComputedStyle\(el\)\.visibility !== 'hidden'/u,
     'and falls back to computed style where the API is missing');
-  assert.match(source, /pos\.x \/ dpr/u, 'physical pixels are converted before the rect test');
+  assert.match(listDrop, /pos\.x \/ dpr/u, 'physical pixels are converted before the rect test');
   // A missed drop must not navigate the tab away (that tears down the app):
   // stray drags are neutralized at the window while Files is visible, browser
   // only — and removed when it is not.
-  assert.match(source, /if \(!visible \|\| isTauriDesktop\) return;/u, 'the guard is visible-gated and off only in the desktop app (the Android app\'s drops are the HTML5 ones, #474)');
-  assert.match(source, /window\.removeEventListener\('drop', block\);/u, 'and it cleans up after itself');
+  assert.match(source, /\$effect\(\(\) => \{ if \(visible && !isTauriDesktop\) return blockStrayDrops\(window\); \}\);/u, 'the guard is visible-gated and off only in the desktop app (the Android app\'s drops are the HTML5 ones, #474)');
+  assert.match(listDrop, /win\.removeEventListener\('drop', block\);/u, 'and it cleans up after itself');
 });
 
 test('below its own path, a tab visit climbs to the parent — never the terminal (board #47)', () => {
@@ -303,7 +306,7 @@ test('reading mode: the header hides as a cut, the return floats above the safe 
   assert.match(exit, /bottom: calc\(16px \+ var\(--sab\)\);/u, 'above the phone\'s safe area');
   assert.match(exit, /min-width: 44px; min-height: 44px;/u, 'a touch target');
   assert.match(source, /<CommandButton variant="secondary" iconOnly icon="minimize" label=\{t\('filesReadingExit'\)\}/u);
-  assert.match(source, /<CommandButton variant="icon" icon="maximize" label=\{t\('filesReading'\)\} onclick=\{\(\) => \{ reading = true; navPush\(\); \}\}/u, 'entering is a layer: Back can leave it');
+  assert.match(source, /<CommandButton variant="icon" icon="maximize" label=\{t\('filesReading'\)\} onclick=\{\(\) => \{ reveals\.retire\(\); reading = true; navPush\(\); \}\}/u, 'entering is a layer: Back can leave it (and a newer intent ends a pending Show in folder, #151)');
   // Reading mode is offered on the touch layout only, never for an image, a
   // video or a sound (the Lightbox / the players are their own surface), and it does not
   // outlive the preview or the page.
@@ -432,7 +435,7 @@ test('upload and drop ask isAndroid BEFORE isTauri: only the desktop app picks p
     'Android first, to the WebView picker; the plugin only after it');
   assert.ok(upload.indexOf('isAndroid') < upload.indexOf('tauriDialog'), 'the plugin is never reached on Android');
   assert.match(source, /if \(!isTauriDesktop \|\| !visible\) return;\s*let unlisten = null, dead = false;/u, 'the native drop listener is the desktop app\'s only (platform.ts\' one isTauriDesktop flag)');
-  assert.match(source, /if \(!visible \|\| isTauriDesktop\) return;\s*const block = /u, 'the Android app guards stray HTML5 drops as a browser does');
+  assert.match(source, /if \(visible && !isTauriDesktop\) return blockStrayDrops\(window\);/u, 'the Android app guards stray HTML5 drops as a browser does');
 });
 
 test('the browser picker is ONE hidden input in the markup, reused, its value cleared before each pick and after each read (#474 review P2-A)', () => {

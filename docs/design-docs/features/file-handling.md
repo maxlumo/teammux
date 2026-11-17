@@ -1221,6 +1221,40 @@ The `FilePreview` body calls `renderMarkdown` from `src/lib/core/markdown.ts` �
 ### Heavy preview libraries load on first use
 pdf.js, mermaid and highlight.js (+15 grammars) are `import()`ed by memoized loaders (`loadPdfjs`, `loadMermaid`, `loadHljs`) in `file-preview.ts` the first time a PDF, a mermaid fence or a code/text file is opened. Files is statically imported by App and the Hub drawer, so the static imports it had put 1.5 MB into the entry chunk of the primary (Android) target: 2.30 MB (652 KB gzip) before, 1.14 MB (344 KB gzip) after (review, 2026-09-03). The highlighter is a `$state`: the lined preview and the editor overlay render escaped-and-plain until it lands, then re-render highlighted; a markdown file with no diagram never loads mermaid. KaTeX stays static because `core/markdown.ts` (chat) needs it on the first message.
 
+### Show in folder is a folder navigation that owns its listing (board #151, 2026-11-17)
+
+The owner ("增加一个按钮，打开这个文件所在的文件夹，不然我找不到这个文件在哪"): a file opened
+from a reference left the list wherever it was. `showInFolder` lists the file's parent through
+`loadDir(parent, 'reveal', land)`. **The reveal is an owned operation** (validator-2's HOLD on
+15eab85b, ruled note 13; `core/owned-token.ts`, the one mechanism #144 and #150 use): its token is
+minted for Files' owner (session, server, scope eligibility) at the TAP, synchronously, before the
+unsaved-edit confirm and before the listing. It is retired for good by an owner change (an edge,
+so a scope that goes away and comes back stays dead), by the person's newer intent (another file
+or folder opened, a navigation, Back or Forward, another Show in folder, and in the preview
+itself Edit, Info, Reading mode, and the list toolbar's Git and Downloads views) and by unmount;
+a change TO its own owner never retires it. Every door retires it as its FIRST statement, before any
+await of its own (validator-2's round-2 HOLD, ruled note 38: the Downloads door had retired it
+only after its own read, so a listing landing during that read still marked the row). The preview head's other actions do not change what
+the pane shows (wrap, bookmark, download, refresh of the same file), so they leave it. One belt
+that does not depend on that list: in a single pane a listing never lands over an editor holding
+unsaved text (validator-2's round-1 HOLD, ruled note 26: a late listing had closed an editor
+opened after the tap, with no question). After a Discard in the confirm the editor goes first,
+as on every guarded exit. A retired confirm lists nothing after Discard; a retired
+listing shows, marks and says nothing, not even its error. The first form read predicates when
+the answer landed, so a scope away and back revived a stale listing. `land.apply()` runs only on
+success: it records the tap-time location as the Back step in BOTH layouts (`fileNav.rememberLink`,
+#431's directory-link entry), so Back returns to that listing and, in the split, to the preview
+as it was (the first form recorded a plain directory step, whose Back closed the preview); a
+single pane then closes the preview. A single pane goes through `leaveEditor` first, so an
+unsaved edit asks; the split leaves nothing, so nothing asks. A HIDDEN target (a name starting
+with ".") is in no listing while hidden files are off, so the reveal turns the toolbar's one
+show-hidden setting on, visibly, and it stays on as if the person had pressed it. The row's mark
+is the app's ONE jump mark, `.jump-hit` in app.css (moved unchanged out of `Feed.svelte`, which
+uses it for a message a jump landed on), held for `JUMP_HIT_MS` (ui/motion.ts) by both hosts;
+`jump-hit.source.test.ts` pins that it exists once. The door table, `Files.show-folder.mount.test.ts`,
+walks testing.md's list: each door × the confirm and the listing, for a late listing and a late
+error, and a fresh tap arriving with its owner in both orders.
+
 ### Navigation ownership (#110, 2026-09-09)
 
 `file-nav.ts` owns the non-reactive directory and linked-preview histories,
