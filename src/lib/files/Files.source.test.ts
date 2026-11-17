@@ -468,3 +468,29 @@ test('an upload goes to ONE destination and its file is never read whole (#498, 
   assert.match(source, /await handle\.seek\(start, tauriFs\.SeekMode\.Start\);/u, 'a native path is read per chunk from an open handle');
   assert.doesNotMatch(source, /readAsDataURL|tauriFs\.readFile\(filePath\)|uploadSizeError|UPLOAD_MAX/u, 'no whole-file read, no size cap');
 });
+
+// Board #151 (validator-2's round-1 audit, leader's ruling: pins on a side commit): the reveal is
+// ONE owned operation (core/owned-token.ts). Its owner rows are bound to Files' owner effect, and
+// every door with its own code path retires it. Each pin names the line it guards.
+test('Show in folder: the owner token is bound to Files\' owner, and every own-path door retires it (#151)', () => {
+  assert.match(source, /const ownerNow = \(\) => `\$\{session\}\|\$\{scope\.runtime\.id\}\|\$\{scope\.eligible\?\.\(\) \?\? true\}`;/u,
+    'the owner is the session, the server and its scope eligibility');
+  assert.match(source, /\$effect\(\(\) => \{ const now = ownerNow\(\); untrack\(\(\) => \{ pathFind\.own\(now\); reveals\.own\(now\); \}\); \}\);/u,
+    'an owner change in either direction (session, server, scope) retires a reveal minted for another owner');
+  assert.match(source, /const token = reveals\.begin\(ownerNow\(\)\);\n {4}const go = \(\) => \{\n {6}if \(!alive \|\| !reveals\.live\(token\)\) return;/u,
+    'minted at the tap, before the unsaved-edit confirm; the confirm callback checks it first');
+  assert.match(source, /const current = \(\) => alive && reveals\.live\(token\)/u, 'the listing and its error land only for a live token');
+  assert.match(source, /function popDir\(\) \{\n {4}reveals\.retire\(\);/u, 'Back (a directory step) retires it');
+  assert.match(source, /function fwdDir\(\) \{\n {4}reveals\.retire\(\);/u, 'Forward retires it');
+  assert.match(source, /function backToList\(\) \{\n {4}reveals\.retire\(\);/u, 'Back from the preview retires it');
+  assert.match(source, /if \(purpose === 'navigate'\) \{ fileNav\.nextFile\(\); fileNav\.resetFiles\(\); pathFind\.retire\(\); reveals\.retire\(\); \}/u, 'a navigation retires it');
+  assert.match(source, /const findToken = pathFind\.begin\(untrack\(ownerNow\)\); reveals\.retire\(\);/u, 'a newer open retires it');
+  assert.match(source, /\$effect\(\(\) => \(\) => \{ pathFind\.retire\(\); reveals\.retire\(\); clearTimeout\(markTimer\); \}\);/u, 'unmount retires it');
+  // Round 2 (validator-2 note 25, ruled 26): the person's newer intent in the preview, and the belt.
+  assert.match(source, /function startEdit\(\) \{\n {4}reveals\.retire\(\);/u, 'Edit retires it');
+  assert.match(source, /onclick=\{\(\) => \{ reveals\.retire\(\); view = 'info'; navPush\(\); \}\}/u, 'Info retires it');
+  assert.match(source, /onclick=\{\(\) => \{ reveals\.retire\(\); reading = true; navPush\(\); \}\}/u, 'Reading mode retires it');
+  assert.match(source, /function openGitView\(\) \{\n {4}reveals\.retire\(\); view = 'git';/u, 'the Git view retires it');
+  assert.match(source, /async function openLocalFiles\(\) \{\n {4}reveals\.retire\(\);[^\n]*\n {4}try \{\n {6}await readDownloads\(\);/u, 'the Downloads TAP retires it, before the door\'s own read (round 3, note 38)');
+  assert.match(source, /const current = \(\) => alive && reveals\.live\(token\) && !\(single && isEdited\);/u, 'the belt: a single pane never lands over unsaved text');
+});

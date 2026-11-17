@@ -13,7 +13,8 @@ async function settle(app: App) { for (let i = 0; i < 12; i++) await app.flush()
 const FILE = '/elsewhere/deep/notes.md';
 const entry = (path: string, type = 'file') => ({ name: path.split('/').pop(), path, type, size: 10, modified: 0 });
 const LISTS: Record<string, unknown[]> = {
-  '/fixture': [entry('/fixture/README.md')],
+  '/fixture': [entry('/fixture/sub', 'dir'), entry('/fixture/README.md')],
+  '/fixture/sub': [entry('/fixture/sub/x.md')],
   '/elsewhere/deep': [entry('/elsewhere/deep/.secret.md'), entry('/elsewhere/deep/a.md'), entry(FILE), entry('/elsewhere/deep/z.md')],
 };
 const armed = { on: false };
@@ -280,3 +281,30 @@ for (const late of ['listing', 'error'] as const) for (const intent of ['Edit', 
     } finally { release(); await app.close(); }
   });
 }
+// Forward has its own retire (fwdDir), so it has its own row (testing.md; #151 audit): a reveal held
+// while the person steps Forward lands nothing.
+test('listing held, then Forward: the late listing shows, marks and says nothing', async (context) => {
+  let release: () => void = () => {};
+  const gate = new Promise<void>((r) => { release = r; });
+  const listed: string[] = [];
+  const app = await mount(context, listed, { split: true, gate });
+  try {
+    await settle(app);
+    [...app.document.querySelectorAll<HTMLButtonElement>('.file-row .file-main')].find((b) => b.textContent?.includes('sub'))!.click(); await settle(app);
+    assert.match(crumbs(app), /sub/u);
+    app.document.querySelector<HTMLButtonElement>('.bc-path-row button[aria-label="Back"]')!.click(); await settle(app);
+    const forward = app.document.querySelector<HTMLButtonElement>('.bc-path-row button[aria-label="Forward"]')!;
+    assert.equal(forward.disabled, false, 'a Forward step exists');
+    app.document.querySelector<HTMLButtonElement>('button[aria-label="Recent files"]')!.click(); await settle(app);
+    app.document.querySelector<HTMLButtonElement>('.bm-path')!.click(); await settle(app);
+    assert.equal(name(app), 'notes.md');
+    armed.on = true;
+    control(app)!.click(); await settle(app);
+    assert.equal(listed.at(-1), '/elsewhere/deep', 'the reveal is asked and held');
+    forward.click(); await settle(app);
+    assert.match(crumbs(app), /sub/u, 'Forward went forward');
+    release(); await settle(app);
+    assert.match(crumbs(app), /sub/u, 'the late listing did not move the list');
+    assert.deepEqual(marked(app), []);
+  } finally { release(); await app.close(); }
+});
