@@ -793,6 +793,17 @@ Two rules of the ONE long-press mechanism (`ui/longpress`), for every caller, fo
 | a page change (Board to Files) | `visibility: hidden` (App's page layer) | nothing opens, nothing takes focus |
 | a server switch, either way | its tree `inert` and hidden; `hoverCard.reset` retired it already | nothing |
 | the row unmounts | disconnected (and `destroy` cleared the timer) | nothing |
+| a page change that came BACK before the fire, the finger still down | shown again | opens: the row's facts as they are at the fire |
+| a project switch that keeps the same row (a cached roster) | shown, now the other project's row | opens: that row's facts, its verbs acting on that row |
+
+What these rows share (leader's rulings 21 and 22 on #125, validator's native cells): a hold is
+not an answer that can arrive late. It carries nothing from its start: the card's content and a
+menu's target are read AT THE FIRE from the row under the finger, and lifting or moving the
+finger clears it. So the invariant is "what opens is what the row under the finger shows at the
+fire, and its verbs act on that same thing", not "nothing opens after any navigation". A page
+change does not by itself retire a hold; a row that is not rendered at the fire does; a server
+switch does and stays retired, because a SHOWN card must close on a swap and retiring the
+pending ones with it costs nothing.
 
 Tests: `longpress.test.ts` (the door table, the cancelled release), `info-press.mount.test.ts`,
 `info-press.source.test.ts` (the door pin and its controls), and one composed row per caller kind,
