@@ -336,6 +336,66 @@ test('Team disclosure is not an edit; its actual role uses the guarded Save (#15
   } finally { await app.close(); }
 });
 
+// Board #155: the team changed since the editor read it. The save names the rev it read; the
+// server refuses a stale one with the team now; the form stays open, keeps the person's edit and
+// takes what changed underneath (the rules text, a member's model, a member added), and the
+// second save goes on the new rev. A team from an older server (no rev) saves as before.
+test('a stale team save keeps the edit, rebases it over the newer team and saves on its rev (#155)', async context => {
+  const writes: any[] = [];
+  const members = (extra: object[] = [], model = '') => JSON.stringify([
+    { name: 'dev', base: 'alpha', role: 'Implement', model }, { name: 'reviewer', base: 'beta', role: 'Review' }, ...extra]);
+  const team = { name: 'squad', description: 'Rules', members: members(), rev: 'r1' };
+  const current = { name: 'squad', description: 'Rules v2', members: members([{ name: 'scout', base: 'alpha', role: 'Scout' }], 'm9'), rev: 'r2' };
+  const app = await (await compiled).mount(context, {
+    props: { visible: true, section: 'teams' },
+    modules: [rpc({ teamsList: async () => ({ teams: [team] }), teamsSave: async (value: any) => {
+      writes.push(value);
+      if (writes.length === 1) throw Object.assign(new Error('team changed since it was read'), { code: -32012, data: { current } });
+      return { rev: 'r3' };
+    } })],
+  });
+  try {
+    await openAgent(app, 'squad');
+    app.document.querySelectorAll<HTMLButtonElement>('.member-summary')[1]!.click(); await app.flush();
+    const role = app.document.querySelector<HTMLTextAreaElement>('.member-body textarea')!;
+    role.value = 'Review carefully';
+    role.dispatchEvent(new app.window.Event('input', { bubbles: true })); await app.flush();
+    command(app, 'Save').click();
+    for (let i = 0; i < 5; i++) await app.flush();
+    assert.equal(writes[0].base, 'r1', 'the save names the rev it read');
+    assert.ok(app.document.querySelector('.editor'), 'the form stays open');
+    assert.match(app.document.querySelector('.editor [role=alert]')?.textContent ?? '', /changed since you opened it/u);
+    assert.equal(app.document.querySelector<HTMLTextAreaElement>('.editor textarea')!.value, 'Rules v2', 'the newer rules text, untouched by the person');
+    assert.equal(command(app, 'Save').disabled, false, 'the person\u2019s edit is still unsaved');
+    command(app, 'Save').click();
+    for (let i = 0; i < 5; i++) await app.flush();
+    assert.equal(writes.length, 2);
+    const saved = JSON.parse(writes[1].members);
+    assert.deepEqual([writes[1].base, writes[1].description], ['r2', 'Rules v2']);
+    assert.deepEqual(saved.map((m: any) => [m.name, m.role, m.model]), [['dev', 'Implement', 'm9'], ['reviewer', 'Review carefully', ''], ['scout', 'Scout', '']],
+      'their model and their new member, and my role');
+    assert.equal(app.document.querySelector('.editor'), null, 'saved and closed');
+  } finally { await app.close(); }
+});
+
+test('a team read from a server without revs saves with no base, as before (#155)', async context => {
+  const writes: any[] = [];
+  const team = { name: 'squad', description: 'Rules', members: JSON.stringify([{ name: 'dev', base: 'alpha', role: 'Implement' }]) };
+  const app = await (await compiled).mount(context, {
+    props: { visible: true, section: 'teams' },
+    modules: [rpc({ teamsList: async () => ({ teams: [team] }), teamsSave: async (value: any) => { writes.push(value); return {}; } })],
+  });
+  try {
+    await openAgent(app, 'squad');
+    const rules = app.document.querySelector<HTMLTextAreaElement>('.editor textarea')!;
+    rules.value = 'Rules 2'; rules.dispatchEvent(new app.window.Event('input', { bubbles: true })); await app.flush();
+    command(app, 'Save').click();
+    for (let i = 0; i < 5; i++) await app.flush();
+    assert.equal(writes.length, 1);
+    assert.equal(Object.hasOwn(writes[0], 'base'), false);
+  } finally { await app.close(); }
+});
+
 // Owner #336: "在启动 Agent 的时候如果是 kiro 默认就给我使用 steer 模式吧". A NEW
 // draft starts in the mode the server names for its backend, and an explicit
 // backend pick takes that backend's default. A STORED definition is opened
@@ -1651,4 +1711,84 @@ test('a loaded, edited global instructions draft crosses a switch as typed, stil
     assert.equal(shownEditor(app)?.value, 'stored, then edited');
     assert.equal(shownCommand(app, 'Save')?.disabled, false, 'still dirty');
   } finally { await app.close(); }
+});
+
+// Board #155 round 1 (validator note 12, leader note 13): what the team editor READ (the definition
+// and its rev) is part of the one working copy, so it travels with the edits when a fold or an unfold
+// moves the form to the other host. After a refusal there, an untouched field still follows the other
+// writer; a transfer with no refusal changes nothing in the save.
+const squad = { name: 'squad', description: 'D0', members: JSON.stringify([{ name: 'dev', base: 'alpha', role: 'R0' }]), rev: 'r1' };
+const teamRpc = (teamsSave: (value: any) => unknown) => rpc({ teamsList: async () => ({ teams: [squad] }), getCaps: () => ['team_rev'], teamsSave });
+const shownRole = (app: App) => [...app.document.querySelectorAll<HTMLElement>('.host-page, .host-settings')].find((h) => !h.hidden)!
+  .querySelector<HTMLTextAreaElement>('.member-body textarea')!;
+async function typeRole(app: App, value: string) {
+  const field = shownRole(app); field.value = value; field.dispatchEvent(new app.window.Event('input', { bubbles: true }));
+  await settleHosts(app);
+}
+for (const [from, to] of [['page', 'settings'], ['settings', 'page']] as const) {
+  test(`a refusal after a ${from} -> ${to} transfer: the second save carries the other writer's untouched rules (#155)`, async context => {
+    const writes: any[] = [];
+    const current = { ...squad, description: 'D9-OTHER-WRITER', rev: 'r2' };
+    const app = await (await hostsFixture()).mount(context, { modules: [teamRpc(async (value) => {
+      writes.push(value);
+      if (writes.length === 1) throw Object.assign(new Error('changed'), { code: -32012, data: { current } });
+      return { rev: 'r3' };
+    })] });
+    try {
+      hosts(app).section = 'teams';
+      if (from === 'settings') { hosts(app).host = 'settings'; await settleHosts(app); } else await openIn(app, 'Teams');
+      await openIn(app, 'squad'); await typeRole(app, 'MY-ROLE');
+      hosts(app).host = to; await settleHosts(app);
+      assert.equal(shownRole(app).value, 'MY-ROLE', 'my edit crossed hosts');
+      shownCommand(app, 'Save')!.click(); await settleHosts(app);
+      assert.equal(shownEditor(app)?.value, 'D9-OTHER-WRITER', 'the untouched rules follow the other writer');
+      shownCommand(app, 'Save')!.click(); await settleHosts(app);
+      assert.equal(writes.length, 2);
+      assert.deepEqual([writes[1].base, writes[1].description, JSON.parse(writes[1].members)[0].role], ['r2', 'D9-OTHER-WRITER', 'MY-ROLE']);
+    } finally { await app.close(); }
+  });
+
+  test(`a ${from} -> ${to} transfer with no refusal saves exactly what one host would (#155)`, async context => {
+    const writes: any[] = [];
+    const app = await (await hostsFixture()).mount(context, { modules: [teamRpc(async (value) => { writes.push(value); return { rev: 'r2' }; })] });
+    try {
+      hosts(app).section = 'teams';
+      if (from === 'settings') { hosts(app).host = 'settings'; await settleHosts(app); } else await openIn(app, 'Teams');
+      await openIn(app, 'squad'); await typeRole(app, 'MY-ROLE');
+      hosts(app).host = to; await settleHosts(app);
+      shownCommand(app, 'Save')!.click(); await settleHosts(app);
+      assert.equal(writes.length, 1);
+      assert.deepEqual([writes[0].base, writes[0].description, JSON.parse(writes[0].members)[0].role], ['r1', 'D0', 'MY-ROLE']);
+      assert.equal(Object.hasOwn(writes[0], 'read'), false, 'the baseline is the form\u2019s, never part of the write');
+    } finally { await app.close(); }
+  });
+}
+
+// Leader ruling 11: the refusal NAMES what the next Save overwrites, and what it loaded, in the error slot.
+async function refusedBanner(context: import('node:test').TestContext, current: object, edit: (app: App) => Promise<void>) {
+  const app = await (await compiled).mount(context, { props: { visible: true, section: 'teams' },
+    modules: [teamRpc(async () => { throw Object.assign(new Error('changed'), { code: -32012, data: { current: { ...squad, rev: 'r2', ...current } } }); })] });
+  try {
+    await openAgent(app, 'squad'); await edit(app);
+    command(app, 'Save').click();
+    for (let i = 0; i < 8; i++) await app.flush();
+    return app.document.querySelector('.editor [role=alert]')?.textContent ?? '';
+  } finally { await app.close(); }
+}
+const roleEdit = async (app: App) => {
+  const field = app.document.querySelector<HTMLTextAreaElement>('.member-body textarea')!;
+  field.value = 'MY-ROLE'; field.dispatchEvent(new app.window.Event('input', { bubbles: true })); await app.flush();
+};
+test('a conflict on the rules text is named as what the next Save overwrites (#155 ruling 11)', async context => {
+  const banner = await refusedBanner(context, { description: 'THEIRS' }, (app) => text(app, 'MINE'));
+  assert.match(banner, /Saving again overwrites their newer Team rules\./u);
+});
+test('a conflict on one member\u2019s model names that member and field (#155 ruling 11)', async context => {
+  const banner = await refusedBanner(context, { members: JSON.stringify([{ name: 'dev', base: 'alpha', role: 'R0', model: 'm9' }]) }, roleEdit);
+  assert.match(banner, /Saving again overwrites their newer @dev \(Model\)\./u);
+});
+test('an untouched change is listed as loaded, and no conflict says nothing is overwritten (#155 ruling 11)', async context => {
+  const banner = await refusedBanner(context, { description: 'THEIRS' }, roleEdit);
+  assert.match(banner, /Saving again overwrites nothing of theirs\./u);
+  assert.match(banner, /Loaded: Team rules\./u);
 });

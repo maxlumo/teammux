@@ -6,6 +6,8 @@
  * live state with no confirmation ("避免手动手滑随便一点就改变了状态"):
  * now every edit waits for the same ✓. */
 
+import { rebaseFields } from '../core/rebase.ts';
+
 export interface IssueDraft {
   title: string;
   body: string;
@@ -91,9 +93,8 @@ export function rebaseDraft(
   base: IssueDraft,
   server: IssueDraft,
 ): { draft: IssueDraft; base: IssueDraft } {
-  const pick = (field: keyof IssueDraft) => (draft[field] === base[field] ? server[field] : draft[field]);
-  const next = {} as IssueDraft;
-  for (const f of FIELDS) next[f] = pick(f);
+  // The shared rule (core/rebase.ts, board #155 extracted it from here).
+  const next = rebaseFields(FIELDS, { ...draft }, { ...base }, { ...server }) as unknown as IssueDraft;
   return { draft: next, base: { ...server } };
 }
 

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { configFingerprint, configPayload, configValid, type ConfigDraft, type AgentDraft } from './config-draft.ts';
+import { configFingerprint, configPayload, configValid, type ConfigDraft, type AgentDraft, type TeamDraft } from './config-draft.ts';
 
 const agent: AgentDraft = { name: 'alpha', backend: 'codex', model: '', system: 'Original',
   skillSel: ['missing'], mcpSel: ['remote'], mcpExtra: [{ expanded: true, nested: { token: 'fixture' } }] };
@@ -79,4 +79,14 @@ test('the payload carries omp’s own-tools switch only when the draft holds one
   assert.equal(off.omp_tools, false);
   const on = configPayload({ kind: 'agent', value: { ...agent, backend: 'omp', omp_tools: true } }) as { omp_tools: boolean };
   assert.equal(on.omp_tools, true);
+});
+
+test('a team copy with a rev but no baseline is not saveable, and the baseline is never written (#155 round 1)', () => {
+  const member: TeamDraft['members'][number] = { name: 'dev', base: 'alpha', team: '', role: 'R', model: '', effort: '', input_mode: '', agent: null, expanded: true };
+  const value: TeamDraft = { name: 'squad', description: 'D0', members: [member], base: 'r1', read: { description: 'D0', members: '[]' } };
+  const read: ConfigDraft = { kind: 'team', value };
+  assert.equal(configValid(read, false), true);
+  assert.equal('read' in (configPayload(read) as object), false, 'the baseline is the form\u2019s, not the save\u2019s');
+  const lost: ConfigDraft = { kind: 'team', value: { ...value, read: undefined } };
+  assert.equal(configValid(lost, false), false, 'never rebased against nothing');
 });

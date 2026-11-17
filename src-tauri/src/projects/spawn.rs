@@ -3889,7 +3889,7 @@ hooks = [ { type = "command", command = "/opt/guard.sh" } ]
         };
         save("jnbase", "Base.");
         save("jnhelper", "Helper persona.");
-        super::super::teams_save(&json!({
+        crate::projects::tests::resave_team(&json!({
             "name": "jnteam", "description": "Ships it.",
             "members": r#"[{"name":"lead","base":"jnbase","role":"splits the work"},{"name":"dev","base":"jnbase","role":"implements"}]"#
         })).unwrap();
@@ -3929,7 +3929,7 @@ hooks = [ { type = "command", command = "/opt/guard.sh" } ]
 
         // A restart re-materializes it from its def, still in the team, and
         // its block follows the team as it stands now.
-        super::super::teams_save(&json!({
+        crate::projects::tests::resave_team(&json!({
             "name": "jnteam", "description": "Ships it.",
             "members": r#"[{"name":"lead","base":"jnbase","role":"owns merges"},{"name":"dev","base":"jnbase","role":"implements"}]"#
         })).unwrap();
@@ -3977,7 +3977,7 @@ hooks = [ { type = "command", command = "/opt/guard.sh" } ]
         let read = |p: &Path| -> Value { serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap() };
         super::super::registry_save(&json!({ "name": "mvbase", "backend": "kiro", "system": "Base.", "skills": "[]", "mcp": "[]" })).unwrap();
         super::super::registry_save(&json!({ "name": "mvsolo", "backend": "kiro", "system": "Solo persona.", "skills": "[]", "mcp": "[]" })).unwrap();
-        super::super::teams_save(&json!({ "name": "mvteam", "description": "Moves.", "members": r#"[{"name":"lead","base":"mvbase","role":"leads"}]"#.to_string() })).unwrap();
+        crate::projects::tests::resave_team(&json!({ "name": "mvteam", "description": "Moves.", "members": r#"[{"name":"lead","base":"mvbase","role":"leads"}]"#.to_string() })).unwrap();
         let team = super::super::team_get("mvteam").unwrap().unwrap();
         let flat = super::super::teams::expand(&team, &|n| super::super::team_get(n), SPAWN_CAP).unwrap();
         let base = super::super::registry_get("mvbase").unwrap();
@@ -4048,9 +4048,9 @@ hooks = [ { type = "command", command = "/opt/guard.sh" } ]
         // own role. The moved agent hears each dev's role by (path, member),
         // the reading #382's team block uses, never the first `dev` found.
         super::super::registry_save(&json!({ "name": "mvdev", "backend": "kiro", "system": "Dev.", "skills": "[]", "mcp": "[]" })).unwrap();
-        super::super::teams_save(&json!({ "name": "mvbuild", "description": "", "members": r#"[{"name":"dev","base":"mvdev","role":"builds the parser"}]"#.to_string() })).unwrap();
-        super::super::teams_save(&json!({ "name": "mvreview", "description": "", "members": r#"[{"name":"dev","base":"mvdev","role":"reviews every diff"}]"#.to_string() })).unwrap();
-        super::super::teams_save(&json!({ "name": "mvroot", "description": "", "members": r#"[{"team":"mvbuild"},{"team":"mvreview"}]"#.to_string() })).unwrap();
+        crate::projects::tests::resave_team(&json!({ "name": "mvbuild", "description": "", "members": r#"[{"name":"dev","base":"mvdev","role":"builds the parser"}]"#.to_string() })).unwrap();
+        crate::projects::tests::resave_team(&json!({ "name": "mvreview", "description": "", "members": r#"[{"name":"dev","base":"mvdev","role":"reviews every diff"}]"#.to_string() })).unwrap();
+        crate::projects::tests::resave_team(&json!({ "name": "mvroot", "description": "", "members": r#"[{"team":"mvbuild"},{"team":"mvreview"}]"#.to_string() })).unwrap();
         for (w, path) in [("dev", "mvroot/mvbuild"), ("dev-2", "mvroot/mvreview")] {
             let h = agent_home(&ws_str, w);
             std::fs::create_dir_all(&h).unwrap();
@@ -4214,7 +4214,7 @@ hooks = [ { type = "command", command = "/opt/guard.sh" } ]
         };
         save("mmbase", "kiro", "queue");
         save("mmclaude", "claude", "queue");
-        let team = |members: &str| super::super::teams_save(&json!({ "name": "mmteam", "description": "", "members": members }));
+        let team = |members: &str| crate::projects::tests::resave_team(&json!({ "name": "mmteam", "description": "", "members": members }));
         let err = team(r#"[{"name":"cc","base":"mmclaude","input_mode":"steer"}]"#).unwrap_err();
         assert!(err.contains("member 'cc'") && err.contains("steer is not offered for claude"), "{err}");
         assert!(team(r#"[{"name":"x","base":"mmbase","input_mode":"interrupt"}]"#).is_err(), "only queue|steer");
@@ -4280,11 +4280,11 @@ hooks = [ { type = "command", command = "/opt/guard.sh" } ]
 
         let stored = |name: &str| super::super::team_get(name).unwrap().unwrap().members;
         let bare = |mode: &str| format!(r#"{{"name":"raw","base":"","role":"","agent":{{"name":"raw","backend":"kiro","model":"","effort":"",{mode}"system":"Bare.","skills":"[]","mcp":"[]"}}}}"#);
-        super::super::teams_save(&json!({ "name": "dmteam", "description": "", "members": format!("[{}]", bare("")) })).unwrap();
+        crate::projects::tests::resave_team(&json!({ "name": "dmteam", "description": "", "members": format!("[{}]", bare("")) })).unwrap();
         let members: Vec<Value> = serde_json::from_str(&stored("dmteam")).unwrap();
         assert_eq!(members[0]["agent"]["input_mode"], "steer", "a bare kiro member without a mode steers");
         let named = format!(r#"[{},{{"name":"der","base":"dmkiro","role":""}}]"#, bare(r#""input_mode":"queue","#));
-        super::super::teams_save(&json!({ "name": "dmnamed", "description": "", "members": named.clone() })).unwrap();
+        crate::projects::tests::resave_team(&json!({ "name": "dmnamed", "description": "", "members": named.clone() })).unwrap();
         assert_eq!(stored("dmnamed"), named, "nothing to fill: the text is stored as it came");
     }
 
@@ -4317,18 +4317,18 @@ hooks = [ { type = "command", command = "/opt/guard.sh" } ]
         assert_eq!(members("upteam")[0].agent.as_ref().unwrap().input_mode, "queue", "it has always meant queue");
         // Only the description and the role change, the members go back as read.
         let edited = historic.replace(r#""role":"Old""#, r#""role":"Older""#);
-        super::super::teams_save(&json!({ "name": "upteam", "description": "now described", "members": edited.clone() })).unwrap();
+        crate::projects::tests::resave_team(&json!({ "name": "upteam", "description": "now described", "members": edited.clone() })).unwrap();
         assert_eq!(super::super::team_get("upteam").unwrap().unwrap().members, edited, "the existing member is stored as it came: no mode is filled in");
         assert_eq!(members("upteam")[0].agent.as_ref().unwrap().input_mode, "queue", "and it still restarts queued");
         // A new bare kiro member beside it: that one is new, so it steers.
         let grown = edited.replace("}}]", r#"}},{"name":"new","base":"","role":"","agent":{"name":"new","backend":"kiro","model":"","effort":"","system":"New.","skills":"[]","mcp":"[]"}}]"#);
-        super::super::teams_save(&json!({ "name": "upteam", "description": "", "members": grown })).unwrap();
+        crate::projects::tests::resave_team(&json!({ "name": "upteam", "description": "", "members": grown })).unwrap();
         let both: Vec<(String, String)> = members("upteam").iter().map(|m| (m.name.clone(), m.agent.as_ref().unwrap().input_mode.clone())).collect();
         assert_eq!(both, [("old".to_string(), "queue".to_string()), ("new".to_string(), "steer".to_string())]);
         // The new member is now stored with steer; an update naming no mode keeps it.
         let stripped = super::super::team_get("upteam").unwrap().unwrap().members.replace(r#","input_mode":"steer""#, "");
         assert!(!stripped.contains("steer"), "{stripped}");
-        super::super::teams_save(&json!({ "name": "upteam", "description": "", "members": stripped })).unwrap();
+        crate::projects::tests::resave_team(&json!({ "name": "upteam", "description": "", "members": stripped })).unwrap();
         assert_eq!(members("upteam")[1].agent.as_ref().unwrap().input_mode, "steer", "an existing steer member stays steer");
     }
 
@@ -4506,7 +4506,7 @@ hooks = [ { type = "command", command = "/opt/guard.sh" } ]
         // name "dev" was taken). The refresh re-derives the effective def from
         // the CURRENT team, and the roster comes from the sibling recipes.
         save("rfbase", "Base old.");
-        super::super::teams_save(&json!({
+        crate::projects::tests::resave_team(&json!({
             "name": "rfteam",
             "description": "",
             "members": r#"[{"name":"dev","base":"rfbase","role":"implement the change"},{"name":"rev","base":"rfbase","role":"review the diff"}]"#
@@ -4568,7 +4568,7 @@ hooks = [ { type = "command", command = "/opt/guard.sh" } ]
             "name": "tpbase", "backend": "kiro", "model": "", "effort": "",
             "system": "Base.", "skills": "[]", "mcp": "[]"
         })).unwrap();
-        let save_team = |members: &str| super::super::teams_save(&json!({ "name": "tpteam", "description": "", "members": members })).unwrap();
+        let save_team = |members: &str| crate::projects::tests::resave_team(&json!({ "name": "tpteam", "description": "", "members": members })).unwrap();
         save_team(r#"[{"name":"dev","base":"tpbase","role":"implement"},{"name":"old","base":"tpbase","role":"archive"}]"#);
         let team = super::super::team_get("tpteam").unwrap().unwrap();
         let flat = super::super::teams::expand(&team, &|n| super::super::team_get(n), SPAWN_CAP).unwrap();
@@ -4718,7 +4718,7 @@ hooks = [ { type = "command", command = "/opt/guard.sh" } ]
         let ws_str = ws.to_string_lossy().to_string();
         let read = |p: &Path| -> Value { serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap() };
         fk_save("fkbase", "Base persona.", "steer");
-        super::super::teams_save(&json!({
+        crate::projects::tests::resave_team(&json!({
             "name": "fkteam", "description": "",
             "members": r#"[{"name":"dev","base":"fkbase","role":"implement the change"},{"name":"rev","base":"fkbase","role":"review the diff"}]"#
         }))
@@ -4815,8 +4815,8 @@ hooks = [ { type = "command", command = "/opt/guard.sh" } ]
         let ws = crate::config::test_scratch("tmm-fork-nested");
         let ws_str = ws.to_string_lossy().to_string();
         fk_save("fnbase", "Nested base.", "queue");
-        super::super::teams_save(&json!({ "name": "fninner", "description": "", "members": r#"[{"name":"rev","base":"fnbase","role":"review the diff"}]"# })).unwrap();
-        super::super::teams_save(&json!({ "name": "fnouter", "description": "", "members": r#"[{"team":"fninner"}]"# })).unwrap();
+        crate::projects::tests::resave_team(&json!({ "name": "fninner", "description": "", "members": r#"[{"name":"rev","base":"fnbase","role":"review the diff"}]"# })).unwrap();
+        crate::projects::tests::resave_team(&json!({ "name": "fnouter", "description": "", "members": r#"[{"team":"fninner"}]"# })).unwrap();
         let team = super::super::team_get("fnouter").unwrap().unwrap();
         let flat = super::super::teams::expand(&team, &|n| super::super::team_get(n), SPAWN_CAP).unwrap();
         let f = flat.iter().find(|f| f.member.name.trim() == "rev").unwrap();
@@ -5124,8 +5124,8 @@ hooks = [ { type = "command", command = "/opt/guard.sh" } ]
         let ws = crate::config::test_scratch("tmm-fork-rules");
         let ws_str = ws.to_string_lossy().to_string();
         fk_save("fgbase", "Rules base.", "queue");
-        super::super::teams_save(&json!({ "name": "fgchild", "description": "Review only: never edit files.", "members": r#"[{"name":"rev","base":"fgbase","role":"review the diff"}]"# })).unwrap();
-        super::super::teams_save(&json!({ "name": "fgroot", "description": "Ship it quietly.", "members": r#"[{"team":"fgchild","role":"Report to lead."}]"# })).unwrap();
+        crate::projects::tests::resave_team(&json!({ "name": "fgchild", "description": "Review only: never edit files.", "members": r#"[{"name":"rev","base":"fgbase","role":"review the diff"}]"# })).unwrap();
+        crate::projects::tests::resave_team(&json!({ "name": "fgroot", "description": "Ship it quietly.", "members": r#"[{"team":"fgchild","role":"Report to lead."}]"# })).unwrap();
         let team = super::super::team_get("fgroot").unwrap().unwrap();
         let flat = super::super::teams::expand(&team, &|n| super::super::team_get(n), SPAWN_CAP).unwrap();
         let f = flat.iter().find(|f| f.member.name.trim() == "rev").unwrap();
@@ -5525,7 +5525,7 @@ hooks = [ { type = "command", command = "/opt/guard.sh" } ]
 
         // A team member spawned as "dev-2": the team's definition for it, the member's slot.
         fk_save("rpbase", "Base.", "steer");
-        super::super::teams_save(&json!({
+        crate::projects::tests::resave_team(&json!({
             "name": "rpteam",
             "description": "",
             "members": r#"[{"name":"dev","base":"rpbase","role":"implement the change"},{"name":"rev","base":"rpbase","role":"review the diff"}]"#
@@ -5609,7 +5609,7 @@ hooks = [ { type = "command", command = "/opt/guard.sh" } ]
         let ws_str = ws.to_string_lossy().to_string();
         fk_save("rbbase", "Base.", "steer");
         fk_save("rbsolo", "Solo persona.", "steer");
-        super::super::teams_save(&json!({ "name": "rbteam", "description": "Moves.", "members": r#"[{"name":"lead","base":"rbbase","role":"leads"}]"#.to_string() })).unwrap();
+        crate::projects::tests::resave_team(&json!({ "name": "rbteam", "description": "Moves.", "members": r#"[{"name":"lead","base":"rbbase","role":"leads"}]"#.to_string() })).unwrap();
         let team = super::super::team_get("rbteam").unwrap().unwrap();
         let flat = super::super::teams::expand(&team, &|n| super::super::team_get(n), SPAWN_CAP).unwrap();
         let base = super::super::registry_get("rbbase").unwrap();

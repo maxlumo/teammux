@@ -731,7 +731,7 @@ mod tests {
         let ws = Ws::new("team");
         let (base, team) = ("dl-team-base", "dl-team-crew");
         ws.def(base, "deepseek-flash", "");
-        super::super::teams_save(&json!({
+        crate::projects::tests::resave_team(&json!({
             "name": team, "description": "",
             "members": json!([{ "name": "inherits", "base": base }, { "name": "overrides", "base": base, "model": "deepseek-flash", "effort": "max" }]).to_string(),
         })).unwrap();
@@ -748,7 +748,7 @@ mod tests {
         assert_eq!((model_of(&ws.patch("inherits")).as_str(), ws.patch("inherits").contains("reasoningEffort: \"low\"")), ("deepseek-v4-pro", true), "the member that inherits follows its base");
         assert!(model_of(&ws.patch("overrides")) == "deepseek-flash" && ws.patch("overrides").contains("reasoningEffort: \"max\""), "the member that overrides keeps its override");
 
-        let saved = super::super::teams_save(&json!({
+        let saved = crate::projects::tests::resave_team(&json!({
             "name": team, "description": "",
             "members": json!([{ "name": "inherits", "base": base, "model": "deepseek-flash" }, { "name": "overrides", "base": base, "model": "deepseek-v4-pro", "effort": "off" }]).to_string(),
         })).unwrap();
@@ -776,7 +776,7 @@ mod tests {
         let (base, other, crew, others) = ("dl-lin-base", "dl-lin-other", "dl-lin-crew", "dl-lin-others");
         ws.def(base, "deepseek-flash", "");
         ws.def(other, "deepseek-flash", "");
-        let team = |name: &str, members: serde_json::Value| super::super::teams_save(&json!({ "name": name, "description": "", "members": members.to_string() })).unwrap();
+        let team = |name: &str, members: serde_json::Value| crate::projects::tests::resave_team(&json!({ "name": name, "description": "", "members": members.to_string() })).unwrap();
         team(crew, json!([{ "name": "inherits", "base": base }, { "name": "overrides", "base": base, "model": "deepseek-flash", "effort": "max" }]));
         team(others, json!([{ "name": "strange", "base": other }]));
         ws.window("solo", "dsh", base, "");
@@ -851,7 +851,7 @@ mod tests {
         let (base, other, crew, others) = ("dl-mcp-base", "dl-mcp-other", "dl-mcp-crew", "dl-mcp-others");
         ws.def(base, "deepseek-flash", "");
         ws.def(other, "deepseek-flash", "");
-        let team = |name: &str, members: serde_json::Value| super::super::teams_save(&json!({ "name": name, "description": "", "members": members.to_string() })).unwrap();
+        let team = |name: &str, members: serde_json::Value| crate::projects::tests::resave_team(&json!({ "name": name, "description": "", "members": members.to_string() })).unwrap();
         team(crew, json!([{ "name": "overrides", "base": base, "model": "deepseek-v4-pro", "effort": "max" }, { "name": "plain", "base": base }]));
         team(others, json!([{ "name": "strange", "base": other }]));
         ws.window("solo", "dsh", base, "");
@@ -928,7 +928,7 @@ mod tests {
         let ws = Ws::new("unresolved");
         let (base, crew) = ("dl-unres-base", "dl-unres-crew");
         ws.def(base, "deepseek-flash", "");
-        super::super::teams_save(&json!({ "name": crew, "description": "", "members": json!([
+        crate::projects::tests::resave_team(&json!({ "name": crew, "description": "", "members": json!([
             { "name": "inl", "agent": { "name": "", "backend": "dsh", "model": "deepseek-flash", "effort": "", "system": "x", "skills": "[]", "mcp": "[]" } },
         ]).to_string() })).unwrap();
         let team_window = |window: &str, team: &str| {

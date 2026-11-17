@@ -5,6 +5,11 @@ export type AgentDraft = Omit<RegAgent, 'skills' | 'mcp'> & {
 };
 export type TeamDraft = {
   name: string; description: string;
+  /** Board #155: the server's rev of the team this copy was read from (none for a new team). */
+  base?: string;
+  /** Board #155 round 1: the team as read at `base` (the rebase's baseline). It is part of the one
+   * working copy, so it moves with the edits between the Agents page's two hosts; never written. */
+  read?: { description?: string; members?: string };
   members: (Omit<TeamMember, 'agent'> & { agent?: AgentDraft | null; expanded: boolean })[];
 };
 export type ConfigDraft =
@@ -32,21 +37,28 @@ function agentPayload(value: AgentDraft): RegAgent {
   };
 }
 
+/** One member as a team save writes it (the payload's unit, and what a rebase compares). */
+export function teamMemberPayload(m: TeamDraft['members'][number]) {
+  return {
+    name: m.team ? '' : m.name.trim(), base: m.team ? '' : m.base, team: m.team ?? '', role: m.role.trim(),
+    model: m.base && !m.team ? (m.model ?? '').trim() : '', effort: m.base && !m.team ? (m.effort ?? '') : '',
+    // A derived member's input-mode override (#254): '' = the base's.
+    input_mode: m.base && !m.team ? (m.input_mode ?? '') : '',
+    agent: m.base || m.team || !m.agent ? null : {
+      ...agentPayload(m.agent), name: m.name.trim(),
+    },
+  };
+}
+
 /** The same payload defines dirty state and the write, never UI-only fields. */
 export function configPayload(draft: ConfigDraft) {
   switch (draft.kind) {
     case 'agent': return agentPayload(draft.value);
     case 'team': return {
       name: draft.value.name.trim(), description: draft.value.description.trim(),
-      members: JSON.stringify(draft.value.members.map(m => ({
-        name: m.team ? '' : m.name.trim(), base: m.team ? '' : m.base, team: m.team ?? '', role: m.role.trim(),
-        model: m.base && !m.team ? (m.model ?? '').trim() : '', effort: m.base && !m.team ? (m.effort ?? '') : '',
-        // A derived member's input-mode override (#254): '' = the base's.
-        input_mode: m.base && !m.team ? (m.input_mode ?? '') : '',
-        agent: m.base || m.team || !m.agent ? null : {
-          ...agentPayload(m.agent), name: m.name.trim(),
-        },
-      }))),
+      members: JSON.stringify(draft.value.members.map(teamMemberPayload)),
+      // Board #155: the rev the team was read at; the server refuses a save on an older one.
+      ...(draft.value.base ? { base: draft.value.base } : {}),
     };
     case 'skill': return { name: draft.value.name.trim(), source: draft.value.source.trim(), description: draft.value.description };
     case 'mcp': return { name: draft.value.name.trim(), def: JSON.stringify(JSON.parse(draft.value.defText)) };
@@ -68,7 +80,9 @@ export function configValid(draft: ConfigDraft | null, isNew: boolean): boolean 
   switch (draft.kind) {
     case 'agent': return !!draft.value.name.trim() && !!draft.value.backend;
     case 'team': return !!draft.value.name.trim() && draft.value.members.length > 0
-      && draft.value.members.every(m => !!m.team || (!!m.name.trim() && (!!m.base || !!m.agent)));
+      && draft.value.members.every(m => !!m.team || (!!m.name.trim() && (!!m.base || !!m.agent)))
+      // A rev without what was read at it cannot be rebased: never saved as if everything were edited.
+      && (!draft.value.base || !!draft.value.read);
     case 'skill': return draft.value.source !== 'builtin' && !!draft.value.source.trim()
       && (isNew || !!draft.value.name.trim());
     case 'mcp':

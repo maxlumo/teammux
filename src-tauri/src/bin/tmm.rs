@@ -21,6 +21,7 @@ use serde_json::{json, Value};
 use std::io::Read;
 use std::time::Duration;
 use tmux_mobile::tasks;
+use tmux_mobile::projects::team_cli;
 use tokio_tungstenite::tungstenite::Message;
 
 const EXIT_OK: i32 = 0;
@@ -196,8 +197,11 @@ USAGE (human or agent — self-management):
                                       why (reads only); --run starts it now (in the background);
                                       --abandon closes an open restore, touching no window
   tmm registry list                   centrally-defined agents
-  tmm teams list                      configured agent teams (members + roles)
-  tmm teams save --name <n> --def '<members json>' [--description <text>]
+  tmm teams list                      configured agent teams (members + roles, and each rev)
+  tmm teams save --name <n> --def '<members json>' [--description <text>] [--base <rev>]
+                                      --base: the rev `teams list` shows, needed to overwrite a team
+  tmm teams set <team> --description <text> | --member <name> [--role R] [--model M] [--effort E]
+                                      one field, on the rev it read; never re-sends the rest
                                       members: [{"name","base","role"[,"model","effort","input_mode"]} | {"name","role","agent":{…}} | {"team":"<other team>"[,"role"]}]
   tmm teams delete <name>
   tmm registry save --name <n> --backend <{backends}> [--system <text>]
@@ -1384,7 +1388,7 @@ async fn main() {
             if ctx.json {
                 println!("{r}");
             } else {
-                print!("{}", teams_text(&r));
+                print!("{}", team_cli::teams_text(&r));
             }
         }
         ("teams", rest) if rest.first().map(String::as_str) == Some("save") => {
@@ -1397,9 +1401,30 @@ async fn main() {
             if serde_json::from_str::<serde_json::Value>(&members).is_err() {
                 fail(EXIT_USAGE, "--def must be valid JSON");
             }
-            let description = flags.get("description").cloned().flatten().unwrap_or_default();
-            let r = rpc_needing(&ctx, tmux_mobile::server::definition_save_cap(&members), "teams_save", json!({ "def": { "name": name, "description": description, "members": members } })).await;
+            // Board #155: an omitted --description keeps the stored one; --base is the rev it was read at.
+            let def = team_cli::save_def(&name, &members, flags.get("description").cloned().flatten(), flags.get("base").cloned().flatten());
+            let r = rpc_needing(&ctx, &format!("{},team_rev", tmux_mobile::server::definition_save_cap(&members)), "teams_save", json!({ "def": def })).await;
             if ctx.json { println!("{r}"); } else { println!("✓ saved team {name} ({} members)", r.get("members").and_then(|v| v.as_u64()).unwrap_or(0)); print_unapplied(&r); }
+        }
+        // Board #155: ONE field, on the rev it was read at; a stale refusal is re-applied once only
+        // when that field did not itself change (team_cli::after_stale).
+        ("teams", rest) if rest.first().map(String::as_str) == Some("set") => {
+            let Some(name) = rest.get(1).cloned() else { fail(EXIT_USAGE, "teams set needs a team name") };
+            let f = |v: Option<&Option<String>>| v.cloned().flatten();
+            let set = team_cli::parse_set(f(flags.get("description")), f(flags.get("member")), f(flags.get("role")), f(flags.get("model")), f(flags.get("effort"))).unwrap_or_else(|e| fail(EXIT_USAGE, &e));
+            let read = || async { rpc_needing(&ctx, &format!("{MCP_MASKED},team_rev"), "teams_list", json!({})).await["teams"].as_array().and_then(|ts| ts.iter().find(|t| t["name"] == name.as_str()).cloned()).unwrap_or_else(|| fail(EXIT_NOT_FOUND, &format!("no team '{name}'"))) };
+            let first = read().await;
+            let save = |def: Value| try_rpc_with(&ctx, "teams_save", json!({ "def": def }), Some("team_rev"));
+            let (r, again) = match save(team_cli::applied(&first, &set).unwrap_or_else(|e| fail(EXIT_USAGE, &e))).await {
+                Ok(r) => (r, false),
+                Err((code, msg)) => {
+                    let now = read().await;
+                    if now["rev"] == first["rev"] { fail(code, &msg) }
+                    let def = team_cli::after_stale(&first, &now, &set).unwrap_or_else(|e| fail(EXIT_ERR, &e));
+                    (save(def).await.unwrap_or_else(|(code, msg)| fail(code, &msg)), true)
+                }
+            };
+            if ctx.json { println!("{r}"); } else { println!("✓ saved team {name}{}", if again { " (re-applied over a newer change elsewhere in it)" } else { "" }); print_unapplied(&r); }
         }
         ("teams", rest) if rest.first().map(String::as_str) == Some("delete") => {
             let Some(name) = rest.get(1).cloned() else {
@@ -2881,7 +2906,8 @@ const VALUED: &[&str] = &["project", "agent", "server", "output", "since", "limi
                           "name", "session", "with-agent", "backend", "model", "effort", "input-mode", "omp-tools", "system", "skills", "mcp",
                           "ref", "source", "description", "def", "grep", "image", "notify", "body", "assignee", "team", "join", "file",
                           "in", "at", "to", "code", "signal", "re", "as", "from", "before", "lines", "cols", "note", "args-json", "test",
-                          "expect", "message-file", "blocked-by", "only", "seq", "cancel", "option", "recommend", "issue"];
+                          "expect", "message-file", "blocked-by", "only", "seq", "cancel", "option", "recommend", "issue",
+                          "base", "member", "role"];
 
 /// An argument is a flag only if it has a flag's SHAPE: `-x`, `--name`, `--name=value`, a letter
 /// first and then letters, digits, `_` or `-` (board #456). Anything else that begins with `-`
@@ -3023,7 +3049,8 @@ const VERB_FLAGS: &[VerbFlags] = &[
     VerbFlags { key: "spawn", ctx: true, flags: &["brief", "join", "team"] },
     VerbFlags { key: "teams", ctx: true, flags: &[] },
     VerbFlags { key: "teams list", ctx: true, flags: &[] },
-    VerbFlags { key: "teams save", ctx: true, flags: &["name", "def", "description"] },
+    VerbFlags { key: "teams save", ctx: true, flags: &["name", "def", "description", "base"] },
+    VerbFlags { key: "teams set", ctx: true, flags: &["description", "member", "role", "model", "effort"] },
     VerbFlags { key: "teams delete", ctx: true, flags: &[] },
     VerbFlags { key: "registry", ctx: true, flags: &[] },
     VerbFlags { key: "registry list", ctx: true, flags: &[] },
@@ -3324,6 +3351,9 @@ fn cap_refusal(need: &str) -> String {
         ),
         "board_blocks" => format!(
             "this server is older than blocking edges (its login answer lacks `{need}`): it neither keeps blockers nor says which issues are blocked — update the server. Nothing was read or saved."
+        ),
+        "team_rev" => format!(
+            "this server cannot tell whether a team changed since it was read (its login answer lacks `{need}`; an older server would overwrite whatever it is sent) — update the server. Nothing was saved."
         ),
         "spawn_join" => format!(
             "this server cannot start an agent inside a team (its login answer lacks `{need}`; an older server would start it standalone) — update the server to join. Nothing was spawned."
@@ -3747,41 +3777,6 @@ fn rename_text(r: &Value) -> String {
         format!("✓ {agent} is now {label} (its window, home and TMM_AGENT stay {agent}{tail})")
     };
     format!("{head}\n  Its own prompt says {label} from its next start: tmm agent restart {label}\n")
-}
-
-/// What plain-text `tmm teams list` prints: one line per team, and under a
-/// team its availability makes unstartable, the member and the reason in the
-/// words `tmm spawn --team` refuses with (board #15).
-fn teams_text(r: &Value) -> String {
-    use tmux_mobile::backends::readiness::unusable_text;
-    let mut out = String::new();
-    let empty = Vec::new();
-    for t in r.get("teams").and_then(|v| v.as_array()).unwrap_or(&empty) {
-        let s = |k: &str| t.get(k).and_then(|v| v.as_str()).unwrap_or("");
-        let members: Vec<serde_json::Value> = serde_json::from_str(s("members")).unwrap_or_default();
-        let names: Vec<String> = members
-            .iter()
-            .map(|m| {
-                let n = m.get("name").and_then(|v| v.as_str()).unwrap_or("");
-                let base = m.get("base").and_then(|v| v.as_str()).unwrap_or("");
-                let model = m.get("model").and_then(|v| v.as_str()).unwrap_or("");
-                let sub = m.get("team").and_then(|v| v.as_str()).unwrap_or("");
-                if !sub.is_empty() { return format!("+{sub}"); }
-                match (base.is_empty(), model.is_empty()) {
-                    (true, _) => n.to_string(),
-                    (false, true) => format!("{n}←{base}"),
-                    (false, false) => format!("{n}←{base}({model})"),
-                }
-            })
-            .collect();
-        out.push_str(&format!("{} — {} [{}]\n", s("name"), s("description"), names.join(", ")));
-        let av = t.get("availability").cloned().unwrap_or(Value::Null);
-        if av.get("state").and_then(|v| v.as_str()) == Some("unavailable") {
-            let m = |k: &str| av.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
-            out.push_str(&format!("  unavailable: member '{}' runs on {}, which is {}\n", m("member"), m("backend"), unusable_text(&av)));
-        }
-    }
-    out
 }
 
 /// What `tmm registry list` prints (board #7): the Agents page's two groups,
@@ -4448,30 +4443,6 @@ Availability is not known yet: this server has not checked its CLIs. A check has
         assert_eq!(rename_text(&first).lines().next(), Some("✓ builder is now bob (its window, home and TMM_AGENT stay builder)"));
     }
 
-    /// Board #15: plain-text `tmm teams list` says a team is unavailable, with
-    /// the member and the reason words its JSON carries and `tmm spawn --team`
-    /// prints; available and unknown add nothing.
-    #[test]
-    fn teams_list_says_which_member_makes_a_team_unavailable() {
-        use super::teams_text;
-        let r = serde_json::json!({ "teams": [
-            { "name": "squad", "description": "S", "members": r#"[{"name":"b","base":"builder"},{"name":"s","base":"scout"}]"#,
-              "availability": { "state": "unavailable", "member": "s", "backend": "grok", "reason": "not_found", "missing": [] } },
-            { "name": "deep", "description": "D", "members": r#"[{"name":"d"}]"#,
-              "availability": { "state": "unavailable", "member": "d", "backend": "dsh", "reason": "env_unset", "missing": ["DEEPSEEK_API_KEY"] } },
-            { "name": "ok", "description": "O", "members": r#"[{"name":"b","base":"builder","model":"m"}]"#, "availability": { "state": "available" } },
-            { "name": "old", "description": "X", "members": "[]" },
-        ] });
-        assert_eq!(teams_text(&r), "\
-squad — S [b←builder, s←scout]
-  unavailable: member 's' runs on grok, which is not on the managed PATH
-deep — D [d]
-  unavailable: member 'd' runs on dsh, which is missing DEEPSEEK_API_KEY (not set in the login shell's environment)
-ok — O [b←builder(m)]
-old — X []
-");
-    }
-
     /// `--notify`'s recipients, as the CLI reads them (board #507). Resolving
     /// belongs to the server's one door; this is the SHAPE, and the one trap
     /// it must catch is the full-width `＠` the feed renders mentions with —
@@ -4936,7 +4907,7 @@ old — X []
         let skill = include_str!("../../../assets/skills/tmm-cli/SKILL.md");
         let help = usage();
         assert!(!help.contains("session unchanged"), "a rename moves the session (#278)");
-        for term in ["tmm wake list", "tmm wake cancel", "--wake", "--in ", "--at ", "/compact", "tmm agent mode", "--input-mode", "tmm agent restart --team", "tmm agent fork", "--re ", "--join ", "tmm agent team", "tmm skills load", "tmm review list", "tmm review add", "tmm review feedback", "tmm ask list", "tmm ask close", "--recommend", "--option", "tmm dashboard publish", "tmm dashboard unpublish", "../../../"] {
+        for term in ["tmm wake list", "tmm wake cancel", "--wake", "--in ", "--at ", "/compact", "tmm agent mode", "--input-mode", "tmm agent restart --team", "tmm agent fork", "--re ", "--join ", "tmm agent team", "tmm skills load", "tmm review list", "tmm review add", "tmm review feedback", "tmm ask list", "tmm ask close", "--recommend", "--option", "tmm dashboard publish", "tmm dashboard unpublish", "tmm teams set", "--base ", "../../../"] {
             assert!(help.contains(term), "help lost {term:?}");
             assert!(skill.contains(term), "the tmm-cli skill does not teach {term:?}");
         }

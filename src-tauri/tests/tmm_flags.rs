@@ -74,7 +74,7 @@ fn fake() -> Fake {
                 tokio::spawn(async move {
                     let Ok(mut ws) = tokio_tungstenite::accept_async(stream).await else { return };
                     let Some(Ok(Message::Text(_))) = ws.next().await else { return };
-                    let login = r#"{"id":1,"result":{"ok":true,"authenticated":true,"caps":["board_dispatch","hub_files","agent_team","spawn_join","mcp_masked"]}}"#;
+                    let login = r#"{"id":1,"result":{"ok":true,"authenticated":true,"caps":["board_dispatch","hub_files","agent_team","spawn_join","mcp_masked","team_rev"]}}"#;
                     let _ = ws.send(Message::Text(login.to_string().into())).await;
                     while let Some(Ok(Message::Text(raw))) = ws.next().await {
                         let call: Value = serde_json::from_str(&raw).unwrap();

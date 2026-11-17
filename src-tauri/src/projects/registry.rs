@@ -5,6 +5,10 @@
 
 use super::*;
 
+/// `tmm teams`' own logic (board #155), re-exported as `projects::team_cli`.
+#[path = "team_cli.rs"]
+pub mod team_cli;
+
 pub fn registry_list() -> Result<Value, String> {
     with_store(|store| {
         store.reg_seed(now())?;
@@ -326,6 +330,8 @@ pub fn teams_list() -> Result<Value, String> {
         let all = teams.clone();
         let lookup = |n: &str| Ok(all.iter().find(|t| t.name == n).cloned());
         let availability: Vec<Value> = teams.iter().map(|t| team_availability(t, &agents, checked, &*grey, &lookup)).collect();
+        // Board #155: each team's rev, of the STORED row, before the masking below.
+        let revs: Vec<String> = teams.iter().map(team_rev).collect();
         // Every inline agent's MCP values masked (board #451).
         for t in &mut teams {
             t.members = mcp_mask::masked_team(&t.name, &t.members)?;
@@ -333,16 +339,63 @@ pub fn teams_list() -> Result<Value, String> {
         let rows: Vec<Value> = teams
             .iter()
             .zip(availability)
-            .map(|(t, av)| {
+            .zip(revs)
+            .map(|((t, av), rev)| {
                 let mut v = serde_json::to_value(t).unwrap_or_else(|_| json!({}));
                 if let Some(o) = v.as_object_mut() {
                     o.insert("availability".into(), av);
+                    o.insert("rev".into(), json!(rev));
                 }
                 v
             })
             .collect();
         Ok(json!({ "teams": rows }))
     })
+}
+
+/// Board #155: the revision of a stored team, minted by the server and sent back by every save
+/// as its `base`: a hash of exactly what a save can change (its description and its members as
+/// STORED, unmasked), so it changes when the definition does and only then. Never derived from
+/// what `teams_list` shows: the masked view of a secret is the same for every value.
+pub fn team_rev(t: &store::RegTeam) -> String {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(t.description.as_bytes());
+    h.update([0]);
+    h.update(t.members.as_bytes());
+    hex::encode(h.finalize())[..16].to_string()
+}
+
+/// A team as `teams_list` shows it, for a refusal to carry (board #155): name, description, the
+/// members MASKED the same way, and its rev.
+fn team_shown(t: &store::RegTeam) -> Result<Value, String> {
+    Ok(json!({ "name": t.name, "description": t.description, "members": mcp_mask::masked_team(&t.name, &t.members)?, "rev": team_rev(t) }))
+}
+
+/// Why a team save did not happen (board #155). `stale`: the team is not the one the save's copy
+/// was read from (or it names no base and the team exists); `current` is the team now (masked),
+/// so the client shows it and rebases without a second read, `None` when it was deleted. Every
+/// other refusal (validation) is `stale: false`.
+#[derive(Debug)]
+pub struct TeamRefusal { pub message: String, pub stale: bool, pub current: Option<Value> }
+
+impl From<String> for TeamRefusal {
+    fn from(message: String) -> Self { TeamRefusal { message, stale: false, current: None } }
+}
+
+/// The one check every team writer passes (board #155), inside the section that writes: a save
+/// names the rev it was read at (`base`); a stale one is refused, never written. No base is a
+/// CREATE: refused when the team exists, so an older app or CLI that sends none gets a refusal,
+/// never a silent overwrite.
+fn team_base_check(name: &str, base: Option<&str>, stored: Option<&store::RegTeam>) -> Result<(), TeamRefusal> {
+    let shown = |t: &store::RegTeam| team_shown(t).ok();
+    match (stored, base) {
+        (None, None) => Ok(()),
+        (None, Some(_)) => Err(TeamRefusal { stale: true, message: format!("team '{name}' no longer exists: it was deleted since it was read; nothing was saved"), current: None }),
+        (Some(t), Some(b)) if team_rev(t) == b => Ok(()),
+        (Some(t), Some(_)) => Err(TeamRefusal { stale: true, message: format!("team '{name}' changed since it was read (now rev {}); nothing was saved: read it again and re-apply your change", team_rev(t)), current: shown(t) }),
+        (Some(t), None) => Err(TeamRefusal { stale: true, message: format!("team '{name}' already exists and the save names no base rev; nothing was saved: read it first (tmm teams list) and save with its rev, or update the app/tmm"), current: shown(t) }),
+    }
 }
 
 pub fn team_get(name: &str) -> Result<Option<store::RegTeam>, String> {
@@ -354,6 +407,13 @@ pub fn team_get(name: &str) -> Result<Option<store::RegTeam>, String> {
 /// backend or with a model the backend rejects — each would otherwise be
 /// discovered by the human the moment they try to start the team.
 pub fn teams_save(def: &Value) -> Result<Value, String> {
+    teams_save_based(def).map_err(|e| e.message)
+}
+
+/// `teams_save` with its refusal kept apart (board #155): the RPC carries a stale one's `current`
+/// as data. `def.base` is the rev the saved copy was read at.
+pub fn teams_save_based(def: &Value) -> Result<Value, TeamRefusal> {
+    let base = def.get("base").and_then(Value::as_str);
     let mut team: store::RegTeam = serde_json::from_value(def.clone()).map_err(|e| format!("invalid team def {}", mcp_mask::no_echo(&e)))?;
     mcp_mask::check_team(&team.name, &team.members)?;
     let (known, known_teams): (Vec<String>, Vec<String>) = with_store(|store| {
@@ -411,18 +471,24 @@ pub fn teams_save(def: &Value) -> Result<Value, String> {
     // the team as it is stored now. Every mode filled is valid for its
     // backend by construction (`unnamed_input_mode`), so the validation
     // above still holds for the text stored.
-    with_store(|store| {
+    let saved = with_store(|store| {
         let stored = store.team_get(&team.name)?;
+        // Board #155: the one check, here, in the section that writes: nothing can change the
+        // team between this read and the write below.
+        if let Err(refused) = team_base_check(&team.name, base, stored.as_ref()) { return Ok(Err(refused)); }
+        // Board #155: a save that does not name a description keeps the stored one (an explicit ""
+        // clears it); before, `tmm teams save` without --description wiped it.
+        if def.get("description").is_none() { if let Some(t) = &stored { team.description = t.description.clone(); } }
         // A `"<set>"` MCP value of an inline agent keeps the SAME member's
         // value as stored now (board #451).
         team.members = mcp_mask::restore_team(&team.name, &team.members, stored.as_ref().map(|t| t.members.as_str()))?;
         team.members = fill_member_input_modes(&team.members, stored.as_ref())?;
         store.team_save(&team, now())?;
-        Ok(json!({ "ok": true, "name": team.name, "members": members.len() }))
-    })
+        Ok(Ok(json!({ "ok": true, "name": team.name, "members": members.len(), "rev": team_rev(&team) })))
+    })??;
     // A team's member model/effort is what its running windows follow, so a
     // team save is projected into them like a definition save (board #411).
-    .map(|saved| with_unapplied(saved, live_config::rerender_all().into_iter().filter(|u| live_config::affected(u, &live_config::Change::Team(&team.name))).collect()))
+    Ok(with_unapplied(saved, live_config::rerender_all().into_iter().filter(|u| live_config::affected(u, &live_config::Change::Team(&team.name))).collect()))
 }
 
 pub fn teams_delete(name: &str) -> Result<Value, String> {
@@ -491,6 +557,10 @@ pub fn registry_get(name: &str) -> Result<Option<store::RegAgent>, String> {
         store.reg_get(name)
     })
 }
+
+#[cfg(test)]
+#[path = "registry_team_tests.rs"]
+mod team_tests;
 
 #[cfg(test)]
 mod listing_tests {

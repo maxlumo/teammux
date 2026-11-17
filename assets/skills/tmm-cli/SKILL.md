@@ -358,6 +358,14 @@ tmm registry save --name <n> --backend <kiro|claude|codex|grok|omp|kimi|dsh|pi>
                                     #   busy enters the running turn; applied
                                     #   on restart
 tmm registry delete <name>
+tmm teams list                      # each team: members, roles and its rev
+tmm teams set <team> --description <text>   # ONE field, on the rev it read
+tmm teams set <team> --member <name> [--role R] [--model M] [--effort E]
+                                    #   never re-sends the rest; if THAT field
+                                    #   changed meanwhile it refuses and prints it
+tmm teams save --name <n> --def '<members json>' [--description <text>] --base <rev>
+                                    # the whole definition: --base (from teams
+                                    #   list) is needed to overwrite a team
 tmm skills list                     # the app-managed skill store (with each root)
 tmm skills load <name>              # print its SKILL.md + the paths of its other files
 tmm skills save --name <n> --source <abs dir|github url>   # import files

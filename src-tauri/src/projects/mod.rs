@@ -56,7 +56,7 @@ pub mod wakes;
 // Every path a caller names stays `projects::X` (board #152).
 pub use board::{BOARD_STATUSES, ISSUE_REF_CHARS, board_block, board_counts, board_create_blocked, board_delete, board_get, board_handoff_issue, board_list, board_note, board_note_as, board_save, board_save_at, issue_ref};
 pub use rooms::{archive_msg, archived_ids, archived_msgs, unarchive_msgs};
-pub use registry::{global_prompt_get, global_prompt_set, registry_delete, registry_get, registry_list, registry_save, registry_set_model_effort, team_get, teams_delete, teams_list, teams_save};
+pub use registry::{global_prompt_get, global_prompt_set, registry_delete, registry_get, registry_list, registry_save, registry_set_model_effort, team_get, team_rev, teams_delete, teams_list, teams_save, teams_save_based, team_cli, TeamRefusal};
 pub(crate) use registry::{with_registry_mcp, with_registry_skills};
 pub use managed::{agent_remove, team_remove, team_remove_preview, deliver_chat_line, deliver_chat_line_found, is_managed_in, joined_team, managed_home, managed_home_checked, managed_names_in, member_of, spawned_by, team_of};
 #[cfg(unix)]
@@ -275,6 +275,14 @@ pub(crate) mod tests {
         let room = super::project_for_session(&current).unwrap().unwrap().room;
         assert!(!room.is_empty() && room != format!("proj:{current}"), "the persisted room is not the default: {room}");
         (current, room, project.id)
+    }
+
+    /// Board #155: a test that saves a team, possibly over one an earlier step (or an earlier run
+    /// in this store) made, names the rev it is at now, as every writer must; a new one needs none.
+    pub(crate) fn resave_team(def: &serde_json::Value) -> Result<serde_json::Value, String> {
+        let mut d = def.clone();
+        if let Some(t) = d.get("name").and_then(|n| n.as_str()).and_then(|n| super::team_get(n).ok().flatten()) { d["base"] = serde_json::json!(super::team_rev(&t)); }
+        super::teams_save(&d)
     }
 
     /// Point the process-wide store at a throwaway database, wiped once per

@@ -24,7 +24,9 @@
   import { OMP_TOOLS, lacksCap } from '../core/login-caps.ts';
   import CheckboxGroup from '../ui/CheckboxGroup.svelte';
   import { activeModal } from '../ui/modal.ts';
-  import { configFingerprint, configPayload, configValid } from './config-draft.ts';
+  import { configFingerprint, configPayload, configValid, teamMemberPayload } from './config-draft.ts';
+  import { rebaseTeam } from './team-rebase.ts';
+  import { ERR_TEAM_STALE } from '../core/rpc-codes.ts';
   import BackendsSection from './BackendsSection.svelte';
   import { FAILED_MODELS, NO_MODELS, defaultLabel, readModels } from './models-view.ts';
   import { watchBackendsCap } from './backends-cap.svelte.ts';
@@ -306,7 +308,9 @@
       else if (importSource) imported = await skillsImport(payload.source);
       else await skillsSave(payload);
     } catch (e) {
-      if (generation === epoch) error = String(e?.message ?? e);
+      if (generation !== epoch) return;
+      if (kind === 'team' && e?.code === ERR_TEAM_STALE) rebaseRefusedTeam(e.data?.current ?? null, String(e?.message ?? e));
+      else error = String(e?.message ?? e);
       return;
     } finally {
       if (generation === epoch) pendingOperation = '';
@@ -657,6 +661,37 @@
       mcpExtra: mcpEntries.filter((x) => typeof x !== 'string'),
     };
   }
+  const teamMemberEditor = (m, i) => ({ name: m.name ?? '', base: m.base ?? '', team: m.team ?? '', role: m.role ?? '', model: m.model ?? '', effort: m.effort ?? '', input_mode: m.input_mode ?? '', agent: m.agent ? bareEditor(m.agent) : null, expanded: i === 0 });
+  function teamEditor(team) {
+    let members = [];
+    try { members = JSON.parse(team.members) ?? []; } catch { members = []; }
+    // Board #155: the rev it was read at and what was read there travel together, in the draft.
+    return { name: team.name, description: team.description ?? '', members: members.map(teamMemberEditor),
+      ...(team.rev ? { base: team.rev, read: { description: team.description ?? '', members: team.members ?? '[]' } } : {}) };
+  }
+  /** Board #155: the save was refused because the team changed since it was read. The form stays
+   * open with the person's edit, rebased over the team now by the one rule (team-rebase.ts); the
+   * newer team is the new baseline, so what is still the person's shows as unsaved. */
+  function rebaseRefusedTeam(current, message) {
+    if (!current || !editingTeam?.read) { error = message; return; }
+    const r = rebaseTeam(editingTeam, editingTeam.read, current, { toEditor: (m) => teamMemberEditor(m, -1), payload: teamMemberPayload });
+    const fresh = teamEditor(current);
+    original = configFingerprint({ kind: 'team', value: fresh });
+    editingTeam = { ...editingTeam, description: r.description, members: r.members, base: fresh.base, read: fresh.read };
+    error = [t('teamChangedUnderneath'),
+      r.conflicts.length ? t('teamOverwrites').replace('{list}', teamChanges(r.conflicts)) : t('teamOverwritesNothing'),
+      ...(r.loaded.length ? [t('teamLoaded').replace('{list}', teamChanges(r.loaded))] : [])].join(' ');
+  }
+  /** What changed, in the editor's own words: the rules text, `@member (field, …)`, a sub-team. */
+  const FIELD_LABEL = { role: 'teamsRole', model: 'agentsModel', effort: 'agentsEffort', input_mode: 'agentsInputMode', base: 'teamsBase', 'agent.model': 'agentsModel', 'agent.effort': 'agentsEffort', 'agent.input_mode': 'agentsInputMode' };
+  function teamChanges(list) {
+    return list.map((c) => {
+      if (c.description) return t('teamsDesc');
+      const who = c.team ? `${t('teamsSubTeam')} ${c.member}` : `@${c.member}`;
+      const fields = [...new Set(c.fields.map((f) => t(FIELD_LABEL[f] ?? 'teamsBareConfig')))];
+      return fields.length ? `${who} (${fields.join(', ')})` : who;
+    }).join(', ');
+  }
   function startTeam(team) {
     if (refusedFor('team')) return;
     if (team && editingTeam?.name === team.name && !teamIsNew) return;
@@ -667,11 +702,7 @@
       closeAll();
       if (!section) { cat = 'teams'; categoryOpen = true; try { localStorage.setItem(CAT_KEY, 'teams'); } catch {} }
       teamIsNew = !team;
-      let members = [];
-      if (team) { try { members = JSON.parse(team.members) ?? []; } catch { members = []; } }
-      editingTeam = team
-        ? { name: team.name, description: team.description ?? '', members: members.map((m, i) => ({ name: m.name ?? '', base: m.base ?? '', team: m.team ?? '', role: m.role ?? '', model: m.model ?? '', effort: m.effort ?? '', input_mode: m.input_mode ?? '', agent: m.agent ? bareEditor(m.agent) : null, expanded: i === 0 })) }
-        : { name: '', description: '', members: [blankMember()] };
+      editingTeam = team ? teamEditor(team) : { name: '', description: '', members: [blankMember()] };
       rememberDraft();
     });
   }

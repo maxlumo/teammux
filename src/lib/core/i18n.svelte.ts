@@ -599,6 +599,7 @@ const msgs: Record<string, Record<string, string>> = {
     agentsGlobalBytes: '{n} / {max} bytes',
     teamsTitle: 'Teams',
     teamsNew: 'New team',
+    teamChangedUnderneath: 'This team changed since you opened it. The newer version is loaded and your changes are kept.', teamOverwrites: 'Saving again overwrites their newer {list}.', teamOverwritesNothing: 'Saving again overwrites nothing of theirs.', teamLoaded: 'Loaded: {list}.',
     teamsHint: 'Select a team',
     teamsName: 'Team name',
     teamsDesc: 'Team rules',
@@ -944,7 +945,6 @@ const msgs: Record<string, Record<string, string>> = {
     operationUnavailable: 'This item is no longer available.',
     operationStepFailed: '{action} failed: {error}',
     operationRefreshFailed: 'The action succeeded, but refreshing failed: {error}',
-
     reconnecting: 'Reconnecting...',
 
     window: 'window',
@@ -1711,6 +1711,7 @@ const msgs: Record<string, Record<string, string>> = {
     agentsTitle: 'Agents',
     teamsTitle: '小组',
     teamsNew: '新建小组',
+    teamChangedUnderneath: '打开后这个小组已被修改。已载入新版本，并保留了你的修改。', teamOverwrites: '再次保存会覆盖对方更新的{list}。', teamOverwritesNothing: '再次保存不会覆盖对方的任何修改。', teamLoaded: '已载入：{list}。',
     teamsHint: '选择小组',
     teamsName: '小组名',
     teamsDesc: '小组规则',
@@ -2060,7 +2061,6 @@ const msgs: Record<string, Record<string, string>> = {
     operationUnavailable: '此项目已不可用。',
     operationStepFailed: '{action}失败：{error}',
     operationRefreshFailed: '操作已成功，但刷新失败：{error}',
-
     reconnecting: '重新连接中...',
 
     window: '窗口',

@@ -62,6 +62,10 @@ pub(super) const ERR_SCRATCH_HELD: i32 = -32010;
 /// snapshot and asks `scratch_session` again, which is the one path that says
 /// who holds the name now.
 pub(super) const ERR_SCRATCH_STALE: i32 = -32011;
+/// A `teams_save` refused because the team changed since the saved copy was read, or the save
+/// names no base for a team that exists (board #155). Its own code, with the team as it is NOW
+/// (masked, with its rev) as data, so the editor rebases the person's edit without a second read.
+pub(super) const ERR_TEAM_STALE: i32 = -32012;
 
 impl Response {
     pub(super) fn ok(id: Option<u64>, result: serde_json::Value) -> Self {
@@ -91,6 +95,11 @@ impl Response {
                 error: Some(ErrorInfo { code: ERR_SCRATCH_HELD, message: m, data: Some(held) }),
             },
             RpcError::ScratchStale(m) => Self::err(id, ERR_SCRATCH_STALE, m),
+            RpcError::TeamStale(m, current) => Response {
+                id,
+                result: None,
+                error: Some(ErrorInfo { code: ERR_TEAM_STALE, message: m, data: Some(serde_json::json!({ "current": current })) }),
+            },
         }
     }
     /// Fold a dispatcher's `Result` into a response.
@@ -128,6 +137,8 @@ pub(super) enum RpcError {
     /// the point — a second copy on this error could already be out of date
     /// by the time the panel acted on it.
     ScratchStale(String),
+    /// `teams_save` refused as stale (board #155), with the team now (masked) or null.
+    TeamStale(String, serde_json::Value),
 }
 
 /// The scratch terminal's session is hidden from every listing (board #326,
@@ -703,6 +714,13 @@ fn handle_project_request(method: &str, p: &serde_json::Value) -> Result<serde_j
     let need_id = |key: &str| -> Result<String, String> { require_str(p, key).map(str::to_string) };
     let flag = |key: &str, default: bool| p.get(key).and_then(|v| v.as_bool()).unwrap_or(default);
 
+    // Board #155: a stale team save is its own refusal, carrying the team as it is now.
+    if method == "teams_save" {
+        let Some(def) = p.get("def") else { return Err(RpcError::InvalidParams("missing required param: def".into())) };
+        return projects::teams_save_based(def).map_err(|e| {
+            if e.stale { RpcError::TeamStale(e.message, e.current.unwrap_or(serde_json::Value::Null)) } else { RpcError::Internal(e.message) }
+        });
+    }
     let outcome = match method {
         "project_list" => projects::list(flag("include_archived", false)),
         "project_create" => need_id("path").and_then(|path| {
@@ -759,10 +777,6 @@ fn handle_project_request(method: &str, p: &serde_json::Value) -> Result<serde_j
         // Agent teams (board #74): a named list of members derived from
         // registry agents (+ role) or defined inline for this team only.
         "teams_list" => projects::teams_list(),
-        "teams_save" => match p.get("def") {
-            Some(def) => projects::teams_save(def),
-            None => Err("missing required param: def".into()),
-        },
         "teams_delete" => need_id("name").and_then(|n| projects::teams_delete(&n)),
         // The model ids a backend accepts, so the agent editor can offer them
         // instead of letting a one-character typo through. `null` means the
@@ -1116,6 +1130,8 @@ mod tests {
         // Saved back exactly as listed: every value is the stored one still.
         ok("mcp_save", json!({ "def": listed_central }));
         ok("registry_save", json!({ "def": listed_agent }));
+        let mut listed_team = listed_team;
+        listed_team["base"] = listed_team["rev"].clone(); // as every client does since #155
         ok("teams_save", json!({ "def": listed_team }));
         let stored = crate::projects::registry_get(&agent).unwrap().unwrap();
         let defs = crate::projects::spawn::mcp_defs(&stored);

@@ -29,6 +29,7 @@ export type { ConnectionKey, ConnectionRegistry, ConnectionSlot } from './connec
 // mocked-in-tests module (board #337); re-exported so the public surface is
 // one import.
 export { ERR_SCRATCH_HELD, ERR_SCRATCH_STALE } from './rpc-codes.ts';
+export { ERR_TEAM_STALE } from './rpc-codes.ts';
 
 // ─── Device reachability (GLOBAL, deliberately not per-connection) ───────
 // What follows is the ONE piece of module state this file still owns, and it

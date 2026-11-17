@@ -8890,7 +8890,7 @@ while True:
         let stopped = recipe("dev", &team, "dev");
         let joiner = recipe("helper", &team, "");
         let solo = recipe("solo", "", "");
-        crate::projects::teams_save(&serde_json::json!({ "name": team, "description": "", "members": serde_json::json!([
+        crate::projects::tests::resave_team(&serde_json::json!({ "name": team, "description": "", "members": serde_json::json!([
             { "name": "lead", "agent": { "name": "", "backend": "kiro", "model": "", "effort": "", "system": "x", "skills": "[]", "mcp": "[]" } },
             { "name": "dev", "agent": { "name": "", "backend": "kiro", "model": "", "effort": "", "system": "x", "skills": "[]", "mcp": "[]" } },
         ]).to_string() })).unwrap();
@@ -9085,7 +9085,7 @@ while True:
         let home = ws.join(".tmm/agents/gone");
         std::fs::create_dir_all(&home).unwrap();
         std::fs::write(home.join("launch.json"), serde_json::json!({ "backend": "kiro", "cmd": "sleep 600", "agent_def": "", "team": team, "member": "gone" }).to_string()).unwrap();
-        crate::projects::teams_save(&serde_json::json!({ "name": team, "description": "", "members": serde_json::json!([
+        crate::projects::tests::resave_team(&serde_json::json!({ "name": team, "description": "", "members": serde_json::json!([
             { "name": "keep", "agent": { "name": "", "backend": "kiro", "model": "", "effort": "", "system": "x", "skills": "[]", "mcp": "[]" } },
         ]).to_string() }))
         .unwrap();

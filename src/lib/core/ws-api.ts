@@ -243,6 +243,10 @@ export interface RegTeam {
   name: string;
   description: string;
   members: string;
+  /** Board #155: the server's revision of the stored team (a read), or the one a save was read
+   * at (`base`); an older server sends none. */
+  rev?: string;
+  base?: string;
 }
 // Central skills / MCP assets — referenced from agent defs by name.
 export interface RegSkill {

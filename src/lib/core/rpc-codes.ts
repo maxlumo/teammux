@@ -76,3 +76,9 @@ export const ERR_SCRATCH_HELD = -32010;
  * who holds the name now. The error carries no holder for that reason — a
  * copy here could be stale again by the time it was used. */
 export const ERR_SCRATCH_STALE = -32011;
+
+/** `teams_save` refused because the team changed since the editor read it, or the save names
+ * no base for a team that exists (board #155). Its error data is `{ current }`, the team as it is
+ * now (masked, with its rev), or null when it was deleted; the editor rebases the person's edit
+ * over it on this code, never on the message. */
+export const ERR_TEAM_STALE = -32012;

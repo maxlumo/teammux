@@ -123,7 +123,8 @@ tmm project restore [--run|--abandon]   the reboot restore: show (reads only) |
 # identity assets (central registry)
 tmm registry list|save|delete        agent definitions (--backend --system --model
                                      --effort --input-mode --omp-tools --skills --mcp)
-tmm teams list|save|delete           named agent teams (members + roles)
+tmm teams list|save|set|delete       named agent teams (members + roles + rev);
+                                     set = ONE field on the rev it read (#155)
 tmm prompt show|path|set|clear       the app-wide instructions (<config>/AGENTS.md)
 tmm skills list|save|delete|refresh|import   app-owned skill store
 tmm skills load <name>               SKILL.md + the absolute paths of its other files
