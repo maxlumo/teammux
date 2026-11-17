@@ -8,7 +8,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ancestry, dockerArgs, forbiddenPaths, installRefusal, nodeRuntime, pnpmInstallsIn, Refusal, selfCheck, target, withTripwire } from './isolated.mjs';
+import { ancestry, dockerArgs, forbiddenPaths, installRefusal, nodeRuntime, parseArgs, pnpmInstallsIn, RECEIPT, receiptRefusal, Refusal, roRefusal, selfCheck, target, withTripwire } from './isolated.mjs';
 
 const home = '/local/home/u';
 const worktree = '/local/home/u/work/repo/worktree/a-1';
@@ -39,6 +39,91 @@ test('no mount exposes the real HOME: only the worktree and its git dirs are wri
     }
   }
   assert.ok(mounts.filter((m) => /\.(cargo|rustup)/.test(m)).every((m) => m.endsWith(':ro')), 'the toolchain is read-only');
+});
+
+test('a --ro directory is mounted read-only at its own path, after the worktree, and adds nothing writable (board #143)', () => {
+  const a = dockerArgs({
+    worktree, gitDirs: { common: '/local/home/u/work/repo/.git', own: '/local/home/u/work/repo/.git/worktrees/a-1' },
+    uid: 1000, gid: 100, home, forbidden: [], command: ['true'], readOnly: ['/opt/cache/std-x', `${worktree}/temp/mac-check/vendor-y`],
+  });
+  const mounts = a.flatMap((x, i) => (a[i - 1] === '-v' ? [x] : []));
+  assert.deepEqual(mounts.slice(-2), ['/opt/cache/std-x:/opt/cache/std-x:ro', `${worktree}/temp/mac-check/vendor-y:${worktree}/temp/mac-check/vendor-y:ro`],
+    'last, so a set inside the worktree is read-only over the writable worktree');
+  assert.equal(mounts.filter((m) => !m.endsWith(':ro')).length, 2, 'still only the worktree and its git dir are writable');
+});
+
+test('the runner\'s own options come before its --: --ro takes an absolute, mountable, existing directory', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'iso-ro-'));
+  try {
+    assert.deepEqual(parseArgs(['--', 'pnpm', 'test']), { readOnly: [], command: ['pnpm', 'test'] });
+    assert.deepEqual(parseArgs(['--ro', dir, '--', 'node', '--ro', 'x']), { readOnly: [dir], command: ['node', '--ro', 'x'] }, 'after -- everything is the command');
+    assert.deepEqual(parseArgs(['pnpm', 'test']), { readOnly: [], command: ['pnpm', 'test'] }, 'no -- : all of it is the command, as before');
+    for (const bad of [['--ro', 'rel', '--', 'x'], ['--ro', join(dir, 'absent'), '--', 'x'], ['--ro', '/a:b', '--', 'x'], ['--ro', '--', 'x'], ['--rw', dir, '--', 'x']]) {
+      assert.throws(() => parseArgs(bad), Refusal, bad.join(' '));
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('--ro has ONE identity: the door resolves the real path once; an alias, a loop and a dangling link (board #143 round 1)', () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'iso-ro-real-')));
+  try {
+    const real = join(dir, 'real'); mkdirSync(real);
+    symlinkSync(real, join(dir, 'alias'));
+    assert.deepEqual(parseArgs(['--ro', join(dir, 'alias'), '--', 'x']).readOnly, [real], 'an alias is the directory it resolves to: that is what is checked and mounted');
+    symlinkSync(join(dir, 'loop-b'), join(dir, 'loop-a')); symlinkSync(join(dir, 'loop-a'), join(dir, 'loop-b'));
+    symlinkSync(join(dir, 'gone'), join(dir, 'dangling'));
+    for (const bad of ['loop-a', 'dangling']) assert.throws(() => parseArgs(['--ro', join(dir, bad), '--', 'x']), /cannot be resolved/u, bad);
+    writeFileSync(join(dir, 'file'), '');
+    symlinkSync(join(dir, 'file'), join(dir, 'to-file'));
+    assert.throws(() => parseArgs(['--ro', join(dir, 'to-file'), '--', 'x']), /is not a directory/u);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('--ro refuses, before docker, a real path inside or containing what the self-check hides, by the self-check\'s own lists', () => {
+  const forbidden = [...forbiddenPaths({ home, env: {}, worktree }), '/local/home/u/work/repo/.tmm'];
+  const chain = ancestry(worktree, '/local/home/u/work/repo');
+  const verdict = (p: string) => roRefusal(p, { forbidden, chain, worktree });
+  // Inside a protected location (validator-2's case: an alias that resolves into the home's protected set).
+  assert.match(verdict('/local/home/u/.ssh')!, /\/local\/home\/u\/\.ssh/u);
+  assert.match(verdict('/local/home/u/.config/teammux/sock')!, /\.config/u);
+  assert.match(verdict('/local/home/u/work/repo/.tmm/agents')!, /\.tmm/u);
+  // Containing one: the home itself, an ancestor of the checkout, '/'.
+  assert.match(verdict('/local/home/u')!, /contains|ancestor/u);
+  assert.match(verdict('/local/home')!, /contains|ancestor/u);
+  assert.match(verdict('/local')!, /contains|ancestor/u);
+  assert.match(verdict('/')!, /\//u);
+  // Beside the way down: another project, another worktree, the checkout's own files.
+  assert.match(verdict('/local/home/u/work/other-project')!, /beside the way down/u);
+  assert.match(verdict('/local/home/u/work/repo/worktree/b-2')!, /beside the way down/u);
+  assert.match(verdict('/local/home/u/work/repo/src')!, /beside the way down/u);
+  // Allowed: inside this worktree (the default sets), and a place the runner does not hide (the shared override).
+  assert.equal(verdict(`${worktree}/temp/mac-check/vendor-x`), null);
+  assert.equal(verdict('/opt/cache/mac-check/std-x'), null);
+  assert.equal(verdict('/local/home/u/work/repo/.git'), null, 'the shared git dir the runner already mounts read-only');
+});
+
+test('--ro mounts only a PREPARED set: its receipt names it; a socket dir, another name, a malformed receipt refuse (board #143 round 2)', () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'iso-ro-receipt-')));
+  try {
+    assert.equal(RECEIPT, '.teammux-prepared-set');
+    const set = join(dir, 'vendor2-abc'); mkdirSync(set);
+    writeFileSync(join(set, RECEIPT), JSON.stringify({ kind: 'vendor', key: 'vendor2-abc' }));
+    assert.equal(receiptRefusal(set), null);
+    // Shapes of live-socket directories outside the home, on owned fixtures: no receipt.
+    for (const shape of ['tmp/tmux-1000', 'run/user/1000']) {
+      const d = join(dir, shape); mkdirSync(d, { recursive: true });
+      assert.match(receiptRefusal(d)!, /no prepared-set receipt.*pnpm run check:mac/su, shape);
+    }
+    const other = join(dir, 'std2-x'); mkdirSync(other);
+    writeFileSync(join(other, RECEIPT), JSON.stringify({ kind: 'vendor', key: 'vendor2-abc' }));
+    assert.match(receiptRefusal(other)!, /is for vendor2-abc, not std2-x/u, 'a receipt copied from another set');
+    const junk = join(dir, 'vendor2-junk'); mkdirSync(junk);
+    writeFileSync(join(junk, RECEIPT), '{not json');
+    assert.match(receiptRefusal(junk)!, /no prepared-set receipt/u);
+    const nokind = join(dir, 'vendor2-nokind'); mkdirSync(nokind);
+    writeFileSync(join(nokind, RECEIPT), JSON.stringify({ key: 'vendor2-nokind' }));
+    assert.match(receiptRefusal(nokind)!, /no prepared-set receipt/u);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('the environment is built from nothing: HOME, XDG and CARGO_HOME are private, no TMM_/TOKEN/TMUX', () => {

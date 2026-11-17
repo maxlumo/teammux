@@ -24,6 +24,8 @@
 //     the trust check sees what it sees on the host);
 //   - writable: only the worktree under test (its target dir and
 //     node_modules live there), its own git dir, and a private /tmp;
+//   - `--ro <dir>` (board #143) adds a directory READ-ONLY at its own path,
+//     nothing writable (check:mac's prepared sets);
 //   - HOME, XDG_*, CARGO_HOME and TMPDIR inside the private /tmp; no TMM_*,
 //     TOKEN or TMUX* variable crosses (the container starts from an empty env);
 //   - a SELF-CHECK runs first and refuses to start the command if the real
@@ -166,7 +168,7 @@ function sq(s) {
 }
 
 /** The `docker run` argv for `command` on `worktree`. Pure, for the test. */
-export function dockerArgs({ worktree, gitDirs, uid, gid, home = homedir(), forbidden, chain = [], command, node = SYSTEM_NODE }) {
+export function dockerArgs({ worktree, gitDirs, uid, gid, home = homedir(), forbidden, chain = [], command, node = SYSTEM_NODE, readOnly = [] }) {
   const ro = (p, at = p) => ['-v', `${p}:${at}:ro`];
   const rw = (p) => ['-v', `${p}:${p}`];
   const args = [
@@ -183,6 +185,9 @@ export function dockerArgs({ worktree, gitDirs, uid, gid, home = homedir(), forb
   if (gitDirs.common) args.push(...ro(gitDirs.common));
   if (gitDirs.own && gitDirs.own !== gitDirs.common) args.push(...rw(gitDirs.own));
   args.push(...rw(worktree));
+  // `--ro <dir>` (board #143: check:mac's prepared sets): last, so one inside
+  // the worktree is read-only over the writable worktree mount.
+  for (const p of readOnly) args.push(...ro(p));
   const env = {
     HOME: '/tmp/home', XDG_CONFIG_HOME: '/tmp/home/.config', XDG_DATA_HOME: '/tmp/home/.local/share',
     XDG_STATE_HOME: '/tmp/home/.local/state', TMPDIR: '/tmp', CARGO_HOME: '/tmp/cargo-home',
@@ -409,11 +414,90 @@ export function installRefusal({ worktree, installs = pnpmInstallsIn }) {
   return null;
 }
 
-export function main(argv = process.argv.slice(2)) {
+/** The runner's own options, before its `--`: only `--ro <dir>` (repeatable;
+ * an existing absolute directory docker -v can carry), mounted read-only. ONE
+ * identity (board #143 round 1, validator-2 F1): the door resolves the path to
+ * its REAL path once, and only that is checked (`roRefusal`), mounted, at that
+ * same path, and printed. Docker binds what a name resolves to, so checking the
+ * name let an alias to a protected directory through, and read-only does not
+ * stop a connect() to a Unix socket in it. A path that does not resolve (absent,
+ * a dangling link, a loop) refuses. With no `--`, every word is the command. */
+export function parseArgs(argv) {
   const at = argv.indexOf('--');
-  const command = at === -1 ? argv : argv.slice(at + 1);
+  if (at === -1) return { readOnly: [], command: argv };
+  const readOnly = [];
+  const own = argv.slice(0, at);
+  for (let i = 0; i < own.length; i += 1) {
+    if (own[i] !== '--ro') throw new Refusal(`unknown option ${own[i]} before --; the runner's only option is --ro <dir>`);
+    const dir = own[i + 1];
+    i += 1;
+    if (!dir || !dir.startsWith('/')) throw new Refusal(`--ro needs an absolute directory: ${dir ?? '(none)'}`);
+    let real;
+    try { real = realpathSync(dir); } catch (e) { throw new Refusal(`--ro ${dir} cannot be resolved to a real path (${e?.code ?? e})`); }
+    const named = real === dir ? dir : `${dir} (real path ${real})`;
+    if (/[:,]/u.test(real)) throw new Refusal(`--ro ${named}: docker -v cannot carry ':' or ','`);
+    if (!statSync(real).isDirectory()) throw new Refusal(`--ro ${named} is not a directory`);
+    readOnly.push(real);
+  }
+  return { readOnly, command: argv.slice(at + 1) };
+}
+
+/** A prepared set's receipt (board #143 round 2, reviewer note 27): `--ro` is NOT a general mount.
+ * The prepare writes this file inside the stage before the rename, `{ kind, key }` with `key` the
+ * set's own name; the door mounts only a directory whose receipt names it. The self-check's list
+ * was written for a runner that mounted nothing of the host: it does not name the places where
+ * this user's live sockets sit outside the home (/tmp/tmux-<uid>, /run/user/<uid>), and read-only
+ * does not stop a connect. An ACCIDENT guard of #137's kind: a receipt forged on purpose is no
+ * barrier, as whoever forges it can start docker himself. */
+export const RECEIPT = '.teammux-prepared-set';
+
+/** Why a REAL directory is not a prepared set, or null. */
+export function receiptRefusal(real) {
+  const name = basename(real);
+  let r = null;
+  try { r = JSON.parse(readFileSync(join(real, RECEIPT), 'utf8')); } catch { r = null; }
+  if (!r || typeof r.kind !== 'string' || typeof r.key !== 'string') {
+    return `${real} has no prepared-set receipt (${RECEIPT}); --ro mounts only a set the prepare made: run pnpm run check:mac`;
+  }
+  if (r.key !== name) return `${real}: its receipt is for ${r.key}, not ${name}; --ro mounts only a set the prepare made: run pnpm run check:mac`;
+  return null;
+}
+
+/** Why a REAL path may not be mounted, or null. The lists are the ones the
+ * container's self-check is built from, so a mount is refused here, before
+ * docker, exactly where the self-check would see it: inside or containing a
+ * forbidden path (the home's protected entries, the app's config and socket
+ * dirs, the checkout's .tmm), containing an ancestor of the worktree ('/'
+ * included), or inside an ancestor beside the way down (another project,
+ * another worktree, the checkout's own files). Inside this worktree is fine. */
+export function roRefusal(real, { forbidden, chain, worktree }) {
+  const within = (p, dir) => p === dir || p.startsWith(dir === '/' ? '/' : `${dir}/`);
+  if (real === '/') return `${real} is the root`;
+  for (const f of forbidden) {
+    if (within(real, f)) return `${real} is inside ${f}, which the runner hides`;
+    if (within(f, real)) return `${real} contains ${f}, which the runner hides`;
+  }
+  if (within(real, worktree)) return null;
+  for (const [dir, allowed] of chain) {
+    if (within(dir, real)) return `${real} contains ${dir}, an ancestor of the worktree`;
+    if (within(real, dir)) {
+      const name = real.slice(dir.length + 1).split('/')[0];
+      if (!allowed.includes(name)) return `${real} is beside the way down in ${dir} (${name}), which the runner hides`;
+    }
+  }
+  return null;
+}
+
+export function main(argv = process.argv.slice(2)) {
+  let parsed;
+  try { parsed = parseArgs(argv); } catch (e) {
+    if (!(e instanceof Refusal)) throw e;
+    console.error(`[isolated] REFUSED before docker: ${e.message}`);
+    return 2;
+  }
+  const { command, readOnly } = parsed;
   if (command.length === 0) {
-    console.error('usage: node scripts/isolated.mjs -- <command…>   (run from the worktree under test)');
+    console.error('usage: node scripts/isolated.mjs [--ro <dir>]… -- <command…>   (run from the worktree under test)');
     return 2;
   }
   let t;
@@ -438,6 +522,14 @@ export function main(argv = process.argv.slice(2)) {
     ...forbiddenPaths({ home, worktree }),
     ...['.tmm', '.tmm/agents', '.tmm/uploads', '.tmm/teams'].map((p) => join(checkout, p)),
   ];
+  const chain = ancestry(worktree, checkout);
+  // Each --ro, by its real path, against the self-check's own lists, also by real path.
+  const realOf = (p) => { try { return realpathSync(p); } catch { return p; } };
+  const hidden = [...new Set([...forbidden, ...forbidden.map(realOf)])];
+  for (const dir of readOnly) {
+    const why = roRefusal(dir, { forbidden: hidden, chain, worktree }) ?? receiptRefusal(dir);
+    if (why) { console.error(`[isolated] REFUSED before docker: --ro ${why}`); return 97; }
+  }
   let node;
   try {
     node = nodeRuntime({ execPath: realpathSync(process.execPath) });
@@ -449,9 +541,9 @@ export function main(argv = process.argv.slice(2)) {
   ensureImage();
   const args = dockerArgs({
     worktree, gitDirs: { common, own }, uid: process.getuid(), gid: process.getgid(), home,
-    forbidden, chain: ancestry(worktree, checkout), command, node,
+    forbidden, chain, command, node, readOnly,
   });
-  console.error(`[isolated] ${worktree}: --network none, private HOME/XDG/TMPDIR, only the worktree writable`);
+  console.error(`[isolated] ${worktree}: --network none, private HOME/XDG/TMPDIR, only the worktree writable${readOnly.length ? `; read-only: ${readOnly.join(', ')}` : ''}`);
   const r = spawnSync('docker', args, { stdio: 'inherit' });
   return r.status ?? 1;
 }

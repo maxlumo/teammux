@@ -14,6 +14,7 @@
     "test": "node scripts/test-node.mjs",
     "check": "svelte-check --tsconfig ./tsconfig.json",
     "check:android": "node scripts/preflight.mjs android-check",
+    "check:mac": "node scripts/mac-check.mjs",
     "preview": "vite preview",
     "tauri": "tauri",
     "tauri:dev": "node scripts/preflight.mjs dev && tauri dev",

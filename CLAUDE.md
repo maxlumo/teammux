@@ -66,6 +66,7 @@ pnpm run build:android   # APK (aarch64) — ends with the build-dir postflight
 pnpm test                # frontend + script tests (node --test, no tmux)
 pnpm run check           # svelte-check (the ONLY type check)
 pnpm run check:android   # Rust lib for the phone's target; every src-tauri change (board #32)
+pnpm run check:mac       # Rust code + tests for the Apple target, isolated and offline; every src-tauri change (board #143)
 pnpm run test:rust       # Rust tests, sequential, needs a running tmux
 pnpm run test:e2e:docker # 3 isolated gateways in Docker: the environment smoke for multi-server work
 ```

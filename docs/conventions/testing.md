@@ -16,6 +16,24 @@ merges in one day). Always the lib: `build:android` builds only the lib, and
 the bins do not compile for Android. The command and the reason are in
 [android-platform.md](../design-docs/features/android-platform.md#the-android-compile-check-is-the-lib-never-the-bins-board-378).
 
+Every change under `src-tauri/` also runs `pnpm run check:mac` (board #143),
+and it must exit 0. It compiles the Rust code, TESTS INCLUDED, for
+`aarch64-apple-darwin`, for the default features and for
+`--no-default-features`, offline in the isolated runner (what it downloads and
+where: development.md § The Apple-target check). Incident (#136, validator-2
+note 21): a test helper called `libc::pipe2`, which macOS does not have, and
+nothing in the gates compiled the Apple target. What it does NOT check: C code
+(the build scripts of the C crates run a stand-in compiler,
+`scripts/mac-check-stand-in-cc.sh`, that compiles nothing, because this host
+has no Apple clang or SDK), linking, and running. The stand-in answers YES to
+every call, so a build script that PROBES the C compiler (does this flag or
+header work?) sets the cfg a successful probe sets, which a real Apple clang
+might not (reviewer, #143 note 27): the Rust then checked is the probe-passed
+variant, and the owner's Mac build is the check for the other. A Mac build and run stay the
+owner's check (clawdbjs). Unix-specific code still names its cfg
+(`target_os = "linux"` beside the other unixes), and the gate is what catches
+the one that does not.
+
 ## The Rust suite runs SEQUENTIALLY and ISOLATED, and never kills a server it did not make (board #349)
 
 Incident 2026-10-12 05:51: a bare `cargo test … --lib` — no `--test-threads=1`
@@ -215,7 +233,8 @@ servers this way: three by `-S`, and four `tmm-test-own-a-*` servers from
 
 Owner, 2026-11-06 15:07: no test may change this machine's configuration, and
 live tests do not run here. Unit suites run inside `scripts/isolated.mjs`;
-`pnpm run check` and `pnpm run check:android` (compile only) may run bare.
+`pnpm run check` and `pnpm run check:android` (compile only) may run bare;
+`pnpm run check:mac` may too, because it runs its check inside the runner.
 A check with a real agent CLI runs only through `pnpm run test:live:docker`
 (development.md § Live checks with real agent CLIs run only in Docker), and
 `scripts/scratch-env.mjs` refuses to run anywhere else. Tickets whose live
@@ -310,6 +329,7 @@ The rule: **on this Linux host, a full `pnpm test` or `pnpm run test:rust` runs 
 - a target that is HOME or holds it, or holds the main checkout;
 - a worktree with `.tmm/`;
 - an inherited `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR` or `GIT_INDEX_FILE`.
+- a `--ro <dir>` (board #143: `check:mac`'s prepared sets) whose REAL path is inside or contains what the self-check hides, judged by the self-check's own lists: a forbidden path (the home's protected entries, the app's config and socket dirs, the checkout's `.tmm`), an ancestor of the worktree (`/` included), or an entry beside the way down (another project, another worktree, the checkout's own files). The door resolves the path ONCE (`realpathSync`) and only that real path is checked, mounted (read-only, at the real path) and printed, so an alias and its direct spelling get one answer; a path that does not resolve (absent, a dangling link, a loop) refuses. Incident (validator-2, #143 note 20): the first version checked the NAME, docker bound what it resolved to, and an alias to a protected home reached a Unix-socket canary inside it with the self-check passing: read-only does not stop a `connect()`. And `--ro` is NOT a general mount (reviewer, #143 note 27; leader ruling 28): the directory must be a PREPARED SET, carrying the receipt `.teammux-prepared-set` (`{kind, key}`, written by the prepare in the stage before the rename) whose key is the directory's own name; anything else is refused with the prepare command. The self-check's list was written for a runner that mounted nothing of the host, so it does not name this user's live sockets outside the home (`/tmp/tmux-<uid>`, `/run/user/<uid>`); the receipt keeps them out. An accident guard of #137's kind: a receipt forged on purpose is no barrier, as whoever forges it can start docker himself. Stated limit: a same-user process that swaps a path component between the check and docker's bind is not defended against (such a process could start docker itself).
 
 The container has:
 - `--network none`;
@@ -382,8 +402,9 @@ nothing to do with the code. Since then, and by the owner's word from
   full node suite?) and `/proc/loadavg`.
 - A TIMED suite waits while the 1-minute load is above 24, for at most 15
   minutes; then it runs anyway and its evidence states the load. A BUILD
-  with no assertions (a gateway image, `cargo build`, `check:android`) does
-  not wait; it runs with at most two jobs.
+  with no assertions (a gateway image, `cargo build`, `check:android`,
+  `check:mac`, which passes `--jobs 2` itself) does not wait; it runs with at
+  most two jobs.
 - A red from a run that overlapped another, or that ran above that load, is
   re-run ALONE before it is read as a finding. A red whose cause is
   deterministic and already diagnosed (the TLS fixture row below) needs no

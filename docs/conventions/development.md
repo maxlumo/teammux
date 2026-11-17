@@ -142,6 +142,7 @@ pnpm run build:android   # Android APK (aarch64)
 pnpm test                # Frontend + dev-script tests (node --test; see docs/conventions/testing.md)
 pnpm run check           # svelte-check: type-checks .ts/.svelte.ts/.svelte files
 pnpm run check:android   # cargo check of the Rust lib for the phone (aarch64-linux-android); every src-tauri change
+pnpm run check:mac       # cargo check --tests for aarch64-apple-darwin, both feature sets, in the isolated runner; every src-tauri change
 pnpm run build:server    # web UI (vite build) + server + tmm with it embedded (embed-ui), no webview needed (release)
 pnpm run dev:server     # standalone WS server (pair with `pnpm run dev`)
 pnpm run test:rust       # Rust tests, sequential (needs tmux running)
@@ -155,6 +156,57 @@ positional `release` argument.
 On a memory-constrained machine, lower Cargo concurrency per invocation without
 changing the project default:
 `CARGO_BUILD_JOBS=2 pnpm run tauri:dev:release`.
+
+### The Apple-target check (`check:mac`, board #143)
+
+`pnpm run check:mac` (`scripts/mac-check.mjs`) runs
+`cargo check --tests --target aarch64-apple-darwin` twice, for the default
+features (the Mac app) and for `--no-default-features` (the server and `tmm`),
+inside `scripts/isolated.mjs` with no network. What it checks and what it does
+not is in [testing.md](testing.md). It needs two prepared sets, which its first
+step makes on the host when they are missing (a download, no build, no test):
+
+- **the Apple std** for this rustc: `rust-std-<release>-aarch64-apple-darwin.tar.xz`
+  from `static.rust-lang.org`, its sha256 checked against that release's channel
+  manifest, which must name this rustc's commit; about 146 MB unpacked. It is
+  never installed with `rustup target add`: inside the runner a sysroot in
+  `/tmp` links the toolchain's own host rustlib and this one, and cargo passes it
+  as `--sysroot` to target crates only.
+- **the crates of this `Cargo.lock`**: `cargo vendor --locked`, every platform,
+  about 1.1 GB, because the host's crate cache lacks the mac-only crates. Its
+  downloads go to a private `CARGO_HOME` beside the stage, removed after;
+  nothing is written under `~/.cargo` or `~/.rustup`.
+
+They live in `<checkout>/temp/mac-check/`, or in the directory
+`TEAMMUX_MAC_CHECK_DIR` names (absolute), so that one host keeps one copy for
+all its worktrees; on this host the team uses
+`TEAMMUX_MAC_CHECK_DIR=/opt/dlami/nvme/work/teammux/mac-check` (leader, #143
+note 4). Each set is named by what it was made from (`std-<release>-<commit>-…`,
+`vendor-<sha256 of Cargo.lock>`), filled in a `.stage-*` beside its name,
+renamed in, and never changed afterwards: another rustc or lock file is another
+set, so a shared copy is never stale, and two preparers racing end with one
+whole set. Each set carries a RECEIPT (`.teammux-prepared-set`: its kind and its own name),
+written in the stage before the rename, and the runner mounts only a directory whose receipt names
+it (testing.md). The names carry the set format (`std2-…`, `vendor2-…`): sets from before the
+receipt (`std-…`, `vendor-…`) are never used or written into; a new name is prepared beside them.
+Old sets are not removed by the script, so the shared directory grows by one vendor set (about
+1.1 GB) per `Cargo.lock` and one std set (146 MB) per rustc. Remove the ones no checkout uses,
+with nothing running: LIST the directory first, written out (the default `<checkout>/temp/mac-check`,
+or the shared one), compare it with `pnpm run check:mac`'s `using …` lines, then remove each unused
+set by its FULL name; never a glob and never a bare optional variable (validator-2, #143 note 32:
+`"$TEAMMUX_MAC_CHECK_DIR"/std-*` expands to `/std-*` when the variable is unset, the supported
+default). A removed current set is simply prepared again. On this host, for example:
+
+```bash
+ls -l /opt/dlami/nvme/work/teammux/mac-check
+rm -rf -- /opt/dlami/nvme/work/teammux/mac-check/vendor-27bbc62c529f861d
+```
+
+Both sets are mounted read-only in the runner (`isolated.mjs --ro <dir>`), each at its real path: the runner resolves it once and refuses one that is inside or contains what it hides (testing.md), and `check:mac` hands the check inside the same real paths, so a `TEAMMUX_MAC_CHECK_DIR` that is a symlink works. With a set
+missing and no network it refuses, naming the set and the URL; it never skips.
+cargo runs with `--jobs 2`, the host's rule for a build with no assertions
+(testing.md § Host capacity), so it holds no heavy slot and does not wait for the
+load. The measured times are on #143.
 
 ### Headless build (server + CLI, no webview)
 
@@ -711,7 +763,8 @@ That day's live checks on this host relinked `~/.local/bin/claude` four times
 and rewrote `~/.codex/config.toml` twice. So **no test runs on this host**:
 unit suites run inside `scripts/isolated.mjs` (`node scripts/isolated.mjs --
 pnpm test`, `node scripts/isolated.mjs -- bash -c 'pnpm run test:rust'`),
-only `pnpm run check` and `pnpm run check:android` (no run) are allowed bare,
+only `pnpm run check`, `pnpm run check:android` (no run) and `pnpm run check:mac`
+(which starts the runner itself) are allowed bare,
 and every live check with a real agent CLI runs in the live rig.
 
 **The test entries enforce it** (board #137, after three slips on record: a
@@ -729,7 +782,8 @@ PERSON at this terminal who means to run a suite here, is
 that one command (no default, never read from a file). **Agents never set
 it.** A bare `node --test <file>` is Node's own and cannot be guarded: it is
 covered by the rule above, not by the guard. `pnpm run check`,
-`pnpm run check:android` and the Docker entries (`test:e2e:docker`,
+`pnpm run check:android`, `pnpm run check:mac` (its check step refuses outside
+the runner) and the Docker entries (`test:e2e:docker`,
 `test:live:docker`, which build their own containers) are not guarded.
 `pnpm run test:e2e:docker` (`scripts/e2e-docker.mjs`, board #138) runs every
 assertion INSIDE Docker: the host process only orchestrates (`docker compose`
