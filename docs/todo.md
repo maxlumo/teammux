@@ -198,6 +198,13 @@
   (server `deliver_mentions` + the client's `hub_agents` refresh), left as
   they are: a time-based cache would give a freshly launched CLI a window of
   reading as a plain shell. `child_cmd` stays a detection clue everywhere.
+- [ ] The drawer's coarse-pointer minimum (`DRAWER_MIN_COARSE` = 332 in
+  `drawer-fit.ts`, #153) is derived from ONE head's content: the English
+  switch (172 px) plus three 44 px buttons, gaps and padding. A longer
+  translation, a font change or a fourth head button moves it and no source
+  test can read a rendered width: the rig's coarse cell (320 asked, 332
+  drawn, Close whole, both languages) is its only check and must stay in the
+  matrix (reviewer, #153 note 18).
 - [ ] Files.svelte carries three stale-completion idioms (reviewer, #151 note
   46, P2-b): `loadSeq` (the newest listing wins), `PathFind`/`OwnedToken`
   (the search) and the reveal's `land` callback over its token. All correct;
