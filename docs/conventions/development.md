@@ -761,7 +761,8 @@ during development? These are things that are forever forbidden. If you want
 to test, open a virtual environment in Docker; do not test on this machine."
 That day's live checks on this host relinked `~/.local/bin/claude` four times
 and rewrote `~/.codex/config.toml` twice. So **no test runs on this host**:
-unit suites run inside `scripts/isolated.mjs` (`node scripts/isolated.mjs --
+unit suites run inside `scripts/isolated.mjs` (each run's log and meta land in
+`<worktree>/temp/runs/<run id>/`, testing.md; `node scripts/isolated.mjs --
 pnpm test`, `node scripts/isolated.mjs -- bash -c 'pnpm run test:rust'`),
 only `pnpm run check`, `pnpm run check:android` (no run) and `pnpm run check:mac`
 (which starts the runner itself) are allowed bare,

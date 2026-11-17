@@ -5,10 +5,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ancestry, dockerArgs, forbiddenPaths, installRefusal, nodeRuntime, parseArgs, pnpmInstallsIn, RECEIPT, receiptRefusal, Refusal, roRefusal, selfCheck, target, withTripwire } from './isolated.mjs';
+import { IMAGE, ancestry, cargoJobs, containerEnv, containerName, dockerArgs, forbiddenPaths, installRefusal, makeRunDir, newRunId, nodeRuntime, parseArgs, pnpmInstallsIn, RECEIPT, receiptRefusal, Refusal, roRefusal, runRecorded, selfCheck, target, withTripwire } from './isolated.mjs';
 
 const home = '/local/home/u';
 const worktree = '/local/home/u/work/repo/worktree/a-1';
@@ -525,9 +525,9 @@ test('a REAL pnpm install is refused while its root scripts run after the marker
 
 test('the install check runs before any docker call, after the target check', () => {
   const src = readFileSync(new URL('./isolated.mjs', import.meta.url), 'utf8');
-  const body = src.slice(src.indexOf('export function main('));
+  const body = src.slice(src.indexOf('export async function main('));
   const at = (s: string) => body.indexOf(s);
-  assert.ok(at('target()') < at('installRefusal(') && at('installRefusal(') < at('ensureImage()') && at('ensureImage()') < at("spawnSync('docker'"));
+  assert.ok(at('target()') < at('installRefusal(') && at('installRefusal(') < at('makeRunDir(') && at('makeRunDir(') < at('ensureImage()') && at('ensureImage()') < at("runRecorded('docker'"), 'and the run dir before docker: no run without its evidence (#119)');
 });
 
 // Board #9: the runner needs node (the tripwire, and npm/node for the
@@ -678,9 +678,177 @@ test('a node that cannot be mounted refuses, naming the path and the fix', () =>
 
 test('the runner resolves node from the running process, and refuses before any docker call', () => {
   const src = readFileSync(new URL('./isolated.mjs', import.meta.url), 'utf8');
-  const body = src.slice(src.indexOf('export function main('));
+  const body = src.slice(src.indexOf('export async function main('));
   assert.ok(body.indexOf('installRefusal(') < body.indexOf('nodeRuntime(') && body.indexOf('nodeRuntime(') < body.indexOf('ensureImage()'));
   assert.match(src, /nodeRuntime\(\{ execPath: realpathSync\(process\.execPath\) \}\)/);
   assert.match(src, /pnpm = pnpmOnHost/, 'pnpm comes from the host PATH unless a test names one');
   assert.ok(!/^\s*['`]\/usr\/bin\/node -e/m.test(src), 'no hardcoded tripwire node');
+});
+
+// ── Board #119: every run writes its evidence under its own run id ──
+const [ID1, ID2, ID3] = ['20261117T214401Z-00000001', '20261117T214402Z-00000002', '20261117T214403Z-00000003'];
+
+test('a run id is the UTC second plus random hex: two runs in one second get two ids', () => {
+  const now = new Date('2026-11-17T21:44:05.123Z');
+  const a = newRunId({ now, bytes: Buffer.from([0xde, 0xad, 0xbe, 0xef]) });
+  assert.equal(a, '20261117T214405Z-deadbeef');
+  assert.notEqual(newRunId({ now }), newRunId({ now }), 'the same second, two ids');
+  assert.match(newRunId(), /^\d{8}T\d{6}Z-[0-9a-f]{8}$/u);
+});
+
+test('the container is named and labelled by its run, the worktree part reduced to docker\'s characters', () => {
+  assert.equal(containerName('/w/repo/worktree/builder-2-119', '20261117T214405Z-deadbeef'), 'iso-builder-2-119-20261117T214405Z-deadbeef');
+  assert.equal(containerName('/w/r/my worktree+x', 'ID'), 'iso-my-worktree-x-ID');
+  assert.equal(containerName('/w/r/.hidden', 'ID'), 'iso-hidden-ID', 'a name starts with a letter or digit');
+  const a = dockerArgs({
+    worktree, gitDirs: { common: '/local/home/u/work/repo/.git', own: '/local/home/u/work/repo/.git/worktrees/a-1' },
+    uid: 1000, gid: 100, home, forbidden: [], command: ['true'],
+    run: { id: 'RID', dir: `${worktree}/temp/runs/RID`, name: 'iso-a-1-RID' }, jobs: '2',
+  });
+  assert.deepEqual(a.slice(a.indexOf('--name'), a.indexOf('--name') + 6), ['--name', 'iso-a-1-RID', '--label', 'teammux.run=RID', '--label', `teammux.worktree=${worktree}`]);
+  const env = envOf(a);
+  assert.equal(env.ISOLATED_RUN_ID, 'RID');
+  assert.equal(env.ISOLATED_RUN_DIR, `${worktree}/temp/runs/RID`);
+  assert.equal(env.CARGO_BUILD_JOBS, '2');
+});
+
+test('cargo runs with two jobs inside the runner unless the caller says otherwise; a value that is not a count refuses', () => {
+  assert.equal(cargoJobs({}), '2');
+  assert.equal(cargoJobs({ CARGO_BUILD_JOBS: '6' }), '6');
+  for (const bad of ['', '0', '-1', 'all', '2; rm', '1e3', '99999']) assert.throws(() => cargoJobs({ CARGO_BUILD_JOBS: bad }), Refusal, JSON.stringify(bad));
+});
+
+test('no run without its evidence: the run dir is made exclusively, an existing or unmakeable one refuses; latest is a link swapped to the newest', () => {
+  const wt = realpathSync(mkdtempSync(join(tmpdir(), 'iso-runs-')));
+  try {
+    const one = makeRunDir(wt, ID1);
+    assert.equal(one, join(wt, 'temp', 'runs', ID1));
+    writeFileSync(join(one, 'output.log'), 'first run');
+    assert.throws(() => makeRunDir(wt, ID1), /cannot be made.*EEXIST/su, 'an existing run dir is never reused');
+    assert.equal(readlinkSync(join(wt, 'temp', 'runs', 'latest')), ID1);
+    makeRunDir(wt, ID2);
+    assert.equal(readlinkSync(join(wt, 'temp', 'runs', 'latest')), ID2, 'latest moves');
+    assert.ok(lstatSync(join(wt, 'temp', 'runs', 'latest')).isSymbolicLink(), 'latest is a link, never a file');
+    assert.equal(readFileSync(join(one, 'output.log'), 'utf8'), 'first run', 'the earlier run is untouched');
+    chmodSync(join(wt, 'temp', 'runs'), 0o555);
+    try { assert.throws(() => makeRunDir(wt, ID3), /cannot be made.*EACCES/su); } finally { chmodSync(join(wt, 'temp', 'runs'), 0o755); }
+  } finally { rmSync(wt, { recursive: true, force: true }); }
+});
+
+test('a recorded run: the caller sees the same bytes and exit code; output.log holds both streams in arrival order; meta.json holds names, never values', async () => {
+  const wt = realpathSync(mkdtempSync(join(tmpdir(), 'iso-rec-')));
+  try {
+    const dir = makeRunDir(wt, 'R');
+    const out: Buffer[] = []; const err: Buffer[] = [];
+    const sink = (to: Buffer[]) => ({ write: (b: Buffer) => { to.push(Buffer.from(b)); return true; } });
+    const script = "process.stdout.write('one\\n'); setTimeout(() => { process.stderr.write('two\\n'); setTimeout(() => { process.stdout.write('three\\n'); process.exit(3); }, 30); }, 30);";
+    const r = await runRecorded(process.execPath, ['-e', script], {
+      dir, out: sink(out), err: sink(err),
+      meta: { run: 'R', command: ['node', '-e', '…'], env: ['HOME', 'CARGO_BUILD_JOBS'] },
+    });
+    assert.equal(r, 3, 'the exit code is the command\'s');
+    assert.equal(Buffer.concat(out).toString(), 'one\nthree\n');
+    assert.equal(Buffer.concat(err).toString(), 'two\n');
+    assert.equal(readFileSync(join(dir, 'output.log'), 'utf8'), 'one\ntwo\nthree\n', 'one file, in arrival order');
+    const meta = JSON.parse(readFileSync(join(dir, 'meta.json'), 'utf8'));
+    assert.equal(meta.finished, true);
+    assert.equal(meta.exit, 3);
+    assert.deepEqual(meta.env, ['HOME', 'CARGO_BUILD_JOBS'], 'names only');
+    assert.ok(meta.start && meta.end);
+  } finally { rmSync(wt, { recursive: true, force: true }); }
+});
+
+test('a killed run keeps its partial log, its meta says not finished, and the next run does not touch it', async () => {
+  const wt = realpathSync(mkdtempSync(join(tmpdir(), 'iso-kill-')));
+  try {
+    const runner = `
+      import { makeRunDir, runRecorded } from ${JSON.stringify(new URL('./isolated.mjs', import.meta.url).href)};
+      const dir = makeRunDir(${JSON.stringify(wt)}, '20261117T000001Z-0000aaaa');
+      await runRecorded(process.execPath, ['-e', "console.log('partial'); setInterval(() => {}, 1000)"], { dir, meta: { run: 'KILLED' } });`;
+    const child = spawn(process.execPath, ['--input-type=module', '-e', runner], { stdio: ['ignore', 'pipe', 'inherit'] });
+    await new Promise<void>((done) => child.stdout!.on('data', (b) => { if (String(b).includes('partial')) done(); }));
+    process.kill(child.pid!, 'SIGKILL');
+    await new Promise((done) => child.on('exit', done));
+    const dir = join(wt, 'temp', 'runs', '20261117T000001Z-0000aaaa');
+    assert.equal(readFileSync(join(dir, 'output.log'), 'utf8'), 'partial\n', 'the partial log stays');
+    const meta = JSON.parse(readFileSync(join(dir, 'meta.json'), 'utf8'));
+    assert.equal(meta.finished, false);
+    assert.equal(meta.exit, undefined, 'no exit: it did not finish');
+    makeRunDir(wt, '20261117T000002Z-0000bbbb');
+    assert.equal(readFileSync(join(dir, 'output.log'), 'utf8'), 'partial\n', 'the next run does not touch it');
+  } finally { rmSync(wt, { recursive: true, force: true }); }
+});
+
+// ── #119 round 1 (validator note 12, ruled note 13): the host-side writer replaces only what it made ──
+
+test('F1: a temp/runs/latest that is not the runner\'s own link refuses before anything is written, and is left as it was', () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'iso-latest-')));
+  try {
+    const wt = join(root, 'worktree'), runs = join(wt, 'temp', 'runs');
+    mkdirSync(runs, { recursive: true });
+    writeFileSync(join(runs, 'latest'), 'FIRST-FAILURE-EVIDENCE\n');
+    assert.throws(() => makeRunDir(wt, ID1), /latest is not the runner's own link/u);
+    assert.equal(readFileSync(join(runs, 'latest'), 'utf8'), 'FIRST-FAILURE-EVIDENCE\n', 'the caller\'s file survives');
+    assert.deepEqual(readdirSync(runs), ['latest'], 'and no run dir was made');
+    rmSync(join(runs, 'latest'));
+    symlinkSync('/etc', join(runs, 'latest'));
+    assert.throws(() => makeRunDir(wt, ID1), /latest is not the runner's own link/u, 'a link the runner did not make');
+    assert.equal(readlinkSync(join(runs, 'latest')), '/etc');
+    rmSync(join(runs, 'latest'));
+    symlinkSync('previous.log', join(runs, 'latest'));
+    writeFileSync(join(runs, 'previous.log'), 'CALLER-LOG\n');
+    assert.throws(() => makeRunDir(wt, 'R1'), /latest is not the runner's own link/u, 'a link to a sibling that is not a run id (leader note 15)');
+    assert.equal(readlinkSync(join(runs, 'latest')), 'previous.log');
+    assert.equal(readFileSync(join(runs, 'previous.log'), 'utf8'), 'CALLER-LOG\n');
+    rmSync(join(runs, 'latest')); rmSync(join(runs, 'previous.log'));
+    symlinkSync('20261117T214405Z-deadbeef', join(runs, 'latest'));
+    makeRunDir(wt, '20261117T214406Z-cafebabe');
+    assert.equal(readlinkSync(join(runs, 'latest')), '20261117T214406Z-cafebabe', 'its own link is swapped');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('F2: a temp or temp/runs that resolves outside the worktree refuses before any write; nothing appears outside', () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'iso-alias-')));
+  try {
+    for (const alias of ['temp', 'temp/runs']) {
+      const wt = join(root, `wt-${alias.replace('/', '-')}`), other = join(root, `outside-${alias.replace('/', '-')}`);
+      mkdirSync(wt); mkdirSync(other);
+      if (alias === 'temp/runs') mkdirSync(join(wt, 'temp'));
+      symlinkSync(other, join(wt, alias));
+      assert.throws(() => makeRunDir(wt, ID1), /resolves outside the worktree/u, alias);
+      assert.deepEqual(readdirSync(other), [], `${alias}: nothing written outside`);
+    }
+    // A worktree reached through an alias of its own is fine: the identity is the real path.
+    const real = join(root, 'real-wt'); mkdirSync(real); symlinkSync(real, join(root, 'wt-alias'));
+    assert.equal(makeRunDir(join(root, 'wt-alias'), 'R2'), join(real, 'temp', 'runs', 'R2'));
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('F3: a failed spawn finishes once, as a failed run with its reason in meta.json, and no EBADF escapes', () => {
+  const wt = realpathSync(mkdtempSync(join(tmpdir(), 'iso-spawn-')));
+  try {
+    const script = `import { makeRunDir, runRecorded } from ${JSON.stringify(new URL('./isolated.mjs', import.meta.url).href)};
+      const dir = makeRunDir(${JSON.stringify(wt)}, 'MISSING');
+      const rc = await runRecorded('/definitely-not-a-program-119', [], { dir });
+      console.log('SETTLED', rc);`;
+    const r = spawnSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /SETTLED 1/u);
+    assert.doesNotMatch(r.stderr, /EBADF/u);
+    const meta = JSON.parse(readFileSync(join(wt, 'temp', 'runs', 'MISSING', 'meta.json'), 'utf8'));
+    assert.equal(meta.finished, true);
+    assert.equal(meta.exit, 1);
+    assert.match(meta.error, /ENOENT/u, 'the reason');
+  } finally { rmSync(wt, { recursive: true, force: true }); }
+});
+
+test('F4: the env names recorded are the names the runner set, never a token of the command', () => {
+  const names = Object.keys(containerEnv({ run: { id: 'R', dir: '/w/temp/runs/R', name: 'iso-w-R' }, jobs: '2' }));
+  assert.deepEqual(names, ['HOME', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_STATE_HOME', 'TMPDIR', 'CARGO_HOME', 'RUSTUP_HOME', 'PATH', 'LANG', 'CARGO_BUILD_JOBS', 'ISOLATED_RUN_ID', 'ISOLATED_RUN_DIR']);
+  // dockerArgs sets exactly that environment; a command's own '-e' is not one of them.
+  const a = dockerArgs({ worktree, gitDirs: {}, uid: 1, gid: 1, home, forbidden: [], command: ['node', '-e', 'const fs = 1'], run: { id: 'R', dir: '/w/temp/runs/R', name: 'iso-w-R' }, jobs: '2' });
+  const before = a.slice(0, a.indexOf(IMAGE));
+  assert.deepEqual(before.flatMap((x, i) => (before[i - 1] === '-e' ? [x.split('=')[0]] : [])), names);
+  const src = readFileSync(new URL('./isolated.mjs', import.meta.url), 'utf8');
+  assert.match(src, /env: Object\.keys\(containerEnv\(/u, 'meta.json takes the names from the built environment');
 });

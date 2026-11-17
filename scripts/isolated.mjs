@@ -32,8 +32,9 @@
 //     HOME, the real config dir or its gateway socket is visible, if any
 //     forbidden variable is set, or if 127.0.0.1:9899 or an outside address
 //     answers. It probes TCP only; it never opens the live socket.
-import { spawnSync } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync, writeSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { projectDocument } from './pnpm-lock.mjs';
@@ -167,12 +168,27 @@ function sq(s) {
   return `'${String(s).replace(/'/g, `'\\''`)}'`;
 }
 
+/** The container's whole environment, built from nothing: the ONE place its names come from
+ * (dockerArgs sets it; meta.json records its keys, never its values, board #119 F4). */
+export function containerEnv({ node = SYSTEM_NODE, run = null, jobs = '2' } = {}) {
+  return {
+    HOME: '/tmp/home', XDG_CONFIG_HOME: '/tmp/home/.config', XDG_DATA_HOME: '/tmp/home/.local/share',
+    XDG_STATE_HOME: '/tmp/home/.local/state', TMPDIR: '/tmp', CARGO_HOME: '/tmp/cargo-home',
+    RUSTUP_HOME: '/opt/rustup', PATH: `${node.links ? `${NODE_BIN}:` : ''}/tmp/cargo-home/bin:/usr/local/bin:/usr/bin:/bin`, LANG: 'C.UTF-8',
+    // Two jobs unless the caller said otherwise (testing.md § Host capacity; `cargoJobs`).
+    CARGO_BUILD_JOBS: jobs,
+    ...(run ? { ISOLATED_RUN_ID: run.id, ISOLATED_RUN_DIR: run.dir } : {}),
+  };
+}
+
 /** The `docker run` argv for `command` on `worktree`. Pure, for the test. */
-export function dockerArgs({ worktree, gitDirs, uid, gid, home = homedir(), forbidden, chain = [], command, node = SYSTEM_NODE, readOnly = [] }) {
+export function dockerArgs({ worktree, gitDirs, uid, gid, home = homedir(), forbidden, chain = [], command, node = SYSTEM_NODE, readOnly = [], run = null, jobs = '2' }) {
   const ro = (p, at = p) => ['-v', `${p}:${at}:ro`];
   const rw = (p) => ['-v', `${p}:${p}`];
   const args = [
     'run', '--rm', '--network', 'none', '--user', `${uid}:${gid}`,
+    // Board #119: named and labelled by its run, so `docker ps` alone says whose run it is.
+    ...(run ? ['--name', run.name, '--label', `teammux.run=${run.id}`, '--label', `teammux.worktree=${worktree}`] : []),
     '--tmpfs', '/tmp:rw,exec,mode=1777,size=16g',
     ...['/usr', '/lib', '/lib64', '/bin', '/sbin', '/etc'].flatMap((p) => ro(p)),
     ...ro(join(home, '.cargo', 'bin'), '/opt/cargo/bin'),
@@ -188,12 +204,7 @@ export function dockerArgs({ worktree, gitDirs, uid, gid, home = homedir(), forb
   // `--ro <dir>` (board #143: check:mac's prepared sets): last, so one inside
   // the worktree is read-only over the writable worktree mount.
   for (const p of readOnly) args.push(...ro(p));
-  const env = {
-    HOME: '/tmp/home', XDG_CONFIG_HOME: '/tmp/home/.config', XDG_DATA_HOME: '/tmp/home/.local/share',
-    XDG_STATE_HOME: '/tmp/home/.local/state', TMPDIR: '/tmp', CARGO_HOME: '/tmp/cargo-home',
-    RUSTUP_HOME: '/opt/rustup', PATH: `${node.links ? `${NODE_BIN}:` : ''}/tmp/cargo-home/bin:/usr/local/bin:/usr/bin:/bin`, LANG: 'C.UTF-8',
-  };
-  for (const [k, v] of Object.entries(env)) args.push('-e', `${k}=${v}`);
+  for (const [k, v] of Object.entries(containerEnv({ node, run, jobs }))) args.push('-e', `${k}=${v}`);
   args.push('-w', worktree, IMAGE, '/usr/bin/bash', '-c', selfCheck(forbidden, chain, node), 'isolated', ...command);
   return args;
 }
@@ -488,7 +499,112 @@ export function roRefusal(real, { forbidden, chain, worktree }) {
   return null;
 }
 
-export function main(argv = process.argv.slice(2)) {
+// ── Board #119: every run writes its evidence under its own run id ──────────
+// The incident (reviewer's retro on #117, note 51): the only log of a failing
+// restore_run::l10 run was a file the caller redirected to, and the next run's
+// redirect overwrote it; the cause could never be established. So the runner
+// itself keeps each run's evidence, in a directory nobody reuses.
+
+/** `<UTC second>-<8 hex>`: two runs in the same second get two ids. */
+export function newRunId({ now = new Date(), bytes = randomBytes(4) } = {}) {
+  return `${now.toISOString().replace(/[-:]/gu, '').replace(/\.\d+Z$/u, 'Z')}-${Buffer.from(bytes).toString('hex')}`;
+}
+
+/** `iso-<worktree dir>-<run id>`, the worktree part reduced to docker's name characters. */
+export function containerName(worktree, runId) {
+  const w = basename(worktree).replace(/[^a-zA-Z0-9_.-]/gu, '-').replace(/^[^a-zA-Z0-9]+/u, '') || 'worktree';
+  return `iso-${w}-${runId}`;
+}
+
+/** The cargo job count inside the runner: the caller's CARGO_BUILD_JOBS when it is a count (1 to
+ * 9999), 2 when unset; anything else refuses (its value is not printed). */
+export function cargoJobs(env = process.env) {
+  const v = env.CARGO_BUILD_JOBS;
+  if (v === undefined) return '2';
+  if (!/^[1-9][0-9]{0,3}$/u.test(v)) throw new Refusal('CARGO_BUILD_JOBS is set but is not a job count (1 to 9999); unset it for the default of 2');
+  return v;
+}
+
+/** A `latest` the runner made: a link whose target has the run-id shape newRunId makes, a sibling
+ * `<UTC stamp>-<8 hex>` (the run's dir may since have been removed by hand). A link to any other
+ * name (`latest -> previous.log`) is not the runner's (leader, #119 note 15). */
+const RUN_ID_SHAPE = /^\d{8}T\d{6}Z-[0-9a-f]{8}$/u;
+const ownLink = (target) => typeof target === 'string' && RUN_ID_SHAPE.test(target);
+
+/** `<worktree>/temp/runs/<runId>/`, made EXCLUSIVELY, and `latest` pointed at it. ONE identity for
+ * the runs directory (board #119 F2, #143's ruling 22 applied to this writer): the worktree is
+ * resolved once; `temp` and `temp/runs`, where they exist, must BE those directories inside it
+ * (not a link elsewhere), checked before any write; every write uses the resolved path. `latest`
+ * is replaced only when it is absent or the runner's own link (F1); anything else there refuses,
+ * untouched. An existing or unmakeable run dir refuses: no run without its evidence. */
+export function makeRunDir(worktree, runId) {
+  let wt;
+  try { wt = realpathSync(worktree); } catch (e) { throw new Refusal(`the worktree ${worktree} cannot be resolved (${e?.code ?? e}); no run without its evidence`); }
+  const temp = join(wt, 'temp'), runs = join(temp, 'runs'), latest = join(runs, 'latest');
+  for (const p of [temp, runs]) {
+    let st = null;
+    try { st = lstatSync(p); } catch { /* absent: made below, inside wt */ }
+    if (st && (!st.isDirectory() || realpathSync(p) !== p)) throw new Refusal(`${p} resolves outside the worktree or is not a directory; the run's evidence stays inside ${wt}: nothing written`);
+  }
+  let link = null;
+  try { const st = lstatSync(latest); link = st.isSymbolicLink() ? readlinkSync(latest) : ''; } catch { /* absent */ }
+  if (link !== null && !ownLink(link)) throw new Refusal(`${latest} exists and latest is not the runner's own link; move it away (nothing was written)`);
+  const dir = join(runs, runId);
+  try {
+    if (!existsSync(temp)) mkdirSync(temp);
+    if (!existsSync(runs)) mkdirSync(runs);
+    if (realpathSync(runs) !== runs) throw Object.assign(new Error('moved'), { code: 'ESCAPED' });
+    mkdirSync(dir);
+  } catch (e) {
+    throw new Refusal(`the run directory ${dir} cannot be made (${e?.code ?? e}); no run without its evidence`);
+  }
+  const tmp = join(runs, `.latest-${runId}`);
+  try {
+    symlinkSync(runId, tmp);
+    renameSync(tmp, latest);
+  } catch (e) {
+    rmSync(tmp, { force: true });
+    throw new Refusal(`${latest} could not be pointed at ${runId} (${e?.code ?? e}); it must be the runner's own link`);
+  }
+  return dir;
+}
+
+const writeMeta = (dir, meta) => {
+  const tmp = join(dir, '.meta.json.tmp');
+  writeFileSync(tmp, `${JSON.stringify(meta, null, 2)}\n`);
+  renameSync(tmp, join(dir, 'meta.json'));
+};
+
+/** Run `cmd args` with its stdout and stderr TEED: each chunk goes to the caller's own stream
+ * (so a redirect or a pipe sees what it always saw) and, in arrival order, to ONE file,
+ * `<dir>/output.log` (the run as a terminal would have shown it; which stream a line came from is
+ * not kept). `meta.json` is written before the start (`finished: false`) and again at the end
+ * with the exit; a run killed in between keeps its partial log and says it did not finish. The
+ * caller's `meta` holds NAMES only (the environment's names, never its values). Resolves to the
+ * command's exit code. `log` lets the caller write its own lines (the runner's) into the file. */
+export function runRecorded(cmd, args, { dir, meta = {}, out = process.stdout, err = process.stderr, log = null } = {}) {
+  const fd = log ?? openSync(join(dir, 'output.log'), 'wx');
+  const started = { ...meta, start: new Date().toISOString(), finished: false };
+  writeMeta(dir, started);
+  return new Promise((done) => {
+    const child = spawn(cmd, args, { stdio: ['inherit', 'pipe', 'pipe'] });
+    // The evidence first, then the caller's stream: what a caller has seen is already in the log.
+    child.stdout.on('data', (b) => { writeSync(fd, b); out.write(b); });
+    child.stderr.on('data', (b) => { writeSync(fd, b); err.write(b); });
+    let ended = false;
+    const end = (code, signal, error) => {
+      if (ended) return; // a failed spawn emits 'error' and then 'close': one finalisation (board #119 F3)
+      ended = true;
+      closeSync(fd);
+      writeMeta(dir, { ...started, end: new Date().toISOString(), finished: true, exit: code ?? 1, ...(signal ? { signal } : {}), ...(error ? { error } : {}) });
+      done(code ?? 1);
+    };
+    child.on('error', (e) => end(null, null, e.message));
+    child.on('close', (code, signal) => end(code, signal));
+  });
+}
+
+export async function main(argv = process.argv.slice(2)) {
   let parsed;
   try { parsed = parseArgs(argv); } catch (e) {
     if (!(e instanceof Refusal)) throw e;
@@ -530,24 +646,47 @@ export function main(argv = process.argv.slice(2)) {
     const why = roRefusal(dir, { forbidden: hidden, chain, worktree }) ?? receiptRefusal(dir);
     if (why) { console.error(`[isolated] REFUSED before docker: --ro ${why}`); return 97; }
   }
-  let node;
+  let node, jobs;
   try {
     node = nodeRuntime({ execPath: realpathSync(process.execPath) });
+    jobs = cargoJobs();
   } catch (e) {
     if (!(e instanceof Refusal)) throw e;
     console.error(`[isolated] REFUSED before docker: ${e.message}`);
     return 97;
   }
+  // The run's own directory, last of the doors and before docker: no run without its evidence.
+  const id = newRunId();
+  let dir;
+  try { dir = makeRunDir(worktree, id); } catch (e) {
+    if (!(e instanceof Refusal)) throw e;
+    console.error(`[isolated] REFUSED before docker: ${e.message}`);
+    return 97;
+  }
+  const run = { id, dir, name: containerName(worktree, id) };
   ensureImage();
   const args = dockerArgs({
     worktree, gitDirs: { common, own }, uid: process.getuid(), gid: process.getgid(), home,
-    forbidden, chain, command, node, readOnly,
+    forbidden, chain, command, node, readOnly, run, jobs,
   });
-  console.error(`[isolated] ${worktree}: --network none, private HOME/XDG/TMPDIR, only the worktree writable${readOnly.length ? `; read-only: ${readOnly.join(', ')}` : ''}`);
-  const r = spawnSync('docker', args, { stdio: 'inherit' });
-  return r.status ?? 1;
+  const log = openSync(join(dir, 'output.log'), 'wx');
+  const say = (line) => { writeSync(log, `${line}\n`); process.stderr.write(`${line}\n`); };
+  say(`[isolated] ${worktree}: --network none, private HOME/XDG/TMPDIR, only the worktree writable${readOnly.length ? `; read-only: ${readOnly.join(', ')}` : ''}`);
+  say(`[isolated] run ${id}: container ${run.name}, evidence in ${dir}`);
+  const git = (...a) => spawnSync('git', a, { cwd: worktree, encoding: 'utf8' });
+  let load = null;
+  try { load = readFileSync('/proc/loadavg', 'utf8').split(' ').slice(0, 3).join(' '); } catch { /* not Linux */ }
+  return runRecorded('docker', args, {
+    dir, log,
+    meta: {
+      run: id, container: run.name, worktree,
+      head: git('rev-parse', 'HEAD').stdout?.trim() || null,
+      dirty: (git('status', '--porcelain').stdout ?? '').trim() !== '',
+      command, readOnly, env: Object.keys(containerEnv({ node, run, jobs })), load,
+    },
+  });
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === resolve(new URL(import.meta.url).pathname)) {
-  process.exitCode = main();
+  main().then((code) => { process.exitCode = code; });
 }
