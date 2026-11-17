@@ -45,6 +45,9 @@
      * (board #223). Pointer menus leave it null: the hover card already
      * answered, and repeating it would double every right-click menu. */
     info = null,
+    /** The accessible name when there is no heading (board #125 round 2: an info-only card with
+     * no title is named by its subject, the opener's name; never shown). */
+    name = '',
     id = menuId,
     oncancel = () => {},
   } = $props();
@@ -152,15 +155,17 @@
   });
 </script>
 
-{#if at && items.length}
-  <div class="ctx menu-surface menu-list pop-layer" class:ready={h > 0} bind:this={el} role="menu" tabindex="-1" {id} aria-label={who || undefined}
+{#if at && (items.length || info)}
+  <!-- Board #125: a menu holding only the card (a row with no verbs) reads as the card: a dialog
+       with no item list, and the facts block without the hairline that separates it from verbs. -->
+  <div class="ctx menu-surface menu-list pop-layer" class:ready={h > 0} bind:this={el} role={items.length ? 'menu' : 'dialog'} tabindex="-1" {id} aria-label={who || name || undefined}
     aria-activedescendant={cursor >= 0 && items[cursor] ? `${id}-${cursor}` : undefined}
     style:left="{pos.x}px" style:top="{pos.y}px"
     style:max-height={heightLimit === undefined ? undefined : `${heightLimit}px`}
     style:--pop-origin={at ? popOrigin(at.anchor ?? pointAnchor(at.x, at.y), pos, align) : undefined}
     bind:offsetWidth={w} bind:offsetHeight={h}>
     {#if who}<div class="ctx-who menu-heading data" title={who}>{who}</div>{/if}
-    {#if info}<div class="ctx-info"><InfoRows {info} /></div>{/if}
+    {#if info}<div class="ctx-info" class:solo={!items.length}><InfoRows {info} /></div>{/if}
     {#each items as it, i (it.label)}
       <button class="menu-item" type="button" tabindex="-1" role={it.checked === undefined ? 'menuitem' : 'menuitemcheckbox'} aria-checked={it.checked}
         id={`${id}-${i}`}
@@ -194,4 +199,5 @@
     border-bottom: 1px solid var(--border);
     font-size: var(--fs-ui); color: var(--text2);
   }
+  .ctx-info.solo { padding-bottom: 0; margin-bottom: 0; border-bottom: none; }
 </style>

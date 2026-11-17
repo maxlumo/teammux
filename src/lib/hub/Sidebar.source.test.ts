@@ -23,7 +23,7 @@ test('sidebar rows share Terminal time and route all menu doors with the clicked
   assert.match(row, /onlongpress: \(pt\) => menu\(e, pt\)/u);
   assert.match(row, /menu\(e, \{ anchor: anchorOf\(ev\.currentTarget\), trigger: ev\.currentTarget \}\)/u);
   assert.equal([...row.matchAll(/\bmenu\(e,/g)].length, 3, 'three doors, one host action source');
-  assert.match(source, /const menu = \(e: HubUnionRow, at: MenuPosition\) => \{ if \(entries\) onmenuEntry\(e, at\); else onmenu\(e\.item, at\); \};/u, 'a union entry s menu is the host s entry menu; this server s row is as before');
+  assert.match(source, /const menu = \(e: HubUnionRow, at: MenuPosition\) => \{ const info = touchInfo\(\(\) => rowInfo\(e\)\); if \(entries\) onmenuEntry\(e, at, info\); else onmenu\(e\.item, at, info\); \};/u, 'a union entry s menu is the host s entry menu; this server s row is as before');
   assert.match(source, /const list = \$derived<HubUnionRow\[\]>\(entries \?\? rows\.map\(/u, 'no entries: this server s rows wear its own clock and maps, untagged');
   const menuStyle = /\.row-menu \{([^}]*)\}/u.exec(source)?.[1] ?? '';
   assert.doesNotMatch(menuStyle, /border/u, 'private CSS places the shared borderless icon button');

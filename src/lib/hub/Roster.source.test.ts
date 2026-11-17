@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 
 const source = await readFile(new URL('./Roster.svelte', import.meta.url), 'utf8');
+const infoPressSource = await readFile(new URL('../ui/info-press.ts', import.meta.url), 'utf8');
 const ruleIn = (text: string, selector: string) =>
   text.match(new RegExp(`(?:^|\\n)\\s*${selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*\\{([^}]*)\\}`, 'u'))?.[1] ?? '';
 const rule = (selector: string) => ruleIn(source, selector);
@@ -148,7 +149,9 @@ test('native selection owns hover and context; stopped slots never select or res
   // #223: a touch open carries the hover card's facts (a finger has no
   // hover); touchInfo returns null on a fine pointer, keeping those menus
   // verbs-only.
-  assert.match(source, /const touchInfo = \(get\) => \(coarsePointer\(\) \? get\(\) : null\);/u);
+  // #125: touchInfo has ONE definition, ui/info-press.ts, the same rule (old: Roster's own const).
+  assert.match(source, /import \{ hoverInfo, touchInfo \} from '\.\.\/ui\/hover\.ts';/u);
+  assert.match(infoPressSource, /const coarse = \(\) => typeof matchMedia === 'function' && matchMedia\('\(any-pointer: coarse\)'\)\.matches;\nexport const touchInfo = \(get: Getter\): HoverInfo \| null => \(coarse\(\) \? get\(\) \?\? null : null\);/u);
   assert.match(source, /oncontextmenu=\{\(e\) => \{ e\.preventDefault\(\); oncontext\(pointOf\(e\), a\.name, touchInfo\(\(\) => cardInfo\(a\)\)\); \}\}/u);
   assert.match(source, /use:longpress=\{\{ onlongpress: \(at\) => oncontext\(at, a\.name, touchInfo\(\(\) => cardInfo\(a\)\)\) \}\}/u);
   // One stopped-card body (the offSelect snippet, #287) for a loose stopped

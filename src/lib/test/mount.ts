@@ -42,6 +42,9 @@ interface CompileOptions {
    * package is still never bundled; every heavy package not named here
    * still fails when used. */
   standIns?: Record<string, URL>;
+  /** Mount App's ONE HoverCard (ui/HoverCard.svelte) beside the component, as App does (board
+   * #125): a row's long-press card opens there, not inside the row's own component. */
+  hoverCard?: boolean;
 }
 
 /** Compile once, then execute each scenario in a fresh browser-like realm.
@@ -102,18 +105,19 @@ export async function compileMount(component: URL, mockedModules: readonly URL[]
             }
             if (id === entry) return `
               import Component from ${JSON.stringify(fileURLToPath(component))};
+              ${compileOptions.hoverCard ? `import HoverCard from ${JSON.stringify(join(root, 'src/lib/ui/HoverCard.svelte'))};` : 'const HoverCard = null;'}
               import { mount, unmount, tick, flushSync } from 'svelte';
               import { reactiveProps, scopeFlags } from ${JSON.stringify(join(root, 'src/lib/test/mount-reactive.svelte.ts'))};
               ${compileOptions.serverScope
                 ? `import { testScopeContext as context } from ${JSON.stringify(join(root, 'src/lib/test/server-scope-host.ts'))};`
                 : 'const context = () => undefined;'}
-              let instance, live;
+              let instance, live, card;
               globalThis.__mountClient = {
-                start(props) { live = reactiveProps(props); instance = mount(Component, { target: document.body, props: live.props, context: context(globalThis.__mountScopeTransport) }); },
+                start(props) { live = reactiveProps(props); instance = mount(Component, { target: document.body, props: live.props, context: context(globalThis.__mountScopeTransport) }); if (HoverCard) card = mount(HoverCard, { target: document.body }); },
                 setProps(patch) { live.set(patch); },
                 setScope(flags) { Object.assign(scopeFlags, flags); },
                 tick, flushSync,
-                async stop() { const held = instance; instance = undefined; if (held) await unmount(held); }
+                async stop() { const held = instance; instance = undefined; if (card) { await unmount(card); card = undefined; } if (held) await unmount(held); }
               };
             `;
             if (id.startsWith('\0mount-mock:')) return {

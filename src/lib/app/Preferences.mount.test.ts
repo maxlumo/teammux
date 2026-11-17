@@ -2,13 +2,14 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { TestContext } from 'node:test';
 import { compileMount } from '../test/mount.ts';
+import { coarse, holdAndRelease, popupText } from '../test/press.ts';
 
 // A reactive host lets external requests change without remounting Preferences;
 // it also gives the embedded Agents editor its guest scope, as App does
 // (board #335 ②b-3).
 const compiled = compileMount(new URL('./Preferences.test.svelte', import.meta.url), [
   new URL('../hub/AgentsPage.svelte', import.meta.url),
-]);
+], { hoverCard: true }); // board #125: App's one HoverCard, where a row's long-press card opens
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -531,4 +532,27 @@ test('an unmute from the centre updates Settings  switch and its permission capt
     await settle();
     assert.doesNotMatch(caption(), /sound only/u, 'the caption follows the grant');
   } finally { grant.resolve('granted'); await app.close(); }
+});
+
+test('#125: on a touch screen a long-pressed tab row and address show their cards alone; neither tap fires', async context => {
+  const switched: string[] = [];
+  const app = await mount(context, {
+    tab: 'connection', setup: coarse(),
+    props: {
+      connected: true, serverInfo: { hostname: 'A', machineId: 'a' },
+      activeAddress: 'ws://a:1', addresses: ['ws://a:1', 'ws://b:2'],
+      onAddress: (a: string) => { switched.push(a); },
+    },
+  });
+  try {
+    const appearance = app.button('Appearance');
+    const tab = popupText(await holdAndRelease(app, appearance));
+    assert.deepEqual(tab, { who: 'Appearance', info: 'Theme, language, scale, fonts and the terminal\'s look', solo: true, items: 0, role: 'dialog', name: 'Appearance' });
+    assert.equal(appearance.classList.contains('open'), false, 'the row\u2019s tap (open the tab) did not fire');
+    app.document.body.dispatchEvent(new app.window.Event('pointerdown', { bubbles: true })); await app.flush();
+    const alternate = app.document.querySelector('[data-addr-row="ws://b:2"] .address-choice')!;
+    const card = popupText(await holdAndRelease(app, alternate));
+    assert.deepEqual(card, { who: 'ws://b:2', info: 'Status Alternate', solo: true, items: 0, role: 'dialog', name: 'ws://b:2' });
+    assert.deepEqual(switched, [], 'the address\u2019s tap (switch to it) did not fire');
+  } finally { await app.close(); }
 });

@@ -162,7 +162,7 @@ test('a board\u2019s first fill unfolds its columns; a poll is a cut (motion.md 
 });
 
 test('a card\u2019s hover card says only what the card does not (motion.md principle 16, board #284)', () => {
-  assert.match(source, /<button class="card" animate:flip=\{\{ duration: moveMs\(\) \}\} onclick=\{\(\) => openIssue\(i\.id\)\} use:hoverInfo=\{\(\) => cardInfo\(i\)\}>/u,
+  assert.match(source, /<button class="card" animate:flip=\{\{ duration: moveMs\(\) \}\} onclick=\{\(\) => openIssue\(i\.id\)\} use:hoverInfo=\{\(\) => cardInfo\(i\)\} use:infoPress=\{\(\) => cardInfo\(i\)\}>/u, // #125: the same card by a long-press
     'the card wears use:hoverInfo');
   const info = /function cardInfo\(i: BoardIssue\) \{([\s\S]*?)\n  \}/u.exec(source)?.[1] ?? '';
   assert.ok(info, 'cardInfo exists');

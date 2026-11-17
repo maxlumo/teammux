@@ -20,7 +20,7 @@
   import { useServerApi } from '../app/server-context.ts';
   import { moveMs } from '../ui/motion.ts';
   import { slideIndicator } from '../ui/indicator.ts';
-  import { hoverInfo } from '../ui/hover.ts';
+  import { hoverInfo, infoPress } from '../ui/hover.ts';
   import { gitStatusMeaning } from './git-status.ts';
 
   type GitFile = { status: string; file: string };
@@ -247,7 +247,7 @@
         {@const staged = f.status[0] !== ' ' && f.status[0] !== '?'}
         <div class="git-file-row" animate:flip={{ duration: moveMs() }}>
           <button class="git-file" onclick={() => showFileDiff(f.file, staged)}
-            use:hoverInfo={() => ({ title: f.file, lines: [{ label: t('status'), value: gitStatusMeaning(f.status, t) }] })}>
+            use:hoverInfo={() => ({ title: f.file, lines: [{ label: t('status'), value: gitStatusMeaning(f.status, t) }] })} use:infoPress={() => ({ title: f.file, lines: [{ label: t('status'), value: gitStatusMeaning(f.status, t) }] })}>
             <span class="git-st" class:git-add={f.status.includes('A') || f.status.includes('?')} class:git-mod={f.status.includes('M')} class:git-del={f.status.includes('D')}>{f.status === '??' ? ' U' : f.status}</span>
             <span class="git-fname">{f.file}</span>
           </button>

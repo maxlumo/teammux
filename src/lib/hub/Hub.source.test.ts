@@ -159,7 +159,7 @@ test('Hub keeps selection, Back and consequential actions around the extracted S
   const sidebar = source.slice(start, source.indexOf('/>', start));
   assert.match(sidebar, /open=\{sideOpen\}/u);
   assert.match(sidebar, /onselect=\{\(session\) => \{ selectProject\(session\); sideOpen = false; \}\}/u);
-  assert.match(sidebar, /onmenu=\{\(row, at\) => openCtx\(at, row\.project\.name, projectItems\(row\)\)\}/u,
+  assert.match(sidebar, /onmenu=\{\(row, at, info\) => openCtx\(at, row\.project\.name, projectItems\(row\), info\)\}/u,
     'context actions use the clicked row, never selectedRow');
   assert.match(sidebar, /onrestore=\{restoreProject\} onpurge=\{\(row\) => \{ if \(!purging\) \{ purgeError = ''; trashAsk = row; \} \}\}/u,
     '#167: a pending purge cannot be retargeted and a new intent clears its own error');

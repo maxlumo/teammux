@@ -47,7 +47,7 @@
   import { copyActions, entryToolActions, visibleToolCount } from './file-tools.ts';
   import SideHandle from '../ui/SideHandle.svelte';
   import GitPanel from './GitPanel.svelte';
-  import { hoverInfo } from '../ui/hover.ts';
+  import { hoverInfo, infoPress, touchInfo } from '../ui/hover.ts';
   import { JUMP_HIT_MS, revealMs } from '../ui/motion.ts';
   import { blockStrayDrops, dragHasFiles, listHit } from './list-drop.ts';
   import { createPersistedList } from './persisted-list.ts';
@@ -551,7 +551,7 @@
   });
   function openFileMenu(at, kind, entry = null) {
     if (!visible || pendingAct || acting) return;
-    fileMenu = { at, kind, entry, session, cwd, entries, view };
+    fileMenu = { at, kind, entry, session, cwd, entries, view, info: kind === 'entry' && entry ? touchInfo(() => entryInfo(entry)) : null }; // #125: a finger's menu carries the card
   }
   function contextFile(event, entry = null) {
     if (systemOwnsContextMenu(event)) { event.preventDefault(); return; }
@@ -1924,7 +1924,7 @@
           <div class="bm-row">
             <span class="bm-icon"><Icon name="clock" size={13} /></span>
             <button class="bm-path" onclick={() => leaveEditor(() => { showRecent = false; openEntry({ type: 'file', path: rf.path, name: rf.name }); })} use:scrollEnd
-              use:hoverInfo={() => ({ title: rf.name, text: rf.path })}>
+              use:hoverInfo={() => ({ title: rf.name, text: rf.path })} use:infoPress={() => ({ title: rf.name, text: rf.path })}>
               <span style="color:var(--text3);font-size:var(--fs-meta)">{rf.path.replace(/\/[^/]+$/, '')}/</span>{rf.name}
             </button>
             <CommandButton variant="icon" icon="x" label={`${t('filesRemoveRecent')}: ${rf.name}`}
@@ -2313,7 +2313,7 @@
     ondownload={open.ref ? () => viewerDl.start(open) : undefined} downloading={viewerDl.busy(open)}
     status={viewerDl.status} onstatusdismiss={viewerDl.dismiss} />
 {/if}
-<ContextMenu at={fileMenu?.at} items={menuActions} who={fileMenu?.entry?.name || fileMenu?.cwd || t('filesTools')}
+<ContextMenu at={fileMenu?.at} items={menuActions} info={fileMenu?.info ?? null} who={fileMenu?.entry?.name || fileMenu?.cwd || t('filesTools')}
   id={`${panelId}-menu`} oncancel={closeFileMenu} />
 <PathChooser finder={pathFind} compact={narrowViewport} />
 <ConfirmDialog open={!!pendingAct} busy={acting} compact={narrowViewport}

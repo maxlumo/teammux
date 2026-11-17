@@ -8,7 +8,7 @@
   import CommandButton from '../ui/CommandButton.svelte';
   import { t } from '../core/i18n.svelte.ts';
   import { drawerWindowPills, stateDotColor, stateIsLive } from './hub.ts';
-  import { hoverInfo } from '../ui/hover.ts';
+  import { hoverInfo, infoPress } from '../ui/hover.ts';
 
   let {
     compact = false, visible = false, fontSize = 14, selected = '', names = NO_LABELS,
@@ -63,7 +63,7 @@
         {#each winPills as a (a.window)}
           <button class="win-pill state-ctl" class:cur={termTarget.startsWith(`${selected}:${a.window}.`)} onclick={() => pickWindow(a)}
             aria-pressed={termTarget.startsWith(`${selected}:${a.window}.`)}
-            use:hoverInfo={() => pillInfo(a)}>
+            use:hoverInfo={() => pillInfo(a)} use:infoPress={() => pillInfo(a)}>
             <span class="st" class:live-dot={!!a.agent && stateIsLive(a.state)} style:background={a.agent ? stateDotColor(a.state, a.detail) : stateDotColor('shell')}></span>
             {a.window}:{names.shown(a.name)}{#if a.agent && !a.managed}<span class="direct-tag">{t('hubDirect')}</span>{/if}
           </button>

@@ -123,7 +123,10 @@ test('category and address rows explain themselves with the one hover card (moti
   // the dialing cue used to be a native title — the card replaces it.
   assert.match(source, /\{@const active = address === activeAddress\}/u);
   const addr = source.match(/<button type="button" class="config-input address-choice" class:active class:pending[\s\S]*?onclick=/u)?.[0] ?? '';
-  assert.match(addr, /use:hoverInfo=\{\(\) => \(\{ title: address, lines: \[pending/u);
+  // #125: the card is one getter (addressInfo) for the hover and the touch press (old: the
+  // object inline in use:hoverInfo); its content is the same title and status line.
+  assert.match(addr, /use:hoverInfo=\{\(\) => addressInfo\(address, pending, active\)\} use:infoPress=\{\(\) => addressInfo\(address, pending, active\)\}/u);
+  assert.match(source, /const addressInfo = \(address: string, pending: boolean, active: boolean\) => \(\{ title: address, lines: \[pending/u);
   assert.doesNotMatch(addr, /title=/u);
 });
 

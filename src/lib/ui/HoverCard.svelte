@@ -7,6 +7,8 @@
   import { hoverCard } from './hover.svelte.ts';
   import { menuPlacement, popOrigin, viewBox } from './placement.ts';
   import InfoRows from './InfoRows.svelte';
+  import ContextMenu from './ContextMenu.svelte';
+  import { rendered } from './longpress.ts';
 
   let w = $state(0);
   let h = $state(0);
@@ -26,6 +28,17 @@
       window.removeEventListener('resize', off);
     };
   });
+  // Board #125 round 2 (reviewer R3): a pressed card is owned by its row; while it is shown, each
+  // frame asks whether that row is still rendered (an app-made navigation hides a page by
+  // visibility, with no event to hear), and closes it when not.
+  $effect(() => {
+    const p = hoverCard.pressed;
+    if (!p?.source) return;
+    let frame = 0;
+    const watch = () => { if (!rendered(p.source!)) hoverCard.closeFrom(p.source!); else frame = requestAnimationFrame(watch); };
+    frame = requestAnimationFrame(watch);
+    return () => cancelAnimationFrame(frame);
+  });
 </script>
 
 {#if cur}
@@ -36,6 +49,10 @@
     <InfoRows info={cur.info} />
   </div>
 {/if}
+
+<!-- Board #125: the card a finger long-pressed on a row with no menu (ui/info-press.ts): the
+     one ContextMenu, its info head alone. -->
+<ContextMenu at={hoverCard.pressed?.at ?? null} items={[]} who={hoverCard.pressed?.info.title ?? ''} info={hoverCard.pressed?.info ?? null} name={hoverCard.pressed?.name ?? ''} oncancel={() => hoverCard.unpress()} />
 
 <style>
   .hover-card {

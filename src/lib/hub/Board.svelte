@@ -44,7 +44,7 @@
   import { scrollFade } from '../core/scrollFade.ts';
   import { flip } from 'svelte/animate';
   import { moveMs, revealMs } from '../ui/motion.ts';
-  import { hoverInfo } from '../ui/hover.ts';
+  import { hoverInfo, infoPress } from '../ui/hover.ts';
   import Segmented from '../ui/Segmented.svelte';
   import Dashboard from './Dashboard.svelte';
   import { dispatchLine, saveError } from './board-lines.ts';
@@ -1576,7 +1576,7 @@
           {#if !folded}
           <div class="col-scroll subtle-scroll" class:reveal={justLoaded}>
           {#each items as i (i.id)}
-            <button class="card" animate:flip={{ duration: moveMs() }} onclick={() => openIssue(i.id)} use:hoverInfo={() => cardInfo(i)}>
+            <button class="card" animate:flip={{ duration: moveMs() }} onclick={() => openIssue(i.id)} use:hoverInfo={() => cardInfo(i)} use:infoPress={() => cardInfo(i)}>
               <!-- Titleless issues (board #31) wear their body excerpt as the
                    title (issueRef); the preview line then stays EMPTY — the
                    same text twice reads as a rendering bug. -->

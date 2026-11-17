@@ -81,3 +81,5 @@ export function hoverInfo(node: HTMLElement, spec: HoverSpec) {
     destroy() { hide(); node.removeEventListener('pointerenter', onEnter); node.removeEventListener('pointerleave', onLeave); node.removeEventListener('pointerdown', onDown); node.removeEventListener('click', onTap); node.removeEventListener('focus', onFocus); node.removeEventListener('blur', hide); },
   };
 }
+// Board #125: the touch half of the card (a long-press shows it), beside its hover half.
+export { infoPress, touchInfo } from './info-press.ts';

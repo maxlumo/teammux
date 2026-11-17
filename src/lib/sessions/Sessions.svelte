@@ -17,7 +17,7 @@
   import ConfirmDialog from '../ui/ConfirmDialog.svelte';
   import ContextMenu from '../ui/ContextMenu.svelte';
   import { longpress } from '../ui/longpress.ts';
-  import { hoverInfo } from '../ui/hover.ts';
+  import { hoverInfo, infoPress, touchInfo } from '../ui/hover.ts';
   import type { HoverInfo, HoverLine } from '../ui/hover.svelte.ts';
   import { flip } from 'svelte/animate';
   import { moveMs } from '../ui/motion.ts';
@@ -112,17 +112,20 @@
   // Projects rows beside these.
   let ctxAt = $state<{ x: number; y: number } | null>(null);
   let ctxWho = $state('');
+  let ctxInfo = $state<import('../ui/hover.svelte.ts').HoverInfo | null>(null);
   let ctxItems = $state<{ label: string; icon?: string; danger?: boolean; onselect: () => void }[]>([]);
-  const closeCtx = () => { ctxAt = null; ctxItems = []; };
+  const closeCtx = () => { ctxAt = null; ctxItems = []; ctxInfo = null; };
   const pointOf = (e: MouseEvent) => ({ x: e.clientX ?? 0, y: e.clientY ?? 0 });
   function openSessionMenu(at: { x: number; y: number }, s: TmuxSession) {
     ctxWho = s.name;
     ctxItems = [{ label: t('confirmKillSessionAction'), icon: 'stop', danger: true, onselect: () => askKill('session', s.name) }];
+    ctxInfo = touchInfo(() => sessionInfo(s)); // board #125: a finger's menu carries the card
     ctxAt = at;
   }
   function openWindowMenu(at: { x: number; y: number }, s: TmuxSession, p: TmuxPane) {
     ctxWho = `${s.name}:${p.window}`;
     ctxItems = [{ label: t('confirmKillWindowAction'), icon: 'x', danger: true, onselect: () => askKill('window', `${s.name}:${p.window}`) }];
+    ctxInfo = null;
     ctxAt = at;
   }
   let killing = $state(false);
@@ -626,7 +629,7 @@
             {@const pAi = paneAgent(p)?.tag || ''}
             {@const isPaneActive = activeTarget === `${p.session}:${p.window}.${p.pane}`}
             <div class="pane-row" class:active-pane={isPaneActive}>
-              <button class="pane" onclick={() => openPane(s, p)} use:hoverInfo={() => paneInfo(p)}>
+              <button class="pane" onclick={() => openPane(s, p)} use:hoverInfo={() => paneInfo(p)} use:infoPress={() => paneInfo(p)}>
                 <span class="pane-id">{p.window}.{p.pane}</span>
                 <span class="pane-cmd">{p.current_command}</span>
                 {#if p.current_path}
@@ -866,7 +869,7 @@
   </div>
 </div>
 
-<ContextMenu at={ctxAt} items={ctxItems} who={ctxWho} oncancel={closeCtx} />
+<ContextMenu at={ctxAt} items={ctxItems} who={ctxWho} info={ctxInfo} oncancel={closeCtx} />
 
 <ConfirmDialog open={!!pendingKill} busy={killing} compact={isMobile}
   title={pendingKill

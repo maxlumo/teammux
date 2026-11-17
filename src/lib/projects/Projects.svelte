@@ -19,7 +19,7 @@
   import ConfirmDialog from '../ui/ConfirmDialog.svelte';
   import ContextMenu from '../ui/ContextMenu.svelte';
   import { longpress } from '../ui/longpress.ts';
-  import { hoverInfo } from '../ui/hover.ts';
+  import { hoverInfo, touchInfo } from '../ui/hover.ts';
   import type { HoverInfo, HoverLine } from '../ui/hover.svelte.ts';
   import { t } from '../core/i18n.svelte.ts';
   import type { Snippet } from 'svelte';
@@ -108,9 +108,10 @@
   // 右键/长按效果" in the uniformity sweep).
   let ctxAt = $state<{ x: number; y: number } | null>(null);
   let ctxWho = $state('');
+  let ctxInfo = $state<import('../ui/hover.svelte.ts').HoverInfo | null>(null);
   let ctxItems = $state<{ label: string; icon?: string; danger?: boolean; onselect: () => void }[]>([]);
   const pointOf = (e: MouseEvent) => ({ x: e.clientX ?? 0, y: e.clientY ?? 0 });
-  const closeCtx = () => { ctxAt = null; ctxItems = []; };
+  const closeCtx = () => { ctxAt = null; ctxItems = []; ctxInfo = null; };
   function rowItems(row: ProjectRow) {
     return [
       row.live
@@ -122,6 +123,7 @@
   function openCtx(at: { x: number; y: number; align?: 'left' | 'right' }, row: ProjectRow) {
     ctxWho = row.project.name;
     ctxItems = rowItems(row);
+    ctxInfo = touchInfo(() => projectInfo(row)); // board #125: a finger's menu carries the card
     ctxAt = at;
   }
   let collapsed = $state(false);
@@ -435,7 +437,7 @@
   </section>
 {/if}
 
-<ContextMenu at={ctxAt} items={ctxItems} who={ctxWho} oncancel={closeCtx} />
+<ContextMenu at={ctxAt} items={ctxItems} who={ctxWho} info={ctxInfo} oncancel={closeCtx} />
 
 <ConfirmDialog open={!!pending} busy={!!pending && !!busy[pending.id]} error={confirmError}
   title={pending ? t(pending.kind === 'down' ? 'projectDownTitle' : 'projectArchiveConfirmTitle').replace('{name}', pending.name) : ''}

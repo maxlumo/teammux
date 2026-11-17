@@ -10,10 +10,12 @@ import test from 'node:test';
 import type { TestContext } from 'node:test';
 import type { DOMWindow } from 'jsdom';
 import { compileMount } from '../test/mount.ts';
+import { coarse, holdAndRelease, popupText } from '../test/press.ts';
 
 const standIn = new URL('../test/xterm-stand-in.ts', import.meta.url);
 const compiled = compileMount(new URL('./TerminalStrip.test.svelte', import.meta.url), [], {
   standIns: { '@xterm/xterm': standIn, '@xterm/addon-web-links': standIn },
+  hoverCard: true, // board #125: App's one HoverCard, where a tab's long-press card opens
 });
 
 type Frame = { id?: number; method: string; params?: Record<string, unknown> };
@@ -52,12 +54,13 @@ function socketClass(win: DOMWindow, windows: number[], agent: number | null = n
   };
 }
 
-async function mount(context: TestContext, opts: { tag?: string; phone?: boolean; agent?: number } = {}) {
+async function mount(context: TestContext, opts: { tag?: string; phone?: boolean; agent?: number; coarse?: boolean } = {}) {
   const windows = [0, 1];
   const app = await (await compiled).mount(context, {
     modules: [],
     pendingImports: ['@xterm/addon-webgl'],
     setup(win) {
+      if (opts.coarse) coarse()(win);
       win.localStorage.setItem('tmux_locale', 'en');
       win.localStorage.setItem('tmux_winswitcher', '1');
       win.localStorage.setItem('tmux_servers', JSON.stringify([{ id: 'a', name: 'alpha', address: 'ws://a:9899', token: 'tokA', machineId: 'm-a', named: true }]));
@@ -197,4 +200,12 @@ test('#91: after a reconnect the tab shows a rename made while disconnected, wit
   app.window.dispatchEvent(new app.window.CustomEvent('ws-reconnected', { detail: { serverId: 'a' } }));
   await flushAll();
   assert.deepEqual(tabs().map((t) => t.textContent?.trim()), ['0:zsh', '1:deploy'], 'the strip follows the re-read');
+});
+
+test('#125: on a touch screen a long-pressed window tab shows its hover card alone, and the window is not switched', async (context) => {
+  const { app, host, flushAll, tabs } = await mount(context, { coarse: true });
+  const p = popupText(await holdAndRelease(app, tabs()[1]!));
+  await flushAll();
+  assert.deepEqual(p, { who: '1:w1', info: 'Command zsh Panes 1', solo: true, items: 0, role: 'dialog', name: '1:w1' });
+  assert.deepEqual([...host.switches], [], 'the tab\u2019s tap (switch window) did not fire');
 });

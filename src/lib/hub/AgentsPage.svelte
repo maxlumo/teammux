@@ -16,7 +16,7 @@
   import { renderMarkdown } from '../core/markdown.ts';
   import { backendColor as colorOf, stateDotColor, stateIsLive } from '../hub/hub.ts';
   import { moveMs, revealMs } from '../ui/motion.ts';
-  import { hoverInfo } from '../ui/hover.ts';
+  import { hoverInfo, infoPress } from '../ui/hover.ts';
   import Select from '../ui/Select.svelte';
   import ConfirmDialog from '../ui/ConfirmDialog.svelte';
   import CommandButton from '../ui/CommandButton.svelte';
@@ -1071,7 +1071,7 @@
              main column holds the editor. -->
         {#each CATS as c (c.id)}
           <button class="side-row" class:open={cat === c.id} onclick={() => pickCat(c.id)}
-            use:hoverInfo={() => ({ title: t(c.label), text: t(c.hint) })}>
+            use:hoverInfo={() => ({ title: t(c.label), text: t(c.hint) })} use:infoPress={() => ({ title: t(c.label), text: t(c.hint) })}>
             <span class="r-name">{t(c.label)}</span>
             {#if c.count}<span class="r-backend">{c.count()}</span>{/if}
           </button>

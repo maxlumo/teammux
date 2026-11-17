@@ -7,7 +7,7 @@
   import { ALL_TARGET, targetMembers, targetTeam, teamTarget } from './hub-composer.ts';
   import { useServerScope } from '../app/server-context.ts';
   import { backendColor as colorOf, stateDotColor, stateIsLive, chipExtras, ctxColor, fmtElapsed, wakeLine, modelLabel, runtimeLabel, agentHue, namedGroup, rosterGroups, rosterMarker, sortAgentsForRoster, stoppedGroups } from './hub.ts';
-  import { hoverInfo } from '../ui/hover.ts';
+  import { hoverInfo, touchInfo } from '../ui/hover.ts';
   import { longpress } from '../ui/longpress.ts';
   import { doubletap } from '../ui/double-tap.ts';
   import { anchorOf } from '../ui/placement.ts';
@@ -157,8 +157,8 @@
   const cardAnchor = (trigger) => ({ anchor: anchorOf(trigger), align: 'left', trigger, keepTriggerClear: true });
   /* Touch has no hover, so a touch-opened menu CARRIES the hover card's facts
      (board #223: "手机上因为没有悬停窗口 所以选项卡里给我展示一下agent信息").
-     A pointer menu stays verbs-only — the hover card already answered. */
-  const touchInfo = (get) => (coarsePointer() ? get() : null);
+     A pointer menu stays verbs-only — the hover card already answered. The
+     ONE definition since #125 is ui/info-press.ts `touchInfo`. */
   // ── Drag a card onto a team (board #384) ─────────────────────────────
   // The ONE press-drag (ui/press-drag.ts): a mouse or pen press on a live
   // card that travels the threshold, in any direction, carries the card; the

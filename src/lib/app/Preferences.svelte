@@ -12,7 +12,7 @@
   import Select from '../ui/Select.svelte';
   import Segmented from '../ui/Segmented.svelte';
   import ConfirmDialog from '../ui/ConfirmDialog.svelte';
-  import { hoverInfo } from '../ui/hover.ts';
+  import { hoverInfo, infoPress } from '../ui/hover.ts';
   import { t, i18n, setLocale } from '../core/i18n.svelte.ts';
   import { buildParts, buildsDiffer, clockOf, uiBuild, uiLicense, type BuildInfo } from '../core/build-info.ts';
   import { layout } from './layout.svelte.ts';
@@ -189,6 +189,11 @@
     /** The registry is frozen (blocked): the mode cannot change either. */
     connectionModeFrozen?: boolean;
   } = $props();
+  /** One server address's card: its status (the row shows it by its style only). */
+  const addressInfo = (address: string, pending: boolean, active: boolean) => ({ title: address, lines: [pending
+    ? { label: t('status'), value: t('connecting'), tone: 'warn' as const }
+    : active ? { label: t('status'), value: t('serverCurrent'), tone: 'accent' as const }
+    : { label: t('status'), value: t('addressAlternate') }] });
   /** The ask is FOR one set of inputs (reviewer P1-D2 residual on ed593949):
    * the key captured when the dialog opened. The dialog is withdrawn — the
    * ask voided, not hidden — when a block begins, when the record is claimed
@@ -761,7 +766,7 @@
         {#if groups.length > 1}<div class="group-label side-h">{g.label()}</div>{/if}
         {#each g.rows as item (item.id)}
           <button class="side-row" class:open={tab === item.id} onclick={() => selectTab(item.id)}
-            use:hoverInfo={() => ({ title: item.label(), text: TAB_HINTS[item.id] ? t(TAB_HINTS[item.id]!) : undefined })}>
+            use:hoverInfo={() => ({ title: item.label(), text: TAB_HINTS[item.id] ? t(TAB_HINTS[item.id]!) : undefined })} use:infoPress={() => ({ title: item.label(), text: TAB_HINTS[item.id] ? t(TAB_HINTS[item.id]!) : undefined })}>
             <span class="r-label">{item.label()}</span>
           </button>
         {/each}
@@ -1129,10 +1134,7 @@
                   {/if}
                   <button type="button" class="config-input address-choice" class:active class:pending aria-busy={pending || undefined}
                     disabled={!!pendingAddress || commands.address.pending}
-                    use:hoverInfo={() => ({ title: address, lines: [pending
-                      ? { label: t('status'), value: t('connecting'), tone: 'warn' }
-                      : active ? { label: t('status'), value: t('serverCurrent'), tone: 'accent' }
-                      : { label: t('status'), value: t('addressAlternate') }] })}
+                    use:hoverInfo={() => addressInfo(address, pending, active)} use:infoPress={() => addressInfo(address, pending, active)}
                     onclick={() => { if (!active && !pendingAddress) void runCommand(commands.address, () => onAddress(address)); }}>
                     <span class="addr-dot" class:live-dot={pending}></span><span class="addr-text">{address}</span>
                   </button>

@@ -37,14 +37,37 @@ export interface LongPressOptions {
   ms?: number;
 }
 
+/** Every hold whose finger is down and whose timer has not fired yet (board #125 S1). */
+const pending = new Set<() => void>();
+/** Retire every pending hold: the app changed what the person is looking at in a way no row can
+ * see (a server switch, `hoverCard.reset`). A hold that fires later would open a menu about a
+ * row from before the change. */
+export function retireHolds() { for (const clear of [...pending]) clear(); }
+
+/** Is the row still what the person is looking at? Connected, not in an inert tree (a held
+ * server's), and rendered: App hides a page by `visibility: hidden`, which a bare
+ * `checkVisibility()` does not check (list-drop.ts's reading, the engine without the API too).
+ * Asked when a hold fires, and (board #125 round 2) while a card it opened is shown. */
+export function rendered(node: HTMLElement): boolean {
+  if (!node.isConnected || node.closest('[inert]')) return false;
+  return node.checkVisibility
+    ? node.checkVisibility({ visibilityProperty: true, checkVisibilityCSS: true })
+    : getComputedStyle(node).visibility !== 'hidden';
+}
+
 /**
  * Svelte action: `<div use:longpress={{ onlongpress: (p) => open(p) }}>`.
  *
  * Three things it has to get right, each of which is a way to make a list feel
  * broken:
  *  - a SCROLL is not a press (cancel past the slop, and on a second finger);
- *  - the press must not also be a TAP — the click that follows the release is
- *    swallowed once, or a row would both open its menu and activate itself;
+ *  - the press must not also be a TAP: the release of a hold that fired is cancelled, so the
+ *    browser sends no compatibility mouse events (whose mousedown moved focus back to the row,
+ *    off the menu, so Escape and the arrow keys stopped answering: board #125 F1, measured on
+ *    main in Chromium 148), and the click that follows an uncancellable release is swallowed
+ *    once, or a row would both open its menu and activate itself;
+ *  - a hold is retired when its row stops being what the person sees before it fires (hidden,
+ *    inert, removed, or `retireHolds`): a menu must not open on the page the person went to;
  *  - the browser's own long-press behaviours (text selection, the link callout)
  *    are suppressed for the element while the finger is down, not globally: the
  *    page stays selectable, this row does not fight the menu it just opened.
@@ -61,6 +84,7 @@ export function longpress(node: HTMLElement, options: LongPressOptions = {}) {
       timer = null;
     }
     start = null;
+    pending.delete(clear);
   };
 
   const onTouchStart = (e: TouchEvent) => {
@@ -71,9 +95,11 @@ export function longpress(node: HTMLElement, options: LongPressOptions = {}) {
     }
     const t = e.touches[0]!;
     start = { x: t.clientX, y: t.clientY };
+    pending.add(clear);
     timer = setTimeout(() => {
       timer = null;
-      if (!start) return;
+      pending.delete(clear);
+      if (!start || !rendered(node)) { start = null; return; }
       fired = true;
       opts.onlongpress?.({ ...start, anchor: anchorOf(node), align: 'left', trigger: node, keepTriggerClear: true });
     }, opts.ms ?? HOLD_MS);
@@ -88,7 +114,14 @@ export function longpress(node: HTMLElement, options: LongPressOptions = {}) {
     if (Math.abs(t.clientX - start.x) > SLOP_PX || Math.abs(t.clientY - start.y) > SLOP_PX) clear();
   };
 
-  const onTouchEnd = () => clear();
+  const onTouchCancel = () => clear();
+  const onTouchEnd = (e: TouchEvent) => {
+    clear();
+    if (fired && e.cancelable) {
+      e.preventDefault();
+      fired = false;
+    }
+  };
 
   // The tap that would otherwise follow the press. Capture phase so it never
   // reaches the row's own handler.
@@ -102,7 +135,7 @@ export function longpress(node: HTMLElement, options: LongPressOptions = {}) {
   node.addEventListener('touchstart', onTouchStart, { passive: true });
   node.addEventListener('touchmove', onTouchMove, { passive: true });
   node.addEventListener('touchend', onTouchEnd);
-  node.addEventListener('touchcancel', onTouchEnd);
+  node.addEventListener('touchcancel', onTouchCancel);
   node.addEventListener('click', onClick, true);
 
   return {
@@ -114,7 +147,7 @@ export function longpress(node: HTMLElement, options: LongPressOptions = {}) {
       node.removeEventListener('touchstart', onTouchStart);
       node.removeEventListener('touchmove', onTouchMove);
       node.removeEventListener('touchend', onTouchEnd);
-      node.removeEventListener('touchcancel', onTouchEnd);
+      node.removeEventListener('touchcancel', onTouchCancel);
       node.removeEventListener('click', onClick, true);
     },
   };

@@ -742,9 +742,66 @@ action of its own, its call site declares it (`use:hoverInfo={{ get, tap: true }
 never guessed: the status strip (CPU MEM [GPU] in the desktop form, DISK and the GPU lines on the card)
 and Settings' passive labels (the three font pickers, Layout). Known gaps, unchanged by #124: an
 icon-only control's name is its `aria-label` and its hover card, so a sighted touch user does not see it
-(the phone layout has always had this); a row whose tap opens or selects (servers, sessions, panes,
-projects, agents, issues, files) has its detail card out of reach by touch in both layouts, filed as
-the unassigned improvement #125.
+(the phone layout has always had this).
+
+**A row whose tap acts shows its card on a long-press** (board #125; owner's approval 2026-11-17
+08:54; leader notes 2 and 4). A finger has no hover and the row's tap opens or selects, so on a coarse
+pointer a long-press shows the card. ONE popover: ContextMenu's info head (the card's own `InfoRows`,
+the mechanism Roster's agent cards have used since #223). A row WITH a menu passes `touchInfo(get)` to
+it, so the card heads its verbs (sessions, projects, the Hub sidebar, file entries, agent cards). A row
+WITHOUT one gets a menu holding only the card through `use:infoPress={get}` (`ui/info-press.ts`), the
+one way it does (pinned by `info-press.source.test.ts`): the one ContextMenu `HoverCard` mounts, a
+`dialog` with the card's title and content and no item list or separator, so it reads as the card
+(the App's server chooser, terminal windows, server rows, session panes, issue cards, drawer pills,
+Git files, recent files, Settings' and Agents' category rows, Settings' address choice; the server
+chooser was missing from the first inventory, though the ticket body names it: reviewer R1, round 2).
+The card-only popup is a focused `dialog` named by its SUBJECT (round 2, reviewer R2): the card's
+title, else the opener's own accessible name (`aria-label`, `title` or text), through ContextMenu's
+`name`, with no new visible text. A SHOWN card is owned by the row that opened it (R3): it closes when
+that row is destroyed (`infoPress`'s destroy, `hoverCard.closeFrom`) or no longer rendered (HoverCard
+asks each frame while it is shown, since a page hidden by `visibility` sends no event), and an older
+row's end never closes a newer card (identity, not "whatever is open"). A pending hold keeps the
+read-at-the-fire rule above. A row whose card only repeats the row
+gets nothing (team headers, the '+N' pill, breadcrumbs, bookmarks). A fine pointer gets nothing new:
+its dwell or focus opens the card. The popover closes like every menu (a press elsewhere, Escape, a
+scroll, a resize), and a server switch resets it with the card (`hoverCard.reset`). Its door is
+`hoverCard.openCardAlone`, a name used nowhere else: the pin scans every file of `src/` for that
+word and allows its definition and `infoPress` only (validator's F2 on 337d0a5f: the first pin
+matched one call shape, `hoverCard.press(`, and walked `src/lib` only, so `hoverCard.press (` and a
+call in `App.svelte` passed).
+
+Two rules of the ONE long-press mechanism (`ui/longpress`), for every caller, found on this ticket
+(validator's HOLD at 337d0a5f, round 1):
+- *The release keeps focus in the menu.* A hold that fired cancels its `touchend`, so the browser
+  sends no compatibility mouse events and no click. Before, the `mousedown` that follows a touch
+  moved focus back to the row, off the menu, and ContextMenu answers Escape and the arrow keys only
+  with focus inside it: measured on main 9602ab9c in Chromium 148, a Files entry's menu at 390x844
+  and 776x717, en and zh, kept focus before the release, lost it after, and stayed open on Escape in
+  all four cells (pre-existing, older than #125). A release the browser will not let us cancel
+  still has its click swallowed once.
+- *A pending hold is retired when its row stops being what the person sees.* At its fire the row
+  must be connected, outside an inert tree, and rendered (`checkVisibility` with the visibility
+  property, because App hides a page by `visibility: hidden`); and `hoverCard.reset` (a server
+  switch) calls `retireHolds`, which clears every pending timer. Before, a hold begun on the Board
+  fired after the person had gone to Files (by a second finger, or an app-made navigation such as a
+  notification or Back) and opened its card there, taking focus; after a switch it showed the old
+  server's facts.
+
+| door between the touch and the fire | the row then | at the fire |
+|---|---|---|
+| none (the plain hold, the control) | shown | opens, takes focus |
+| a page change (Board to Files) | `visibility: hidden` (App's page layer) | nothing opens, nothing takes focus |
+| a server switch, either way | its tree `inert` and hidden; `hoverCard.reset` retired it already | nothing |
+| the row unmounts | disconnected (and `destroy` cleared the timer) | nothing |
+
+Tests: `longpress.test.ts` (the door table, the cancelled release), `info-press.mount.test.ts`,
+`info-press.source.test.ts` (the door pin and its controls), and one composed row per caller kind,
+mounted with App's one HoverCard (`compileMount`'s `hoverCard` option): the row's own card reaches
+the popup and its tap does not fire (`ServerList`, `Sessions` (session row and pane), `GitPanel`,
+`Files` (entry and recent file), `Board`, `Drawer`, `AgentsPage`, `Hub` (sidebar row and Roster
+card), `Projects`, `Preferences` (category and address), the Terminal strip). The focus after a real
+release and the page change are proven in Chromium only: jsdom has no compatibility mouse events
+and no layout.
 
 ### The chosen tab is marked by ONE highlight that travels (2026-09-04, #86)
 

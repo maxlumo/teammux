@@ -18,7 +18,7 @@
   import { formatBuild, type BuildInfo } from '../core/build-info.ts';
   import Switch from '../ui/Switch.svelte';
   import { stateDotColor } from '../hub/hub.ts';
-  import { hoverInfo } from '../ui/hover.ts';
+  import { hoverInfo, infoPress } from '../ui/hover.ts';
   import type { HoverInfo, HoverLine } from '../ui/hover.svelte.ts';
 
   interface Props {
@@ -246,7 +246,7 @@
       {:else}
         <button class="sm-pick menu-item" type="button" aria-current={cur ? 'true' : undefined}
           aria-busy={dotOf(s.id) === 'pending' ? 'true' : undefined}
-          use:hoverInfo={() => detail(s)}
+          use:hoverInfo={() => detail(s)} use:infoPress={() => detail(s)}
           onclick={() => onpick(s.id)}>
           <span class="sm-line">
             <span class="sm-dot" class:live-dot={dotOf(s.id) === 'pending'} style:background={DOT_COLOR[dotOf(s.id)]} aria-hidden="true"></span>

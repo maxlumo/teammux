@@ -84,7 +84,7 @@
   import { flip } from 'svelte/animate';
   import { moveMs } from './lib/ui/motion.ts';
   import { slideIndicator } from './lib/ui/indicator.ts';
-  import { hoverInfo } from './lib/ui/hover.ts';
+  import { hoverInfo, infoPress } from './lib/ui/hover.ts';
   import { installNativeContextMenuGuard } from './lib/ui/native-context-menu.ts';
   import { installPathLinkNet } from './lib/ui/path-link-net.ts';
 
@@ -2797,7 +2797,7 @@
     // next one could adopt its state, which a same-machine merge does.
     heldOffline = false;               // the person chose another server
     scratchOpen = false;                // the panel closes; its Terminal goes with the keyed tree
-    hoverCard.hide();                   // a card may describe the old server's row
+    hoverCard.reset();                   // a card (or a pressed one) may describe the old server's row
     serverInfo = infoOf(null);
     pendingAddress = '';
     // The pane, split, Files session and Hub answer are the VIEW's, and the
@@ -4091,7 +4091,7 @@
             bind:this={railServerEl}
             class:open={serverMenuOpen}
             aria-label={t('serversTitle')}
-            use:hoverInfo={serverCardInfo}
+            use:hoverInfo={serverCardInfo} use:infoPress={serverCardInfo}
             aria-haspopup="dialog"
             aria-expanded={serverMenuOpen}
             aria-controls={serverMenuOpen ? serverPickerId : undefined}

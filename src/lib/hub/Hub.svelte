@@ -2716,10 +2716,10 @@
       {panes} {agentStates} {talkMap} {tick} {roomUnread} {scopeNote}
       onselect={(session) => { selectProject(session); sideOpen = false; }}
       onselectEntry={pickEntry}
-      onmenuEntry={(entry, at) => openCtx(at, entry.item.project.name, entryItems(entry))}
+      onmenuEntry={(entry, at, info) => openCtx(at, entry.item.project.name, entryItems(entry), info)}
       oncreate={() => { createOpen = true; sideOpen = false; }}
       onclose={() => { sideOpen = false; }}
-      onmenu={(row, at) => openCtx(at, row.project.name, projectItems(row))}
+      onmenu={(row, at, info) => openCtx(at, row.project.name, projectItems(row), info)}
       onrestore={restoreProject} onpurge={(row) => { if (!purging) { purgeError = ''; trashAsk = row; } }} />
     </div>
 

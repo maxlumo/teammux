@@ -9,7 +9,7 @@
   import { stateDotColor, stateIsLive } from './hub.ts';
   import { anchorOf } from '../ui/placement.ts';
   import { longpress } from '../ui/longpress.ts';
-  import { hoverInfo } from '../ui/hover.ts';
+  import { hoverInfo, touchInfo } from '../ui/hover.ts';
   import type { HoverInfo } from '../ui/hover.svelte.ts';
   import { flip } from 'svelte/animate';
   import { slideIndicator } from '../ui/indicator.ts';
@@ -55,8 +55,8 @@
     onselectEntry?: (entry: HubUnionRow) => void;
     oncreate?: () => void;
     onclose?: () => void;
-    onmenu?: (row: ProjectRow, at: MenuPosition) => void;
-    onmenuEntry?: (entry: HubUnionRow, at: MenuPosition) => void;
+    onmenu?: (row: ProjectRow, at: MenuPosition, info?: HoverInfo | null) => void;
+    onmenuEntry?: (entry: HubUnionRow, at: MenuPosition, info?: HoverInfo | null) => void;
     onrestore?: (row: ProjectRow) => void;
     onpurge?: (row: ProjectRow) => void;
   }
@@ -74,7 +74,8 @@
   })));
   const isOpen = (e: HubUnionRow) => (entries ? e.key === selectedKey : e.item.project.session === selected);
   const pick = (e: HubUnionRow) => { if (entries) onselectEntry(e); else onselect(e.item.project.session); };
-  const menu = (e: HubUnionRow, at: MenuPosition) => { if (entries) onmenuEntry(e, at); else onmenu(e.item, at); };
+  // Board #125: a finger's menu carries the row's card (the Hub's one ContextMenu draws it as its head).
+  const menu = (e: HubUnionRow, at: MenuPosition) => { const info = touchInfo(() => rowInfo(e)); if (entries) onmenuEntry(e, at, info); else onmenu(e.item, at, info); };
   // This server's backend catalog (board #335 ②b-3), for the rows' agent
   // faces. From the Hub's scope, read once at init.
   const catalog = useServerScope()!.state.backends;

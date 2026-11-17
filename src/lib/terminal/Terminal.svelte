@@ -18,7 +18,7 @@
   import { tabShape } from '../ui/tab-shape.ts';
   import { scrollEdges } from '../ui/scroll-edges.ts';
   import { moveMs } from '../ui/motion.ts';
-  import { hoverInfo } from '../ui/hover.ts';
+  import { hoverInfo, infoPress } from '../ui/hover.ts';
   import { t } from '../core/i18n.svelte.ts';
   import { poll, single } from '../core/poll.ts';
   import { agentByBackend, paneIsAgent, paneAgent } from '../core/agents.ts';
@@ -1929,7 +1929,7 @@
             {@const wAgent = paneAgent(w)}
             {@const isCurrent = String(w.window) === currentWindow}
             <button type="button" class="strip-tab win-tab" class:sel={isCurrent} aria-current={isCurrent ? 'page' : undefined}
-              animate:flip={{ duration: moveMs() }} use:hoverInfo={() => windowInfo(w)}
+              animate:flip={{ duration: moveMs() }} use:hoverInfo={() => windowInfo(w)} use:infoPress={() => windowInfo(w)}
               onclick={(e) => {
                 e.stopPropagation();
                 if (!isCurrent && onSwitchPane) {

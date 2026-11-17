@@ -19,7 +19,10 @@ const reset = app.match(/function resetServerMemory\(\) \{[\s\S]*?\n  \}/u)?.[0]
 
 /** file → store name → how a switch handles it. */
 const PER_SERVER: Record<string, Record<string, RegExp>> = {
-  'ui/hover.svelte.ts': { shown: /hoverCard\.hide\(\)/u, hiddenAt: /hoverCard\.hide\(\)/u },
+  // #125: the switch resets the card AND a long-pressed card (old: hoverCard.hide()).
+  'ui/hover.svelte.ts': { shown: /hoverCard\.reset\(\)/u, hiddenAt: /hoverCard\.reset\(\)/u, pressed: /hoverCard\.reset\(\)/u },
+  // #125 round 1: every pending long-press hold; hoverCard.reset retires them (retireHolds).
+  'ui/longpress.ts': { pending: /hoverCard\.reset\(\)/u },
 };
 /** Per-server stores that belong to a runtime: how the bundle builds the
  * field, and the module-level instance that would be a second owner of the

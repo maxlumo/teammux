@@ -1,7 +1,7 @@
 // The slop rule: what makes a long-pressable list still scrollable.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { isScroll, longpress } from './longpress.ts';
+import { isScroll, longpress, retireHolds } from './longpress.ts';
 
 test('a hold that travels is a scroll, not a press', () => {
   const from = { x: 100, y: 200 };
@@ -27,6 +27,7 @@ test('a parent can exclude child gestures without swallowing their next tap (#16
       addEventListener: (name: string, handler: (event: any) => void) => handlers.set(name, handler),
       removeEventListener: (name: string) => handlers.delete(name),
       getBoundingClientRect: () => ({ left: 0, top: 0, right: 0, bottom: 0 }),
+      isConnected: true, closest: () => null, checkVisibility: () => true,
     } as unknown as HTMLElement;
     return { element, fire: (name: string, event: unknown) => handlers.get(name)?.(event) };
   }
@@ -66,6 +67,7 @@ test('a press hands its menu the ELEMENT, left-aligned, not the finger (board #1
     addEventListener: (name: string, handler: (event: any) => void) => handlers.set(name, handler),
     removeEventListener: (name: string) => handlers.delete(name),
     getBoundingClientRect: () => ({ left: 12, top: 700, right: 123, bottom: 746, width: 111, height: 46 }),
+    isConnected: true, closest: () => null, checkVisibility: () => true,
   } as unknown as HTMLElement;
   const got: unknown[] = [];
   const action = longpress(element, { onlongpress: (at) => got.push(at) });
@@ -79,5 +81,76 @@ test('a press hands its menu the ELEMENT, left-aligned, not the finger (board #1
     assert.equal(at.align, 'left');
     assert.equal(at.keepTriggerClear, true, 'the thing you held stays visible beside its menu');
     assert.deepEqual(at.anchor, { left: 12, top: 700, right: 123, bottom: 746 }, 'anchorOf: the rect in the fixed layer\'s space');
+  } finally { action.destroy(); }
+});
+
+// Board #125 (validator's HOLD at 337d0a5f, S1 and F1; leader's ruling after it). The fake is the
+// listener boundary plus the three facts the mechanism reads about its row: connected, not inert,
+// rendered (checkVisibility with the visibility property, as App hides a page by visibility).
+function row(over: Partial<{ isConnected: boolean; inert: boolean; visible: boolean }> = {}) {
+  const handlers = new Map<string, (event: any) => void>();
+  const state = { isConnected: true, inert: false, visible: true, ...over };
+  let asked: unknown;
+  const element = {
+    addEventListener: (name: string, handler: (event: any) => void) => handlers.set(name, handler),
+    removeEventListener: (name: string) => handlers.delete(name),
+    getBoundingClientRect: () => ({ left: 0, top: 0, right: 10, bottom: 10 }),
+    get isConnected() { return state.isConnected; },
+    closest: (sel: string) => (sel === '[inert]' && state.inert ? {} : null),
+    checkVisibility: (opts: unknown) => { asked = opts; return state.visible; },
+  } as unknown as HTMLElement;
+  const touch = { target: element, touches: [{ clientX: 5, clientY: 5 }] };
+  return { element, state, fire: (name: string, event: unknown) => handlers.get(name)?.(event), touch, asked: () => asked };
+}
+
+test('a pending hold is retired when its row stops being what the person sees: nothing fires (#125 S1)', (context) => {
+  context.mock.timers.enable({ apis: ['setTimeout'] });
+  // Each door changes ONE fact between the touch and the fire; the plain hold is the control.
+  const doors: [string, (r: ReturnType<typeof row>) => void, number][] = [
+    ['the plain hold (control)', () => {}, 1],
+    ['navigated away: the page is hidden by visibility', (r) => { r.state.visible = false; }, 0],
+    ['server switched: its tree is inert', (r) => { r.state.inert = true; }, 0],
+    ['the row was removed', (r) => { r.state.isConnected = false; }, 0],
+    ['the app retired every hold (hoverCard.reset on a server switch)', () => retireHolds(), 0],
+  ];
+  for (const [name, door, want] of doors) {
+    const r = row();
+    let fired = 0;
+    const action = longpress(r.element, { onlongpress: () => fired++ });
+    try {
+      r.fire('touchstart', r.touch);
+      context.mock.timers.tick(200);
+      door(r);
+      context.mock.timers.tick(300);
+      assert.equal(fired, want, name);
+      // A retired hold leaves nothing armed: the release click is the row's own.
+      let prevented = false;
+      r.fire('click', { preventDefault: () => { prevented = true; }, stopPropagation() {} });
+      assert.equal(prevented, want === 1, `${name}: the click after it`);
+    } finally { action.destroy(); }
+  }
+  const r = row();
+  const action = longpress(r.element, { onlongpress: () => {} });
+  r.fire('touchstart', r.touch); context.mock.timers.tick(500); action.destroy();
+  assert.deepEqual(r.asked(), { visibilityProperty: true, checkVisibilityCSS: true }, 'visibility:hidden counts as not rendered');
+});
+
+test('the release of a fired hold is cancelled, so no compatibility mouse event moves focus off the menu (#125 F1)', (context) => {
+  context.mock.timers.enable({ apis: ['setTimeout'] });
+  const r = row();
+  const action = longpress(r.element, { onlongpress: () => {} });
+  try {
+    const end = () => { let prevented = false; r.fire('touchend', { cancelable: true, touches: [], preventDefault: () => { prevented = true; } }); return prevented; };
+    const click = () => { let prevented = false; r.fire('click', { preventDefault: () => { prevented = true; }, stopPropagation() {} }); return prevented; };
+    r.fire('touchstart', r.touch); context.mock.timers.tick(500);
+    assert.equal(end(), true, 'the release after a hold that fired');
+    assert.equal(click(), false, 'the flag is spent: a later keyboard or mouse click reaches the row');
+    r.fire('touchstart', r.touch); context.mock.timers.tick(100);
+    assert.equal(end(), false, 'a tap\u2019s release is left alone');
+    // A release the browser will not let us cancel: the swallowed click stays the fallback.
+    r.fire('touchstart', r.touch); context.mock.timers.tick(500);
+    r.fire('touchend', { cancelable: false, touches: [], preventDefault() {} });
+    assert.equal(click(), true, 'the click that follows is swallowed once');
+    assert.equal(click(), false);
   } finally { action.destroy(); }
 });

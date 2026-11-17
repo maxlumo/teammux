@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { compileMount } from '../test/mount.ts';
+import { holdAndRelease, coarse } from '../test/press.ts';
 
 // #167, 2026-09-12: the real caller used to close before its RPC even settled.
 // Bound to one server's scope, as App's provider binds it (board #335 ②b).
@@ -128,3 +129,51 @@ for (const kind of ['down', 'archive'] as const) {
     } finally { await app.close(); }
   });
 }
+
+// Board #125: on a coarse pointer the row's long-press menu is headed by its hover card (the
+// path, live, agents); a mouse's right-click menu stays verbs only (its card already answered).
+for (const finger of [true, false]) test(`a project row's menu ${finger ? 'by a finger carries' : 'by a mouse leaves out'} the card (#125)`, async (context) => {
+  const app = await (await compiled).mount(context, {
+    props: { visible: true, openTerminal: () => undefined },
+    setup: (w: any) => { w.matchMedia = (media: string) => Object.assign(new w.EventTarget(), { media, matches: finger && media.includes('coarse'), onchange: null, addListener() {}, removeListener() {} }); w.Element.prototype.getAnimations = () => []; },
+    modules: [rpc()],
+  });
+  try {
+    for (let i = 0; i < 8 && !app.document.querySelector('.proj'); i++) await app.flush();
+    const row = app.document.querySelector('.proj')!;
+    if (finger) {
+      const e = new app.window.Event('touchstart', { bubbles: true, cancelable: true });
+      Object.defineProperty(e, 'touches', { value: [{ clientX: 10, clientY: 10 }] });
+      row.dispatchEvent(e); await app.advance(600);
+    } else {
+      row.dispatchEvent(new app.window.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 10, clientY: 10 }));
+    }
+    for (let i = 0; i < 4; i++) await app.flush();
+    const menu = app.document.querySelector('.ctx')!;
+    assert.ok(menu.querySelectorAll('.menu-item').length > 0, 'the row\u2019s verbs');
+    const info = menu.querySelector('.ctx-info');
+    if (finger) {
+      assert.match(info?.textContent ?? '', /\/fixture\/alpha/u, 'the card\u2019s path at the head');
+      assert.ok(!info!.classList.contains('solo'), 'separated from the verbs');
+    } else assert.equal(info, null);
+  } finally { await app.close(); }
+});
+
+test('a long-pressed project row is not also opened by its release (#125)', async (context) => {
+  const opened: string[] = [];
+  const app = await (await compiled).mount(context, {
+    props: { visible: true, openTerminal: (s: string) => opened.push(s) },
+    setup: coarse(), modules: [rpc({ listPanes: async () => [{ session: 'alpha', window: 0, pane: 0, active: true }] })],
+  });
+  try {
+    for (let i = 0; i < 8 && !app.document.querySelector('.proj'); i++) await app.flush();
+    const row = app.document.querySelector('.proj')!;
+    assert.ok(await holdAndRelease(app, row, row.querySelector('.proj-main')!), 'its menu');
+    for (let i = 0; i < 6; i++) await app.flush();
+    assert.deepEqual(opened, [], 'the row\u2019s tap (open its terminal) did not fire');
+    app.document.body.dispatchEvent(new app.window.Event('pointerdown', { bubbles: true }));
+    row.querySelector<HTMLElement>('.proj-main')!.click();
+    for (let i = 0; i < 6; i++) await app.flush();
+    assert.deepEqual(opened, ['alpha'], 'the control: a plain tap opens it');
+  } finally { await app.close(); }
+});

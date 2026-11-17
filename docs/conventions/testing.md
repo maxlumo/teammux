@@ -811,6 +811,14 @@ component, not in a general mock framework.
   each, and `test/xterm-stand-in.ts` recording which terminal each frame
   reached) and `Files.upload.mount.test.ts` (#474: which upload path a
   gesture took, through `test/tauri-stand-in.ts`).
+- `compileMount(..., { hoverCard: true })` mounts App's one
+  `ui/HoverCard.svelte` beside the component, as App does, because a row's
+  long-press card opens THERE, not inside the row's component (board #125).
+  `test/press.ts` drives a finger on a coarse pointer (`coarse`,
+  `holdAndRelease`, `popupText`); the `*.info-press.mount.test.ts` files
+  and the #125 rows in their hosts' files use it. jsdom sends no
+  compatibility mouse events, so focus after a real release is proven in
+  Chromium, never here.
 
 The initial proof is one `Hub.mount.test.ts` characterization: actual card
 clicks select the recipient, defer its menu until 260ms, cancel a pending
