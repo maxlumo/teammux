@@ -35,7 +35,7 @@ function roomFixture() {
 
 // ── Board #132 (design record #131): the drawer beside the chat only when it fits ─────────
 // The Hub's own width is measured (a controllable ResizeObserver stands in for layout); under
-// a coarse pointer the chat head needs 414 px and the drawer 320. At the owner's landscape
+// a coarse pointer the chat head needs 414 px and the drawer 332 (#153; it was 320). At the owner's landscape
 // inner screen (776 wide, 730 for the Hub) the Files button opens the Files PAGE (the compact
 // Hub's own path); at 1280 it opens the drawer; an open drawer that stops fitting is not
 // drawn and comes back when the room returns, its intent kept.
@@ -72,6 +72,39 @@ test('the drawer goes beside the chat only when the chat head and the drawer bot
     assert.ok(app.document.querySelector('.drawer'), 'the room is back: so is the drawer (its intent was kept)');
     const root = app.document.querySelector<HTMLElement>('.hub-root')!;
     assert.equal(root.style.getPropertyValue('--chat-min'), '414px', 'the grid\'s chat floor is the same head minimum');
+  } finally { await app.close(); }
+});
+
+// Board #153 (leader note 12): on a coarse pointer the drawer is never narrower than its head
+// needs with every control whole, 332; a fine pointer keeps 320. A width saved at 320 (a mouse
+// session, or before #153) is restored at the pointer's minimum, and 745 px of Hub (414 + 331)
+// does not draw the drawer beside the chat, 746 does.
+for (const coarse of [true, false]) test(`the drawer's minimum is the pointer's: ${coarse ? '332 coarse' : '320 fine'} (#153)`, { timeout: 60000 }, async (context) => {
+  const { rpc } = roomFixture();
+  const observers: { cb: (entries: unknown[]) => void; els: Element[] }[] = [];
+  let width = 1234;
+  const app = await (await compiledHub()).mount(context, {
+    props: { visible: true, mobile: false, openFilesTab: () => undefined },
+    setup(window) {
+      window.Element.prototype.getAnimations = () => [];
+      window.localStorage.setItem('tmux_hub_sidebar', '1');
+      window.localStorage.setItem('tmux_hub_drawer_w', '320');
+      window.matchMedia = (media: string) => Object.assign(new window.EventTarget(), { media, matches: coarse && media === '(any-pointer: coarse)', onchange: null, addListener() {}, removeListener() {} });
+      window.ResizeObserver = class { cb: (e: unknown[]) => void; els: Element[] = []; constructor(cb: (e: unknown[]) => void) { this.cb = cb; observers.push(this); } observe(el: Element) { this.els.push(el); this.cb([{ target: el, contentRect: { width, height: 700 } }]); } unobserve() {} disconnect() {} } as never;
+    },
+    modules: [{ ...rpc, fsList: async () => ({ entries: [] }), fsCwd: async () => ({ path: '/fixture' }), getPrefs: async () => ({}), getBookmarks: async () => ({ bookmarks: [] }), gitCmd: async () => ({ code: 1 }) }],
+  });
+  const resize = async (w: number) => { width = w; for (const o of observers) o.cb(o.els.map((target) => ({ target, contentRect: { width: w, height: 700 } }))); for (let i = 0; i < 8; i++) await app.flush(); };
+  try {
+    for (let i = 0; i < 12 && !app.document.querySelector('.h1-text')?.textContent; i++) await app.flush();
+    assert.equal(app.document.documentElement.style.getPropertyValue('--hub-drawer-w'), coarse ? '332px' : '320px', 'the saved 320 restored at the pointer\u2019s minimum');
+    app.document.querySelector<HTMLButtonElement>('.page-head [aria-label="Files"]')!.click(); for (let i = 0; i < 12; i++) await app.flush();
+    assert.ok(app.document.querySelector('.drawer'), 'control: beside at 1234');
+    const edge = coarse ? 746 : 644;
+    await resize(edge);
+    assert.ok(app.document.querySelector('.drawer'), `${edge}: the chat head and the drawer's minimum both fit`);
+    await resize(edge - 1);
+    assert.equal(app.document.querySelector('.drawer'), null, `${edge - 1}: not drawn`);
   } finally { await app.close(); }
 });
 

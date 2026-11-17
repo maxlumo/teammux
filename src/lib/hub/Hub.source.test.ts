@@ -147,7 +147,7 @@ test('Hub hover surfaces keep the shared status vocabulary (board #87)', () => {
   // colour language (rule 6).
   // #147 moved the formatters, unchanged, to hub-labels.ts (the file-size rule).
   assert.match(labels, /export function stateTone\(state: string, detail = ''\)[^{]*\{\s*switch \(stateDotColor\(state, detail\)\)/u, 'the hover tone derives from stateDotColor, detail included (board #362 c)');
-  assert.match(source, /import \{ detailLabel, feedLevelItems, spawnRefusal, stateLabel, stateTone, teamMembers, wheelX \} from '\.\/hub-labels\.ts';/u, 'Hub takes them from there, the one copy');
+  assert.match(source, /import \{ ACT_COPY, detailLabel, feedLevelItems, spawnRefusal, stateLabel, stateTone, teamMembers, wheelX \} from '\.\/hub-labels\.ts';/u, 'Hub takes them from there, the one copy');
   assert.match(source, /\{stateLabel\} \{detailLabel\} \{stateTone\} onselect=\{setRecipient\}/u,
     'Roster consumes the existing shared formatters');
   assert.match(source, /\{agents\} \{panes\} \{winsExpanded\} \{stateLabel\} \{detailLabel\} \{stateTone\}/u,

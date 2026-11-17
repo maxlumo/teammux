@@ -38,7 +38,7 @@
   import Icon from '../ui/Icon.svelte';
   import { onDestroy, untrack, tick as settled } from 'svelte';
   import { t } from '../core/i18n.svelte.ts';
-  import { detailLabel, feedLevelItems, spawnRefusal, stateLabel, stateTone, teamMembers, wheelX } from './hub-labels.ts';
+  import { ACT_COPY, detailLabel, feedLevelItems, spawnRefusal, stateLabel, stateTone, teamMembers, wheelX } from './hub-labels.ts';
   import { firstReport, keepAvailable, settleAvailability, teamUnavailableText, unavailableText } from './backends-view.ts';
   import { roomOf, sortRows } from '../projects/projects.ts';
   import { alertOf } from './notify-centre.svelte.ts';
@@ -292,6 +292,7 @@
   // Board #147: the drawer's board's guard ({ ask, dirty }), and whether the drawer's Files
   // partition was opened by a link of the drawer's project page (its Back returns there).
   let drawerBoard = null;
+  let drawerBoardHead = $state.raw(null); // #153: the drawer board's view switch (Board's snippet)
   let drawerFilesFrom = '';
   // The board partition is mounted the first time it is shown in an open drawer and then kept
   // until the drawer stops being drawn (closed, or no longer fitting); a drawer opened on the
@@ -1875,20 +1876,6 @@
   // Both are recoverable — the declaration survives, `Open` brings it back
   // and an agent resumes its conversation — but neither should happen from a
   // mis-tap.
-  // Copy for the one confirmation dialog, keyed by action. Four consequential
-  // verbs share it: stop/remove an agent, close/delete a project.
-  const ACT_COPY = {
-    stop:   { title: 'hubStopTitle',       note: 'hubStopNote',       go: 'hubStop', icon: 'stop' },
-    remove: { title: 'hubRemoveTitle',     note: 'hubRemoveNote',     go: 'hubRemove', icon: 'trash' },
-    down:   { title: 'projectDownTitle',   note: 'projectDownNote',   go: 'projectDown', icon: 'stop' },
-    delete: { title: 'projectDeleteTitle', note: 'projectDeleteNote', go: 'projectDelete', icon: 'trash' },
-    // Group verbs (board #258): {name} is the group (everyone / the team),
-    // {n} how many agents the confirm covers.
-    groupStop:    { title: 'hubGroupStopTitle',    note: 'hubGroupStopNote',    go: 'hubStop',    icon: 'stop' },
-    groupRestart: { title: 'hubGroupRestartTitle', note: 'hubGroupRestartNote', go: 'hubRestart', icon: 'refresh' },
-    // Board #95: the whole team, homes included; its definition stays.
-    groupRemove:  { title: 'hubGroupRemoveTitle',  note: 'hubGroupRemoveNote',  go: 'hubRemove',  icon: 'trash' },
-  };
   let pendingAct = $state(null);   // { kind: keyof ACT_COPY, name, session }
   /** The shared confirm's ONE epoch (#95 rounds 4-6, orchestrator notes 30,
    * 35 and 41): every open, replace or close of the confirm (`setConfirm`,
@@ -2673,7 +2660,7 @@
   $effect(() => {
     const saved = parseInt(localStorage.getItem('tmux_hub_drawer_w') || '', 10);
     if (saved >= 320 && saved <= 900) {
-      document.documentElement.style.setProperty('--hub-drawer-w', saved + 'px');
+      document.documentElement.style.setProperty('--hub-drawer-w', Math.max(layout.drawerMin, saved) + 'px');
     }
   });
 
@@ -2998,8 +2985,8 @@
       onopenagent={(s, a) => { if (s && s !== selected) selectProject(s); landing = landingFor({ session: s, agent: a }, selected, selectionGeneration); }}
       onjump={(s, m) => { centre.requestJump({ server: serverId(), room: m.room ?? `proj:${s}`, session: s, id: String(m.id ?? ''), seq: Number(m.seq) || 0, ...(m.discuss ? { discuss: true } : {}) }); }}
       onopenchat={(s) => { if (s && s !== selected) selectProject(s); }}
-      onboardguard={(g) => { drawerBoard = g; }}
-      boardMounted={drawerBoardMounted} boardShowing={drawerBoardShowing} onboardshowing={(s) => { drawerBoardShowing = s; }} />
+      onboardguard={(g) => { drawerBoard = g; }} boardHead={drawerBoardHead} onboardhead={(c) => { drawerBoardHead = c; }}
+      drawerMin={layout.drawerMin} boardMounted={drawerBoardMounted} boardShowing={drawerBoardShowing} onboardshowing={(s) => { drawerBoardShowing = s; }} />
     </div>
     {/if}
   </div>

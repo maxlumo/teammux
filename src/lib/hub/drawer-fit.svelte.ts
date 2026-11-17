@@ -1,7 +1,7 @@
 // Board #132: the Hub's layout measurements, next to the pure rule they feed (drawer-fit.ts).
 // The Hub constructs one during its init and reads `narrow`, `drawerFits` and `chatMin`; it
 // owns no observer itself (code-quality.md § 2: Hub.svelte gains wiring only).
-import { drawerFits, chatHeadMin } from './drawer-fit.ts';
+import { drawerFits, chatHeadMin, drawerMin } from './drawer-fit.ts';
 
 export class HubLayout {
   /** The 760 px compact width (unchanged since before #132). */
@@ -63,4 +63,7 @@ export class HubLayout {
   }
 
   get chatMin(): number { return chatHeadMin(this.coarse); }
+
+  /** The drawer's own minimum for this pointer (#153): its handle's clamp and the restore's. */
+  get drawerMin(): number { return drawerMin(this.coarse); }
 }

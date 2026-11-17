@@ -74,3 +74,19 @@ export function feedLevelItems(prefs: { feedLevel: string; setFeedLevel: (level:
     onselect: () => prefs.setFeedLevel(level!),
   }));
 }
+
+// Moved unchanged from Hub.svelte (#153, the file-size rule).
+// Copy for the one confirmation dialog, keyed by action. Four consequential
+// verbs share it: stop/remove an agent, close/delete a project.
+export const ACT_COPY = {
+  stop:   { title: 'hubStopTitle',       note: 'hubStopNote',       go: 'hubStop', icon: 'stop' },
+  remove: { title: 'hubRemoveTitle',     note: 'hubRemoveNote',     go: 'hubRemove', icon: 'trash' },
+  down:   { title: 'projectDownTitle',   note: 'projectDownNote',   go: 'projectDown', icon: 'stop' },
+  delete: { title: 'projectDeleteTitle', note: 'projectDeleteNote', go: 'projectDelete', icon: 'trash' },
+  // Group verbs (board #258): {name} is the group (everyone / the team),
+  // {n} how many agents the confirm covers.
+  groupStop:    { title: 'hubGroupStopTitle',    note: 'hubGroupStopNote',    go: 'hubStop',    icon: 'stop' },
+  groupRestart: { title: 'hubGroupRestartTitle', note: 'hubGroupRestartNote', go: 'hubRestart', icon: 'refresh' },
+  // Board #95: the whole team, homes included; its definition stays.
+  groupRemove:  { title: 'hubGroupRemoveTitle',  note: 'hubGroupRemoveNote',  go: 'hubRemove',  icon: 'trash' },
+};

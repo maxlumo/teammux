@@ -26,6 +26,10 @@
      * note or a Discuss; the Hub's one close path asks the board's guard. */
     onpagefile = (_path) => {}, onopenagent = (_s, _a) => {}, onjump = (_s, _m) => {}, onopenchat = (_s) => {},
     onboardguard = null,
+    /** Board #153: the drawer board's view switch, Board's own snippet (Board keeps the view). */
+    boardHead = null, onboardhead = null,
+    /** The drawer's minimum for this pointer (drawer-fit.ts drawerMin, #153): 320 fine, 332 coarse. */
+    drawerMin = 320,
     /** Board #147 (leader note 3, Q2): Hub's word that the board partition has been shown since
      * the drawer opened: it is then kept mounted, hidden, never moved, until the drawer closes. */
     boardMounted = false,
@@ -51,7 +55,7 @@
 <section class="drawer">
   {#if !compact}
     <SideHandle varName="--hub-drawer-w" storeKey="tmux_hub_drawer_w"
-      min={320} max={900} def={520} edge="left" label={t('hubTerminal')} />
+      min={drawerMin} max={900} def={520} edge="left" label={t('hubTerminal')} />
   {/if}
   <div class="drawer-head chat-head">
     {#if drawerView === 'term'}
@@ -88,8 +92,8 @@
            New-issue lives HERE (board #23): the embedded Board renders no
            page-head of its own — that row only repeated the project name
            this head already carries. -->
-      <span class="d-files"><Icon name="layout" size={13} />{t('board')} — {boardShowing || selected}</span>
-      <span class="spacer"></span>
+      <span class="d-files d-fill"><Icon name="layout" size={13} /><span class="d-label">{t('board')} — {boardShowing || selected}</span></span>
+      {#if boardHead}<span class="d-switch">{@render boardHead()}</span>{/if}
       <CommandButton variant="icon" icon="plus" label={t('boardNew')} onclick={onnewissue} />
       <CommandButton variant="icon" icon="maximize" label={t('board')} onclick={onboard} />
     {/if}
@@ -121,7 +125,7 @@
         onOpenAgent={(s, a) => onopenagent(s, a)}
         onJumpMessage={(s, m) => onjump(s, m)}
         onOpenChat={(s) => onopenchat(s)}
-        onCloseGuard={(g) => onboardguard?.(g)} />
+        onCloseGuard={(g) => onboardguard?.(g)} onHeadControl={(c) => onboardhead?.(c)} />
     </div>
   {/if}
 </section>
@@ -158,7 +162,14 @@
      contract too: whatever a prop/HMR/child-path drift might leak, a second
      header can neither show nor keep its height here. */
   .board-body :global(.page-head) { display: none; }
-  .d-files { display: flex; align-items: center; gap: 6px; font-family: var(--font-mono); font-size: var(--fs-sub); color: var(--text2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .d-files { display: flex; align-items: center; gap: 6px; font-family: var(--font-mono); font-size: var(--fs-sub); color: var(--text2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+  /* #153: the board label is the head's one flexible item (it takes the spacer's place): it elides
+     first, and where not even a few letters fit (320 px in English) its words go whole and the
+     partition icon stays; the switch and the buttons keep their size. */
+  .d-fill { flex: 1 1 0; container-type: inline-size; }
+  .d-label { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+  @container (max-width: 4em) { .d-label { display: none; } }
+  .d-switch { flex: none; display: flex; }
 
   /* ONE switcher for the drawer. It used to have two: these pills on top and
      a tmux-style statusline underneath, both listing the same windows and both

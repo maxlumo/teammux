@@ -184,7 +184,7 @@ const msgs: Record<string, Record<string, string>> = {
     dashPageFailed: 'The page could not be loaded',
     dashPageDiscardNote: 'What you typed in the project page will be lost.',
     dashView: 'Dashboard',
-    dashBoardView: 'Board',
+    dashBoardView: 'Kanban',
     boardStatus_todo: 'Todo',
     boardStatus_doing: 'Doing',
     boardStatus_review: 'Review',

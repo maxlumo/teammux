@@ -31,7 +31,12 @@ test('the issue detail is a DRAFT: explicit save, clean cancel, guarded exits (b
   assert.match(source, /if \(sel \|\| creating\) \{ toList\(\); return true; \}/u, 'the Back hook\u2019s plain path leaves through toList');
   assert.match(source, /if \(sel \|\| creating\) \{ toList\(\); e\.stopPropagation\(\); \}/u, 'and so does Escape\u2019s');
   assert.match(source, /const setBoardView = \(v: BoardView\) => \{ opens\.retire\(\); boardView = v;/u, 'a view switch, either way, retires the pending open');
-  assert.equal([...source.matchAll(/onchange=\{setBoardView\}/gu)].length, 2, 'both switches (tab and drawer) go through setBoardView');
+  // #153: ONE switch, a snippet: the tab's page head renders it, the drawer's head gets it handed
+  // (old: two Segmenteds, 'both switches (tab and drawer) go through setBoardView', count 2).
+  assert.equal([...source.matchAll(/onchange=\{setBoardView\}/gu)].length, 1, 'one switch, through setBoardView');
+  assert.match(source, /\{#snippet viewSwitch\(\)\}<Segmented [^\n]*onchange=\{setBoardView\}[^\n]*\{\/snippet\}/u, 'it is the viewSwitch snippet');
+  assert.match(source, /<div class="view-switch">\{@render viewSwitch\(\)\}<\/div>/u, 'the tab\u2019s page head renders it');
+  assert.match(source, /const c = embedded && visible && dashOffered && !sel && !creating \? viewSwitch : null; untrack\(\(\) => onHeadControl\?\.\(c\)\); return \(\) => onHeadControl\?\.\(null\);/u, 'the drawer\u2019s head gets the same snippet, withdrawn when not shown');
   assert.match(source, /aria-label=\{t\('back'\)\} onclick=\{\(\) => guard\(toList\)\}/u, 'the back button is guarded (toList since #150 round 3)');
   assert.match(source, /if \(sel && \(dirty \|\| noteDirty\)\) \{ pendingDiscard = toList; e\.stopPropagation\(\); return; \}/u,
     'Escape asks first while dirty');

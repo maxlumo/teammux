@@ -6,7 +6,8 @@ import assert from 'node:assert/strict';
 (globalThis as any).$state = (value: unknown) => value;
 (globalThis as any).localStorage = { getItem: () => 'en', setItem: () => {} };
 (globalThis as any).document ??= { documentElement: { lang: 'en' } };
-const { detailLabel, feedLevelItems, spawnRefusal, stateLabel, stateTone, teamMembers, wheelX } = await import('./hub-labels.ts');
+const { ACT_COPY, detailLabel, feedLevelItems, spawnRefusal, stateLabel, stateTone, teamMembers, wheelX } = await import('./hub-labels.ts');
+const { t } = await import('../core/i18n.svelte.ts');
 
 test('a state is one word, and an unknown one shows itself', () => {
   assert.equal(stateLabel('idle'), 'idle');
@@ -59,4 +60,11 @@ test('the header path pans with a vertical wheel only when it overflows', () => 
   assert.deepEqual([el.scrollLeft, prevented], [40, 1], 'it fits: the page keeps the wheel');
   action.destroy();
   assert.equal(listeners.wheel, undefined);
+});
+
+test('the one confirm\u2019s copy: every action names its title, note, verb and icon atoms (#153 move)', () => {
+  assert.deepEqual(Object.keys(ACT_COPY), ['stop', 'remove', 'down', 'delete', 'groupStop', 'groupRestart', 'groupRemove']);
+  assert.deepEqual(ACT_COPY.stop, { title: 'hubStopTitle', note: 'hubStopNote', go: 'hubStop', icon: 'stop' });
+  assert.deepEqual(ACT_COPY.groupRemove, { title: 'hubGroupRemoveTitle', note: 'hubGroupRemoveNote', go: 'hubRemove', icon: 'trash' });
+  for (const c of Object.values(ACT_COPY)) assert.notEqual(t(c.go), c.go, `${c.go} is an i18n atom`);
 });

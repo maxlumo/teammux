@@ -13,7 +13,7 @@ const counts = { todo: 1, doing: 0, review: 0, done: 0, total: 1 };
 const issue = { id: 1, title: 'one', body: '', status: 'todo', assignee: '', created_by: 'human', notes: [] };
 const page = (html: string) => ({ rev: 1, by: 'dev', at: 1000, html, dir: '/fixture/.tmm/dashboard/1', base: '/dl/s/9999999999/1.2/sig/L2Y/.tmm/dashboard/1/', scope: { url: 'http://gw.test/dl/s/9999999999/1.2/sig/L2Y/.tmm/dashboard/1/', prefix: 'http://gw.test/dl/s/' } });
 
-async function mountHub(context: test.TestContext, over: Record<string, unknown> = {}, props: Record<string, unknown> = {}) {
+async function mountHub(context: test.TestContext, over: Record<string, unknown> = {}, props: Record<string, unknown> = {}, locale = '') {
   let back: (() => boolean) | null = null;
   const projects = ['fixture', 'other'].map((s) => ({ project: { id: s, name: s, session: s, path: `/${s}`, room: `proj:${s}` }, live: true, slots: [] }));
   const app = await (await compiledHub()).mount(context, {
@@ -23,6 +23,7 @@ async function mountHub(context: test.TestContext, over: Record<string, unknown>
       // jsdom has no canvas; a room switch here may draw an avatar or a terminal glyph.
       window.HTMLCanvasElement.prototype.getContext = (() => null) as never;
       window.localStorage.setItem('tmux_hub_sidebar', '1');
+      if (locale) window.localStorage.setItem('tmux_locale', locale);
       // jsdom keeps no joint history for a frame: its back is what Chromium and WebKit measured
       // (#111 note 19): the frame's fragment entry is popped, the frame's hash returns.
       window.history.back = () => { for (const f of window.document.querySelectorAll('iframe')) { const d = (f as HTMLIFrameElement).contentDocument; if (d?.location.hash.startsWith('#tmm-link-')) (f as HTMLIFrameElement).contentWindow!.location.hash = ''; } };
@@ -51,6 +52,8 @@ async function mountHub(context: test.TestContext, over: Record<string, unknown>
 const headBtn = (app: App, label: string) => app.document.querySelector<HTMLButtonElement>(`.page-head [aria-label="${label}"]`)!;
 const frame = (app: App) => app.document.querySelector<HTMLIFrameElement>('.drawer .page-frame');
 const boardBody = (app: App) => app.document.querySelector<HTMLElement>('.drawer .board-body');
+const headSwitch = (app: App) => app.document.querySelector<HTMLElement>('.drawer .drawer-head .segmented');
+const labels = (app: App) => [...(headSwitch(app)?.querySelectorAll('button') ?? [])].map((b) => b.textContent?.trim());
 
 test('the board partition mounts at its first showing and is kept, hidden, across partition changes (#147 Q2)', { timeout: 60000 }, async (context) => {
   let loads = 0;
@@ -63,7 +66,10 @@ test('the board partition mounts at its first showing and is kept, hidden, acros
     headBtn(app, 'Board').click(); await flush(app, 20);
     const f = frame(app)!;
     assert.ok(f, 'the board partition shows the Dashboard with its page');
-    assert.equal(app.document.querySelector('.drawer .embedded-switch .segmented, .drawer .embedded-switch [role=radiogroup]') !== null, true, 'the switch at the top of its body');
+    // #153: the switch moved from the body's top row to the head (old: '.drawer .embedded-switch
+    // .segmented', 'the switch at the top of its body').
+    assert.ok(headSwitch(app), 'the switch in the drawer head');
+    assert.equal(app.document.querySelector('.drawer .board-body .segmented'), null, 'and none in its body');
     headBtn(app, 'Files').click(); await flush(app);
     assert.ok(boardBody(app)!.hidden, 'another partition: kept, hidden');
     assert.equal(frame(app), f, 'the same frame element');
@@ -171,3 +177,61 @@ for (const [door, pick] of [
     } finally { await app.close(); }
   });
 }
+
+// Board #153 (the owner, 2026-11-17 08:57: "右侧的 Dashboard / Board（改名为 Kanban 吧），然后这个切换按钮给我
+// 移到上边 一行吧，就在加号按钮左边就行"): the drawer's view switch is in its head, directly left of +,
+// its second option named Kanban; Board still owns the view, the head only renders Board's switch.
+test('the drawer head carries Board\u2019s view switch directly left of +, and only while the board can take it (#153)', { timeout: 60000 }, async (context) => {
+  const { app } = await mountHub(context);
+  try {
+    headBtn(app, 'Board').click(); await flush(app, 20);
+    const sw = headSwitch(app)!;
+    assert.ok(sw, 'the switch is in the head');
+    const plus = app.document.querySelector('.drawer .drawer-head [aria-label="New issue"]');
+    assert.equal(sw.closest('.drawer-head > *')?.nextElementSibling, plus, 'directly left of +');
+    assert.deepEqual(labels(app), ['Dashboard', 'Kanban']);
+    assert.equal(app.document.querySelectorAll('.drawer .segmented').length, 1, 'ONE switch');
+    [...sw.querySelectorAll<HTMLElement>('button')].find((b) => b.textContent?.trim() === 'Kanban')!.click(); await flush(app);
+    assert.equal(app.window.localStorage.getItem('tmux_drawer_board_view'), 'board', 'the head\u2019s click is Board\u2019s own switch and memory');
+    assert.equal(headSwitch(app)!.querySelector('[aria-pressed="true"]')?.textContent?.trim(), 'Kanban');
+    (plus as HTMLElement).click(); await flush(app);
+    assert.ok(app.document.querySelector('.drawer .n-title'), 'control: the create form is open');
+    assert.equal(headSwitch(app), null, 'no switch while the create form is open');
+    app.document.querySelector<HTMLElement>('.drawer [aria-label="Cancel"]')!.click(); await flush(app);
+    assert.ok(headSwitch(app), 'back with the list');
+    headBtn(app, 'Files').click(); await flush(app);
+    assert.equal(app.document.querySelector('.drawer .segmented'), null, 'another partition: withdrawn');
+    headBtn(app, 'Board').click(); await flush(app, 20);
+    assert.ok(headSwitch(app), 'the board shown again: handed again');
+    assert.equal(app.window.localStorage.getItem('tmux_board_view'), null, 'the Board tab\u2019s own memory untouched');
+    // The drawer's close and the unmount after it: Board.drawer.mount (jsdom never ends the motion).
+  } finally { await app.close(); }
+});
+
+test('the switch\u2019s labels in Chinese: 概览 · 看板 (#153)', { timeout: 60000 }, async (context) => {
+  const { app } = await mountHub(context, {}, {}, 'zh');
+  try {
+    app.document.querySelector<HTMLButtonElement>('.page-head [aria-label="看板"]')!.click(); await flush(app, 20);
+    assert.deepEqual(labels(app), ['概览', '看板']);
+  } finally { await app.close(); }
+});
+
+// The #150 door row for the drawer's view switch, now that it lives in the head (#153): a pending
+// issue open, then Kanban in the head, then the late answer or error: the Kanban view stands.
+for (const ends of ['answer', 'error'] as const) test(`a pending issue open's late ${ends} does not replace the head's switch to Kanban (#150 S3, #153)`, { timeout: 60000 }, async (context) => {
+  let release!: () => void;
+  const { app } = await mountHub(context, {
+    dashboard: async (s: string) => ({ session: s, asks: [], board: { counts, oldest_doing: { id: 1, title: 'wire it', assignee: 'dev', last_change: 100 } }, agents: [], stopped: 0, finished: [], labels: [], generated_at: 1, page: null }),
+    boardGet: () => new Promise((ok, no) => { release = () => (ends === 'answer' ? ok({ ...issue, title: 'OLD ANSWER' }) : no(new Error('OLD ERROR'))); }),
+  });
+  try {
+    headBtn(app, 'Board').click(); await flush(app, 20);
+    [...app.document.querySelectorAll<HTMLElement>('.drawer .dash-door')].find((b) => (b.textContent ?? '').includes('wire it'))!.click(); await flush(app);
+    assert.ok(release, 'control: the issue read is pending');
+    [...headSwitch(app)!.querySelectorAll<HTMLElement>('button')].find((b) => b.textContent?.trim() === 'Kanban')!.click(); await flush(app);
+    release(); await flush(app);
+    assert.ok(!app.document.querySelector('.drawer .detail'), 'the late answer opens nothing');
+    assert.ok(!(app.document.querySelector('.drawer .err')?.textContent ?? '').includes('OLD ERROR'), 'nor speaks');
+    assert.equal(headSwitch(app)!.querySelector('[aria-pressed="true"]')?.textContent?.trim(), 'Kanban', 'the Kanban view stands');
+  } finally { await app.close(); }
+});

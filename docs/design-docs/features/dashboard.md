@@ -140,7 +140,8 @@ nowhere to show. Pinned by the `visibleBoards` and Board mount tests.
 
 `hub/Dashboard.svelte` draws it, `hub/dashboard.ts` holds its logic (pure,
 tested), and `Board.svelte` gains only wiring: the page head's
-`ui/Segmented` (Dashboard · Board), the choice remembered per device
+`ui/Segmented` (Dashboard · Kanban; 概览 · 看板 — named Kanban by the owner,
+2026-11-17 08:57, #153), the choice remembered per device
 (`tmux_board_view`, Dashboard by default, the owner's D2), offered only on a
 server that announces `dashboard`. Since #147 the Hub drawer's embedded board
 offers it too (§ In the Hub drawer, below).
@@ -192,7 +193,7 @@ server behind its scope.
   jump waits for its first project list before it may say the project is
   not there.
 - **Now**: the four board counts in the sidebar's chip markup (a tap opens
-  the Board view); the doing issue whose last change is oldest, labelled
+  the Kanban view); the doing issue whose last change is oldest, labelled
   "last change"; the agents counted by `agentClass`, each ONCE, in
   the plan's § 4 order (leader #109 note 17): a detail `needsPerson` lists is
   "needs you" (it includes `cli_exited`, so an exited CLI is a person's to
@@ -378,7 +379,7 @@ sections stay here.
 - **Doors**: the asker line of an ask card (and the not-loaded ask line)
   opens its bubble in the chat (the centre's one jump); the oldest doing
   issue and a finished issue open that issue in this host's Board, whose
-  Back returns to the Dashboard; the counts line opens the Board view; an
+  Back returns to the Dashboard; the counts line opens the Kanban view; an
   agent row, a note and All in chat as before. The agents' count summary is
   a summary of the rows under it, plain text (leader, Q2).
 - **An issue door's answer belongs to its owner** (validator-2 S1/R2, leader
@@ -404,11 +405,25 @@ The owner, 2026-11-17 02:10: "还有 dashboard 在右侧 board 的侧边栏应�
 The drawer's board partition is the SAME `Board` with `embedded`, so it mounts
 the same `Dashboard`, `AskCard`, reads and `ProjectPage`; nothing is copied.
 
-- **The switch** is a slim row at the top of the embedded board's body
-  (`.embedded-switch`, the page head's Segmented): the drawer has no page
-  head, and its head at the 320 px minimum holds the partition's name, New
-  issue, maximize and close. Shown when no issue or create form is open; an
-  issue request or the head's + still opens the issue or the form.
+- **The switch** is in the drawer's head, directly left of + (#153; the
+  owner, 2026-11-17 08:57: "这个切换按钮给我移到上边 一行吧，就在加号按钮左边就行";
+  it was a row at the top of the body). ONE switch: Board defines it as the
+  `viewSwitch` snippet, renders it in the tab's page head, and embedded hands
+  it to the host through `onHeadControl` (the `onCloseGuard` pattern); the
+  Hub keeps the handed snippet and the stateless Drawer renders it. Handed
+  only while this board is shown (`visible`), the Dashboard offered and no
+  issue or create form open; withdrawn otherwise and on unmount, so the head
+  never carries a switch for a board that is not there. While an issue or
+  the form is open the head is as before: the label, +, maximize, close. The
+  label (`.d-fill`, in the spacer's place) is the one flexible item: whole
+  where it fits, elided where a few letters fit, and gone (the partition
+  icon stays) below 4em (`@container`); the switch and the three buttons
+  keep their size. Measured in Chromium 1280: drawer 320 en, label gone
+  (172 px switch); 320 zh, whole (63 px); 400 and 900, whole. On a coarse
+  pointer the controls are 44 px and the English row needs 330 px (172 +
+  3 × 44 + 4 gaps of 4 + 2 × 5 padding), so there the drawer's minimum is
+  332 (`drawer-fit.ts` `drawerMin`, its handle's clamp and the restore;
+  validator, leader note 12): every control whole, none shrunk or removed.
 - **Its own memory**: `tmux_drawer_board_view` beside the tab's
   `tmux_board_view`, through the one `boardViewOf`/`rememberBoardView` pair
   (a key argument), Dashboard by default.
@@ -484,7 +499,7 @@ wiring only.
   ONE scroller.
 - **Kept, never moved** (AC6, § 9): Board mounts the Dashboard whenever the
   server offers it and hides it (the `hidden` attribute on its wrapper) under
-  the Board view, an issue or the create form; App hides the Board page on
+  the Kanban view, an issue or the create form; App hides the Board page on
   another tab. The #109 sections follow their HIDDEN rules then (leader Q5).
   Media keeps playing while hidden (Q4).
 - **One adoption rule** (`decide`, AC6 as amended by Q2): no document loads

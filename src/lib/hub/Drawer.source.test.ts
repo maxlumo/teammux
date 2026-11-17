@@ -80,7 +80,14 @@ test('Drawer is the real three-partition view with the original lifetimes (#136)
     assert.ok(source.includes(`onclick={${action}}`));
   }
   assert.match(source, /<SideHandle varName="--hub-drawer-w" storeKey="tmux_hub_drawer_w"/u);
-  assert.match(source, /min=\{320\} max=\{900\} def=\{520\} edge="left"/u);
+  // #153: old 'min={320}' -> the pointer's minimum from drawer-fit.ts (320 fine, 332 coarse).
+  assert.match(source, /min=\{drawerMin\} max=\{900\} def=\{520\} edge="left"/u);
+  assert.match(source, /drawerMin = 320,/u, 'a fine pointer\u2019s by default');
   assert.match(source, /class="win-pill state-ctl"[\s\S]{0,320}?use:hoverInfo=\{\(\) => pillInfo\(a\)\}/u);
   assert.doesNotMatch(source, /^\s*\.(spacer|empty|st|live-dot) \{/mu, 'shared atoms stay shared');
+  // #153: the board head carries Board's handed switch directly left of +, and its label is the
+  // one flexible item (whole, elided, or gone with the icon kept; measured in Chromium at 320/400/900).
+  assert.match(source, /<span class="d-files d-fill">[^\n]*<span class="d-label">[^\n]*<\/span><\/span>\n\s*\{#if boardHead\}<span class="d-switch">\{@render boardHead\(\)\}<\/span>\{\/if\}\n\s*<CommandButton variant="icon" icon="plus"/u);
+  assert.match(source, /\.d-fill \{ flex: 1 1 0; container-type: inline-size; \}/u);
+  assert.match(source, /@container \(max-width: 4em\) \{ \.d-label \{ display: none; \} \}/u);
 });

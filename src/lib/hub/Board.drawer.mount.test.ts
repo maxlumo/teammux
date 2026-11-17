@@ -30,7 +30,6 @@ const setup = (store: Record<string, string> = {}) => (w: { Element: { prototype
   for (const [k, v] of Object.entries(store)) w.localStorage.setItem(k, v);
 };
 type Guard = { ask: (a: () => void) => void; dirty: () => boolean };
-const seg = (app: App) => [...app.document.querySelectorAll<HTMLElement>('.embedded-switch .segmented button, .embedded-switch [role=radio]')];
 const dashShown = (app: App) => { const d = app.document.querySelector('.dash'); return !!d && !d.closest('[hidden]'); };
 
 test('the view memory is one function pair, keyed per host (#147)', () => {
@@ -43,18 +42,24 @@ test('the view memory is one function pair, keyed per host (#147)', () => {
   assert.deepEqual([BOARD_VIEW_KEY, DRAWER_VIEW_KEY], ['tmux_board_view', 'tmux_drawer_board_view']);
 });
 
-test('the drawer board offers the switch in its body, Dashboard by default, remembering its OWN choice (#147 AC1)', async (context) => {
-  const app = await (await compiled).mount(context, { props: { session: 'fixture', visible: true, embedded: true }, setup: setup({ tmux_board_view: 'board' }), modules: [rpc()] });
+// #153: the switch is no longer drawn in the body; Board hands it to the drawer's head (old:
+// 'the drawer board offers the switch in its body, …', which clicked it here). The click and its
+// memory write are Hub.drawer-board.mount's #153 test, through the real head; here: what is handed.
+test('the drawer board hands its view switch to the head, Dashboard by default, remembering its OWN choice (#147 AC1, #153)', async (context) => {
+  const handed: unknown[] = [];
+  const app = await (await compiled).mount(context, { props: { session: 'fixture', visible: true, embedded: true, onHeadControl: (c: unknown) => handed.push(c) }, setup: setup({ tmux_board_view: 'board' }), modules: [rpc()] });
   try {
     await flush(app);
     assert.ok(dashShown(app), 'Dashboard by default, whatever the Board tab chose');
     assert.ok(app.document.querySelector('.page-frame'), 'the same Dashboard, with its project page');
-    assert.equal(seg(app).length, 2);
-    seg(app).find((b) => b.textContent?.trim() === 'Board')!.click(); await flush(app);
-    assert.ok(!dashShown(app), 'the Board view');
-    assert.equal(app.window.localStorage.getItem('tmux_drawer_board_view'), 'board');
-    assert.equal(app.window.localStorage.getItem('tmux_board_view'), 'board', 'the tab\u2019s own choice untouched');
+    assert.equal(typeof handed.at(-1), 'function', 'the switch is handed to the head');
+    assert.equal(app.document.querySelector('.segmented'), null, 'and not drawn in the body');
+    await app.setProps({ visible: false }); await flush(app);
+    assert.equal(handed.at(-1), null, 'not shown (another partition): withdrawn');
+    await app.setProps({ visible: true }); await flush(app);
+    assert.equal(typeof handed.at(-1), 'function', 'shown again: handed again');
   } finally { await app.close(); }
+  assert.equal(handed.at(-1), null, 'unmounted (the drawer closed): withdrawn');
   const again = await (await compiled).mount(context, { props: { session: 'fixture', visible: true, embedded: true }, setup: setup({ tmux_drawer_board_view: 'board' }), modules: [rpc()] });
   try {
     await flush(again);
@@ -65,14 +70,15 @@ test('the drawer board offers the switch in its body, Dashboard by default, reme
 test('an issue request or a create request from the chat still shows the issue or the form (#147 AC1)', async (context) => {
   for (const props of [{ issueRequest: { session: 'fixture', id: 1, n: 1 } }, { createRequest: { n: 1 } }]) {
     // As the drawer sends them: after the board is up (the head's +, a feed board line).
-    const app = await (await compiled).mount(context, { props: { session: 'fixture', visible: true, embedded: true, issueRequest: null, createRequest: null }, setup: setup(), modules: [rpc()] });
+    const handed: unknown[] = [];
+    const app = await (await compiled).mount(context, { props: { session: 'fixture', visible: true, embedded: true, issueRequest: null, createRequest: null, onHeadControl: (c: unknown) => handed.push(c) }, setup: setup(), modules: [rpc()] });
     try {
       await flush(app);
       assert.ok(dashShown(app), 'the Dashboard first');
       await app.setProps(props); await flush(app);
       assert.ok(!dashShown(app), JSON.stringify(props));
       assert.ok(app.document.querySelector('.detail, .create, form, [class*=create]'), `${JSON.stringify(props)}: the issue or the form`);
-      assert.equal(app.document.querySelector('.embedded-switch'), null, 'and no switch over it');
+      assert.equal(handed.at(-1), null, 'and no switch handed over it (#153; old: no .embedded-switch)');
     } finally { await app.close(); }
   }
 });

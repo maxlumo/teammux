@@ -218,14 +218,14 @@ for (const [door, act] of doors) {
 // first rows are validator-2's two probes (New issue on the tab, the drawer's create request).
 const byText = (app: App, sel: string, text: string) => [...app.document.querySelectorAll<HTMLElement>(sel)].find((b) => (b.textContent ?? '').trim() === text);
 const typeTitle = async (app: App, text: string) => { const f = app.document.querySelector<HTMLTextAreaElement>('.n-title')!; f.value = text; f.dispatchEvent(new app.window.Event('input', { bubbles: true })); await flush(app); };
-const boardPressed = (app: App) => byText(app, '.view-switch button', 'Board')?.getAttribute('aria-pressed');
+const boardPressed = (app: App) => byText(app, '.view-switch button', 'Kanban')?.getAttribute('aria-pressed');
 type Pane = { from: 'dashboard' | 'issue'; act: (app: App, drawer: boolean) => Promise<void>; check: (app: App) => void };
 const panes: [string, Pane][] = [
   ['New issue', { from: 'dashboard', act: async (app, drawer) => {
     if (drawer) await app.setProps({ createRequest: { n: 1 } }); else app.document.querySelector<HTMLElement>('.page-head [aria-label="New issue"]')!.click();
     await flush(app); assert.ok(app.document.querySelector('.n-title'), 'control: the newer form is shown'); await typeTitle(app, 'NEW DRAFT');
   }, check: (app) => assert.equal(app.document.querySelector<HTMLTextAreaElement>('.n-title')?.value, 'NEW DRAFT', 'the newer form and its typed text stand') }],
-  ['the switch to the Board view', { from: 'dashboard', act: async (app) => { byText(app, '.view-switch button', 'Board')!.click(); await flush(app); assert.equal(boardPressed(app), 'true', 'control: the Board view is chosen'); },
+  ['the switch to the Kanban view', { from: 'dashboard', act: async (app) => { byText(app, '.view-switch button', 'Kanban')!.click(); await flush(app); assert.equal(boardPressed(app), 'true', 'control: the Board view is chosen'); },
     check: (app) => { assert.equal(boardPressed(app), 'true', 'the Board view stands'); assert.ok(!app.document.querySelector('.detail'), 'with no issue over it'); } }],
   ['Back from the shown issue', { from: 'issue', act: async (app) => { app.document.querySelector<HTMLElement>('.detail [aria-label="Back"]')!.click(); await flush(app); },
     check: (app) => assert.ok(app.document.querySelector('.dash-block'), 'the Dashboard it went back to stands') }],
@@ -233,6 +233,9 @@ const panes: [string, Pane][] = [
     check: (app) => assert.ok(app.document.querySelector('.dash-block'), 'the Dashboard it went back to stands') }],
 ];
 for (const drawer of [false, true]) for (const [name, pane] of panes) for (const ends of ['answer', 'error'] as const) {
+  // #153: the drawer's switch is drawn in the drawer head, outside this Board-only mount; its row
+  // is Hub.drawer-board.mount's, through the real head (the same snippet as the tab's).
+  if (drawer && name === 'the switch to the Kanban view') continue;
   test(`S3: a pending issue open's late ${ends} does not replace ${name} (${drawer ? 'drawer' : 'tab'}) (#150 door table)`, async (context) => {
     let release!: () => void;
     const app = await (await compiled).mount(context, {
