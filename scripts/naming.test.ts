@@ -66,7 +66,7 @@ const LINES: Array<[RegExp, RegExp, string]> = [
   [/FullscreenChromeClient\.kt$/u, /Log\.w\("tmux-mobile"/u, 'the logcat tag people filter on'],
   [/^src-tauri\/src\/backends\/kiro\.rs$/u, /GIT_EXCLUDE_MARK/u, 'the dedup key of an existing .git/info/exclude'],
   [/^src-tauri\/src\/config\.rs$/u, /./u, 'the root resolver and its tests: the old directory name an install made before the rename keeps (B1)'],
-  [/^src-tauri\/src\/gateway\/service\.rs$/u, /join\("tmux-mobile"\)|\["teammux", "tmux-mobile"\]/u, 'test fixtures for the old directory name'],
+  [/^src-tauri\/src\/gateway\/service(?:_tests)?\.rs$/u, /join\("tmux-mobile"\)|\["teammux", "tmux-mobile"\]/u, 'test fixtures for the old directory name'],
   [/^docs\/reference\/config\.md$/u, /`tmux-mobile`/u, 'the table of which directory is chosen'],
   [/^src-tauri\/src\/projects\/spawn\.rs$/u, /contains\("tmux-mobile"\)/u, 'the hook marker'],
   [/^src-tauri\/tests\/(?:local_socket_cli|setup_cli|project_archive_cli)\.rs$/u, /tmux-mobile/u, 'the config directory and a project name in a CLI rig'],
