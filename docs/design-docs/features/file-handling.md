@@ -1234,7 +1234,11 @@ or folder opened, a navigation, Back or Forward, another Show in folder, and in 
 itself Edit, Info, Reading mode, and the list toolbar's Git and Downloads views) and by unmount;
 a change TO its own owner never retires it. Every door retires it as its FIRST statement, before any
 await of its own (validator-2's round-2 HOLD, ruled note 38: the Downloads door had retired it
-only after its own read, so a listing landing during that read still marked the row). The preview head's other actions do not change what
+only after its own read, so a listing landing during that read still marked the row). 'First'
+means the door's first synchronous beat (ruling 42). THE DOOR INVENTORY of this pane is the list
+of `reveals.retire()` call sites, eleven at b4e40819, read one by one on the issue (#151 notes 40
+and 44) and bound by the pins in `Files.source.test.ts`: a new action that changes what the pane
+shows is added to both. The preview head's other actions do not change what
 the pane shows (wrap, bookmark, download, refresh of the same file), so they leave it. One belt
 that does not depend on that list: in a single pane a listing never lands over an editor holding
 unsaved text (validator-2's round-1 HOLD, ruled note 26: a late listing had closed an editor
@@ -1354,6 +1358,12 @@ drops a draft: unsaved text is the person's. The undo stack and the caret are no
 (the undo stack is per editing session). Pins: `Files.mount.test.ts` (#126, #126 F1, #126 F2, #126 F3, #126 F4, #126 R in both mount orders, with
 the page+drawer pair fixture `Files.pair.test.svelte`), `files-memory.test.ts` (#126),
 each red before.
+
+**No late landing closes an editor holding unsaved text** (board #151, 2026-11-17: a folder
+listing that arrived after the person had tapped Edit and typed closed the editor with no
+question). The place where an asynchronous answer lands holds that invariant ITSELF, whatever
+the list of doors that should have retired it says: the doors are the rule, the landing point is
+the belt.
 
 ## Motion
 

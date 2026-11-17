@@ -198,6 +198,10 @@
   (server `deliver_mentions` + the client's `hub_agents` refresh), left as
   they are: a time-based cache would give a freshly launched CLI a window of
   reading as a plain shell. `child_cmd` stays a detection clue everywhere.
+- [ ] Files.svelte carries three stale-completion idioms (reviewer, #151 note
+  46, P2-b): `loadSeq` (the newest listing wins), `PathFind`/`OwnedToken`
+  (the search) and the reveal's `land` callback over its token. All correct;
+  one consolidation candidate with the Board's two (next entry).
 - [ ] Board.svelte carries two stale-completion idioms (reviewer, #150 note
   40, P2-b): `OpCtx`/`freeze()`/`owns()` for operations on the SHOWN issue
   (identity = the issue) and `OwnedToken` for pane-opening intents (identity

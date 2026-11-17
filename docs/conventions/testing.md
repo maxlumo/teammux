@@ -934,6 +934,14 @@ flaky wall-clock assertions in the test.
   The one identity mechanism is `core/owned-token.ts` (begin for an owner,
   own on an owner change, retire); a predicate read at answer time is not
   one.
+  The FIRST handoff of such an operation carries its host's DOOR INVENTORY
+  (board #151, where the kinds were known and the table still grew by one
+  missed door per round): every action of that host that changes what its
+  pane shows, found from the state it writes (the view, the folder, the
+  open file, a mode, a toolbar view), each marked 'retires in its first
+  synchronous beat, before any await' or 'does not change the pane'. The
+  table is built from that list, and the verifier reads the list against
+  the source (#151 note 40 is the model).
 - A test that feeds a child's stdin writes only what that child reads. Where
   the child rightly exits before reading (the hook helper with no pane, or an
   inbox `mktemp` cannot write into), the test lets it exit, tolerates the
