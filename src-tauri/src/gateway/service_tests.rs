@@ -210,6 +210,18 @@ struct Fake {
     /// Replaces the OOMPolicy line of the manager's `show` answer: `Some("")` omits it (a
     /// manager that does not know the property), `Some("OOMPolicy=")` is an empty value.
     oom_line: Rc<RefCell<Option<String>>>,
+    /// Board #156: a stop that RETURNS while the stopped process still exits: for this many
+    /// sleeps after a stop its pid is alive and its listener accepts TCP but speaks no
+    /// WebSocket (clawdbjs, 2026-11-17 11:27). `usize::MAX`: it never goes.
+    dying_for: Rc<RefCell<usize>>,
+    dying: Rc<RefCell<Option<(u32, usize)>>>,
+    /// Board #156 round 1: the next `launchctl print` calls, in order: `true` FAILS with an error
+    /// that is not launchd's not-loaded answer (a read that could not tell); once used up, the
+    /// fake answers from its state again.
+    print_fails: Rc<RefCell<std::collections::VecDeque<bool>>>,
+    /// Board #156 round 2 (reviewer note 15): a dying old process that has already CLOSED its
+    /// listener: alive, but the port is free.
+    listener_closed: Rc<RefCell<bool>>,
 }
 
 fn fake(home: &Path, mac: bool) -> (Sys, Fake) {
@@ -222,7 +234,15 @@ fn fake(home: &Path, mac: bool) -> (Sys, Fake) {
         oom_policy: Rc::new(RefCell::new(None)),
         drop_in_oom_policy: Rc::new(RefCell::new(None)),
         oom_line: Rc::default(),
+        dying_for: Rc::new(RefCell::new(0)),
+        dying: Rc::new(RefCell::new(None)),
+        print_fails: Rc::default(),
+        listener_closed: Rc::default(),
     };
+    let listener_closed = f.listener_closed.clone();
+    let print_fails = f.print_fails.clone();
+    let (dying_for, dying) = (f.dying_for.clone(), f.dying.clone());
+    let (dying_alive, dying_probe, dying_sleep, dying_start) = (f.dying.clone(), f.dying.clone(), f.dying.clone(), f.dying.clone());
     let occupant = f.occupant.clone();
     let (calls, fail, pid, verdict, loaded) = (f.calls.clone(), f.fail.clone(), f.pid.clone(), f.verdict.clone(), f.loaded.clone());
     let kill_mode = f.kill_mode.clone();
@@ -256,6 +276,13 @@ fn fake(home: &Path, mac: bool) -> (Sys, Fake) {
                     *oom_policy.borrow_mut() = std::fs::read_to_string(&unit_file).ok().and_then(|t| unit_oom_policy(&t));
                     Ok(String::new())
                 }
+                // #156: a start while a stopped process still holds the port fails to bind and
+                // exits; launchd's KeepAlive retries only after its throttle (10 s), past the wait.
+                "enable" | "bootstrap" | "restart" | "kickstart" if dying_start.borrow().is_some() => {
+                    *loaded.borrow_mut() = true;
+                    *pid.borrow_mut() = None;
+                    Ok(String::new())
+                }
                 "enable" | "bootstrap" | "restart" | "kickstart" => {
                     *loaded.borrow_mut() = true;
                     let next = pid.borrow().map(|p| p + 1).unwrap_or(100);
@@ -265,6 +292,8 @@ fn fake(home: &Path, mac: bool) -> (Sys, Fake) {
                 }
                 "disable" | "bootout" => {
                     *loaded.borrow_mut() = false;
+                    let was = *pid.borrow();
+                    if let (Some(p), n) = (was, *dying_for.borrow()) { if n > 0 { *dying.borrow_mut() = Some((p, n)); } }
                     *pid.borrow_mut() = None;
                     *verdict.borrow_mut() = Verdict::None;
                     Ok(String::new())
@@ -288,6 +317,7 @@ fn fake(home: &Path, mac: bool) -> (Sys, Fake) {
                         if p.is_some() { "active" } else { "inactive" }, p.unwrap_or(0),
                         if l { "loaded" } else { "not-found" }, if l { "enabled" } else { "" }))
                 }
+                "print" if print_fails.borrow_mut().pop_front() == Some(true) => Err("launchctl print: Input/output error".into()),
                 "print" => match (*loaded.borrow(), *pid.borrow()) {
                     (false, _) => Err("Could not find service \"x\" in domain for port".into()),
                     (true, Some(p)) => Ok(format!("state = running\npid = {p}\n")),
@@ -296,8 +326,17 @@ fn fake(home: &Path, mac: bool) -> (Sys, Fake) {
                 _ => Ok(String::new()),
             }
         }),
-        probe: Box::new(move || occupant.borrow().clone().unwrap_or_else(|| verdict2.borrow().clone())),
-        sleep: Box::new(move |_| { let _ = &pid2; }),
+        probe: Box::new(move || {
+            if let Some(o) = occupant.borrow().clone() { return o; }
+            if dying_probe.borrow().is_some() && !*listener_closed.borrow() { return Verdict::Occupied("ws://127.0.0.1:9899 is not a WebSocket server".into()); }
+            verdict2.borrow().clone()
+        }),
+        alive: Box::new(move |p| dying_alive.borrow().is_some_and(|(d, _)| d == p)),
+        sleep: Box::new(move |_| {
+            let _ = &pid2;
+            let mut d = dying_sleep.borrow_mut();
+            if let Some((p, n)) = *d { *d = if n == usize::MAX { Some((p, n)) } else if n <= 1 { None } else { Some((p, n - 1)) }; }
+        }),
     };
     (sys, f)
 }
@@ -908,6 +947,175 @@ fn replace_migrates_a_running_legacy_service() {
     let start = calls.iter().position(|c| c.contains("bootstrap")).unwrap();
     assert!(stop < start, "stopped before ours is loaded: {calls:?}");
     std::fs::remove_dir_all(&home).ok();
+}
+
+/// Board #156, clawdbjs 2026-11-17 11:27: `launchctl bootout` returned while the old gateway was
+/// still exiting; its listener accepted and spoke no WebSocket, and the port check refused. The
+/// replace now waits (bounded) for the stopped process's own pid to go and the port to be free.
+#[test]
+fn replace_waits_for_the_stopped_service_to_release_the_port() {
+    let home = scratch("dying");
+    let (sys, f) = fake(&home, true);
+    let file = sys.file(LABEL);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, OLD_PLIST).unwrap();
+    *f.loaded.borrow_mut() = true; *f.pid.borrow_mut() = Some(50); *f.verdict.borrow_mut() = ours_answering();
+    *f.dying_for.borrow_mut() = 3; // three polls after bootout before pid 50 is gone
+    let Done::Replaced { pid, .. } = install(&sys, LABEL, true).unwrap() else { panic!() };
+    assert_eq!(pid, 100, "ours runs once the old one let go");
+    assert!(f.dying.borrow().is_none(), "the old process was gone before ours was loaded");
+    std::fs::remove_dir_all(&home).ok();
+}
+
+/// The same wait on an Update of OUR running service (a new PATH or locale, #154): the stop may
+/// return while the old instance still exits, and the new one must not be loaded onto its port.
+#[test]
+fn an_update_of_our_running_service_waits_for_the_old_instance_to_let_go() {
+    let home = scratch("update-dying");
+    let (sys, f) = fake(&home, true);
+    install(&sys, LABEL, false).unwrap();
+    let sys = Sys { locale_env: vec![("LANG".into(), "C.UTF-8".into())], ..sys }; // different bytes: an Update
+    *f.dying_for.borrow_mut() = 3;
+    assert!(matches!(install(&sys, LABEL, false), Ok(Done::Updated(_))));
+    assert!(f.dying.borrow().is_none(), "the old instance was gone before the new one was loaded");
+    let calls = f.calls.borrow();
+    let stop = calls.iter().rposition(|c| c.contains("bootout")).unwrap();
+    let start = calls.iter().rposition(|c| c.contains("bootstrap")).unwrap();
+    assert!(stop < start);
+    std::fs::remove_dir_all(&home).ok();
+}
+
+/// A stopped process that never lets go is refused after the bound, named as before, and the
+/// old service is put back (today's restore path).
+#[test]
+fn replace_refuses_after_the_bound_when_the_old_process_never_lets_go() {
+    let home = scratch("stuck");
+    let (sys, f) = fake(&home, true);
+    let file = sys.file(LABEL);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, OLD_PLIST).unwrap();
+    *f.loaded.borrow_mut() = true; *f.pid.borrow_mut() = Some(50); *f.verdict.borrow_mut() = ours_answering();
+    *f.dying_for.borrow_mut() = usize::MAX;
+    let e = install(&sys, LABEL, true).unwrap_err();
+    assert!(e.contains("pid 50") && e.contains("still runs") && e.contains("restored"), "{e}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), OLD_PLIST, "the old file is back");
+    std::fs::remove_dir_all(&home).ok();
+}
+
+/// Board #156 round 1 (validator's HOLD at cd382a08, S1 + F1): the read just before the stop
+/// FAILS after the install's first read saw pid 50. A failed read is not "gone": the install keeps
+/// watching pid 50, and while it lives the new service is never loaded; at the bound it refuses and
+/// the old file is put back.
+#[test]
+fn a_failed_read_before_the_stop_keeps_watching_the_pid_seen_earlier() {
+    for (dying, ok) in [(usize::MAX, false), (3, true)] {
+        let home = scratch(&format!("unknown-pid-{ok}"));
+        let (sys, f) = fake(&home, true);
+        let file = sys.file(LABEL);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, OLD_PLIST).unwrap();
+        *f.loaded.borrow_mut() = true; *f.pid.borrow_mut() = Some(50); *f.verdict.borrow_mut() = ours_answering();
+        *f.dying_for.borrow_mut() = dying;
+        f.print_fails.borrow_mut().extend([false, true]); // the first read: pid 50; the next: failed
+        let r = install(&sys, LABEL, true);
+        let loads_new = f.calls.borrow().iter().filter(|c| c.contains("bootstrap")).count();
+        if ok {
+            assert!(matches!(r, Ok(Done::Replaced { pid: 100, .. })), "{r:?}");
+            assert!(f.dying.borrow().is_none(), "pid 50 was gone before ours was loaded");
+        } else {
+            let e = r.unwrap_err();
+            assert!(e.contains("pid 50") && e.contains("still runs") && e.contains("restored"), "{e}");
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), OLD_PLIST, "the old file is back");
+            assert_eq!(loads_new, 1, "only the restore loaded anything: the new text never ran beside pid 50");
+        }
+        std::fs::remove_dir_all(&home).ok();
+    }
+}
+
+/// Round 2 (reviewer note 15, leader's amended ruling): the old state is established BEFORE the
+/// stop. A read that fails and then succeeds inside that step is used (here: pid 50, which then
+/// lets go): the install goes on.
+#[test]
+fn an_unreadable_old_state_is_read_again_before_the_stop() {
+    let home = scratch("unknown-then-read");
+    let (sys, f) = fake(&home, true);
+    let file = sys.file(LABEL);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, OLD_PLIST).unwrap();
+    *f.loaded.borrow_mut() = true; *f.pid.borrow_mut() = Some(50); *f.verdict.borrow_mut() = ours_answering();
+    *f.dying_for.borrow_mut() = 3;
+    f.print_fails.borrow_mut().extend([true, true]); // the first read and the next one fail
+    let r = install(&sys, LABEL, true);
+    assert!(matches!(r, Ok(Done::Replaced { pid: 100, .. })), "{r:?}");
+    assert!(f.dying.borrow().is_none(), "pid 50, read before the stop, was gone before ours was loaded");
+    std::fs::remove_dir_all(&home).ok();
+}
+
+/// The reviewer's case: no read names the old process before the stop (they all fail); a stop
+/// WOULD succeed, the registration would then be absent ("Could not find service") and the old
+/// process alive with its listener already closed, so after the stop nothing could tell it from
+/// gone. So the install refuses BEFORE unloading: zero stops, zero loads, no backup, the file as
+/// it was. (Round 1 read the post-stop absence as gone and loaded ours beside the live process.)
+#[test]
+fn an_old_state_unreadable_before_the_stop_is_refused_before_anything_is_stopped() {
+    let home = scratch("unknown-refused");
+    let (sys, f) = fake(&home, true);
+    let file = sys.file(LABEL);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, OLD_PLIST).unwrap();
+    *f.loaded.borrow_mut() = true; *f.pid.borrow_mut() = Some(50); *f.verdict.borrow_mut() = ours_answering();
+    *f.dying_for.borrow_mut() = usize::MAX; // if it were stopped, it would never exit
+    *f.listener_closed.borrow_mut() = true; // and its port would read free
+    // The install's first read and every read of the pre-stop observation (2 s: 9 polls) fail.
+    f.print_fails.borrow_mut().extend(std::iter::repeat_n(true, 10));
+    let e = install(&sys, LABEL, true).unwrap_err();
+    assert!(e.contains("could not read whether") && e.contains("nothing was stopped"), "{e}");
+    let calls = f.calls.borrow();
+    assert_eq!((calls.iter().filter(|c| c.contains("bootout")).count(), calls.iter().filter(|c| c.contains("bootstrap")).count()), (0, 0), "zero stops, zero loads");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), OLD_PLIST);
+    assert!(!std::fs::read_dir(file.parent().unwrap()).unwrap().any(|e| e.unwrap().file_name().to_string_lossy().contains(".bak-")), "no backup made");
+    drop(calls);
+    std::fs::remove_dir_all(&home).ok();
+}
+
+/// A successful read BEFORE the stop that says the old service is not loaded: there is no
+/// process to wait for, and the install goes on on the port alone.
+#[test]
+fn a_pre_stop_not_loaded_needs_no_wait_beyond_the_port() {
+    let home = scratch("not-loaded");
+    let (sys, f) = fake(&home, true);
+    let file = sys.file(LABEL);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, OLD_PLIST).unwrap();
+    *f.loaded.borrow_mut() = false; *f.pid.borrow_mut() = None;
+    let r = install(&sys, LABEL, true);
+    assert!(matches!(r, Ok(Done::Replaced { pid: 100, .. })), "{r:?}");
+    std::fs::remove_dir_all(&home).ok();
+}
+
+/// F2: no observation starts past the budget (READY, 10 s of counted sleeps, as `ready()` counts
+/// them). The old process lets go at the LAST poll inside it (after 40 sleeps of 250 ms = 10 s):
+/// the install goes on. It lets go one poll later (10.25 s): refused with the last reason, and
+/// that later poll never ran.
+#[test]
+fn the_release_wait_never_polls_past_its_budget() {
+    for (sleeps, ok) in [(40usize, true), (41, false)] {
+        let home = scratch(&format!("bound-{sleeps}"));
+        let (sys, f) = fake(&home, true);
+        let file = sys.file(LABEL);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, OLD_PLIST).unwrap();
+        *f.loaded.borrow_mut() = true; *f.pid.borrow_mut() = Some(50); *f.verdict.borrow_mut() = ours_answering();
+        *f.dying_for.borrow_mut() = sleeps;
+        let r = install(&sys, LABEL, true);
+        if ok {
+            assert!(matches!(r, Ok(Done::Replaced { pid: 100, .. })), "{r:?}");
+        } else {
+            let e = r.unwrap_err();
+            assert!(e.contains("pid 50") && e.contains("still runs after 10 s") && e.contains("restored"), "{e}");
+        }
+        std::fs::remove_dir_all(&home).ok();
+    }
 }
 
 /// An unrelated occupant is not the legacy service: after stopping the

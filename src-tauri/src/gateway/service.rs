@@ -533,6 +533,8 @@ pub struct Sys {
     pub run: Box<dyn Fn(&str, &[&str]) -> Result<String, String>>,
     /// The local probe of the config the service reads.
     pub probe: Box<dyn Fn() -> Verdict>,
+    /// Board #156: does process `pid` still exist (kill(pid, 0))?
+    pub alive: Box<dyn Fn(u32) -> bool>,
     pub sleep: Box<dyn Fn(Duration)>,
 }
 
@@ -563,6 +565,8 @@ impl Sys {
                     .map(|rt| rt.block_on(super::probe::probe(&cfg)))
                     .unwrap_or_else(|e| Verdict::Occupied(e.to_string()))
             }),
+            // SAFETY: kill with signal 0 sends nothing; it only asks whether the pid exists.
+            alive: Box::new(|pid| unsafe { libc::kill(pid as libc::pid_t, 0) == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM) }),
             sleep: Box::new(std::thread::sleep),
         })
     }
@@ -862,7 +866,10 @@ pub fn install(sys: &Sys, name: &str, replace: bool) -> Result<Done, String> {
     // answers, and "cannot tell" refuses here, before any file is written
     // (reviewer P1-R1): every arm below either stops or starts a service,
     // and both need to know what is there.
-    let ours_running = match (&on_disk, sys.run_state(name)) {
+    // Board #156: this first read is also the earliest observation of the old process, kept for
+    // `observed()`: a later read that FAILS must not erase a pid seen here.
+    let first = sys.run_state(name);
+    let ours_running = match (&on_disk, &first) {
         (OnDisk::Ours { .. }, RunState::Running(_)) => true,
         (OnDisk::Ours { .. }, RunState::Unknown(why)) => return Err(format!("cannot tell whether {name} runs ({why}); nothing was changed — a stop under an unknown state and KillMode could kill every tmux server the gateway started")),
         _ => false,
@@ -944,7 +951,10 @@ pub fn install(sys: &Sys, name: &str, replace: bool) -> Result<Done, String> {
             // and the next `install` will see Keep + protected and change
             // nothing. Applying the new text is then an explicit restart,
             // once the stop failure is fixed; the message says exactly that.
+            let old = observed(sys, name, &first)?;
             sys.unload(name).map_err(|e| format!("{e}; the unit text and KillMode={KILL_MODE} are loaded, but the old instance still runs with its start-time environment — fix the stop failure, then `tmm gateway restart` to apply the new text (a plain `install` will now find nothing to change)"))?;
+            // #156: the stopped instance may still be exiting and holding the port.
+            released(sys, name, old)?;
             sys.load(name, &file)?;
             Ok(Done::Updated(sys.ready(name)?))
         }
@@ -961,11 +971,13 @@ pub fn install(sys: &Sys, name: &str, replace: bool) -> Result<Done, String> {
         // stopped FIRST; only then must the port be free — so an unrelated
         // occupant still refuses, and the old service is put back.
         Plan::Refuse(_) => {
+            // Round 2: the old state is established before anything, the backup included.
+            let old = observed(sys, name, &first)?;
             let backup = backup_for(&file)?;
             std::fs::copy(&file, &backup).map_err(|e| format!("back up {}: {e}", file.display()))?;
-            let was_running = sys.running(name);
+            let was_running = match old { Old::Pid(p) => Some(p), Old::Stopped => None };
             sys.unload(name).map_err(|e| format!("{e}; nothing changed, the old file is still in place (copy at {})", backup.display()))?;
-            let up = port_free(sys)
+            let up = released(sys, name, old)
                 .map_err(|e| format!("{e} (after stopping the old {name})"))
                 .and_then(|_| sys.write(&file, &rendered))
                 .and_then(|_| sys.load(name, &file))
@@ -985,6 +997,87 @@ pub fn install(sys: &Sys, name: &str, replace: bool) -> Result<Done, String> {
                 }
             }
         }
+    }
+}
+
+/// What one install knows of the old process BEFORE it stops anything (board #156 rounds 1-2,
+/// validator's HOLD at cd382a08, reviewer note 15, leader's amended ruling). `Pid`: the manager
+/// named its process (in any read of this install). `Stopped`: a read that succeeded, before the
+/// stop, said nothing was running: there is no process to wait for. A state that could not be
+/// read is not one of these: `observed` refuses before anything is unloaded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Old {
+    Pid(u32),
+    Stopped,
+}
+
+/// How long the pre-stop observation may take: a small part of `READY`, counted the same way.
+const OBSERVE: Duration = Duration::from_millis(2_000);
+
+/// Establish the old service's state BEFORE the stop, in one bounded step: the read the install
+/// made first (`first`; a pid seen there is kept), then reads repeated inside `OBSERVE`. Still
+/// unknown at the bound: an error, and the caller has stopped nothing, so there is nothing to
+/// restore. After the stop the registration is gone by design (`bootout` removes it), so a
+/// "not loaded" read THEN says nothing about the process: this is the only place a
+/// "nothing runs" answer counts.
+fn observed(sys: &Sys, name: &str, first: &RunState) -> Result<Old, String> {
+    if let RunState::Running(p) = first { return Ok(Old::Pid(*p)); }
+    let step = Duration::from_millis(250);
+    let start = std::time::Instant::now();
+    let mut slept = Duration::ZERO;
+    let mut why = match first { RunState::Unknown(w) => w.clone(), _ => String::new() };
+    loop {
+        let busy = start.elapsed().saturating_sub(slept.min(start.elapsed()));
+        if slept + busy > OBSERVE {
+            return Err(format!("could not read whether {name} runs ({why}) within {} s; nothing was stopped or changed", OBSERVE.as_secs()));
+        }
+        match sys.run_state(name) {
+            RunState::Running(p) => return Ok(Old::Pid(p)),
+            RunState::Stopped => return Ok(Old::Stopped),
+            RunState::Unknown(w) => why = w,
+        }
+        (sys.sleep)(step);
+        slept += step;
+    }
+}
+
+/// Board #156: a stop can RETURN before the stopped process has exited, and then the port check
+/// that follows meets a listener that is still open. What is what (reviewer note 15, R2):
+/// MEASURED on clawdbjs 2026-11-17 11:27: after stopping the old cc.voka.tmux-mobile the port
+/// check refused with "ws://127.0.0.1:9899 is not a WebSocket server", and the restore put the
+/// old service back. INFERRED: that the listener was the old process still exiting. CITED
+/// (launchctl(1), launchd.plist(5), systemctl(1)): `launchctl bootout` removes the job from the
+/// domain, so KeepAlive (which governs a loaded job) cannot start it again; `systemctl --user
+/// disable --now` waits for its stop job. So after a stop the install WAITS, within `READY`,
+/// until the old process is GONE and the port is free. Gone is observed, never inferred: the pid
+/// captured before the stop is seen dead (`Sys.alive`); a pre-stop "nothing ran" needs no wait;
+/// no read after the stop is used as proof. A free port alone proves nothing about the process.
+/// As in `ready()`, the budget is checked BEFORE each poll, so no observation starts past it,
+/// and at the bound the refusal is the last poll's reason: the pid that still runs, or the port.
+fn released(sys: &Sys, name: &str, mut old: Old) -> Result<(), String> {
+    let step = Duration::from_millis(250);
+    let start = std::time::Instant::now();
+    let mut slept = Duration::ZERO;
+    let mut last = String::new();
+    loop {
+        let busy = start.elapsed().saturating_sub(slept.min(start.elapsed()));
+        if slept + busy > READY {
+            return Err(last);
+        }
+        if let Old::Pid(p) = old {
+            if !(sys.alive)(p) {
+                old = Old::Stopped;
+            }
+        }
+        match &old {
+            Old::Pid(p) => last = format!("the stopped {name} (pid {p}) still runs after {} s", READY.as_secs()),
+            Old::Stopped => match port_free(sys) {
+                Ok(()) => return Ok(()),
+                Err(e) => last = e,
+            },
+        }
+        (sys.sleep)(step);
+        slept += step;
     }
 }
 
