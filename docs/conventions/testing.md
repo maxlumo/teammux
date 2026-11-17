@@ -545,8 +545,20 @@ from fresh machines by construction. No port is published. Teardown is part of
 the verdict: `--profile smoke down -v --remove-orphans --rmi all` (containers,
 network, volumes and the run's own images) runs after a pass and after a
 failure; a `down` that fails fails the run, PASS is printed only once the
-machines are gone, and SIGINT/SIGTERM run the down themselves (JS `finally`
-does not run on a signal). A container's health is "ready", not "listening":
+machines are gone. An INTERRUPT has two paths (measured on #138, builder-2
+note 9 and validator-2 note 13; reviewer note 19): a signal that arrives while
+node waits on a blocking docker call reaches compose in the same process group,
+compose exits non-zero, and the FAILURE path tears the rig down: the entry then
+exits 1, not 130; only a signal that lands between two docker calls is taken by
+the script's own SIGINT/SIGTERM handler, which runs the down itself (JS
+`finally` does not run on a signal). Either way nothing is left. What nothing
+tears down is a run that was KILLED (SIGKILL, an OOM kill, a host reboot): its
+`tmm-e2e-<hex>` containers, network, volumes and two images stay, and no later
+run removes them, because each run is its own project. Find one with
+`docker compose ls -a | grep tmm-e2e-`; its name is also the first line the run
+logged. End it with the down the run would have used:
+`TMM_E2E_TAG=<project> docker compose -p <project> -f docker/validator/compose.yaml --profile smoke down -v --remove-orphans --rmi all`
+(add `-f docker/validator/compose.keep.yaml` for a kept rig). A container's health is "ready", not "listening":
 the entrypoint drops a marker at start and writes it after the project and
 agent are in place, and the health check needs the marker, so `compose --wait`
 returns usable machines on a slow cold start or restart.

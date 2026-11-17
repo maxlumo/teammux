@@ -49,7 +49,12 @@
 // network and in-network addresses for a rig that joins it, and the loopback
 // ports for a person's browser. Teardown is part of the verdict: a failed
 // `down` (after a pass, after a failure) makes the run fail, PASS is said only
-// once the machines are gone, and SIGINT/SIGTERM run the down themselves.
+// once the machines are gone. An interrupt has two paths (measured, #138): a
+// signal during a blocking docker call also reaches compose, which exits
+// non-zero, and the FAILURE path tears down (the entry exits 1, not 130); a
+// signal between two docker calls is taken by the handler below, which runs
+// the down itself. A KILLED run leaves its project behind: testing.md § One
+// rig per run says how to find and end it.
 //
 // Known limit, on purpose: the compose network is NOT `internal` — a kept
 // rig's published ports need an ordinary bridge (Docker does not forward
