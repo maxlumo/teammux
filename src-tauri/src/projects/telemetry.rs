@@ -951,7 +951,7 @@ fn turn_order() -> std::sync::MutexGuard<'static, ()> {
 /// Test-only: how many callers are waiting for `turn_order()` right now —
 /// a barrier a test can observe instead of sleeping (board #414).
 #[cfg(test)]
-static TURN_WAITING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+pub(super) static TURN_WAITING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// The turn-fact lock for a delivery decision (board #281, validator 11:50):
 /// `delivery::deliver_with` reads `turn_busy` and `line_in_flight` and then

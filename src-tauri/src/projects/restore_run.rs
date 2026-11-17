@@ -144,6 +144,9 @@ pub(crate) struct Step {
 pub(crate) type StepHook = Box<dyn FnMut(&Step) -> Mangle + Send>;
 #[cfg(test)]
 pub(crate) static STEP_HOOK: std::sync::Mutex<Option<StepHook>> = std::sync::Mutex::new(None);
+/// An observer's Busy pass (board #142: the witness the observer row waits for).
+#[cfg(test)]
+pub(crate) static OBSERVED_BUSY: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 fn mangle(_step: &Step) -> Mangle {
     #[cfg(test)]
@@ -525,6 +528,8 @@ pub fn continue_schedule(inputs: RunInputs, start: Start) -> ScheduleEnd {
         match outcome {
             Ok(RunOutcome::Busy) => {
                 busy = true;
+                #[cfg(test)]
+                OBSERVED_BUSY.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 last = "another owner is restoring".into();
             }
             Ok(RunOutcome::Nothing(_)) => return ScheduleEnd::Finished,
@@ -2243,6 +2248,10 @@ pub fn unrestored_windows(b: &Batch, project_id: &str) -> Result<std::collection
 mod owner_lock_tests;
 
 #[cfg(test)]
+#[path = "restore_run/markers_tests.rs"]
+mod markers_tests;
+
+#[cfg(test)]
 mod tests {
     //! Every test runs on a real private tmux server (by `-S`), with fake
     //! CLIs that count their own starts, an injected boot id, and the step
@@ -2912,9 +2921,10 @@ mod tests {
         publish(&socket, &[&p]);
         let Prepared::Ready { lease, .. } = prepare(&inputs(&socket)).unwrap() else { panic!("a batch") };
         pass_unit(20);
+        OBSERVED_BUSY.store(0, std::sync::atomic::Ordering::SeqCst);
         let i = inputs(&socket);
         let observer = std::thread::spawn(move || continue_schedule(i, Start::Observe));
-        std::thread::sleep(std::time::Duration::from_millis(1200));
+        crate::test_wait::until("the observer's pass found the owner's lock held", std::time::Duration::from_secs(30), || OBSERVED_BUSY.load(std::sync::atomic::Ordering::SeqCst) > 0);
         assert_eq!(window_state(&socket, &p.id, "dev").0, WindowState::Pending, "busy: the observer did nothing yet");
         drop(lease);
         let end = observer.join().unwrap();
@@ -4513,7 +4523,10 @@ mod tests {
         let (state, why) = window_state(&socket, &p.id, "dev");
         assert_eq!(state, WindowState::Created, "nothing typed: not LaunchIssued");
         assert_eq!(why.as_deref(), Some("shell not ready; not started"));
-        std::thread::sleep(std::time::Duration::from_millis(3500));
+        let batch = batch_of(&socket);
+        let project = batch.projects.iter().find(|q| q.id == p.id).unwrap();
+        let pane = project.windows.iter().find(|w| w.name == "dev").unwrap().pane_id.clone().expect("the created window's pane");
+        crate::test_wait::until("the late shell is at its prompt (the launch's own fact)", std::time::Duration::from_secs(30), || tmux::wait_for_shell_on(Some(&socket), pane.trim(), std::time::Duration::from_millis(100)));
         assert_eq!(starts(&p, "dev"), 0, "nothing was typed ahead into the late shell");
         // The next pass sees the prompt and launches, once.
         run(&inputs(&socket)).unwrap();
@@ -4523,23 +4536,6 @@ mod tests {
     }
 
     // ---- the validator's surviving controls, pinned ---------------------------
-
-    /// G1/G5: only the exact markers classify; a tmux error is Unknown.
-    #[test]
-    fn only_the_exact_markers_classify_and_an_error_is_unknown() {
-        assert_eq!(classify(&format!("{OK}\n")), Outcome::Applied(String::new()));
-        assert_eq!(classify(&format!("@1 %1\n{OK}\n")), Outcome::Applied("@1 %1".into()));
-        assert_eq!(classify(&format!("{REFUSED}\n")), Outcome::Refused);
-        for odd in ["", "OK\n", "x\n", &format!("{OK}\nx\n"), &format!("x\n{REFUSED}\n")] {
-            assert!(matches!(classify(odd), Outcome::Unknown(_)), "{odd:?}");
-        }
-        let step = Step { op: "test", project: "g5".into(), ord: None };
-        let nowhere = crate::config::test_scratch("tmm-test-nowhere");
-        std::fs::write(&nowhere, "").unwrap();
-        let got = guarded(&nowhere.to_string_lossy(), &step, "@0", "1", "display -p x").unwrap();
-        let _ = std::fs::remove_file(&nowhere);
-        assert!(matches!(got, Outcome::Unknown(_)), "an unreachable server is not a refusal: {got:?}");
-    }
 
     /// G7/G8/G11/G10 through the PRODUCTION guard builders, on a real server.
     #[test]

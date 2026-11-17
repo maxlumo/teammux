@@ -267,6 +267,13 @@ mod tests {
         s: String,
     }
     const STAND_IN: &str = "bash -c 'exec -a kiro-cli cat'";
+    /// The stand-in has exec'd in the session's dev pane (board #142: a fixed 200 ms stood for it).
+    fn stand_in_started(s: &str) {
+        let at = format!("={s}:dev");
+        crate::test_wait::until("the stand-in exec'd in the dev pane", std::time::Duration::from_secs(10), || {
+            crate::tmux::run_tmux(&["display-message", "-p", "-t", &at, "#{pane_current_command}"]).is_ok_and(|c| c.trim() == "kiro-cli") // tmux reads argv[0], which exec -a sets
+        });
+    }
     impl Lifetime {
         fn new(tag: &str) -> Option<Self> {
             Self::with_mode(tag, "queue")
@@ -291,7 +298,7 @@ mod tests {
         fn window(&self, index: Option<&str>) {
             let at = index.map_or(format!("={}:", self.s), |i| format!("={}:{i}", self.s));
             crate::tmux::run_tmux(&["new-window", "-d", "-t", &at, "-n", "dev", "-c", &self.scratch.path(), STAND_IN]).expect("a dev window");
-            std::thread::sleep(std::time::Duration::from_millis(200));
+            stand_in_started(&self.s);
         }
         fn index(&self) -> String {
             crate::tmux::run_tmux(&["display-message", "-p", "-t", &format!("={}:dev", self.s), "#{window_index}"]).unwrap().trim().to_string()
@@ -391,7 +398,7 @@ mod tests {
             std::fs::create_dir_all(&home).unwrap();
             std::fs::write(home.join("launch.json"), serde_json::json!({ "backend": "kiro", "input_mode": "queue", "cmd": "x" }).to_string()).unwrap();
             let _ = crate::tmux::run_tmux(&["new-window", "-d", "-t", &format!("={s}:{index}"), "-n", "dev", "-c", &scratch_path, STAND_IN]);
-            std::thread::sleep(std::time::Duration::from_millis(200));
+            stand_in_started(&s);
         }));
         let ok = deliver_for(&t.s, "dev", &target, "[tmm chat 03:02] human: @dev IMMEDIATE-116", 0, "", Some(&home));
         *BEFORE_FINAL.lock().unwrap() = None;
@@ -418,7 +425,7 @@ mod tests {
             std::fs::create_dir_all(&home).unwrap();
             std::fs::write(home.join("launch.json"), serde_json::json!({ "backend": "kiro", "input_mode": "queue", "cmd": "x" }).to_string()).unwrap();
             crate::tmux::run_tmux(&["new-window", "-d", "-t", &format!("={s}:{index}"), "-n", "dev", "-c", &scratch_path, STAND_IN]).unwrap();
-            std::thread::sleep(std::time::Duration::from_millis(200));
+            stand_in_started(&s);
         })));
         flush(&t.s, "dev");
         AFTER_LIFETIME.with(|h| *h.borrow_mut() = None);

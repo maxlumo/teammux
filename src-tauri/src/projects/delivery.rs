@@ -61,6 +61,9 @@ pub const HOLD_MAX_SECS: u64 = 300;
 /// same break a team context block already sits behind.
 pub(super) const SEPARATOR: &str = "\n\n";
 
+/// A switch reached its window lock (board #142: the witness the switch-race row waits for).
+#[cfg(test)]
+static SWITCH_AT_LOCK: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 fn window_lock(session: &str, window: &str) -> Arc<Mutex<()>> {
     static LOCKS: OnceLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = OnceLock::new();
     let mut map = LOCKS.get_or_init(|| Mutex::new(HashMap::new())).lock().unwrap();
@@ -645,6 +648,8 @@ fn switch_with(
     verify: std::time::Duration,
 ) -> Result<bool, String> {
     let lock = window_lock(session, window);
+    #[cfg(test)]
+    SWITCH_AT_LOCK.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let _window = lock.lock().unwrap();
     crate::tmux::with_pane_send_lock(target, || {
         if read() == Some(want) {
@@ -1720,6 +1725,10 @@ fn type_text(session: &str, window: &str, target: &str, text: &str, expect: Opti
 }
 
 #[cfg(test)]
+#[path = "delivery/join_notice_tests.rs"]
+mod join_notice_tests;
+
+#[cfg(test)]
 mod tests {
     /// Board #121: the "not ready after N s" line is one-shot; the held rows' record
     /// is the outcome. With a failed project read the line is DROPPED (logged), never
@@ -1858,22 +1867,6 @@ mod tests {
         // is the bug this test exists to keep out.
         let bare = "[tmm] offline — @reviewer (stopped): your message is in the room.";
         assert_eq!(crate::address::requesters(bare), vec!["human".to_string()]);
-    }
-
-    /// Board #382 reviewer P1-B: the join notice is typed to a team's members
-    /// in the same result shape, so it asks nothing, alone or joining a turn
-    /// that already has a real request. Asserted on the REAL output.
-    #[test]
-    fn the_join_notice_asks_nothing_of_the_reply_edge() {
-        let notice = join_notice("helper", "squad", "kiro", "", "", "2026-10-15 16:00");
-        assert_eq!(notice, "[tmm chat 2026-10-15 16:00] tmm: [reply] @helper joined your team squad: a kiro agent started by human; the team's definition does not list it (a team restart leaves it running). Address it with tmm send \"@helper …\".");
-        assert!(crate::address::requesters(&notice).is_empty(), "{notice}");
-        let asked = "[tmm chat 2026-10-15 15:59] lead: @dev please look";
-        assert_eq!(crate::address::requesters(&format!("{asked}\n\n{notice}")), vec!["lead".to_string()]);
-        let briefed = join_notice("helper", "squad", "codex", "lead", &format!("Port the\n  parser. {}", "x".repeat(200)), "2026-10-15 16:00");
-        assert!(briefed.contains("a codex agent started by lead;"), "{briefed}");
-        assert!(briefed.contains(" Its brief: Port the parser. xxx") && briefed.ends_with("x…") && !briefed.contains('\n'), "one line, clipped: {briefed}");
-        assert!(crate::address::requesters(&briefed).is_empty(), "{briefed}");
     }
 
     /// Board #384: the move notices ask nothing, and the moved agent's says
@@ -2086,6 +2079,7 @@ mod tests {
             let mode = Arc::new(Mutex::new("queue"));
             let held_at_press = Arc::new(Mutex::new(None));
             let (read_tx, read) = std::sync::mpsc::channel::<()>();
+            let at_lock = SWITCH_AT_LOCK.load(std::sync::atomic::Ordering::SeqCst);
             let switch = {
                 let (s, mode, held_at_press) = (s.clone(), mode.clone(), held_at_press.clone());
                 std::thread::spawn(move || {
@@ -2112,7 +2106,13 @@ mod tests {
             assert!(deliver_with(&s, "dev", "t", line, 0, "", || {
                 let now = *mode.lock().unwrap();
                 read_tx.send(()).unwrap();
-                std::thread::sleep(std::time::Duration::from_millis(200));
+                // The switch's own progress, not a pause (board #142): at its window lock, or its
+                // key pressed (the control).
+                if switch_takes_window_lock {
+                    crate::test_wait::until("the switch is at the window lock", std::time::Duration::from_secs(10), || SWITCH_AT_LOCK.load(std::sync::atomic::Ordering::SeqCst) > at_lock);
+                } else {
+                    crate::test_wait::until("the unlocked switch pressed between read and hold", std::time::Duration::from_secs(10), || held_at_press.lock().unwrap().is_some());
+                }
                 Some(now)
             }));
             assert_eq!(switch.join().unwrap(), Ok(true));
@@ -2917,7 +2917,7 @@ mod tests {
                     record_prompt(&s, "dev", "[tmm chat 10:01] human: continue");
                 }
             }));
-            std::thread::sleep(std::time::Duration::from_millis(300));
+            crate::test_wait::until("the racer waits at the turn-fact lock", std::time::Duration::from_secs(10), || telemetry::TURN_WAITING.load(std::sync::atomic::Ordering::SeqCst) > 0);
             assert!(!telemetry::turn_busy(&s, "dev"), "the prompt edge waits while the gate is asked");
             telemetry::nudge_still_due(&s, "dev", end_seq)
         };

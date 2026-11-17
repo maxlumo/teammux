@@ -8,6 +8,11 @@ pub mod pptx;
 pub(crate) mod safe_fs;
 #[cfg(unix)]
 pub(crate) mod flock;
+/// Board #142: the one bounded wait of the Rust tests, and the pin against new unexplained sleeps.
+#[cfg(test)]
+pub(crate) mod test_wait;
+#[cfg(test)]
+mod sleep_pin_tests;
 pub mod server;
 pub mod backends;
 pub mod shell;

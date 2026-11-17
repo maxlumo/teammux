@@ -1317,6 +1317,10 @@ pub fn check(test_of: Option<&str>) -> Result<Value, String> {
 }
 
 #[cfg(test)]
+#[path = "readiness/scratch_dir_tests.rs"]
+mod scratch_dir_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1604,7 +1608,7 @@ mod tests {
             })
         };
         let a = go();
-        std::thread::sleep(Duration::from_millis(50));
+        crate::test_wait::until("the first caller is inside its flight", Duration::from_secs(10), || RUNS.load(std::sync::atomic::Ordering::SeqCst) >= 1);
         let b = go();
         assert_eq!(a.join().unwrap(), json!({ "n": 1 }));
         assert_eq!(b.join().unwrap(), json!({ "n": 1 }));
@@ -1647,7 +1651,7 @@ mod tests {
         assert_eq!(call(), json!({ "timed_out": true }));
         assert!(t1.elapsed() < Duration::from_millis(100), "past its deadline, a joiner answers at once: {:?}", t1.elapsed());
         assert_eq!(RUNS.load(std::sync::atomic::Ordering::SeqCst), 1, "no second worker while the first is stuck");
-        std::thread::sleep(Duration::from_millis(900));
+        crate::test_wait::until("the stuck work ended and cleared its flight", Duration::from_secs(10), || F.slot.lock().unwrap().is_none());
         // The stuck work ended and cleared its flight: the next call runs.
         let next = F.run(Duration::from_secs(2), || json!({ "timed_out": true }), |_| json!({ "n": 2 }));
         assert_eq!(next, json!({ "n": 2 }));
@@ -1909,7 +1913,9 @@ mod tests {
         let t0 = Instant::now();
         assert_eq!(F.run(Duration::from_millis(300), refresh_timed_out, refresh), refresh_timed_out());
         assert!(t0.elapsed() < Duration::from_millis(390), "the caller answered at the deadline: {:?}", t0.elapsed());
-        std::thread::sleep(Duration::from_millis(250));
+        // The whole overrun refresh ended and released its flight (board #142 round 3): the fact
+        // the next phase needs, and the end after which no version thread can still start.
+        crate::test_wait::until("the overrun refresh ended and cleared its flight", Duration::from_secs(10), || F.slot.lock().unwrap().is_none());
         assert_eq!(spawns(), base, "an overrun preparation started no version thread");
         test_seam::PREP_DELAY_MS.store(0, Ordering::SeqCst);
         // (2) a PATH walk held: the first call times out, the work keeps
@@ -1992,17 +1998,5 @@ mod tests {
         *F.slot.lock().unwrap() = Some(on_time);
         assert_eq!(F.run(Duration::from_secs(1), || json!({ "timed_out": true }), |_| json!({ "ran": true })), json!({ "on_time": true }));
         F.slot.lock().unwrap().take();
-    }
-
-    #[test]
-    fn a_scratch_dir_is_private_and_gone_on_drop() {
-        use std::os::unix::fs::PermissionsExt;
-        let s = Scratch::new().unwrap();
-        let dir = s.path().to_path_buf();
-        let f = s.write("settings.json", "{}").unwrap();
-        assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
-        assert_eq!(std::fs::metadata(&f).unwrap().permissions().mode() & 0o777, 0o600);
-        drop(s);
-        assert!(!dir.exists());
     }
 }

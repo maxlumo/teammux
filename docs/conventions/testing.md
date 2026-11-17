@@ -879,6 +879,31 @@ flaky wall-clock assertions in the test.
   1 s stall timer's nudge after `sleep(3500 ms)` and read an empty log at load
   29. It now waits for the nudge (30 s bound) and then gives a second one a
   grace; a wait for something that must NOT happen can only miss, never flake.
+  The rule is PINNED (board #142): `sleep_pin_tests::no_new_unexplained_sleep_lands_in_src_tauri`
+  reads every `.rs` file under `src-tauri`, production included, as ONE text (not line by line,
+  #142 round 2) for a sleep call: the word, then any run of whitespace over any number of lines,
+  then a parenthesis; an import that renames the function (the word, whitespace, `as`,
+  whitespace) is refused outright. The line in a message and for the marker is computed from the
+  match's offset. Each call carries `// wait: <the fact it waits for>` or `// grace:
+  <what must not happen meanwhile>`, the reason at least three words, on its line or on a comment
+  line just above, or is counted in the test's `BASELINE` (one row per
+  file, production rows labelled). A new unmarked sleep fails with its file and line; a row whose
+  file has more fails; a row whose file has fewer fails until it is LOWERED, so the baseline only
+  shrinks: replace a sleep with `crate::test_wait::until(what, within, fact)` (the one bounded wait:
+  it re-reads the fact and at its deadline fails saying what it waited for) or mark it, then lower
+  the row. The scan is text, not a parser: a comment that names a sleep is counted too (a visible
+  red, never a hidden sleep; the pin's own fixtures are assembled from its `word()`, so its file
+  has no row). Accepted limits, none writable by accident: a comment between the word and the
+  parenthesis or the `as`, a function pointer to it, and a macro that hides the call. The rows
+  follow the code: a move-only commit that takes code to a sibling `*_tests.rs` moves its count
+  to the new file's row, the sum unchanged. What the pin is: a syntactic count ratchet inside
+  that grammar. What it is not (reviewer, #142 note 31): proof that a marker's reason is true,
+  or that the calls a row counts are the same ones it counted before; a reviewer still reads
+  each new marker. A wait for a negative (something must not happen) first
+  waits for the positive fact that makes it mean something (the worker has started, reached its
+  door, finished), through a `cfg(test)` seam where none exists. Reason: #136 and #140 each shipped a fixed sleep standing for "the
+  fork / the thread has happened" that passed on unfixed code; 382 unmarked sleeps were counted
+  when the pin landed.
   An ORDER the test means is made, never raced: board #140, the same test
   failed 1 in 20 isolated runs because the timer's first look could land
   between its prompt and its second empty end, answer Gone and exit (forced
