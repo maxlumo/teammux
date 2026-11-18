@@ -14,7 +14,7 @@
 // recorded as absent; one that cannot be read throws, naming it (#48: unknown is not safe).
 import { createHash } from 'node:crypto';
 import { lstatSync, readdirSync, readFileSync, readlinkSync } from 'node:fs';
-import { join } from 'node:path';
+import { isAbsolute, join } from 'node:path';
 
 /** The user's files a managed render links or reads, relative to HOME. ~/.codex's profile layers
  * (`*.config.toml`) and every link in ~/.local/bin are added from the directory itself. */
@@ -61,10 +61,13 @@ export function hostSnapshot(home) {
     // Every LINK in ~/.local/bin (orchestrator 15:15): a CLI's updater relinks there; the user's
     // own regular files there are theirs to install and change.
     ...listed(join(home, '.local', 'bin'), (n) => isLink(join(home, '.local', 'bin', n), bad), bad).map((n) => `.local/bin/${n}`),
+    // Board #166: every model catalogue a staged codex config names (absolute ones; the others are
+    // refused before docker by stagedCatalogues).
+    ...catalogueRefs(home, bad).filter((r) => r.path).map((r) => r.path),
   ];
   const out = {};
   for (const rel of [...new Set(paths)]) {
-    const p = join(home, rel);
+    const p = isAbsolute(rel) ? rel : join(home, rel);
     out[p] = stateOf(p, bad);
   }
   if (bad.length) throw new Error(`the host's config cannot be read, so it cannot be proven unchanged:\n  ${bad.join('\n  ')}`);
@@ -119,6 +122,84 @@ export function stagedCredentials(home) {
   return out;
 }
 
+/** The codex configs the rig stages (config.toml and its `*.config.toml` profile layers), relative
+ * to HOME: the ones whose catalogue references are staged with them. */
+const codexConfigs = (home, bad) => ['.codex/config.toml', ...listed(join(home, '.codex'), (n) => n.endsWith('.config.toml'), bad).map((n) => `.codex/${n}`)];
+
+/** Board #166: every `model_catalog_json` a staged codex config names, ANYWHERE in the file (a table
+ * cannot hide one; codex reads the top-level key), as `{ config, value, path, why }`: `path` is the
+ * absolute file to stage, or null with `why` when the value is not one we stage. A value is a TOML
+ * basic string without escapes or a literal string; a relative or `~` path is refused, because
+ * codex's own resolution of those is not measured here and resolving them our way could stage a
+ * different file than codex reads. A config that cannot be read is pushed to `bad`. */
+export function catalogueRefs(home, bad = []) {
+  const out = [];
+  for (const rel of codexConfigs(home, bad)) {
+    const config = join(home, rel);
+    let text;
+    try { if (!lstatSync(config).isFile()) continue; text = readFileSync(config, 'utf8'); } catch (e) {
+      if (e.code !== 'ENOENT') bad.push(`${config}: ${e.code ?? e.message}`);
+      continue;
+    }
+    for (const m of text.matchAll(/^[ \t]*model_catalog_json[ \t]*=[ \t]*(.*?)[ \t]*(?:#.*)?$/gmu)) {
+      const raw = m[1];
+      const str = raw.match(/^"([^"\\]*)"$/u)?.[1] ?? raw.match(/^'([^']*)'$/u)?.[1];
+      if (str === undefined) out.push({ config, value: raw, path: null, why: 'its value is not one plain string' });
+      else if (!isAbsolute(str)) out.push({ config, value: str, path: null, why: 'a relative or ~ path (codex resolves it, not this rig)' });
+      else out.push({ config, value: str, path: str, why: null });
+    }
+  }
+  return out;
+}
+
+/** The staged name of one catalogue: its path's SHA-256, 16 hex (one name per path; a path named by
+ * two configs is staged once). */
+export const catalogueName = (path) => `${createHash('sha256').update(path).digest('hex').slice(0, 16)}.json`;
+
+/** Board #166: the catalogues to stage read-only with the codex configs, or a refusal naming the
+ * config and the path: absent, a link, not a regular file, unreadable (read once here), relative,
+ * or not one string. Called before docker builds or runs anything. */
+export function stagedCatalogues(home) {
+  const bad = [];
+  const refs = catalogueRefs(home, bad);
+  const refused = [...bad];
+  const out = new Map();
+  for (const r of refs) {
+    if (!r.path) { refused.push(`${r.config} names model_catalog_json ${JSON.stringify(r.value)}: ${r.why}`); continue; }
+    let st;
+    try { st = lstatSync(r.path); } catch (e) { refused.push(`${r.config} names ${r.path}: ${e.code === 'ENOENT' ? 'absent' : (e.code ?? e.message)}`); continue; }
+    if (!st.isFile()) { refused.push(`${r.config} names ${r.path}: not a regular file (a link, a directory or other)`); continue; }
+    try { readFileSync(r.path); } catch (e) { refused.push(`${r.config} names ${r.path}: unreadable (${e.code ?? e.message})`); continue; }
+    const had = out.get(r.path);
+    out.set(r.path, { src: r.path, dest: `codex-catalog/${catalogueName(r.path)}`, configs: [...(had?.configs ?? []), r.config] });
+  }
+  if (refused.length) throw new Error(`a staged codex config names a model catalogue the rig cannot stage; refusing before docker:\n  ${refused.join('\n  ')}`);
+  return [...out.values()];
+}
+
+/** Board #166 round 1: a source path docker's `--mount` record cannot carry literally. The CLI reads
+ * the value as ONE CSV record (docker/cli opts/mount.go: encoding/csv, then each field split at its
+ * first '=' and its value compared with its trimmed form). Measured on this host's docker (logged
+ * worktree temp/166/mountgrammar, docker create + inspect): ',' and '"' fail to parse, a newline
+ * mounts nothing (the record ends), trailing whitespace is refused; a space inside, '=', a tab
+ * inside and "'" mount literally. Leading whitespace is the same trimmed-value check (not measured:
+ * every staged path is absolute). So exactly ',', '"', CR, LF and leading or trailing whitespace
+ * are refused; no quoting scheme (a refusal is the smaller, closed rule). Returns the reason, or
+ * null. */
+export function unmountable(path) {
+  if (/[,"\r\n]/u.test(path)) return 'it holds a character docker\'s --mount record cannot carry (",", \'"\', a line break)';
+  if (/^\s|\s$/u.test(path)) return 'it starts or ends with whitespace, which docker\'s --mount record trims';
+  return null;
+}
+
+/** The one `--mount` argument for a staged file: read-only under /stage. Throws, naming the path (and
+ * for a catalogue the configs that name it) and the reason, for a path the record cannot carry. */
+export function mountArg({ src, dest, configs }) {
+  const why = unmountable(src);
+  if (why) throw new Error(`refusing before docker: ${src}${configs ? ` (named by ${configs.join(', ')})` : ''} cannot be mounted: ${why}`);
+  return `type=bind,src=${src},dst=/stage/${dest},readonly`;
+}
+
 /** `docker run` arguments for one live check: `-e NAME` (name only: Docker copies the value from
  * this process's environment) for each allow-listed name that is set, nothing of the host mounted,
  * removed at exit. `missing`: the `need`ed names that are unset or empty. */
@@ -126,8 +207,14 @@ export function liveRunArgs({ image, env, need = [], check, stage = [] }) {
   const set = (n) => typeof env[n] === 'string' && env[n] !== '';
   const args = ['run', '--rm', '--init', '--name', `tmm-live-${process.pid}`];
   for (const n of CREDENTIAL_NAMES) if (set(n)) args.push('-e', n);
+  // Board #166 (ruling 1, one parser): the catalogues' (original path, staged name) pairs, as the
+  // run's own argument. THIS script is the only reader of the configs' grammar; live-check.sh only
+  // replaces these literal paths in its copies and fails if any assignment names anything else. A
+  // variable the rig sets itself, by value: paths are not credentials, and it is no host file.
+  const pairs = stage.filter((s) => s.dest.startsWith('codex-catalog/')).map((s) => [s.src, s.dest.slice('codex-catalog/'.length)]);
+  if (pairs.length) args.push('-e', `TMM_LIVE_CATALOGUES=${JSON.stringify(pairs)}`);
   // Each staged file read-only under /stage; the entrypoint copies it into the container's HOME.
-  for (const { src, dest } of stage) args.push('--mount', `type=bind,src=${src},dst=/stage/${dest},readonly`);
+  for (const one of stage) args.push('--mount', mountArg(one));
   args.push(image, check);
   return { args, missing: need.filter((n) => !set(n)) };
 }
@@ -145,15 +232,20 @@ async function main(args) {
   const home = homedir();
   const before = hostSnapshot(home);
   console.log(`[live] host snapshot: ${Object.keys(before).length} config, credential and link paths`);
+  // Everything to stage, and every refusal (a file, or a path the mount record cannot carry), before
+  // docker builds or runs anything (#166).
+  const stage = [...stagedCredentials(home), ...stagedCatalogues(home)];
   const image = 'tmm-live:local';
+  const { args: runArgs, missing } = liveRunArgs({ image, env: process.env, need: NEED[check], check, stage });
   const built = spawnSync('docker', ['build', '-f', 'docker/validator/Dockerfile', '--target', 'live', '-t', image, '.'], { cwd: repo, stdio: 'inherit' });
   let code = built.status === 0 ? 0 : 1;
   if (code === 0) {
-    const stage = stagedCredentials(home);
     console.log(`[live] staged read-only: ${stage.length ? stage.map((s) => s.src.replace(home, '~')).join(', ') : 'none'}`);
-    const { args: runArgs, missing } = liveRunArgs({ image, env: process.env, need: NEED[check], check, stage });
+    const catalogues = stage.filter((s) => s.dest.startsWith('codex-catalog/'));
+    console.log(`[live] staged codex catalogue: ${catalogues.length ? catalogues.map((s) => `${s.configs.map((c) => c.replace(home, '~')).join(' and ')} -> ${s.src.replace(home, '~')} (as ${s.dest})`).join('; ') : 'none named (codex lists its own)'}`);
     if (missing.length) { console.error(`[live] not set: ${missing.join(', ')}`); code = 2; } else {
       const passed = CREDENTIAL_NAMES.filter((n) => runArgs.includes(n));
+      // Credentials by NAME only; TMM_LIVE_CATALOGUES carries paths, not secrets.
       console.log(`[live] credentials passed by name: ${passed.length ? passed.join(', ') : 'none'}`);
       code = spawnSync('docker', runArgs, { stdio: 'inherit' }).status === 0 ? 0 : 1;
     }

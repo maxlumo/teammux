@@ -7,7 +7,8 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync }
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { hostChanges, hostSnapshot, liveRunArgs, stagedCredentials } from './live-docker.mjs';
+import { readFileSync } from 'node:fs';
+import { catalogueName, hostChanges, hostSnapshot, liveRunArgs, mountArg, stagedCatalogues, stagedCredentials, unmountable } from './live-docker.mjs';
 
 const fakeHome = (root: string) => {
   const home = join(root, 'home');
@@ -119,5 +120,117 @@ test('a listable but unsearchable link dir fails by path, never hides its links 
     try {
       assert.throws(() => hostSnapshot(home), (e: Error) => e.message.includes(join(home, '.local/bin/claude')) && e.message.includes('EACCES'));
     } finally { chmodSync(join(home, '.local', 'bin'), 0o755); }
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+// Board #166: codex 0.166's own catalogue has no gpt-6.2, so the user's config names one
+// (model_catalog_json). The rig staged the config but not the file it names, and codex in the rig
+// ended with "No such file or directory". Each catalogue a staged codex config names is staged with
+// it, read-only, or the run is refused before docker, naming the config and the path.
+const withCatalogues = (root: string) => {
+  const home = fakeHome(root);
+  const cat = join(home, '.codex', 'cat.json');
+  writeFileSync(cat, '{"models":[{"slug":"m1"}]}\n');
+  writeFileSync(join(home, '.codex', 'config.toml'), `model = "x"\n# model_catalog_json = "/commented/out.json"\nmodel_catalog_json = "${cat}"\n`);
+  writeFileSync(join(home, '.codex', 'personal.config.toml'), `model_catalog_json = '${cat}'   # the same file, a literal string\n`);
+  return { home, cat };
+};
+test('each catalogue a staged codex config names is staged once, read-only; a commented line is no assignment (#166)', () => {
+  const root = mkdtempSync(join(tmpdir(), 'live-docker-test-'));
+  try {
+    const { home, cat } = withCatalogues(root);
+    const stage = stagedCatalogues(home);
+    assert.deepEqual(stage.map((s) => [s.src, s.dest]), [[cat, `codex-catalog/${catalogueName(cat)}`]], 'one path named by two configs: staged once; the commented one is not staged');
+    assert.deepEqual(stage[0]!.configs, [join(home, '.codex/config.toml'), join(home, '.codex/personal.config.toml')]);
+    assert.match(catalogueName(cat), /^[0-9a-f]{16}\.json$/u);
+    const { args } = liveRunArgs({ image: 'i', env: {}, check: 'codex-models', stage });
+    assert.ok(args.includes(`type=bind,src=${cat},dst=/stage/codex-catalog/${catalogueName(cat)},readonly`), 'read-only, under /stage, never at the path the config names');
+    assert.ok(args.includes(`TMM_LIVE_CATALOGUES=${JSON.stringify([[cat, catalogueName(cat)]])}`), 'the pairs the host read, handed by value');
+    assert.ok(!liveRunArgs({ image: 'i', env: {}, check: 'smoke', stage: stagedCredentials(home) }).args.some((a) => a.startsWith('TMM_LIVE_CATALOGUES')), 'none without a catalogue');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('a named catalogue the rig cannot stage refuses the run before docker, naming the config and the path (#166)', () => {
+  const cases: [string, (home: string, cat: string) => string, RegExp][] = [
+    ['absent', (_h, cat) => { rmSync(cat); return `"${cat}"`; }, /absent/u],
+    ['a link', (h, cat) => { const l = join(h, '.codex', 'link.json'); symlinkSync(cat, l); return `"${l}"`; }, /not a regular file/u],
+    ['a directory', (h) => { const d = join(h, '.codex', 'dir.json'); mkdirSync(d); return `"${d}"`; }, /not a regular file/u],
+    ['relative', () => '"cat.json"', /relative or ~ path/u],
+    ['~', () => '"~/.codex/cat.json"', /relative or ~ path/u],
+    ['not one string', () => '"a" + "b"', /not one plain string/u],
+  ];
+  for (const [what, make, why] of cases) {
+    const root = mkdtempSync(join(tmpdir(), 'live-docker-test-'));
+    try {
+      const { home, cat } = withCatalogues(root);
+      const value = make(home, cat);
+      writeFileSync(join(home, '.codex', 'personal.config.toml'), `model_catalog_json = ${value}\n`);
+      if (what !== 'absent') writeFileSync(join(home, '.codex', 'config.toml'), 'model = "x"\n');
+      assert.throws(() => stagedCatalogues(home), (e: Error) => e.message.includes(join(home, '.codex/personal.config.toml')) && why.test(e.message) && e.message.includes('before docker'), what);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  }
+});
+
+test('an unreadable catalogue refuses by path (#166)', { skip: process.getuid?.() === 0 ? 'root reads everything' : false }, () => {
+  const root = mkdtempSync(join(tmpdir(), 'live-docker-test-'));
+  try {
+    const { home, cat } = withCatalogues(root);
+    chmodSync(cat, 0o000);
+    try { assert.throws(() => stagedCatalogues(home), (e: Error) => e.message.includes(cat) && /unreadable|EACCES/u.test(e.message)); } finally { chmodSync(cat, 0o644); }
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('the host snapshot covers every catalogue a staged config names, so a change during the run fails it (#166)', () => {
+  const root = mkdtempSync(join(tmpdir(), 'live-docker-test-'));
+  try {
+    const { home, cat } = withCatalogues(root);
+    const before = hostSnapshot(home);
+    assert.match(String(before[cat]), /^sha256:/u);
+    assert.equal(Object.hasOwn(before, '/commented/out.json'), false);
+    writeFileSync(cat, '{"models":[{"slug":"m2"}]}\n');
+    assert.deepEqual(hostChanges(before, hostSnapshot(home)), [`${cat} changed`]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+// Ruling 1: ONE reader of the configs' grammar, the host. The entrypoint only replaces the literal
+// paths it was handed and fails, naming the line, when an assignment in its copies names anything else.
+test('the container replaces only the handed paths and fails on any other catalogue line; it computes no names (#166)', () => {
+  const sh = readFileSync(new URL('../docker/live/live-check.sh', import.meta.url), 'utf8');
+  const block = sh.slice(sh.indexOf('# Board #166: each model catalogue'), sh.indexOf("' || exit 2"));
+  assert.match(block, /JSON\.parse\(process\.env\.TMM_LIVE_CATALOGUES \|\| "\[\]"\)/u);
+  assert.match(block, /names a catalogue the rig did not stage/u);
+  assert.match(block, /process\.exit\(bad \? 2 : 0\)/u);
+  assert.doesNotMatch(sh, /sha256|createHash/u, 'no second derivation of the staged names');
+});
+
+// Round 1 (validator note 5, leader ruling 2): docker reads --mount as ONE CSV record, so a source
+// path it cannot carry literally is refused at the one place the argument is built, for every
+// staged source, naming the path (and a catalogue's config); the grammar was measured on this host.
+test('a source path docker\'s --mount record cannot carry is refused, naming it; one it can is mounted literally (#166 round 1)', () => {
+  for (const ch of [',', '"', '\n', '\r']) {
+    assert.ok(unmountable(`/h/.codex/a${ch}b.json`), JSON.stringify(ch));
+    assert.throws(() => mountArg({ src: `/h/.codex/a${ch}b.json`, dest: 'codex-catalog/x.json', configs: ['/h/.codex/config.toml'] }),
+      (e: Error) => e.message.includes(`/h/.codex/a${ch}b.json`) && e.message.includes('/h/.codex/config.toml') && e.message.includes('before docker'), JSON.stringify(ch));
+  }
+  assert.ok(unmountable('/h/.codex/trailing '), 'trailing whitespace is trimmed by the record');
+  for (const ok of ['/h/.codex/with space.json', '/h/.codex/with=equals.json', '/h/.codex/tab\tin.json', "/h/.codex/single'quote.json"]) {
+    assert.equal(unmountable(ok), null, ok);
+    assert.equal(mountArg({ src: ok, dest: 'codex-catalog/x.json' }), `type=bind,src=${ok},dst=/stage/codex-catalog/x.json,readonly`);
+  }
+});
+
+test('the rule holds for every staged source: a catalogue, and a credential under a HOME the record cannot carry (#166 round 1)', () => {
+  const root = mkdtempSync(join(tmpdir(), 'live-docker-test-'));
+  try {
+    const { home } = withCatalogues(root);
+    const bad = join(home, '.codex', 'a,b.json');
+    writeFileSync(bad, '{"models":[{"slug":"m"}]}\n');
+    writeFileSync(join(home, '.codex', 'personal.config.toml'), `model_catalog_json = "${bad}"\n`);
+    const stage = [...stagedCredentials(home), ...stagedCatalogues(home)];
+    assert.throws(() => liveRunArgs({ image: 'i', env: {}, check: 'smoke', stage }), (e: Error) => e.message.includes(bad) && e.message.includes(join(home, '.codex/personal.config.toml')));
+    const comma = join(root, 'ho,me');
+    mkdirSync(join(comma, '.codex'), { recursive: true });
+    writeFileSync(join(comma, '.codex', 'config.toml'), 'model = "x"\n');
+    assert.throws(() => liveRunArgs({ image: 'i', env: {}, check: 'smoke', stage: stagedCredentials(comma) }), (e: Error) => e.message.includes(join(comma, '.codex/config.toml')));
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

@@ -6,10 +6,13 @@
 #   live-check smoke   one managed codex and one managed claude, one turn each: each must answer
 #                      `ready`. Without its credentials an agent is started and its turn is
 #                      reported "skipped: <NAME> not set", never passed.
-#   live-check codex-models   board #70: codex's model list follows the config it runs. With the
-#                      staged config (no catalogue named) the list is codex's own `debug models`
-#                      for that provider; a provider switch in this container's copy changes the
-#                      list at the next ask; an agent saved on a listed id answers a turn on it.
+#   live-check codex-models   board #70: codex's model list follows the config it runs. A config
+#                      that names a catalogue (model_catalog_json, staged by the rig, #166): the
+#                      list is that catalogue's, AUTHORITATIVE, slug for slug. Then, and when the
+#                      staged config names none, without one (the line removed from this
+#                      container's copy): the list is codex's own `debug models` for that provider
+#                      (suggestions), and a provider switch changes it at the next ask. An agent
+#                      saved on a listed id other than the default answers a turn on it.
 #   live-check codex-provider   board #74: a codex chat started under one provider, restarted
 #                      under another (a second provider id for the same endpoint, in this
 #                      container's copy of the config), comes back on a fresh conversation and
@@ -87,6 +90,37 @@ if [ -d /stage ]; then
     for f in /stage/$d/* /stage/$d/.[!.]*; do [ -f "$f" ] && install -m 600 "$f" "$HOME/.$d/$(basename "$f")"; done
   done
 fi
+# Board #166: each model catalogue a staged codex config names arrives under /stage/codex-catalog,
+# with its (original path, staged name) pair in TMM_LIVE_CATALOGUES, set by scripts/live-docker.mjs,
+# the ONE reader of the configs' grammar. Here each catalogue is copied into this HOME, its original
+# path is replaced LITERALLY in the copies of the configs, and any model_catalog_json line still
+# naming something else fails the run, naming the line.
+node -e '
+const fs = require("fs"), path = require("path");
+const home = process.env.HOME, dir = path.join(home, ".codex");
+const pairs = JSON.parse(process.env.TMM_LIVE_CATALOGUES || "[]");
+const staged = new Set();
+if (pairs.length) fs.mkdirSync(path.join(dir, "catalogs"), { recursive: true, mode: 0o700 });
+for (const [, name] of pairs) {
+  const to = path.join(dir, "catalogs", name);
+  fs.copyFileSync(path.join("/stage/codex-catalog", name), to); fs.chmodSync(to, 0o600); staged.add(to);
+}
+const configs = fs.existsSync(dir) ? fs.readdirSync(dir).filter((n) => n === "config.toml" || n.endsWith(".config.toml")).sort() : [];
+let bad = 0;
+for (const n of configs) {
+  const file = path.join(dir, n);
+  let text = fs.readFileSync(file, "utf8");
+  for (const [from, name] of pairs) text = text.split(JSON.stringify(from)).join(JSON.stringify(path.join(dir, "catalogs", name))).split("\x27" + from + "\x27").join(JSON.stringify(path.join(dir, "catalogs", name)));
+  fs.writeFileSync(file, text);
+  text.split("\n").forEach((line, i) => {
+    if (!/^[ \t]*model_catalog_json[ \t]*=/.test(line)) return;
+    const named = [...staged].find((to) => line.includes(JSON.stringify(to)));
+    if (named) console.log(`live-check: codex catalogue: ~/.codex/${n} runs with ${named.replace(home, "~")}`);
+    else { console.error(`live-check: ~/.codex/${n}:${i + 1} names a catalogue the rig did not stage: ${line.trim()}`); bad++; }
+  });
+}
+process.exit(bad ? 2 : 0);
+' || exit 2
 
 # Each CLI answers for itself at its pinned version (round 1: omp needs its Bun runtime).
 for c in claude codex omp bun pi dsh; do printf 'live-check: %s --version: %s\n' "$c" "$($c --version 2>&1 | head -1)"; done
@@ -527,20 +561,36 @@ if [ "$check" = codex-models ]; then
   rc=0
   row() { tmm agent backends --models | grep '^codex '; }
   first=$(row); echo "live-check: codex-models: as staged: $first"
-  case "$first" in *"models (suggestions,"*) ;; *) echo "live-check: codex-models: FAIL (no suggestions list)"; rc=1 ;; esac
+  cp "$HOME/.codex/config.toml" "$HOME/.codex/config.toml.staged"
+  # The catalogue this copy names, if any (the entrypoint rewrote it to the staged copy, #166).
+  catalogue=$(sed -n 's/^[ \t]*model_catalog_json[ \t]*=[ \t]*"\(.*\)".*/\1/p' "$HOME/.codex/config.toml" | head -1)
+  if [ -n "$catalogue" ]; then
+    want=$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).models.map((m) => m.slug).join(", "))' "$catalogue")
+    echo "live-check: codex-models: premise: a catalogue is named ($catalogue): the list is its slugs, authoritative"
+    case "$first" in *"models (authoritative, "*"): $want · default:"*) ;; *) echo "live-check: codex-models: FAIL (not the catalogue's list, authoritative: want $want)"; rc=1 ;; esac
+    # And the no-catalogue premise, on this copy without the line.
+    sed -i '/^[ \t]*model_catalog_json[ \t]*=/d' "$HOME/.codex/config.toml"
+    own=$(row); echo "live-check: codex-models: without the catalogue: $own"
+  else
+    echo "live-check: codex-models: premise: no catalogue named: the list is codex's own"
+    own=$first
+  fi
+  case "$own" in *"models (suggestions,"*) ;; *) echo "live-check: codex-models: FAIL (no suggestions list)"; rc=1 ;; esac
   provider=$(sed -n 's/^model_provider *= *"\(.*\)"/\1/p' "$HOME/.codex/config.toml")
   echo "live-check: codex-models: staged provider: ${provider:-openai}"
   # The switch, in this container's COPY only: the other built-in catalogue (bedrock-runtime).
-  cp "$HOME/.codex/config.toml" "$HOME/.codex/config.toml.staged"
+  cp "$HOME/.codex/config.toml" "$HOME/.codex/config.toml.own"
   sed -i 's/^model_provider *=.*/model_provider = "amazon-bedrock-runtime"/; s/^model *=.*/model = "global.openai.gpt-6.1-sol"/' "$HOME/.codex/config.toml"
   switched=$(row); echo "live-check: codex-models: after switch to amazon-bedrock-runtime: $switched"
   case "$switched" in *global.openai.*) ;; *) echo "live-check: codex-models: FAIL (the list did not follow the switch)"; rc=1 ;; esac
-  cp "$HOME/.codex/config.toml.staged" "$HOME/.codex/config.toml"
+  cp "$HOME/.codex/config.toml.own" "$HOME/.codex/config.toml"
   back=$(row); echo "live-check: codex-models: switched back: $back"
-  [ "$back" = "$first" ] || { echo "live-check: codex-models: FAIL (switching back is not the first list)"; rc=1; }
+  [ "$back" = "$own" ] || { echo "live-check: codex-models: FAIL (switching back is not the same list)"; rc=1; }
+  cp "$HOME/.codex/config.toml.staged" "$HOME/.codex/config.toml"
+  [ "$(row)" = "$first" ] || { echo "live-check: codex-models: FAIL (the staged copy restored is not the first list)"; rc=1; }
   # A listed id other than the default saves, and the agent answers on it.
   default=$(printf '%s\n' "$first" | sed -n 's/.* · default: //p')
-  pick=$(printf '%s\n' "$first" | sed -n 's/.*models (suggestions, [0-9]*): \(.*\) · default:.*/\1/p' | tr ',' '\n' | tr -d ' ' | grep -vxF "$default" | head -1)
+  pick=$(printf '%s\n' "$first" | sed -n 's/.*models ([^)]*): \(.*\) · default:.*/\1/p' | tr ',' '\n' | tr -d ' ' | grep -vxF "$default" | head -1)
   echo "live-check: codex-models: picked the first listed id that is not the default ($default): $pick"
   tmm registry save --name lcodex --backend codex --model "$pick" --system "Live check agent. Answer in one short line." >/dev/null
   tmm spawn lcodex --project live >/dev/null

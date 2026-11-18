@@ -799,7 +799,7 @@ The live checks:
 
 ```bash
 pnpm run test:live:docker            # check `smoke`: one codex turn and one claude turn
-pnpm run test:live:docker codex-models   # board #70: codex's list follows its config (agents-overview.md § Model catalogue)
+pnpm run test:live:docker codex-models   # board #70: codex's list follows its config (agents-overview.md § Model catalogue); a named catalogue is the list, authoritative (#166)
 pnpm run test:live:docker codex-provider   # board #74: a codex chat restarted under another provider comes back fresh (agents-overview.md)
 pnpm run test:live:docker write-guard      # board #117: a long and a three-line line reach codex, claude, pi and omp once and whole through the guarded write (hub-composer.md)
 pnpm run test:live:docker codex-start      # board #113: the first line to a fresh codex, sent before its session is configured and under load, is one submitted prompt (agent-status.md)
@@ -855,6 +855,35 @@ pnpm run test:live:docker codex-picker     # board #66: a delivery waits while c
   `docker run -e NAME`, by name only. No value is ever in an argv, a log, the
   image or a file in the image. Nothing else of the host is mounted: no HOME,
   no `~/.config/teammux`, no socket.
+- **Model catalogues** (board #166, 2026-11-18: codex 0.166's own catalogue
+  has no gpt-6.2, so the owner's `config.toml` names one with
+  `model_catalog_json`; the rig staged the config but not the file, and codex
+  in the rig ended with "No such file or directory"). Each catalogue a staged
+  codex config names (every assignment of that ONE key, in `config.toml` and
+  its layers; a commented line is none) is staged read-only as
+  `/stage/codex-catalog/<sha256 of its path, 16 hex>.json`, once per path.
+  The host script is the ONE reader of the configs' grammar: it hands the
+  container the (original path, staged name) pairs in `TMM_LIVE_CATALOGUES`,
+  a variable the rig sets itself, by value (paths, not credentials; no host
+  file). The entrypoint copies each catalogue into its HOME, replaces those
+  literal paths in its COPIES of the configs, and fails, naming the line, if
+  any `model_catalog_json` there names anything else. A catalogue that is
+  absent, a link, not a regular file, unreadable, a relative or `~` path
+  (codex's own resolution of those is not measured here) or not one plain
+  string refuses the run before docker builds or runs anything, naming the
+  config and the path. The run prints which catalogue each config ran with;
+  the host snapshot covers every named catalogue. **A path the mount record
+  cannot carry** is refused the same way, for EVERY staged source (configs,
+  credentials, catalogues), at the one place the `--mount` argument is built
+  (`mountArg`), naming the path and a catalogue's config (round 1, validator
+  note 5: a readable catalogue named `a,b.json` passed staging and failed
+  inside docker). Docker reads `--mount` as ONE CSV record (docker/cli
+  `opts/mount.go`: encoding/csv, each field split at its first `=`, its value
+  compared with its trimmed form); measured on docker 29.9.2 here: `,` and
+  `"` do not parse, a newline ends the record, trailing whitespace is
+  refused, while a space inside, `=`, a tab and `'` mount literally. So
+  exactly `,`, `"`, CR, LF and leading or trailing whitespace are refused. No
+  quoting scheme: a refusal is the smaller, closed rule.
 - **The proof** is the host's own: before and after the run, the script
   snapshots an ALLOW-LIST of the user's config, credential and link paths
   (the files above, `~/.claude.json`, `~/.config/teammux/config.toml` and

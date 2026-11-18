@@ -236,7 +236,9 @@ live tests do not run here. Unit suites run inside `scripts/isolated.mjs`;
 `pnpm run check` and `pnpm run check:android` (compile only) may run bare;
 `pnpm run check:mac` may too, because it runs its check inside the runner.
 A check with a real agent CLI runs only through `pnpm run test:live:docker`
-(development.md § Live checks with real agent CLIs run only in Docker), and
+(development.md § Live checks with real agent CLIs run only in Docker; a codex
+config that names a model catalogue is run with it, staged, or refused by name
+before docker, #166), and
 `scripts/scratch-env.mjs` refuses to run anywhere else. Tickets whose live
 evidence waits on the rig say "live check pending #55".
 
