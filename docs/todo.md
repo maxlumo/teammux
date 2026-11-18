@@ -291,6 +291,19 @@
   returns its last reason; the three predicates and their tests stay apart.
 - [ ] Files Markdown escapes inline HTML, turning README badges into text.
   Accept this cost of one safe renderer or design an allowlist.
+- [ ] Chat's copy-by-click (#169) ships T1: a finger's tap on a door (a path, a
+  link) opens as before; whether it should copy instead (T2) is the owner's
+  unanswered question of 2026-11-18. Until he answers, `hub/token-copy.ts`
+  `coarseDoorTap()` returns 'open' and Feed's T2 branch is unreachable: on
+  his answer either finish it or remove it whole, with the press type Feed
+  records for it. If T2 is built (reviewer, #169 note 9): (a) Feed's
+  `pressType` and `ui/hover.ts`'s `downType` (#168) are two readers of "what
+  pressed before this click"; export hover's rule and use it in both, or T2
+  inherits the stale-press case #168 closed. (b) The copy control's Tab walk
+  builds its own focusable list beside `Dialog.svelte`'s FOCUSABLE; share the
+  selector. (c) A web link under T2 needs App's capture handler to step
+  aside, and the notice needs its Open action. A fenced code block has no
+  copy of its own (measured on #169, not built).
 
 ## D. Five-Backend Inventory
 
