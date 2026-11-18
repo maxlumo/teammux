@@ -50,8 +50,10 @@ completion).
 - **Messages move four ways** (taught to every agent): stamped prompts enter
   its pane (a busy queue-mode agent receives the lines sent meanwhile as one
   combined prompt when its turn ends); the captured final reply is recorded and returned once to each
-  agent whose request the turn carried; addressed sends (`@name`) start a new question
-  or handoff; `send --status` records ambient progress. `tmm log` is the room
+  agent whose request the turn carried, so it is not repeated to them, and a result
+  for someone who did not write during the turn, the person included, is sent to them
+  with `tmm send` while the final reply stays one line (board #170); addressed sends
+  (`@name`) start a new question or handoff; `send --status` records ambient progress. `tmm log` is the room
   memory. When the addressed recipient belongs to an agent team, its prompt
   also carries the routed room delta since its previous delivery, identifying
   who sent each message to whom. Non-team recipients keep the addressed line

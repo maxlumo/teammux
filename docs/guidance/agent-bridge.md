@@ -21,7 +21,9 @@
    `Stop`/`StopFailure` closes it. Pane activity is not work, `idle_prompt`
    is not a question, and an agent's `tmm status` is a description, not state.
 4. **One reply edge:** hooks capture the final response and return it to
-   every party whose request the turn carried. `[reply]` creates no reverse edge;
+   every party whose request the turn carried. A result for someone who did
+   not write during the turn is the agent's own `tmm send`, and the agent is
+   told so (board #170). `[reply]` creates no reverse edge;
    hook-originated text is recorded, not delivered.
 5. **Humans and agents read the same record:** the room is the only log,
    and every line typed into a pane is human-readable.

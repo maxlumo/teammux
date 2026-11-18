@@ -51,8 +51,11 @@ tmm log --grep <text> [--grep …] [--global]  # search the FULL history (any-ma
 ```
 
 Normal final responses are recorded by hooks and automatically returned to
-every agent whose request the turn carried (never to the human's pane, never
-to yourself). Use addressed `tmm send` only to start a new
+everyone who wrote to you during this turn (never typed into the human's pane,
+never to yourself), so do not repeat them to those people with `tmm send`. A
+result meant for someone who did not write to you during this turn, the human
+included, goes to them with `tmm send`, and your final response then stays one
+line. Otherwise use addressed `tmm send` only to start a new
 question, decision or handoff. A send without a recipient is rejected unless
 it carries `--status`.
 
