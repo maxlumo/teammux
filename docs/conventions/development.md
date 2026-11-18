@@ -862,6 +862,11 @@ pnpm run test:live:docker codex-picker     # board #66: a delivery waits while c
   codex config names (every assignment of that ONE key, in `config.toml` and
   its layers; a commented line is none) is staged read-only as
   `/stage/codex-catalog/<sha256 of its path, 16 hex>.json`, once per path.
+  What the rig reads is an assignment LINE that begins with the key, in any
+  table (`[profiles.x]` included). A dotted key
+  (`profiles.x.model_catalog_json = …`), valid TOML too, is read by neither
+  the host nor the entrypoint's check: such a config still fails inside
+  codex, not by name (the known limit; reviewer, #166 note 10).
   The host script is the ONE reader of the configs' grammar: it hands the
   container the (original path, staged name) pairs in `TMM_LIVE_CATALOGUES`,
   a variable the rig sets itself, by value (paths, not credentials; no host
