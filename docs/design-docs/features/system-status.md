@@ -66,55 +66,88 @@ summed, utilization the highest card's, the first card's name (pure, unit
 tested; this host has one card, so several GPUs are proven by the test
 only).
 
-The strip is 24 px (#326, the owner) and its readout gets 201 px beside the
-scratch button at the default `--sidebar-w` 240 (measured in Chromium:
-CPU 44.3, MEM 58.8, DISK 68.1 px, gap 9, so three already take 189). No GPU
-form fits as a fourth (the narrowest, `72%`, needs 242), and a second row
-would be the 48 px strip the owner rejected for Single (a shown server name is
-the one exception, § Several servers). So with a GPU the strip reads
-CPU, MEM, GPU (the VRAM used, in percent, `72%`; see the 320 px bound below)
-and DISK and the utilization move to the hover card, which spells every
-reading (leader's ruling, #102 note 5; the owner was asked). The GPU's dot
-is `--status-hot`, an existing status token. With several cards the card's
-lines are labelled by position, `GPU 0`, `GPU 1`… (not the NVML index: a
-card that fails to read is left out, and the reading carries no index;
-leader note 25): `ui/InfoRows` keys its rows by label,
-and two cards of one model share a name, so one shared `GPU` label crashed
-the card (`each_key_duplicate`; round 2, validator note 19). Each line puts
-the numbers first and the name last: `ui/InfoRows` keeps a value on one line
-with an ellipsis, and a 55-character model name (`NVIDIA RTX PRO 6000
-Blackwell Max-Q Workstation Edition`) once hid every number behind it
-(round 3, validator note 31, leader note 33).
+## What the strip shows: one row, fitted at the widest forms (board #167)
 
-Touch has no hover card (`ui/hover.ts` arms only off `layout.isTouchDevice`),
-so on touch `sysParts(…, { touch: true })` keeps DISK and adds the GPU:
-CPU, MEM, DISK, GPU in the drawer (round 4, reviewer note 42). The GPU's
-utilization stays card-only, so a touch user does not see it.
+The owner, 2026-11-18 09:08: "这里一行能放下，就不用分拆两行了，一行就行，还有 gpu
+你这里写的是显存用量百分比，应该用 VMEM 单独写出来，gpu 应该写的还是和核心的利用率
+更合理". So GPU is the core utilization (the summary's `util_pct`, the highest
+card's) and VMEM the VRAM used, in percent, a part of its own. It replaces #102
+note 5 (GPU = the VRAM percentage, utilization only in the card).
 
-**The GPU part is a percentage, and the 320 px bound.** The first strip form,
-VRAM as a fraction (`16/22G`), fit this host's numbers on a 320 px phone with
-3 px to spare and clipped once CPU read 100% or VRAM had three digits
-(`100/128G`, 2-11 px short; round 5, leader note 56). `GPU 72%` fits every
-width with margin except one corner, which is the KNOWN LIMIT (leader note
-58). Natural widths measured in Chromium (playwright 1.60, Chromium 148), gap
-9 px; vitals width: desktop 201, 390 px drawer 284, 320 px drawer 259:
+**The fit rule (leader ruling 1 on #167, every layout):** the name (when
+shown) and then CPU, MEM, GPU, VMEM, DISK are laid in that order into ONE row
+of the readout's width, each whole at its WIDEST form, up to the first that
+does not fit; what does not fit is in the card, which spells every reading
+and opens on hover with a fine pointer and on a tap with a coarse one (#124,
+`hoverInfo { tap: true }`). The earlier "touch has no hover card" no longer
+holds, so touch follows the same rule. A second row exists only when not even
+CPU fits beside the name (§ Several servers). `sysFit` is that rule, pure.
 
-| reading | desktop | 390 | 320 |
-|---|---|---|---|
-| host-like: CPU 5%, MEM 48/60G, DISK 0.9/1.9T, GPU 72% | 160.9 (+40.1) | 238.0 (+46.0) | 238.0 (+21.0) |
-| worst: CPU 100%, MEM 100/128G, DISK 0.9/1.9T, GPU 100% | 183.4 (+17.6) | 260.5 (+23.5) | 260.5 (**-1.5**) |
+- **Widest form** (`SysPart.widest`): CPU, GPU and VMEM `100%`; MEM and DISK
+  the longest string `fmtPair` can print for the reported TOTAL (the total
+  over itself, or `9.9/<total>` when its unit has a decimal). It follows the
+  total, never the used value, so a changing number changes neither the row
+  count nor which parts show; a width change or a change in what the server
+  reports (a GPU appears, another total) does. CPU is reserved while a reading
+  lacks it (`sysSlots`), so the server's first sample does not reflow a tick
+  later. A fixed `100/128G` for every machine was rejected: it takes DISK off
+  the default-width strip of every server without a GPU (203.6 > 201).
+- **Measured in the page, by a probe:** a `.sv-probe` inside the strip renders
+  each widest form and the name with the strip's own markup; it is
+  `aria-hidden`, absolutely positioned, `visibility: hidden`, and nothing reads
+  the strip's text from it. ONE ResizeObserver on the strip and the probe
+  re-decides on a width change or a font load; an effect re-decides when the
+  slots or the name change. A strip with no width (a closed drawer, a
+  collapsed sidebar) keeps its last fit.
+- **First paint:** before the first measurement the strip lays every part in
+  one row, 1 row reported. The effect measures after the DOM update and before
+  the frame is painted, and a drawer's reveal is measured in that frame's
+  ResizeObserver step, whose DOM writes are painted in the same frame. Sampled
+  in the real App (playwright 1.60: Chromium 148.0.7778.96, WebKit 26.4): an observer
+  created after the strip's, in the same step, saw only the fitted state at
+  the 320 drawer's reveal; a control that delays the strip's observer by one
+  frame saw the unfitted one (`temp/167/matrix.mjs`, `ONLY=first`).
+- **Dots:** GPU keeps `--status-hot`; VMEM is memory, so it wears memory's
+  `--status-purple` (the alarm hues warn and danger would read as a warning;
+  the order never sets MEM and VMEM side by side).
+- **Rule 4:** a card without utilization has no GPU part and VMEM still shows;
+  no VRAM total, neither.
 
-At 320 px the strip fits every reading whose natural width is at most
-259 px. The one measured exception, all three of CPU 100%, a three-digit MEM
-and GPU 100% at once, shows an ellipsis on every value. A further form cut
-would take MEM's absolute numbers from every phone to buy 1.5 px in that
-corner, so it is not made.
+Measured on e106c145 + this change, the real App in Docker (playwright 1.60:
+Chromium 148.0.7778.96 / WebKit 26.4), widest-form widths (the larger engine): CPU 48.8, MEM
+`9.9/60G` 64.2 or `100/128G` 68.7, GPU 48.8, VMEM 57.3, DISK `0.9/1.9T` 68.1,
+gap 9; names `remote-a` 51.6, a 19-character name 90 (capped).
+Readout: sidebar 180 → 141, 240 → 201, 325 → 286, 420 → 381; the 717 sheet
+261; the phone drawer 320 → 259.2, 390 → 284. Host = MEM 60G, DISK 1.9T.
 
-Fit is judged by the SUM OF NATURAL WIDTHS (each part cloned with
-`flex: none`) plus the gaps, against the readout's width, never by
-`scrollWidth > clientWidth`: both are rounded to whole pixels, so a part that
-flex shrank by 0.4 px reported "not clipped" while its ellipsis was on screen
-(round 5; the earlier 320 px rows of this ticket relied on that flag).
+| layout | Single, GPU | Single, no GPU | `seoul`, GPU | `remote-a`, GPU |
+|---|---|---|---|---|
+| sidebar 180 | CPU MEM | CPU MEM | name CPU | name CPU |
+| sidebar 240 | CPU MEM GPU | CPU MEM DISK (128G: CPU MEM) | name CPU MEM | name CPU MEM |
+| sidebar 325 | CPU MEM GPU VMEM | CPU MEM DISK | name CPU MEM GPU | name CPU MEM GPU |
+| sidebar 420 | all five | CPU MEM DISK | all five | name CPU MEM GPU VMEM (Chromium: all five, 380.1 of 381) |
+| 717 sheet | CPU MEM GPU VMEM | CPU MEM DISK | name CPU MEM GPU | name CPU MEM GPU |
+| drawer 320 | CPU MEM GPU VMEM | CPU MEM DISK | name CPU MEM GPU | name CPU MEM GPU |
+| drawer 390 | CPU MEM GPU VMEM | CPU MEM DISK | name CPU MEM GPU | name CPU MEM GPU |
+
+Every row is 24 px except the capped 19-character name at sidebar 180 (two
+rows: the name, then CPU MEM). No value is clipped in any of the 256 desktop
+and 144 touch cases (dark and light). `seoul` with a GPU shares the row with
+CPU, MEM, GPU and VMEM from sidebar 328 px (Chromium; WebKit 330), 332 / 334
+with a 128G MEM total; at the owner's ~325 VMEM is in the card. On the phone
+a GPU machine's DISK is in the card. The coarse tap opens the card with every
+reading and a second tap closes it (Chromium, at 320, 390 and the 717 sheet);
+see § Known limit for WebKit.
+
+**Known limit, WebKit's tap (measured, not on a device):** in playwright's
+WebKit a tap's `click` reports `pointerType: 'mouse'`, so `ui/hover.ts`'s tap
+opener (which skips a mouse click) never opens the card there; Chromium's
+click reports `touch`. Whether iOS Safari does the same is not measured.
+
+Fit is judged by the SUM OF NATURAL WIDTHS plus the gaps against the readout's
+width, never by `scrollWidth > clientWidth`: both are rounded to whole pixels,
+so a part that flex shrank by 0.4 px reported "not clipped" while its ellipsis
+was on screen (#102 round 5).
 
 ## Which disk is "the disk"
 
@@ -228,39 +261,25 @@ hover or a row, and the server switcher's card carries no readings at all
 (websocket-client.md ③c-5). The 08:17 sentence promising every member's
 reading on its Connection row is withdrawn (orchestrator 02:28).
 
-**A shown server name takes a row of its own, on every layout (board #103,
-leader note 13 by the owner's delegation, 2026-11-14 "103你决定就行"; #102
-round 6 before it, touch with a GPU only).** The name is the identity of the
-number, so it is never cut to fit the numbers, and measured it could not
-share one row with them anywhere (Chromium 148, natural-width sums, gap 9;
-board #103 notes 4-6): on the desktop's 201 px readout even a one-letter
-name beside CPU MEM DISK needed 215.2 (-14.2), `remote-a` 248.2 (-47.2), a
-12-character name 265.2 (-64.2), and beside CPU MEM GPU `remote-a` -18.9; on
-touch, a name and four readings were -37.8 at 320 and -13.0 at 390. So
-`sysRows(reading, { tag }) === 2` whenever a name is shown (Aggregate, one
-member included or many): the name takes row 1 alone (`ServerTag`, its
-10em cap), and the readings row 2, exactly Single's row in its part forms
-and margins. Single and a tagless Aggregate are one row, as is a strip with nothing to
-show (no reading yet, or every value unavailable): `sysRows` takes the very
-parts the strip renders, so the row count and the render gate are one
-definition (validator, #103 note 16: a blank strip once held 48 px). The readings sit in one `.sv-line` that never
-wraps: `display: contents` in one row, a nowrap flex line in two, so a
-reading too wide for row 2 ellipsizes exactly as in one row and never falls
-to a third line (validator note 82 on #102). The strip reports `rows` to
-App, which sets `sys-two-rows` on `main`; that class gives `--sys-sidebar-h`
-its one second value, `calc(2 * 24px)`, on every layout. The strip, the
-desktop sidebars' bottom reservation and the open phone drawer's all follow
-that one variable, with no measurement.
-
-This is the ONE named exception to the desktop bar's 24 px (#326, the owner,
-2026-10-10: "需要维持得小一点"): a design-time rule (a shown name is its own
-row) wins over a per-case layout, and identity wins over a 24 px Aggregate
-bar. Single keeps the 24 px bar. **The known limit, stated with its
-numbers:** the readings row is Single's, so Single's worst desktop reading
-(CPU 100%, MEM 100/128G, DISK, no GPU) is 202.7 of 201 (-1.7 px) in
-Aggregate too, ellipsized as in Single; beside it #102's touch corner at
-320 (CPU 100%, MEM 100/128G, GPU 100%, -1.34 px) stays as it was. Every
-host-like reading fits (desktop CPU MEM DISK 189.2 of 201, +11.8).
+**A shown server name shares the one row (board #167, the owner 2026-11-18
+09:08: "这里一行能放下，就不用分拆两行了，一行就行"; leader ruling 1 on #167).**
+The name leads the row and the parts follow it under the one fit rule (§ What
+the strip shows), so in Aggregate the parts the name pushes out are in the
+card, never a second row. #103 (leader note 13, 2026-11-14) had given a shown
+name a row of its own on every layout, because a per-case layout once clipped
+names; that two-row strip is what the owner pushed back on, and his standing
+word on this bar is #326 ("需要维持得小一点"). The name is still never cut to
+fit the numbers: it is laid whole, at its `ServerTag` width (the atom's own
+10em cap), before any part. A second row exists only when not even CPU fits
+beside the name (measured: the capped 19-character name at sidebar 180, 90 +
+9 + 48.8 > 141): then the name alone on row 1 and the parts that fit on row 2.
+The strip reports `rows` to App, which sets `sys-two-rows` on `main`; that
+class gives `--sys-sidebar-h` its one second value, `calc(2 * 24px)`, and the
+strip, the desktop sidebars' bottom reservation and the open phone drawer's
+all follow that one variable. The reservation is bottom padding, so a row
+change on a sidebar resize moves no list row and no sticky head (#164).
+`rows` and the render gate read the same parts: a strip with nothing to show
+draws nothing and stays 24 px (validator, #103 note 16).
 
 ## Tests
 
@@ -268,7 +287,9 @@ host-like reading fits (desktop CPU MEM DISK 189.2 of 201, +11.8).
   percent; `pick_root_disk` preference + fallbacks + degenerate cases; the
   serialized wire shape.
 - `system.test.ts`: formatter behaviour incl. clamps and verdict-rule
-  emptiness; the tempo constants.
+  emptiness; the tempo constants; the parts' order and widest forms (they
+  follow the total, never the used value); `sysFit` with the measured widths
+  as literals (#167).
 - `system.source.test.ts` pins the contracts refactors would silently break:
   no ws/App/hub imports, the interval clamp, hidden-stops-timer, the
   failed-load-keeps-reading shape, tokens-only type.
@@ -281,7 +302,15 @@ host-like reading fits (desktop CPU MEM DISK 189.2 of 201, +11.8).
   owner (the old handle's late answer is dropped); after unmount a late
   answer reaches no DOM (the test asserts the absence of the corner, not the
   absence of an internal assignment — the cleanup clears the timer and does
-  not bump the generation).
+  not bump the generation). Board #167, with a given strip width and probe
+  widths: a changing number keeps the row count and the parts and a width
+  change moves them; GPU = utilization and VMEM = VRAM in strip and card;
+  several cards, no utilization, no GPU; a second row only when CPU does not
+  fit beside the name; the probe is aria-hidden and not the strip's text; an
+  unmeasured strip is one row of everything and a hidden one keeps its fit.
+- The real-browser matrix (`temp/167/matrix.mjs` in the builder's worktree,
+  not a suite): 400 cases, the first-paint samplers with their control, the
+  coarse tap card, `seoul`'s smallest width.
 
 ## Rules and their reasons
 
@@ -290,6 +319,18 @@ Each entry is a decision with the reason it was made; treat them as normative. T
 ### Server vitals occupy reserved sidebar space; they never enter the main column
 
 (board #56, refined by #85): desktop `system_status` samples CPU/MEM/root disk in-process through exact-pinned, desktop-gated `sysinfo`; the 20s client poll is the CPU delta window and first CPU is null. `SystemStatus` keeps the last good reading. App mounts one connected-client sampler: desktop places it at the primary sidebar's exact x/width and `.sidebar`, `.term-side`, `.files-left` reserve its named height, and so does the Files page when no list column is under the strip (`.files.strip-over`, #434); touch reveals that same instance only under the current visible page's open shared side drawer, whose bottom reservation includes the safe area. Metrics are natural-width and left-aligned. The main page remains full-height and receives no footer row. A fixed strip without matching sidebar reservation, duplicate per-page samplers, a full-width footer, pointer-through claims, and layer-only insets are forbidden.
+
+### One row, fitted at the widest forms; the card spells the rest (#167)
+
+The owner (2026-11-18 09:08): one row whenever it fits, GPU is the core's
+utilization, VMEM the VRAM. On every layout the name and then CPU, MEM, GPU,
+VMEM, DISK are laid whole, in order, at their widest forms (which follow the
+reported totals, never the used values), up to the first that does not fit;
+the hover card, opened by hover or a coarse tap, spells every reading. A
+second row exists only when not even CPU fits beside the name. Deciding the
+fit on the current numbers (a strip that flips as CPU goes from 5% to 100%),
+cutting a part or the name to make room, a second row because the name costs
+a reading, and a touch-only rule are forbidden.
 
 ### The strip shows one server's reading, the focus's, named beside it, never a sum (#335 ③c-5; P1-C2)
 

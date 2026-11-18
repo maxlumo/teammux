@@ -5,6 +5,7 @@
 // pins the unmount case the App harness cannot observe.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import type { DOMWindow } from 'jsdom';
 import { compileMount } from '../test/mount.ts';
 
 let compiled: ReturnType<typeof compileMount> | undefined;
@@ -16,12 +17,13 @@ test('a late answer after UNMOUNT writes nothing; a late answer of a replaced sa
   const app = await f.mount(context, { modules: [], setup(w) { w.Element.prototype.getAnimations = () => []; } });
   try {
     const sys = app.window.__sys as { owner: unknown; tag: string; mounted: boolean; release(all?: boolean): void; pending: number };
-    const vitals = () => app.document.querySelector('.sysvitals')?.textContent ?? '';
+    // The strip's text is its lines', never the measuring probe's (#167 condition b).
+    const vitals = () => [...app.document.querySelectorAll('.sysvitals .sv-line')].map((e) => e.textContent).join(' ');
     await until(app, () => sys.pending >= 1);
     sys.release();
     await until(app, () => vitals() !== '');
     assert.match(vitals(), /10/u, `A s reading: ${vitals()}`);
-    assert.equal(app.document.querySelector('.sysvitals .server-tag')?.textContent, 'alpha', 'named beside the number');
+    assert.equal(app.document.querySelector('.sysvitals .sv-line .server-tag')?.textContent, 'alpha', 'named beside the number');
     // A fresh handle for the SAME id (a reconnect replaced the runtime): the
     // old reading goes, the request in flight on the old handle is dropped.
     context.mock.timers.tick(20_000);
@@ -51,115 +53,180 @@ test('a late answer after UNMOUNT writes nothing; a late answer of a replaced sa
   }
 });
 
-// Board #102 (owner 2026-11-10 17:15: "系统资源状态那里如果是我们这种gpu机器要显示状态 显存利用率"): the GPU is
-// in the strip in place of DISK (24 px x 201 px hold three: leader note 5), VRAM only; DISK and the
-// utilization are the hover card's, one line per GPU; without one the corner is today's three.
+// Board #102 (owner 2026-11-10 17:15: "系统资源状态那里如果是我们这种gpu机器要显示状态 显存利用率") and #167 (owner
+// 2026-11-18 09:08: "这里一行能放下，就不用分拆两行了，一行就行 … gpu 应该写的还是和核心的利用率更合理"): one row of the
+// name and the parts CPU, MEM, GPU (utilization), VMEM, DISK that fit whole at their widest forms; the card
+// spells every reading. jsdom has no layout, so the strip's width and the probe's widths are given here:
+// 6 px a character of a probe item's text, a 9 px gap, the strip's width set by the test, and a
+// ResizeObserver it fires.
 let gpuCompiled: ReturnType<typeof compileMount> | undefined;
 const gpuFixture = () => gpuCompiled ??= compileMount(new URL('./SystemStatusGpu.test.svelte', import.meta.url), []);
 const G = 1024 ** 3;
+const M = 1024 ** 2;
 const LONG = 'NVIDIA RTX PRO 6000 Blackwell Max-Q Workstation Edition';
 const base = { cpu_pct: 12, mem_used: 11 * G, mem_total: 60 * G, disk_used: 900 * G, disk_total: 1900 * G };
+type Geo = { avail: number; resize(v: number): void };
+type Host = { reading: unknown; tag: unknown; rows: number; history: number[] };
+function withGeometry(w: DOMWindow, avail: number, mode = 'desktop') {
+  w.Element.prototype.getAnimations = () => [];
+  w.localStorage.setItem('tmux_layout_mode', mode);
+  const observers: (() => void)[] = [];
+  const geo: Geo = { avail, resize(v) { geo.avail = v; for (const f of observers) f(); } };
+  (w as unknown as { __geo: Geo }).__geo = geo;
+  w.ResizeObserver = class { constructor(f: () => void) { observers.push(f); } observe() {} unobserve() {} disconnect() { observers.splice(0); } } as unknown as typeof ResizeObserver;
+  w.Element.prototype.getBoundingClientRect = function (this: Element) {
+    const probed = !!this.closest('.sv-probe') && (this.hasAttribute('data-k') || this.classList.contains('server-tag'));
+    const width = this.classList.contains('sysvitals') ? geo.avail : probed ? 6 * (this.textContent ?? '').length : 0;
+    return { x: 0, y: 0, left: 0, top: 0, right: width, bottom: 0, width, height: 0, toJSON() { return this; } } as DOMRect;
+  };
+  // jsdom computes no component CSS: the line's 9 px gap is given too.
+  const style = w.getComputedStyle.bind(w);
+  w.getComputedStyle = ((el: Element, pseudo?: string | null) => el.classList?.contains('sv-line') ? { columnGap: '9px' } as CSSStyleDeclaration : style(el, pseudo)) as typeof w.getComputedStyle;
+}
+const host = (app: { window: unknown }) => (app.window as unknown as { __gpu: Host }).__gpu;
+const geoOf = (app: { window: unknown }) => (app.window as unknown as { __geo: Geo }).__geo;
+const shownKeys = (d: Document) => [...d.querySelectorAll('.sysvitals .sv-line .sv-k')].map((e) => e.textContent);
+const lines = (d: Document) => [...d.querySelectorAll('.sysvitals > .sv-line')].map((l) => [...l.children].map((e) => e.classList.contains('server-tag') ? 'name' : e.querySelector('.sv-k')?.textContent));
+async function openCard(app: Awaited<ReturnType<Awaited<ReturnType<typeof gpuFixture>>['mount']>>, context: { mock: { timers: { tick(n: number): void } } }) {
+  const enter = new app.window.Event('pointerenter');
+  Object.defineProperty(enter, 'pointerType', { value: 'mouse' });
+  app.document.querySelector('.sysvitals')!.dispatchEvent(enter);
+  context.mock.timers.tick(500);
+  await until(app, () => !!app.document.querySelector('.hover-card'));
+  const hc = app.document.querySelector('.hover-card')!;
+  return [...hc.querySelectorAll('dt')].map((e, i) => [e.textContent, hc.querySelectorAll('dd')[i]?.textContent]);
+}
+// Probe widths at 6 px a character: CPU 100% 42, MEM 9.9/60G 60, GPU 100% 42, VMEM 100% 48, DISK 1.9/1.9T 72.
+const gpuOf = (util: number | null, used: number, total = 22 * G) => ({ name: 'NVIDIA L4', count: 1, util_pct: util, mem_used: used, mem_total: total });
 
-for (const [label, reading, parts, ...rest] of [
-  ['no GPU', { ...base, gpu: null, gpus: null }, ['CPU', 'MEM', 'DISK'], '', []],
-  ['one GPU', { ...base, gpu: { name: 'NVIDIA L4', count: 1, util_pct: 100, mem_used: 16 * G, mem_total: 22 * G }, gpus: [{ name: 'NVIDIA L4', util_pct: 100, mem_used: 16 * G, mem_total: 22 * G }] }, ['CPU', 'MEM', 'GPU'],
-    '73%', [['GPU', '100.0% · 16.00/22.00G (73%) · NVIDIA L4']]],
-  // Two cards with the SAME name (validator note 19: one shared label made the card's keyed rows collide,
-  // each_key_duplicate, and the card never opened): each line is named by its position in the reading.
-  ['two identical GPUs', { ...base, gpu: { name: 'NVIDIA L4', count: 2, util_pct: 90, mem_used: 14 * G, mem_total: 44 * G }, gpus: [{ name: 'NVIDIA L4', util_pct: 90, mem_used: 10 * G, mem_total: 22 * G }, { name: 'NVIDIA L4', util_pct: 10, mem_used: 4 * G, mem_total: 22 * G }] }, ['CPU', 'MEM', 'GPU'],
-    '32%', [['GPU 0', '90.0% · 10.00/22.00G (45%) · NVIDIA L4'], ['GPU 1', '10.0% · 4.00/22.00G (18%) · NVIDIA L4']]],
-  // A long model name (validator note 31: 53 chars pushed the numbers past the card's ellipsis): the
-  // numbers come first, so the shared InfoRows ellipsis can only eat the name's tail (leader note 33).
-  ['two long-named GPUs', { ...base, gpu: { name: LONG, count: 2, util_pct: 100, mem_used: 50 * G, mem_total: 190 * G }, gpus: [{ name: LONG, util_pct: 100, mem_used: 48 * G, mem_total: 95 * G }, { name: LONG, util_pct: 3, mem_used: 2 * G, mem_total: 95 * G }] }, ['CPU', 'MEM', 'GPU'],
-    '26%', [['GPU 0', `100.0% · 48.00/95.00G (51%) · ${LONG}`], ['GPU 1', `3.0% · 2.00/95.00G (2%) · ${LONG}`]]],
+test('a changing number changes neither the row count nor the parts; a width change does (#167 acceptance 3)', { timeout: 60000 }, async (context) => {
+  const f = await gpuFixture();
+  const app = await f.mount(context, { modules: [], setup: (w) => withGeometry(w, 170) });
+  try {
+    const h = host(app);
+    h.tag = 'remote-a'; // 48 px
+    h.reading = { cpu_pct: 5, mem_used: 4 * G, mem_total: 60 * G, disk_used: 900 * G, disk_total: 1900 * G, gpu: gpuOf(0, 0), gpus: null };
+    context.mock.timers.tick(20_000);
+    await until(app, () => shownKeys(app.document).length > 0);
+    const low = shownKeys(app.document);
+    assert.deepEqual(low, ['CPU', 'MEM'], 'name 48 + CPU 42 + MEM 60 fit 170; GPU does not');
+    assert.equal(app.document.querySelector('.sv-line .sv-v')!.textContent, '5%');
+    h.reading = { cpu_pct: 100, mem_used: 60 * G, mem_total: 60 * G, disk_used: 1900 * G, disk_total: 1900 * G, gpu: gpuOf(100, 22 * G), gpus: null };
+    context.mock.timers.tick(20_000);
+    await until(app, () => app.document.querySelector('.sv-line .sv-v')!.textContent === '100%');
+    assert.deepEqual(shownKeys(app.document), low, 'the same parts at 100%');
+    assert.deepEqual(Array.from(h.history), [1], 'one row throughout, never told another height');
+    geoOf(app).resize(400);
+    await app.flush(); await app.flush();
+    assert.deepEqual(shownKeys(app.document), ['CPU', 'MEM', 'GPU', 'VMEM', 'DISK'], 'a wider strip holds all five');
+    geoOf(app).resize(100);
+    await app.flush(); await app.flush();
+    assert.deepEqual(shownKeys(app.document), ['CPU'], 'a narrower one only CPU beside the name');
+    assert.deepEqual(Array.from(h.history), [1], 'still one row');
+  } finally { await app.unmount(); }
+});
+
+test('the GPU part is the utilization and VMEM the VRAM, in the strip and in the card (#167 acceptance 4)', { timeout: 60000 }, async (context) => {
+  const f = await gpuFixture();
+  const app = await f.mount(context, { modules: [], setup: (w) => withGeometry(w, 400) });
+  try {
+    const l4 = { name: 'NVIDIA L4', util_pct: 37, mem_used: 16522 * M, mem_total: 23034 * M };
+    host(app).reading = { ...base, gpu: { ...l4, count: 1 }, gpus: [l4] };
+    context.mock.timers.tick(20_000);
+    await until(app, () => shownKeys(app.document).length > 0);
+    const sv = [...app.document.querySelectorAll<HTMLElement>('.sysvitals .sv-line .sv')];
+    assert.deepEqual(sv.map((e) => [e.querySelector('.sv-k')!.textContent, e.querySelector('.sv-v')!.textContent]),
+      [['CPU', '12%'], ['MEM', '11/60G'], ['GPU', '37%'], ['VMEM', '72%'], ['DISK', '0.9/1.9T']]);
+    assert.ok(sv[2]!.classList.contains('gpu') && sv[3]!.classList.contains('vmem'), 'each its own category class');
+    const card = await openCard(app, context);
+    assert.deepEqual(card.at(-1), ['GPU', '37.0% · 16.13/22.49G (72%) · NVIDIA L4'], 'the same two numbers in the card');
+  } finally { await app.unmount(); }
+});
+
+for (const [label, reading, parts, gpuRows] of [
+  ['no GPU', { ...base, gpu: null, gpus: null }, ['CPU', 'MEM', 'DISK'], []],
+  ['a card without utilization', { ...base, gpu: gpuOf(null, 16 * G), gpus: [{ name: 'NVIDIA L4', util_pct: null, mem_used: 16 * G, mem_total: 22 * G }] }, ['CPU', 'MEM', 'VMEM', 'DISK'],
+    [['GPU', '16.00/22.00G (73%) · NVIDIA L4']]],
+  // Two cards with the SAME name (validator note 19 on #102: one shared label made the card's keyed rows collide).
+  ['two identical GPUs', { ...base, gpu: { name: 'NVIDIA L4', count: 2, util_pct: 90, mem_used: 14 * G, mem_total: 44 * G }, gpus: [{ name: 'NVIDIA L4', util_pct: 90, mem_used: 10 * G, mem_total: 22 * G }, { name: 'NVIDIA L4', util_pct: 10, mem_used: 4 * G, mem_total: 22 * G }] },
+    ['CPU', 'MEM', 'GPU', 'VMEM', 'DISK'], [['GPU 0', '90.0% · 10.00/22.00G (45%) · NVIDIA L4'], ['GPU 1', '10.0% · 4.00/22.00G (18%) · NVIDIA L4']]],
+  // A long model name (validator note 31 on #102): the numbers come first, so the card's ellipsis eats only the name.
+  ['two long-named GPUs', { ...base, gpu: { name: LONG, count: 2, util_pct: 100, mem_used: 50 * G, mem_total: 190 * G }, gpus: [{ name: LONG, util_pct: 100, mem_used: 48 * G, mem_total: 95 * G }, { name: LONG, util_pct: 3, mem_used: 2 * G, mem_total: 95 * G }] },
+    ['CPU', 'MEM', 'GPU', 'VMEM', 'DISK'], [['GPU 0', `100.0% · 48.00/95.00G (51%) · ${LONG}`], ['GPU 1', `3.0% · 2.00/95.00G (2%) · ${LONG}`]]],
 ] as const) {
-  const [strip, gpuRows] = rest;
-  // Touch (round 4, reviewer note 42): no hover card there, so the drawer's strip keeps DISK and adds the GPU.
-  test(`on touch the strip with ${label} keeps DISK (#102)`, { timeout: 60000 }, async (context) => {
+  test(`the strip with ${label}: its parts in order; the card spells every reading (#102, #167 acceptance 5)`, { timeout: 60000 }, async (context) => {
     const f = await gpuFixture();
-    const app = await f.mount(context, { modules: [], setup(w) {
-      w.Element.prototype.getAnimations = () => [];
-      w.localStorage.setItem('tmux_layout_mode', 'mobile');
-    } });
+    const app = await f.mount(context, { modules: [], setup: (w) => withGeometry(w, 400) });
     try {
-      (app.window as unknown as { __gpu: { reading: unknown } }).__gpu.reading = reading;
+      host(app).reading = reading;
       context.mock.timers.tick(20_000);
-      await until(app, () => !!app.document.querySelector('.sysvitals'));
-      const sv = [...app.document.querySelectorAll<HTMLElement>('.sysvitals .sv')];
-      const gpu = (parts as readonly string[]).includes('GPU');
-      assert.deepEqual(sv.map((e) => e.querySelector('.sv-k')?.textContent), gpu ? ['CPU', 'MEM', 'DISK', 'GPU'] : ['CPU', 'MEM', 'DISK']);
-      if (gpu) assert.equal(sv[3]!.querySelector('.sv-v')?.textContent, strip);
-    } finally { await app.unmount(); }
-  });
-  test(`the strip with ${label}: its metrics in order, the GPU with its own dot (#102)`, { timeout: 60000 }, async (context) => {
-    const f = await gpuFixture();
-    const app = await f.mount(context, { modules: [], setup(w) {
-      w.Element.prototype.getAnimations = () => [];
-      w.localStorage.setItem('tmux_layout_mode', 'desktop'); // a pointer device: the hover card opens
-    } });
-    try {
-      (app.window as unknown as { __gpu: { reading: unknown } }).__gpu.reading = reading;
-      context.mock.timers.tick(20_000);
-      await until(app, () => !!app.document.querySelector('.sysvitals'));
-      const sv = [...app.document.querySelectorAll<HTMLElement>('.sysvitals .sv')];
-      assert.deepEqual(sv.map((e) => e.querySelector('.sv-k')?.textContent), parts);
-      if ((parts as readonly string[]).includes('GPU')) {
-        assert.ok(sv[2]!.classList.contains('gpu'), 'its own category class');
-        assert.equal(sv[2]!.querySelector('.sv-v')?.textContent, strip);
-        // The hover card: one line per GPU, spelled out.
-        const enter = new app.window.Event('pointerenter');
-        Object.defineProperty(enter, 'pointerType', { value: 'mouse' });
-        app.document.querySelector('.sysvitals')!.dispatchEvent(enter);
-        context.mock.timers.tick(500);
-        await until(app, () => !!app.document.querySelector('.hover-card'));
-        const hc = app.document.querySelector('.hover-card')!;
-        const dt = [...hc.querySelectorAll('dt')].map((e) => e.textContent);
-        const dd = [...hc.querySelectorAll('dd')].map((e) => e.textContent);
-        assert.ok(dt.some((t) => /Disk|磁盘/u.test(t ?? '')), `DISK is in the card: ${dt}`);
-        assert.deepEqual(dt.slice(-gpuRows!.length).map((t, i) => [t, dd.at(-gpuRows!.length + i)]), gpuRows, 'one line per GPU');
-        for (const v of dd.slice(-gpuRows!.length)) {
-          const name = (reading as unknown as { gpus: { name: string }[] }).gpus[0]!.name;
-          assert.ok(/^\d/u.test(v ?? '') && v!.indexOf('%') < v!.indexOf(name), `the numbers precede the name: ${v}`);
-        }
-      } else {
-        assert.equal(app.document.querySelector('.sv.gpu'), null, 'no GPU: nothing new in the corner');
-      }
+      await until(app, () => shownKeys(app.document).length > 0);
+      assert.deepEqual(shownKeys(app.document), parts);
+      const card = await openCard(app, context);
+      assert.ok(card.some(([t]) => /Disk|磁盘/u.test(t ?? '')), 'DISK is in the card');
+      assert.deepEqual(card.slice(card.length - gpuRows.length), gpuRows, 'one line per GPU, numbers first');
+      if (!gpuRows.length) assert.equal(app.document.querySelector('.sv.gpu, .sv.vmem'), null, 'no GPU: nothing new in the corner');
     } finally { await app.unmount(); }
   });
 }
 
-// Board #103 (leader note 13): a server name puts itself on row 1 and the readings on row 2, on every
-// layout, GPU or not; Single (no name) is one row. The strip reports its row count to its host (App
-// reserves the bar's height from it, desktop sidebars and the phone drawer alike).
-for (const [label, reading, mode, tag, rows] of [
-  ['touch, a GPU', { ...base, gpu: { name: 'NVIDIA L4', count: 1, util_pct: 100, mem_used: 16 * G, mem_total: 22 * G }, gpus: null }, 'mobile', 'remote-a', 2],
-  ['touch, no GPU', { ...base, gpu: null, gpus: null }, 'mobile', 'remote-a', 2],
-  ['desktop, no GPU', { ...base, gpu: null, gpus: null }, 'desktop', 'remote-a', 2],
-  ['desktop, Single', { ...base, gpu: null, gpus: null }, 'desktop', null, 1],
-] as const) {
-  test(`${label}: the strip is ${rows} row(s) (#103)`, { timeout: 60000 }, async (context) => {
-    const f = await gpuFixture();
-    const app = await f.mount(context, { modules: [], setup(w) {
-      w.Element.prototype.getAnimations = () => [];
-      w.localStorage.setItem('tmux_layout_mode', mode);
-    } });
-    try {
-      const host = (app.window as unknown as { __gpu: { reading: unknown; tag: unknown; rows: number } }).__gpu;
-      host.tag = tag;
-      host.reading = reading;
-      context.mock.timers.tick(20_000);
-      await until(app, () => !!app.document.querySelector('.sysvitals'));
-      const v = app.document.querySelector<HTMLElement>('.sysvitals')!;
-      // The readings are ONE line (validator note 82: a wrapping flex row let the worst reading's GPU part
-      // fall to a third line); the tag is the line above it.
-      const kids = [...v.children].map((e) => e.classList.contains('server-tag') ? 'tag' : e.classList.contains('sv-line') ? [...e.querySelectorAll('.sv-k')].map((k) => k.textContent) : '?');
-      const readings = mode === 'mobile' && reading.gpu ? ['CPU', 'MEM', 'DISK', 'GPU'] : mode === 'mobile' ? ['CPU', 'MEM', 'DISK'] : reading.gpu ? ['CPU', 'MEM', 'GPU'] : ['CPU', 'MEM', 'DISK'];
-      assert.deepEqual(kids, [...(tag ? ['tag'] : []), readings]);
-      assert.equal(v.classList.contains('two-rows'), rows === 2);
-      assert.equal(host.rows, rows, 'the host is told the row count');
-    } finally { await app.unmount(); }
-  });
-}
+test('a second row only when not even CPU fits beside the name; the host is told, and follows a resize (#167)', { timeout: 60000 }, async (context) => {
+  const f = await gpuFixture();
+  const app = await f.mount(context, { modules: [], setup: (w) => withGeometry(w, 120) });
+  try {
+    const h = host(app);
+    h.tag = 'ip-172-31-5-18-west'; // 19 characters: 114 px, CPU cannot sit beside it in 120
+    h.reading = { ...base, gpu: gpuOf(37, 16 * G), gpus: null };
+    context.mock.timers.tick(20_000);
+    await until(app, () => shownKeys(app.document).length > 0);
+    assert.deepEqual(lines(app.document), [['name'], ['CPU', 'MEM']], 'the name alone, then the parts that fit a row');
+    assert.ok(app.document.querySelector('.sysvitals')!.classList.contains('two-rows'));
+    assert.equal(h.rows, 2);
+    geoOf(app).resize(400);
+    await app.flush(); await app.flush();
+    assert.deepEqual(lines(app.document), [['name', 'CPU', 'MEM', 'GPU', 'VMEM']], 'wide: one row, DISK to the card');
+    assert.equal(h.rows, 1, 'the host is told one row again');
+    h.tag = null;
+    await app.flush(); await app.flush();
+    assert.deepEqual(lines(app.document), [['CPU', 'MEM', 'GPU', 'VMEM', 'DISK']], 'Single: the name s room goes to DISK');
+  } finally { await app.unmount(); }
+});
+
+test('the probe is out of the accessibility tree and the layout, and is not the strip s text (#167 condition b)', { timeout: 60000 }, async (context) => {
+  const f = await gpuFixture();
+  const app = await f.mount(context, { modules: [], setup: (w) => withGeometry(w, 100) });
+  try {
+    host(app).tag = 'remote-a';
+    host(app).reading = { ...base, gpu: gpuOf(37, 16 * G), gpus: null };
+    context.mock.timers.tick(20_000);
+    await until(app, () => shownKeys(app.document).length > 0);
+    const probe = app.document.querySelector<HTMLElement>('.sysvitals .sv-probe')!;
+    assert.equal(probe.getAttribute('aria-hidden'), 'true');
+    assert.deepEqual([...probe.querySelectorAll('[data-k]')].map((e) => e.textContent), ['CPU100%', 'MEM9.9/60G', 'GPU100%', 'VMEM100%', 'DISK1.9/1.9T'], 'the widest forms');
+    assert.deepEqual(shownKeys(app.document), ['CPU'], 'the strip shows only what fits');
+    assert.equal(probe.querySelector('.sv-v')!.closest('.sv-line'), null, 'the probe is no line of the strip');
+  } finally { await app.unmount(); }
+});
+
+test('before the strip has a width it lays every part in one row, and a hidden strip keeps its last fit (#167 condition a)', { timeout: 60000 }, async (context) => {
+  const f = await gpuFixture();
+  const app = await f.mount(context, { modules: [], setup: (w) => withGeometry(w, 0, 'mobile') });
+  try {
+    const h = host(app);
+    h.tag = 'remote-a';
+    h.reading = { ...base, gpu: gpuOf(37, 16 * G), gpus: null };
+    context.mock.timers.tick(20_000);
+    await until(app, () => shownKeys(app.document).length > 0);
+    assert.deepEqual(lines(app.document), [['name', 'CPU', 'MEM', 'GPU', 'VMEM', 'DISK']], 'unmeasured (a closed drawer): one row of everything');
+    geoOf(app).resize(259.2); // the 320 px drawer opens
+    await app.flush(); await app.flush();
+    assert.deepEqual(lines(app.document), [['name', 'CPU', 'MEM', 'GPU']], 'measured: 48 + 42 + 60 + 42 and three gaps = 219 of 259.2; VMEM would need 276');
+    geoOf(app).resize(0); // closed again
+    await app.flush(); await app.flush();
+    assert.deepEqual(lines(app.document), [['name', 'CPU', 'MEM', 'GPU']], 'hidden: the last fit stays');
+    assert.deepEqual(Array.from(h.history), [1], 'never another height');
+  } finally { await app.unmount(); }
+});
 
 // Validator, #103 note 16: a reading with nothing to show (every value unavailable) draws no strip, so
 // with a server name the host is told ONE row (its bar stays 24 px), never a blank 48.
@@ -180,8 +247,7 @@ test('a named reading with nothing to show draws no strip and reports one row (#
   } finally { await app.unmount(); }
 });
 
-// Board #124 (leader notes 14, 17): under a finger in the DESKTOP layout (a foldable's inner screen) the strip
-// keeps its desktop form, CPU MEM GPU, and DISK stays on the card; a finger cannot hover, so a TAP opens the
+// Board #124 (leader notes 14, 17): under a finger in the DESKTOP layout (a foldable's inner screen); a finger cannot hover, so a TAP opens the
 // card the strip declares tap-free, and the next press anywhere else closes it. No touch screen: a click is a
 // click and opens nothing.
 for (const touch of [true, false]) {
@@ -197,7 +263,7 @@ for (const touch of [true, false]) {
       (app.window as unknown as { __gpu: { reading: unknown } }).__gpu.reading = { ...base, gpu: { name: 'NVIDIA L4', count: 1, util_pct: 100, mem_used: 16 * G, mem_total: 22 * G }, gpus: null };
       context.mock.timers.tick(20_000);
       await until(app, () => !!app.document.querySelector('.sysvitals'));
-      assert.deepEqual([...app.document.querySelectorAll('.sysvitals .sv-k')].map((e) => e.textContent), ['CPU', 'MEM', 'GPU'], 'the desktop form');
+      assert.deepEqual(shownKeys(app.document), ['CPU', 'MEM', 'GPU', 'VMEM', 'DISK'], 'no width measured: every part');
       app.document.querySelector<HTMLElement>('.sysvitals')!.click();
       await app.flush(); await app.flush();
       if (!touch) { assert.equal(app.document.querySelector('.hover-card'), null); return; }

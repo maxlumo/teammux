@@ -8927,12 +8927,12 @@ test('③c-5: the system status is the FOCUSED server s reading, named beside th
     return id === 'b' ? { cpu_pct: 90, mem_used: 9, mem_total: 10, disk_used: 1, disk_total: 10 } : { cpu_pct: 10, mem_used: 1, mem_total: 10, disk_used: 1, disk_total: 10 };
   } } });
   for (let i = 0; i < 30 && sideRows(h).length < 4; i++) { await h.app.advance(500); await h.settle(); }
-  const vitals = () => h.app.document.querySelector('.sysvitals')?.textContent ?? '';
+  const vitals = () => [...h.app.document.querySelectorAll('.sysvitals .sv-line')].map((e) => e.textContent).join(' '); // the strip's lines, never its probe (#167)
   release('a');
   for (let i = 0; i < 4; i++) { await h.app.advance(50); await h.settle(); }
   assert.match(vitals(), /10\s*%|CPU10/u, `A s reading: ${vitals()}`);
   assert.ok(!events.some((e) => e === 'rpc@b:systemStatus'), 'only the focus is polled (D4): B never asked');
-  assert.equal(h.app.document.querySelector('.sysvitals .server-tag')?.textContent, 'alpha', 'the name sits BESIDE the reading (not hover-only: coarse input has no hover)');
+  assert.equal(h.app.document.querySelector('.sysvitals .sv-line .server-tag')?.textContent, 'alpha', 'the name sits BESIDE the reading (not hover-only: coarse input has no hover)');
   await hoverOn(h, h.app.document.querySelector('.sysvitals')!);
   assert.match(cardText(h), /alpha/u, `and the card names it too: ${cardText(h)}`);
   // Let A's interval fire once more so an A request is IN FLIGHT when the
@@ -8949,7 +8949,7 @@ test('③c-5: the system status is the FOCUSED server s reading, named beside th
   release('b');
   for (let i = 0; i < 4; i++) { await h.app.advance(50); await h.settle(); }
   assert.match(vitals(), /90\s*%|CPU90/u, `B s reading, not A s or a sum: ${vitals()}`);
-  assert.equal(h.app.document.querySelector('.sysvitals .server-tag')?.textContent, 'beta', 'named B');
+  assert.equal(h.app.document.querySelector('.sysvitals .sv-line .server-tag')?.textContent, 'beta', 'named B');
   // NOW A's old request answers, late: dropped, B's reading stands.
   release('a');
   for (let i = 0; i < 4; i++) { await h.app.advance(50); await h.settle(); }
@@ -8970,7 +8970,7 @@ test('③c-5: the system status is the FOCUSED server s reading, named beside th
   release('a');
   for (let i = 0; i < 4; i++) { await h.app.advance(50); await h.settle(); }
   assert.match(vitals(), /10\s*%|CPU10/u, `the final owner s answer lands: ${vitals()}`);
-  assert.equal(h.app.document.querySelector('.sysvitals .server-tag')?.textContent, 'alpha');
+  assert.equal(h.app.document.querySelector('.sysvitals .sv-line .server-tag')?.textContent, 'alpha');
 });
 
 test('③c-5 (Aggregate, one included member): the reading is still named — the name is the identity of the number, not the >1 tag rule', async (context) => {
@@ -8978,7 +8978,7 @@ test('③c-5 (Aggregate, one included member): the reading is still named — th
     ...twoServers({ live: JSON.stringify({ page: 'hub' }), parked: JSON.stringify({ page: 'hub' }) }), tmux_layout_mode: 'desktop',
   }, ['b']), undefined, { ...sandbox, rpc: { ...twoHubs(), systemStatus: async () => ({ cpu_pct: 10, mem_used: 1, mem_total: 10, disk_used: 1, disk_total: 10 }) } });
   for (let i = 0; i < 6; i++) { await h.app.advance(500); await h.settle(); }
-  assert.equal(h.app.document.querySelector('.sysvitals .server-tag')?.textContent, 'alpha', 'named with B excluded');
+  assert.equal(h.app.document.querySelector('.sysvitals .sv-line .server-tag')?.textContent, 'alpha', 'named with B excluded');
   assert.equal(h.app.document.querySelector('.scope-tree:not(.held) .chat-head .server-tag'), null, 'while the page heads follow the >1 rule and are untagged');
 });
 
@@ -8987,7 +8987,7 @@ test('③c-5 (Single): the status card names no server', async (context) => {
     ...twoServers({ live: JSON.stringify({ page: 'hub' }), parked: JSON.stringify({ page: 'hub' }) }), tmux_layout_mode: 'desktop',
   }, undefined, { ...sandbox, rpc: { ...twoHubs(), systemStatus: async () => ({ cpu_pct: 10, mem_used: 1, mem_total: 10, disk_used: 1, disk_total: 10 }) } });
   for (let i = 0; i < 6; i++) { await h.app.advance(500); await h.settle(); }
-  assert.equal(h.app.document.querySelector('.sysvitals .server-tag'), null, 'no name beside the reading');
+  assert.equal(h.app.document.querySelector('.sysvitals .sv-line .server-tag'), null, 'no name beside the reading');
   await hoverOn(h, h.app.document.querySelector('.sysvitals')!);
   assert.doesNotMatch(cardText(h), /alpha|beta/u, `no server in the card: ${cardText(h)}`);
   assert.equal(h.app.document.querySelector('.scope-tree:not(.held) .scratch-tools .server-tag'), null, 'nor on the scratch cluster');

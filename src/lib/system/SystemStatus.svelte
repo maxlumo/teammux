@@ -18,9 +18,8 @@
   // not ask" is not "there is nothing", the roster's lesson), and nothing at
   // all renders until the first successful reading (the verdict rule — no
   // flash of zeros).
-  import { sysDetail, sysParts, sysRows, SYS_POLL_MS, SYS_POLL_MIN_MS, type SystemStatus } from './system.ts';
+  import { sysDetail, sysFit, sysParts, sysSlots, SYS_POLL_MS, SYS_POLL_MIN_MS, type SystemStatus } from './system.ts';
   import { hoverInfo } from '../ui/hover.ts';
-  import { layout } from '../app/layout.svelte.ts';
   import ServerTag from '../ui/ServerTag.svelte';
   import { untrack } from 'svelte';
   import { t } from '../core/i18n.svelte.ts';
@@ -50,17 +49,48 @@
      * the old handle's is never shown under the new name. Unanswered = no
      * reading, never a relabelled old number. */
     owner?: unknown;
-    /** OUT: the rows the strip takes (board 102 round 6), so the host can
-     * reserve that height. 1 until a reading says otherwise. */
+    /** OUT: the rows the strip takes (board 167: 2 only when not even CPU
+     * fits beside the name), so the host can reserve that height. 1 until a
+     * measurement says otherwise. */
     rows?: 1 | 2;
   } = $props();
 
   let status = $state<SystemStatus | null>(null);
-  // Touch has no hover card (ui/hover.ts), so its strip keeps every reading
-  // the card would carry that fits (board 102, round 4).
-  const parts = $derived(sysParts(status, { touch: layout.phone }));
-  // The row count and the render gate below are ONE definition: the parts drawn.
-  const twoRows = $derived(sysRows(parts, { tag }) === 2);
+  const parts = $derived(sysParts(status));
+  // What fits is decided on each part's WIDEST form (board 167 rule 3), which
+  // a hidden probe renders with the strip's own markup; a changing number
+  // never changes the fit. Only the strip's width, a font load (both through
+  // the one observer) or what the reading reports (a GPU appears, another
+  // total: the effect) re-decide it.
+  const slots = $derived(sysSlots(parts));
+  let box = $state<HTMLElement>();
+  let probe = $state<HTMLElement>();
+  // null = not measured yet: every part in one row (sysFit's avail 0).
+  let fit = $state<{ rows: 1 | 2; keys: string[] } | null>(null);
+  function measure() {
+    if (!box || !probe) return;
+    const avail = box.getBoundingClientRect().width;
+    if (!(avail > 0)) return; // hidden (a closed drawer, a collapsed sidebar): keep the last fit
+    const line = box.querySelector('.sv-line');
+    const gap = parseFloat(getComputedStyle(line ?? box).columnGap) || 0;
+    const width = (el: Element) => el.getBoundingClientRect().width;
+    const tagEl = probe.querySelector('.server-tag');
+    fit = sysFit([...probe.querySelectorAll<HTMLElement>('[data-k]')].map((el) => ({ k: el.dataset.k ?? '', w: width(el) })),
+      { avail, gap, tag: tagEl ? width(tagEl) : null });
+  }
+  // After the DOM shows the new slots (an effect runs after the update and
+  // before the frame is painted), so the first painted frame is already fitted.
+  $effect(() => { void slots; void tag; measure(); });
+  $effect(() => {
+    if (!box || !probe || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => measure());
+    ro.observe(box);
+    ro.observe(probe);
+    return () => ro.disconnect();
+  });
+  const shown = $derived(fit ? parts.filter((p) => fit!.keys.includes(p.k)) : parts);
+  // The row count and the render gate below read the same parts.
+  const twoRows = $derived(!!fit && fit.rows === 2 && parts.length > 0);
   $effect(() => { rows = twoRows ? 2 : 1; });
   const tempo = $derived(Math.max(SYS_POLL_MIN_MS, interval));
   // The full reading rides the ONE hover card (motion.md §1.16), not a native
@@ -104,18 +134,28 @@
 </script>
 
 {#if parts.length}
-  <!-- A quiet monitor readout, not three attention-seeking cards: tiny
-       categorical dots aid scanning, muted labels orient, and only the mono
-       readings use full ink. The hover card carries the complete reading.
-       The owner's name leads it when there is one (the one tag atom). -->
-  <div class="sysvitals appear" class:two-rows={twoRows} use:hoverInfo={{ get: detail, tap: true }}>
-    <ServerTag name={tag} />
+  <!-- A quiet monitor readout, not cards: tiny categorical dots aid scanning,
+       muted labels orient, and only the mono readings use full ink. One row:
+       the owner's name, then the parts that fit (sysFit); the hover card
+       carries the complete reading. -->
+  <div class="sysvitals appear" class:two-rows={twoRows} bind:this={box} use:hoverInfo={{ get: detail, tap: true }}>
+    {#if twoRows}<span class="sv-line"><ServerTag name={tag} /></span>{/if}
     <span class="sv-line">
-    {#each parts as p (p.k)}
-      <span class="sv" class:cpu={p.k === 'CPU'} class:mem={p.k === 'MEM'} class:disk={p.k === 'DISK'} class:gpu={p.k === 'GPU'}>
-        <span class="sv-k">{p.k}</span><span class="sv-v">{p.v}</span>
-      </span>
-    {/each}
+      {#if !twoRows}<ServerTag name={tag} />{/if}
+      {#each shown as p (p.k)}
+        <span class="sv" class:cpu={p.k === 'CPU'} class:mem={p.k === 'MEM'} class:disk={p.k === 'DISK'} class:gpu={p.k === 'GPU'} class:vmem={p.k === 'VMEM'}>
+          <span class="sv-k">{p.k}</span><span class="sv-v">{p.v}</span>
+        </span>
+      {/each}
+    </span>
+    <!-- The measuring probe (board 167): each part at its widest form and the
+         name, in the strip's own markup, out of the accessibility tree and of
+         the layout. Nothing reads the strip's text from it. -->
+    <span class="sv-probe" aria-hidden="true" bind:this={probe}>
+      <ServerTag name={tag} />
+      {#each slots as p (p.k)}
+        <span class="sv" data-k={p.k}><span class="sv-k">{p.k}</span><span class="sv-v">{p.widest}</span></span>
+      {/each}
     </span>
   </div>
 {/if}
@@ -125,32 +165,28 @@
     width: 100%;
     min-width: 0;
     display: flex;
-    gap: 9px;
     align-items: center;
     font-size: var(--fs-micro);
     line-height: 1;
     user-select: none;
     white-space: nowrap;
   }
-  /* The readings are one line that never wraps. In one row it is not a box
-     at all (`display: contents`, so the readings flow beside the name as
-     always); in two rows (board 102 round 6) the name is row 1 and this line
-     row 2, each one band of the strip's 24 px height. A reading too wide for
-     row 2 ellipsizes as in one row, never falls to a third line (validator
-     note 82, leader note 84). */
-  .sv-line { display: contents; }
+  /* One line of the strip: the name and the parts that fit, never wrapping
+     (validator note 82 on board 102). Two lines only when not even CPU fits beside
+     the name (board 167): the name alone, then the parts, each one band of
+     the strip's height. */
+  .sv-line {
+    display: flex;
+    gap: 9px;
+    width: 100%;
+    min-width: 0;
+    align-items: center;
+  }
   .sysvitals.two-rows {
     height: 100%;
     flex-direction: column;
     align-items: flex-start;
     justify-content: space-around;
-  }
-  .two-rows .sv-line {
-    display: flex;
-    gap: inherit;
-    width: 100%;
-    min-width: 0;
-    align-items: center;
   }
   .sv {
     --sv-hue: var(--accent);
@@ -172,8 +208,11 @@
   }
   .sv.mem { --sv-hue: var(--status-purple); }
   .sv.disk { --sv-hue: var(--status-ok); }
-  /* The GPU (board 102): the theme's orange, an existing status token. */
+  /* The GPU's utilization (board 102, 167): the theme's orange. VMEM is
+     memory, so it wears memory's violet; the labels tell the two apart and
+     the order never sets them side by side (board 167). */
   .sv.gpu { --sv-hue: var(--status-hot); }
+  .sv.vmem { --sv-hue: var(--status-purple); }
   .sv-k {
     flex: none;
     color: var(--text2);
@@ -189,4 +228,15 @@
     font-weight: 500;
     font-variant-numeric: tabular-nums;
   }
+  /* Takes no space and is never seen; its parts keep their natural width. */
+  .sv-probe {
+    position: absolute;
+    left: 0;
+    top: 0;
+    display: flex;
+    width: max-content;
+    visibility: hidden;
+    pointer-events: none;
+  }
+  .sv-probe .sv { flex: none; }
 </style>

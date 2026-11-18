@@ -14,33 +14,32 @@ phone:
 - **MEM** — used/total, one shared unit (e.g. `3.4/16G`).
 - **DISK** — used/total of the root filesystem, one shared unit.
 
-**GPU** (board #102, owner 2026-11-10: "系统资源状态那里如果是我们这种gpu机器要显示
-状态 显存利用率"): on a server with an NVIDIA GPU the strip reads CPU, MEM,
-**GPU**, where GPU is the VRAM used as a percentage of the total
-(`GPU 72%`; several GPUs: summed VRAM). On the desktop, DISK and the GPU's utilization move to the hover
-card, which spells every reading: CPU, MEM, DISK, and one line per GPU,
-numbers first and the name last (`100.0% · 16.13/22.49G (72%) · NVIDIA L4`:
-utilization to one decimal, VRAM as a two-decimal fraction and its
-percentage, the name as room allows), so a long model name can lose only its own tail to the card's
-one-line ellipsis; with several cards each line is labelled by its position in
-the reading (`GPU 0`, `GPU 1`), so cards of the same model stay distinct.
-The position is `nvidia-smi`'s index only when no earlier card failed to read
-(a card that fails is left out). Touch has no hover card, so the phone
-drawer keeps DISK and shows all four: CPU, MEM, DISK, GPU (VRAM percent);
-the GPU's utilization has no touch surface (round 4, reviewer note 42,
-leader's ruling). In Aggregate, where the server's name sits beside the
-reading, a SHOWN name takes its own row on every layout: the strip is two
-rows (the name, then the readings) and the sidebar or drawer reserves both
-(#102 round 6 for touch + GPU; #103 for every layout, by the owner's
-delegation 2026-11-14). Single, a tagless Aggregate and a reading that
-renders nothing stay one 24 px row (#103: the row count is derived from
-the same rendered parts as the strip). Known limit: on a 320 px phone, CPU 100%, a three-digit
-MEM and GPU 100% together are 1.5 px too wide and every value shows an
-ellipsis (design doc, § GPUs). The one-row strip is 24 px high (#326) and its readout gets 201 px
-on the desktop beside the scratch button; four metrics need 242 px or more
-in any form (measured), so one had to leave, and DISK changes slowest
-(leader's ruling, #102 note 5; the owner was asked). Without a GPU, or when
-the reading fails, the strip is exactly the three above.
+**GPU** (board #102, owner 2026-11-10: "系统资源状态那里如果是我们这种gpu机器要显示状态 显存利用
+率"; board #167, owner 2026-11-18: "gpu 应该写的还是和核心的利用率更合理", VRAM "用 VMEM
+单独写出来"): on a server with an NVIDIA GPU two more parts exist: **GPU**, the
+core utilization in percent (several GPUs: the highest card's), and **VMEM**,
+the VRAM used as a percentage of the total (several GPUs: summed). A card that
+reports no utilization has no GPU part and VMEM still shows; no VRAM total,
+neither. The hover card spells every reading: CPU, MEM, DISK, and one line per
+GPU, numbers first and the name last (`37.0% · 16.13/22.49G (72%) · NVIDIA L4`:
+utilization to one decimal, VRAM as a two-decimal fraction and its percentage),
+labelled by position (`GPU 0`, `GPU 1`) when there are several, so cards of the
+same model stay distinct. The position is `nvidia-smi`'s index only when no
+earlier card failed to read.
+
+**One row (board #167, owner 2026-11-18: "这里一行能放下，就不用分拆两行了，一行就
+行").** On every layout the strip is one 24 px row: the server's name (in
+Aggregate), then CPU, MEM, GPU, VMEM, DISK in that order, each whole, as many as
+fit. What fits is decided on each part's widest form for the reported totals
+(`100%`, `100/128G`), never on the current numbers, so a changing number never
+changes the row or which parts show; only a width change or a change in what the
+server reports does. What does not fit is in the hover card, opened by hover
+with a mouse and by a tap with a finger (#124). The strip is two rows (48 px)
+only when not even CPU fits beside the name: the name alone, then the parts.
+The cost, measured: at the default sidebar (240 px) in Aggregate a GPU machine
+shows the name, CPU and MEM; on a phone a GPU machine's DISK is in the card; the
+name `seoul` shares the row with CPU, MEM, GPU and VMEM from a sidebar of about
+330 px. Without a GPU, or when the reading fails, the parts are the three above.
 
 ## Behaviour
 
@@ -51,10 +50,10 @@ the reading fails, the strip is exactly the three above.
   row above the safe area. It never draws or reserves a row under the main
   terminal/content area.
 - **Compact, quiet monitor treatment.** The strip is one 24px row, two
-  (48px) only when a shown server name takes its own row (#103). CPU,
-  MEM, and DISK keep their natural widths and flow left — never three equal
+  (48px) only when not even CPU fits beside a shown server name (#167). The
+  parts keep their natural widths and flow left — never three equal
   columns. They form one unboxed readout with only restrained 4px
-  accent/purple/green (and, with a GPU, orange) dots, muted labels, and clear mono values. There are no
+  accent/purple/green (and, with a GPU, orange for GPU and purple for VMEM) dots, muted labels, and clear mono values. There are no
   per-metric coloured cards, borders, or fills competing with project work.
 - **Low refresh.** One reading every ~20 seconds. This is a glanceable
   number, not a monitor; the tempo is also the CPU measurement window (see

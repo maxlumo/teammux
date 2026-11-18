@@ -40,7 +40,14 @@ test('fail-soft: a failed load keeps the last reading; nothing renders before th
 });
 
 test('the full reading is the ONE hover card, never a native title (motion.md §1.16, board #86)', () => {
-  assert.match(source, /<div class="sysvitals appear" class:two-rows=\{twoRows\} use:hoverInfo=\{\{ get: detail, tap: true \}\}>/u, 'the corner wears the shared hover card, opened by a tap under a coarse input (#124)');
+  assert.match(source, /<div class="sysvitals appear" class:two-rows=\{twoRows\} bind:this=\{box\} use:hoverInfo=\{\{ get: detail, tap: true \}\}>/u, 'the corner wears the shared hover card, opened by a tap under a coarse input (#124)');
+  // Board #167: the fit is measured on a probe that is out of the accessibility tree and takes no space,
+  // through ONE observer, and decided by the pure sysFit.
+  assert.match(source, /<span class="sv-probe" aria-hidden="true" bind:this=\{probe\}>/u, 'the probe is hidden from assistive tech');
+  assert.match(source, /\.sv-probe \{[^}]*position: absolute;[^}]*visibility: hidden;[^}]*pointer-events: none;/u, 'and from the layout');
+  assert.equal((source.match(/new ResizeObserver/gu) ?? []).length, 1, 'one observer');
+  assert.match(source, /fit = sysFit\(/u, 'one fit function');
+  assert.ok(!/layout\.phone|touch:/u.test(source), 'one rule on every layout (#167 ruling 1)');
   assert.ok(!/title=/u.test(source), 'no native title beside the card — a second tooltip species');
   assert.match(source, /sysDetail\(status\)/u, 'the card spells the full numbers the corner abbreviates');
 });
@@ -56,6 +63,8 @@ test('the sidebar monitor uses quiet token dots and readable value ink', () => {
   // Board #102: the GPU is a fourth explicit category, an existing status token.
   assert.match(source, /class:gpu=\{p\.k === 'GPU'\}/u, 'the GPU category is explicit');
   assert.match(source, /\.sv\.gpu \{ --sv-hue: var\(--status-hot\); \}/u, 'GPU uses the theme orange');
+  assert.match(source, /class:vmem=\{p\.k === 'VMEM'\}/u, 'the VMEM category is explicit (#167)');
+  assert.match(source, /\.sv\.vmem \{ --sv-hue: var\(--status-purple\); \}/u, 'VMEM is memory: memory s violet (#167)');
   const metricRule = source.match(/\.sv \{[^}]*\}/u)?.[0] ?? '';
   assert.match(metricRule, /flex: 0 1 auto/u,
     'metrics keep natural width and flow from the left — never equal thirds');

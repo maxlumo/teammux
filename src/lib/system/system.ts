@@ -75,47 +75,86 @@ export function fmtPair(used: number, total: number): string {
   return `${one(Math.max(0, used))}/${one(total)}${UNITS[u]}`;
 }
 
-/** What the corner SAYS. Null/absent readings yield [] (the verdict rule:
- * render nothing rather than a row of zeros); each unknowable field simply
- * drops its part — a first sample shows MEM/DISK and picks CPU up next tick. */
-export function sysParts(s: SystemStatus | null | undefined, { touch = false }: { touch?: boolean } = {}): { k: string; v: string }[] {
+/** The parts of the strip, in their one order (board #167, the owner 2026-11-18 09:08: "gpu 应该写的
+ *还是和核心的利用率更合理", VRAM "用 VMEM 单独写出来"). */
+export type SysKey = 'CPU' | 'MEM' | 'GPU' | 'VMEM' | 'DISK';
+export interface SysPart {
+  k: SysKey;
+  /** What the strip shows now. */
+  v: string;
+  /** The widest string this part can show for the reported totals (#167 rule 3): the fit is
+   * decided on it, so a changing number never changes what fits. */
+  widest: string;
+}
+
+/** The widest pair fmtPair can print for one total: the total over itself, or a one-decimal used
+ * value (`9.9/60G`) when the total's unit has decimals and that string is longer. Mono digits are
+ * one width, so the longer string is the wider one. */
+function widestPair(total: number): string {
+  const whole = fmtPair(total, total);
+  let scale = 1;
+  while (total / scale >= 1024 && scale < 1024 ** (UNITS.length - 1)) scale *= 1024;
+  const decimal = scale > 1 ? fmtPair(Math.min(total, 9.9 * scale), total) : whole;
+  return decimal.length > whole.length ? decimal : whole;
+}
+
+const pctText = (v: number) => `${Math.round(clampPct(v))}%`;
+
+/** What the corner CAN SAY, in the strip's order CPU, MEM, GPU, VMEM, DISK (#167). Null/absent
+ * readings yield [] (the verdict rule: render nothing rather than a row of zeros); each unknowable
+ * field drops its part: a first sample has no CPU, a card without utilization no GPU, a GPU without
+ * a VRAM total neither GPU nor VMEM (#167 rule 4). Which of them the strip shows is `sysFit`'s. */
+export function sysParts(s: SystemStatus | null | undefined): SysPart[] {
   if (!s) return [];
-  const parts: { k: string; v: string }[] = [];
-  if (s.cpu_pct !== null && s.cpu_pct !== undefined && Number.isFinite(s.cpu_pct)) {
-    parts.push({ k: 'CPU', v: `${Math.round(Math.min(100, Math.max(0, s.cpu_pct)))}%` });
-  }
-  if (s.mem_total > 0) parts.push({ k: 'MEM', v: fmtPair(s.mem_used, s.mem_total) });
-  // The GPU (board #102, leader's ruling note 5): the strip is 24 px and, on
-  // the desktop, 201 px wide, and four metrics do not fit (measured). With a
-  // GPU the strip reads CPU, MEM, GPU, where GPU is the VRAM (显存) used, in
-  // percent; DISK and the GPU's utilization move to the hover card, which spells
-  // every one of them. Without a GPU: today's three. Touch has no hover card
-  // (reviewer note 42, round 4), so there DISK stays and the GPU follows it;
-  // the drawer holds all four (measured at 390 and 320 px).
+  const parts: SysPart[] = [];
+  if (isPct(s.cpu_pct)) parts.push({ k: 'CPU', v: pctText(s.cpu_pct), widest: '100%' });
+  if (s.mem_total > 0) parts.push({ k: 'MEM', v: fmtPair(s.mem_used, s.mem_total), widest: widestPair(s.mem_total) });
   const g = s.gpu;
-  const gpu = !!g && g.mem_total > 0;
-  if ((touch || !gpu) && s.disk_total > 0) parts.push({ k: 'DISK', v: fmtPair(s.disk_used, s.disk_total) });
-  // The VRAM as a percentage (round 5, leader note 56): '16/22G' clipped
-  // the 320 px drawer beside a 100% CPU and a three-digit MEM; a percent
-  // fits every width. The card keeps the fraction.
-  if (g && gpu) parts.push({ k: 'GPU', v: `${Math.round(clampPct((Math.max(0, g.mem_used) / g.mem_total) * 100))}%` });
+  if (g && g.mem_total > 0) {
+    // The summary's utilization is the highest card's, its VRAM the sum (system_status.rs).
+    if (isPct(g.util_pct)) parts.push({ k: 'GPU', v: pctText(g.util_pct), widest: '100%' });
+    parts.push({ k: 'VMEM', v: pctText((Math.max(0, g.mem_used) / g.mem_total) * 100), widest: '100%' });
+  }
+  if (s.disk_total > 0) parts.push({ k: 'DISK', v: fmtPair(s.disk_used, s.disk_total), widest: widestPair(s.disk_total) });
   return parts;
 }
 
+/** What the fit is decided on: the parts' widest forms, with CPU reserved while a reading lacks it
+ * (the server's first sample), so its arrival a tick later changes no fit (#167). */
+export function sysSlots(parts: readonly SysPart[]): { k: SysKey; widest: string }[] {
+  if (!parts.length) return [];
+  const slots = parts.map(({ k, widest }) => ({ k, widest }));
+  return slots[0]!.k === 'CPU' ? slots : [{ k: 'CPU', widest: '100%' }, ...slots];
+}
+
 const isPct = (v: number | null | undefined): v is number => v !== null && v !== undefined && Number.isFinite(v);
-/** How many 24 px rows the strip takes (board #103, leader note 13 by the
- * owner's delegation; #102 round 6 before it): a SHOWN server name takes a
- * row of its own, on every layout; the readings are the row under it,
- * exactly Single's. Measured, the name could not share one row with the
- * readings anywhere: on the 201 px desktop row even a one-letter name beside
- * CPU MEM DISK is -14 px, a 12-character one -64; on the 284 px phone row a
- * name plus four readings is -38 at 320. The name is never cut to fit the
- * numbers. It takes the parts the strip RENDERS (`sysParts`), the one gate
- * for both: no name (Single, a tagless Aggregate), or nothing to show (no
- * reading, or every value unavailable: the strip draws nothing) is one row,
- * the bar's own 24 px (validator, #103 note 16: a blank strip held 48). */
-export function sysRows(parts: readonly unknown[], { tag }: { tag: string | null | undefined }): 1 | 2 {
-  return !!tag && parts.length > 0 ? 2 : 1;
+
+/** Which parts the strip shows, and in how many rows (board #167, leader ruling 1 on the owner's
+ * "这里一行能放下，就不用分拆两行了，一行就行"): on every layout ONE row holds the name (when shown) and
+ * then the parts in order, each whole at its widest width, up to the first that does not fit; the
+ * rest are the hover card's, which spells every reading (hover with a fine pointer, a tap with a
+ * coarse one, #124). A second row exists only when not even the first part fits beside the name:
+ * then the name alone, and under it the parts that fit a row of their own. The name is never cut
+ * to fit the numbers (#103). `avail` 0 is a strip not laid out yet (hidden): everything, one row. */
+export function sysFit(
+  slots: readonly { k: string; w: number }[],
+  { avail, gap, tag }: { avail: number; gap: number; tag: number | null },
+): { rows: 1 | 2; keys: string[] } {
+  if (!(avail > 0)) return { rows: 1, keys: slots.map((s) => s.k) };
+  const lay = (start: number | null) => {
+    const keys: string[] = [];
+    let x = start;
+    for (const s of slots) {
+      const next = x === null ? s.w : x + gap + s.w;
+      if (next > avail + 0.01) break; // a float sum's last digit is not a pixel
+      keys.push(s.k);
+      x = next;
+    }
+    return keys;
+  };
+  const beside = lay(tag);
+  if (tag !== null && !beside.length && slots.length) return { rows: 2, keys: lay(null) };
+  return { rows: 1, keys: beside };
 }
 
 const clampPct = (v: number) => Math.min(100, Math.max(0, v));

@@ -4813,12 +4813,12 @@
      drawers is actually open. It then becomes the drawer's final reserved
      row, above the scrim and below dialogs; safe-area padding keeps the
      reading clear of the home indicator. */
-  /* The bar's one second height (board #103, leader note 13; #102 round 6
-     before it): a shown server name takes a row of its own, on every layout
-     (the name alone, then the readings, exactly Single's row). The strip,
-     the desktop sidebars' reservation and the open drawer's all follow
-     through this one variable. It is the one named exception to the desktop
-     bar's 24 px (#326): the name is never cut to fit the numbers. */
+  /* The bar's one second height (board #167, leader ruling 1; #103 before
+     it): the strip is one row, and two only when not even CPU fits beside a
+     shown server name (the name alone, then the parts). The strip, the
+     desktop sidebars' reservation and the open drawer's all follow through
+     this one variable. It is the one named exception to the desktop bar's
+     24 px (#326): the name is never cut to fit the numbers. */
   main.sys-two-rows { --sys-sidebar-h: calc(2 * 24px); }
   .touch-layout .sys-sidebar {
     display: none;

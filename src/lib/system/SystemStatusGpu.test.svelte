@@ -7,7 +7,11 @@
   let reading = $state(null);
   let tag = $state(null);
   let rows = $state(1);
-  globalThis.__gpu = { set reading(r) { reading = r; }, set tag(v) { tag = v; }, get rows() { return rows; } };
+  // Every row count the host was told, in order (board 167 condition a: the
+  // first measurement must not change the height).
+  const history = [];
+  $effect(() => { history.push(rows); });
+  globalThis.__gpu = { set reading(r) { reading = r; }, set tag(v) { tag = v; }, get rows() { return rows; }, history };
   const load = () => Promise.resolve(reading);
 </script>
 
