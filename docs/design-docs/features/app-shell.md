@@ -816,7 +816,16 @@ the device acceptance's instrument, and the leader rules the number again from t
 **The hover card under a finger** (leader, #124 notes 14-17). A finger never hovers, so the card arms on
 a mouse's dwell (`pointerType`) or a keyboard's focus in either layout. Where the element has NO tap
 action of its own, its call site declares it (`use:hoverInfo={{ get, tap: true }}`) and under
-`input.coarse` a tap opens the same card; a second tap or a press anywhere else closes it. Declared,
+`input.coarse` a tap opens the same card; a second tap or a press anywhere else closes it. **A finger
+is told from a mouse by the gesture's own pointerdown on the element, never by its click** (board #168,
+found on #167 by builder-2: WebKit 26.4 in Docker ends a tap with pointerdown:touch, touchstart,
+pointerup:touch and a click whose `pointerType` is 'mouse', where Chromium's says 'touch', so reading the
+click opened nothing under a finger in WebKit; iOS Safari and a real device are not measured). The type
+is remembered from that pointerdown until its click is handled or a pointercancel (not a pointerleave,
+which a lifted finger sends first, #124 note 26). A click with no pointerdown before it (a synthetic
+click; these elements are not focusable, so no keyboard click reaches them) is read by its own type, as
+before; one after a press that ended elsewhere is read with that press's type. A mouse on a machine with
+a touch screen opens nothing by clicking. Declared,
 never guessed: the status strip (CPU MEM [GPU] in the desktop form, DISK and the GPU lines on the card)
 and Settings' passive labels (the three font pickers, Layout). Known gaps, unchanged by #124: an
 icon-only control's name is its `aria-label` and its hover card, so a sighted touch user does not see it

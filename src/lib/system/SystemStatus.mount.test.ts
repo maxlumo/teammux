@@ -317,3 +317,81 @@ test('desktop layout under a finger: the second tap on the strip closes its card
     }
   } finally { await app.unmount(); }
 });
+
+// Board #168 (found on #167, builder-2 note 6, WebKit 26.4 in Docker): after a tap WebKit sends
+// pointerdown:touch, touchstart, pointerup:touch and then a click whose pointerType is 'mouse'; Chromium's
+// click says 'touch'. Whether a gesture was a finger's is read from the element's own pointerdown, not from
+// the click's type; a click with no pointerdown before it (keyboard, a synthetic click) keeps today's rule.
+async function stripApp(context: import('node:test').TestContext, touchScreen = true) {
+  const f = await gpuFixture();
+  const app = await f.mount(context, { modules: [], setup(w) {
+    w.Element.prototype.getAnimations = () => [];
+    w.localStorage.setItem('tmux_layout_mode', 'desktop');
+    if (!touchScreen) delete (w as { ontouchstart?: unknown }).ontouchstart;
+  } });
+  (app.window as unknown as { __gpu: { reading: unknown } }).__gpu.reading = { ...base, gpu: null, gpus: null };
+  context.mock.timers.tick(20_000);
+  await until(app, () => !!app.document.querySelector('.sysvitals'));
+  const strip = app.document.querySelector<HTMLElement>('.sysvitals')!;
+  const fire = (type: string, pointerType: string | undefined, Ctor: typeof Event = app.window.Event) => {
+    const e = new Ctor(type, { bubbles: type !== 'pointerleave', cancelable: true });
+    if (pointerType !== undefined) Object.defineProperty(e, 'pointerType', { value: pointerType });
+    strip.dispatchEvent(e);
+  };
+  const click = (pointerType: string | undefined) => fire('click', pointerType, app.window.MouseEvent as unknown as typeof Event);
+  const settle = async () => { await app.flush(); await app.flush(); };
+  const card = () => app.document.querySelector('.hover-card');
+  return { app, fire, click, settle, card };
+}
+test('WebKit\u2019s tap order (a touch pointerdown, then a click that says mouse) opens the card; a second tap closes it; a press elsewhere closes it (#168)', { timeout: 60000 }, async (context) => {
+  const { app, fire, click, settle, card } = await stripApp(context);
+  try {
+    const webkitTap = async () => { fire('pointerdown', 'touch'); fire('pointerup', 'touch'); fire('pointerleave', 'touch'); click('mouse'); await settle(); };
+    await webkitTap();
+    assert.ok(card(), 'the finger\u2019s tap opened the card, whatever the click says');
+    await webkitTap();
+    assert.equal(card(), null, 'the second tap closed it');
+    await webkitTap();
+    assert.ok(card(), 'a third opens it');
+    app.document.body.dispatchEvent(new app.window.Event('pointerdown', { bubbles: true }));
+    await settle();
+    assert.equal(card(), null, 'a press elsewhere closed it');
+  } finally { await app.unmount(); }
+});
+test('a mouse on a machine with a touch screen opens nothing by clicking, even when its click carries no type (#168)', { timeout: 60000 }, async (context) => {
+  const { app, fire, click, settle, card } = await stripApp(context);
+  try {
+    fire('pointerdown', 'mouse'); fire('pointerup', 'mouse'); click(undefined); await settle();
+    assert.equal(card(), null, 'the gesture was a mouse\u2019s');
+    fire('pointerdown', 'mouse'); fire('pointerup', 'mouse'); click('mouse'); await settle();
+    assert.equal(card(), null);
+  } finally { await app.unmount(); }
+});
+test('a click with no pointer gesture before it keeps today\u2019s rule: the click\u2019s own type; a cancelled gesture is forgotten (#168)', { timeout: 60000 }, async (context) => {
+  const { app, fire, click, settle, card } = await stripApp(context);
+  try {
+    click(''); await settle();
+    assert.ok(card(), 'a keyboard activation (pointerType "") opens it under a coarse input, as today');
+    click(''); await settle();
+    assert.equal(card(), null, 'and closes it');
+    click('mouse'); await settle();
+    assert.equal(card(), null, 'a typed mouse click with no gesture opens nothing, as today');
+    fire('pointerdown', 'touch'); fire('pointercancel', 'touch'); click('mouse'); await settle();
+    assert.equal(card(), null, 'after a cancelled finger, a later click is read by its own type');
+  } finally { await app.unmount(); }
+});
+// Ruling 1 (leader note 2): a press that ends without a click (a mouse pressed on the strip, released
+// elsewhere) leaves its type recorded until the next pointerdown, click or cancel. A later click with no
+// pointerdown of its own is then read with it. Acceptable: the elements that declare a free tap (the strip,
+// Settings' passive labels) are not focusable, so no keyboard click reaches them; only a synthetic one.
+test('a click after an abandoned press is read with that press\u2019s type; no keyboard path reaches it (#168 ruling 1)', { timeout: 60000 }, async (context) => {
+  const { app, fire, click, settle, card } = await stripApp(context);
+  try {
+    assert.equal(app.document.querySelector<HTMLElement>('.sysvitals')!.tabIndex, -1, 'the strip is not focusable');
+    fire('pointerdown', 'mouse'); await settle(); // released elsewhere: no pointerup here, no click
+    click(''); await settle();
+    assert.equal(card(), null, 'the abandoned mouse press decides: nothing opens');
+    click(''); await settle();
+    assert.ok(card(), 'that click consumed it: the next one is read by its own type again');
+  } finally { await app.unmount(); }
+});

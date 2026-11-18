@@ -59,12 +59,23 @@ export function hoverInfo(node: HTMLElement, spec: HoverSpec) {
   // moving away: a card the tap opened ignores it, so the next tap's click finds it open and closes it.
   const onLeave = (e: PointerEvent) => { if (byTap && e.pointerType !== 'mouse') return; hide(); };
   const onFocus = () => { if (node.matches(':focus-visible')) arm(); };
-  const onDown = (e: PointerEvent) => { if (!(tap && input.coarse && e.pointerType !== 'mouse')) hide(); };
+  // Board #168: whether a gesture was a finger's is read from the gesture's OWN pointerdown on this
+  // element, never from its click: WebKit (26.4, in Docker) ends a tap with a click whose pointerType is
+  // 'mouse' (Chromium's says 'touch'), so reading the click opened nothing under a finger there. Forgotten
+  // when its click is handled and on pointercancel (the browser took the gesture); not on pointerleave,
+  // which a lifted finger sends before its click (#124 note 26).
+  let downType: string | null = null;
+  const onDown = (e: PointerEvent) => { downType = e.pointerType; if (!(tap && input.coarse && e.pointerType !== 'mouse')) hide(); };
+  const onCancel = () => { downType = null; };
   // The tap opener: only where the call site said the tap is free, and only for a
   // finger; a second tap on it closes it, a tap elsewhere closes it (the capture
-  // listener, the app's one outside-press rule for a light popover).
+  // listener, the app's one outside-press rule for a light popover). A click with no
+  // pointerdown before it (keyboard activation, element.click()) is read by its own
+  // type, as before #168: '' or none opens under a coarse input, 'mouse' does not.
   const onTap = (e: MouseEvent) => {
-    if (!tap || !input.coarse || (e as PointerEvent).pointerType === 'mouse') return;
+    const kind = downType ?? (e as PointerEvent).pointerType;
+    downType = null;
+    if (!tap || !input.coarse || kind === 'mouse') return;
     if (open && hoverCard.isShowing(mine)) { hide(); return; }
     hide(); // whatever this element still remembers of a card the card itself has closed
     show();
@@ -73,12 +84,13 @@ export function hoverInfo(node: HTMLElement, spec: HoverSpec) {
   node.addEventListener('pointerenter', onEnter);
   node.addEventListener('pointerleave', onLeave);
   node.addEventListener('pointerdown', onDown);
+  node.addEventListener('pointercancel', onCancel);
   node.addEventListener('click', onTap);
   node.addEventListener('focus', onFocus);
   node.addEventListener('blur', hide);
   return {
     update(s: HoverSpec) { ({ get: getter, tap } = specOf(s)); },
-    destroy() { hide(); node.removeEventListener('pointerenter', onEnter); node.removeEventListener('pointerleave', onLeave); node.removeEventListener('pointerdown', onDown); node.removeEventListener('click', onTap); node.removeEventListener('focus', onFocus); node.removeEventListener('blur', hide); },
+    destroy() { hide(); node.removeEventListener('pointerenter', onEnter); node.removeEventListener('pointerleave', onLeave); node.removeEventListener('pointerdown', onDown); node.removeEventListener('pointercancel', onCancel); node.removeEventListener('click', onTap); node.removeEventListener('focus', onFocus); node.removeEventListener('blur', hide); },
   };
 }
 // Board #125: the touch half of the card (a long-press shows it), beside its hover half.

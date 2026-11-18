@@ -136,13 +136,10 @@ and 144 touch cases (dark and light). `seoul` with a GPU shares the row with
 CPU, MEM, GPU and VMEM from sidebar 328 px (Chromium; WebKit 330), 332 / 334
 with a 128G MEM total; at the owner's ~325 VMEM is in the card. On the phone
 a GPU machine's DISK is in the card. The coarse tap opens the card with every
-reading and a second tap closes it (Chromium, at 320, 390 and the 717 sheet);
-see § Known limit for WebKit.
-
-**Known limit, WebKit's tap (measured, not on a device):** in playwright's
-WebKit a tap's `click` reports `pointerType: 'mouse'`, so `ui/hover.ts`'s tap
-opener (which skips a mouse click) never opens the card there; Chromium's
-click reports `touch`. Whether iOS Safari does the same is not measured.
+reading and a second tap closes it, at 320, 390 and the 717 sheet, in Chromium
+and in WebKit (#168: the tap opener reads the gesture's own pointerdown, since
+WebKit's click after a tap says `mouse`; app-shell.md § The hover card under a
+finger). iOS Safari and a real device are not measured.
 
 Fit is judged by the SUM OF NATURAL WIDTHS plus the gaps against the readout's
 width, never by `scrollWidth > clientWidth`: both are rounded to whole pixels,
