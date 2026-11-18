@@ -547,11 +547,31 @@ answer). Under a coarse pointer the + takes a touch on a 44px box around its cen
 hit overlay in `SideHead` (the back-to-tail control's pattern: `::before`, inset
 `calc((24px - var(--control-height)) / 2)`), because the removed row was the empty sheet's
 44px create target (round 1, reviewer P2-A; the 44px touch contract); under a fine pointer
-the button is its 24px square as before. Not changed here: with the Terminal search open, its bar stands above the scroller
-and the toggle over the bar's glyph (measured; its own question). Pins: `SideHead.source.test.ts`
+the button is its 24px square as before. **The rule, in every state** (board #165, leader ruling 1): the row the toggle joins
+never scrolls, and it is the only row indented for the toggle; a head the toggle does not stand
+on is a section label and scrolls with its list. Chat and Board have nothing above their
+scroller, so there it is always the head. Terminal's search, while open in the sidebar, puts
+its bar above the scroller: that bar is then the top row, so IT wears `.side-toggle-row` (the
+one room rule) and `SideHead` takes `joined={false}`. Exactly one row wears the class in each
+state. The rule's negative margin absorbs an 8px inset above the row: the scroller's padding
+for the head, `.with-rail .sessions.sidebar-mode.searching { padding-top:
+var(--side-toggle-x) }` for the search row (desktop shell only: the phone's sheet has no
+toggle, its bar is unchanged). Measured (#165, Chromium 148, 1280 mouse, 717 mouse, 717
+coarse; before = #164's tip): before, the toggle met the magnifier and the input at all three,
+and at 717 coarse the input's text started under it (x 84 < 98); after, it meets none of the
+magnifier, the input, its placeholder or text, or the close button (magnifier at x=82, or 98
+under coarse, 8px after the square; text from 114 / 130); a click or tap on the input's
+leftmost visible point focuses it and the first character is visible; the toggle does not
+move on open or close. Visible changes (in the owner's report): the search row is the head
+row's height (42, or the 44px field under coarse) on the sidebar's surface (`--bg2`, was
+`--surface`), its bottom border kept, its content after the toggle; the field's own background
+is unchanged, so its text and placeholder contrast are the same (dark 167,171,179 on 40,40,46;
+light 95,99,107 on 240,240,245). While search is open the head is a section label: its title
+slides from x=90 to 64 on `--t-move` (none under reduced motion), and with the + it scrolls
+with the list (at scroll top, reachable; back in its seat when search closes). Pins: `SideHead.source.test.ts`
 (every use in src, by a scan, is a scroller's first child; Projects has none; the + 's coarse overlay; the sticky rule, its
 inset and the scroll reserve as the margin's expressions; the stacking),
-`Sessions.mount.test.ts` (#164 rows), `App.source.test.ts`, `Sidebar.source.test.ts`,
+`Sessions.mount.test.ts` (#164 rows; #165: exactly one row wears the room, search closed and open, never the page dialect's bar), `App.source.test.ts`, `Sidebar.source.test.ts`,
 `Sessions.source.test.ts`, `Projects.source.test.ts`.
 
 **History (#174 → #202), kept for the reasons.**

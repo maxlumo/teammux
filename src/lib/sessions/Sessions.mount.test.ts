@@ -274,3 +274,30 @@ test('a server without project support: the head is the title alone (#164)', asy
     assert.equal(app.document.querySelector('.side-row.add'), null);
   } finally { await app.close(); }
 });
+
+// Board #165 (ruling 1, fail closed): in each state exactly ONE row of the Terminal sidebar wears the
+// room class: the head while search is closed, the search row while it is open (the toggle stands
+// on the sidebar's top row); the page dialect's bar never does.
+test('exactly one row wears the toggle\u2019s room, search closed and open (#165)', async (context) => {
+  const app = await (await compiled).mount(context, { props: { visible: true, chips: false, openTerminal: () => {} }, modules: [rpc()] });
+  try {
+    for (let i = 0; i < 8 && !app.document.querySelector('.session-row'); i++) await app.flush();
+    const joined = () => [...app.document.querySelectorAll('.side-toggle-row')].map((e) => e.classList.contains('top-row') ? 'search' : e.classList.contains('side-head') ? 'head' : e.className);
+    assert.deepEqual(joined(), ['head'], 'closed: the head');
+    app.document.querySelector<HTMLButtonElement>('.bottom-bar [aria-label^="Search sessions"]')!.click();
+    for (let i = 0; i < 4; i++) await app.flush();
+    assert.deepEqual(joined(), ['search'], 'open: the search row; the head is a section label');
+    assert.ok(app.document.querySelector('.content > .side-head'), 'control: the head is still there');
+    app.document.querySelector<HTMLInputElement>('.search-bar input')!.dispatchEvent(new app.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    for (let i = 0; i < 4; i++) await app.flush();
+    assert.deepEqual(joined(), ['head'], 'closed again: the head');
+  } finally { await app.close(); }
+});
+test('the page dialect\u2019s search bar wears no room (#165)', async (context) => {
+  const app = await (await compiled).mount(context, { props: { visible: true, chips: true, openTerminal: () => {} }, modules: [rpc()] });
+  try {
+    for (let i = 0; i < 8 && !app.document.querySelector('.top-row'); i++) await app.flush();
+    assert.ok(app.document.querySelector('.top-row'), 'control: the page bar');
+    assert.equal(app.document.querySelectorAll('.side-toggle-row').length, 0);
+  } finally { await app.close(); }
+});

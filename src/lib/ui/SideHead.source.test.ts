@@ -24,7 +24,12 @@ test('every desktop sidebar\'s head is the one SideHead, its scroller\'s first c
   assert.match(firstChild(await read('../sessions/Sessions.svelte'), /<div class="content subtle-scroll" use:scrollFade>/u), /^\{#if !chips[^}]*\}<SideHead /u, 'Terminal');
   const projects = await read('../projects/Projects.svelte');
   assert.doesNotMatch(projects, /side-toggle-row|<SideHead/u, 'no head inside Projects\' section, which scrolls away');
-  assert.match(await read('./SideHead.svelte'), /<div class="side-h side-head side-toggle-row">/u);
+  // #165: the head wears the room only while the toggle stands on it (Terminal's open search puts
+  // another row on top); old: always.
+  assert.match(await read('./SideHead.svelte'), /<div class="side-h side-head" class:side-toggle-row=\{joined\}>/u);
+  const sessions = await read('../sessions/Sessions.svelte');
+  assert.match(sessions, /<SideHead [^\n]*joined=\{!searchOpen\} \/>/u, 'Terminal: the head joins while search is closed');
+  assert.match(sessions, /\{#if chips \|\| searchOpen\}[\s\S]{0,400}?<div class="top-row" class:side-toggle-row=\{!chips\}>/u, 'and the search row while it is open (sidebar only)');
 });
 
 // Round 1 (reviewer seam a): by a SCAN of src, not by naming files, so a fourth sidebar that nests
@@ -57,6 +62,8 @@ test('under a coarse pointer the head\'s + takes a touch on the touch floor, by 
 
 test('the head row sticks at the scroller\'s top edge on its surface, above the rows, and a reveal lands below it (#164)', async () => {
   const css = await read('../../app.css');
+  // #165: the search row's 8px inset above it, the one its negative margin absorbs (the same token).
+  assert.match(await read('../sessions/Sessions.svelte'), /:global\(\.with-rail\) \.sessions\.sidebar-mode\.searching \{ padding-top: var\(--side-toggle-x\); \}/u);
   const sticky = 'position: sticky; top: calc(-1 * var(--side-toggle-x)); z-index: 1; background: var(--bg2);';
   const wide = css.match(/\.with-rail:not\(\.side-collapsed\) \.side-toggle-row \{([^}]*)\}/u)?.[1] ?? '';
   const sheet = css.match(/@media \(max-width: 760px\) \{[\s\S]*?\.with-rail \.side-toggle-row \{([^}]*)\}/u)?.[1] ?? '';

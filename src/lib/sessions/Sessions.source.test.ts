@@ -25,7 +25,7 @@ test('the sidebar creates a project from its head, the one create command, in ev
   // Old (owner 2026-08-19, then 2026-09-23): the shared `.side-row.add` row, kept only while there
   // was no Projects head. #164 (leader ruling 2): the head is shown in every state of the sidebar,
   // so the row's reason is gone and two create commands in one empty sidebar would remain.
-  assert.match(source, /\{#if !chips\}<SideHead title=\{t\('projects'\)\} oncreate=\{canCreate \? \(\) => showNew = true : null\} createLabel=\{t\('projectNew'\)\} \/>\{\/if\}/u,
+  assert.match(source, /\{#if !chips\}<SideHead title=\{t\('projects'\)\} oncreate=\{canCreate \? \(\) => showNew = true : null\} createLabel=\{t\('projectNew'\)\} joined=\{!searchOpen\} \/>\{\/if\}/u,
     'the head in every sidebar state; its + the create dialog');
   // The + only where a create can work (ruling 2 addendum b): Projects says whether the server has
   // project support when it answers; before that, and on a server without it, the title alone.

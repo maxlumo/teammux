@@ -499,7 +499,7 @@
   }
 </script>
 
-<div class="sessions" class:sidebar-mode={!chips} bind:this={sessionsEl}>
+<div class="sessions" class:sidebar-mode={!chips} class:searching={!chips && searchOpen} bind:this={sessionsEl}>
   <!--
     Top row: chip strip on the left, search button on the right.
     Tapping search swaps this row into full-width input mode; closing it
@@ -507,7 +507,10 @@
     so there's no fight for horizontal space.
   -->
   {#if chips || searchOpen}
-  <div class="top-row">
+  <!-- Board #165: in the sidebar the search row, while open, is the sidebar's top row, so the
+       shell's toggle joins IT (the one room rule, .side-toggle-row) and the head below is a plain
+       section label; closed, the head joins it (#164). One joined row in every state. -->
+  <div class="top-row" class:side-toggle-row={!chips}>
     {#if searchOpen}
       <div class="search-bar appear">
         <span class="search-glyph"><Icon name="search" size={14} /></span>
@@ -567,7 +570,7 @@
          the list scrolls, in EVERY state of the sidebar (no projects, only sessions, only another
          server's rows, the first load), as Chat's: the shell's toggle stands over it in all of them.
          Its + is the one create command (the empty state's labelled row went with #164). -->
-    {#if !chips}<SideHead title={t('projects')} oncreate={canCreate ? () => showNew = true : null} createLabel={t('projectNew')} />{/if}
+    {#if !chips}<SideHead title={t('projects')} oncreate={canCreate ? () => showNew = true : null} createLabel={t('projectNew')} joined={!searchOpen} />{/if}
     {#if error}
       <div class="error">{error}</div>
     {/if}
@@ -892,6 +895,10 @@
   /* Sidebar mode (chips off) trades the page's generous padding for the
      sidebar's 8px gutter, so rows line up with the Chat sidebar's. */
   .sessions.sidebar-mode .content { padding: 8px 8px 10px; gap: 4px; }
+  /* Board #165: the room rule's negative top margin absorbs an 8px inset above the joined row; the
+     scroller's padding gives it to the head, this gives it to the search row (desktop shell only:
+     the phone's sheet has no toggle and keeps its bar as it is). */
+  :global(.with-rail) .sessions.sidebar-mode.searching { padding-top: var(--side-toggle-x); }
   .sessions.sidebar-mode .bottom-bar { background: none; }
   /* Rows speak Chat's dialect all the way down: 6px status dot (green when
      on, --text3 otherwise, no glow) and the 550 name weight of `.p-name` —
