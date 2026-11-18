@@ -47,10 +47,13 @@ test('the rows are this server\'s and the other servers\' MERGED by the one comp
   assert.match(source, /localSessions: sessionRow \? localSessions : \[\], localTag: scope\.tag \?\? null,/u);
   assert.match(source, /\|\| \(sessionRow && localSessions\.length > 0\)\}/u, 'the section shows for bare sessions alone (no project support, or none answered yet)');
   assert.doesNotMatch(source, /\{#each sorted as/u, 'no second list of the same rows');
-  // The section also shows for the other servers' rows alone, but its header
-  // and New command belong to THIS server's rows.
+  // The section also shows for the other servers' rows alone. Its page-dialect header belongs to
+  // THIS server's rows; in the sidebar the head is Sessions' SideHead, shown in every state (#164).
   assert.match(source, /\{#if \(supported && sorted\.length > 0\) \|\| \(foreignRow && foreign && foreign\.rows\.length > 0\) \|\| \(sessionRow && localSessions\.length > 0\)\}/u);
-  assert.match(source, /\{#if sorted\.length > 0\}\s*<div class="group-label"/u);
+  // Board #164: in the sidebar (dense) the head is Sessions' SideHead, the scroller's direct child
+  // (old: this section's own group-label, which scrolled away with the section); the page keeps it.
+  assert.match(source, /\{#if sorted\.length > 0 && !dense\}[\s\S]{0,400}?<div class="group-label">/u);
+  assert.doesNotMatch(source, /side-toggle-row|head-add/u, 'no second head in the section');
   // The tag line: the Chat rows' atom, the scope's LIVE tag (null in Single),
   // sidebar rows only. ONE context read for the api and the tag.
   assert.match(source, /\{#if dense && scope\.tag\}<span class="p-source"><ServerTag name=\{scope\.tag\} \/><\/span>\{\/if\}/u);

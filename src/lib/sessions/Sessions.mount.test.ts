@@ -232,3 +232,45 @@ test('the phone Back closes the New Project dialog, and nothing behind it (#317 
     assert.equal(goBack(), false, 'the next Back falls through to the page again');
   } finally { await app.close(); }
 });
+
+// Board #164 (leader ruling 2 and its addendum): the Terminal sidebar shows its head in EVERY state,
+// as Chat's does, so the shell's toggle always stands over it; the empty state's labelled
+// "New project" row is gone. The head's + is offered where a create can work: once Projects has
+// answered, on a server with project support; before the first answer and on a server without
+// projects it is the title alone.
+const head = (app: App) => app.document.querySelector('.content > .side-toggle-row');
+const plus = (app: App) => head(app)?.querySelector<HTMLButtonElement>('.head-add') ?? null;
+test('the sidebar head stands before the first answer, title alone, and gains its + when Projects answers (#164)', async context => {
+  const answers: ((v: unknown) => void)[] = [];
+  const app = await (await compiled).mount(context, {
+    props: { visible: true, chips: false, openTerminal: () => {} },
+    modules: [rpc({ projectList: () => new Promise((ok) => { answers.push(ok); }), registryList: async () => ({ agents: [] }), fsList: async () => ({ path: '/', entries: [] }) })],
+  });
+  try {
+    await app.flush();
+    assert.ok(head(app), 'the head, while the first load is pending');
+    assert.equal(head(app)!.querySelector('span')?.textContent, 'Projects');
+    assert.equal(plus(app), null, 'no create before the server has answered');
+    assert.ok(answers.length, 'control: the list was asked');
+    for (const ok of answers.splice(0)) ok({ projects: [] });
+    for (let i = 0; i < 8 && !plus(app); i++) await app.flush();
+    assert.ok(plus(app), 'no projects: the head and its +');
+    assert.equal(app.document.querySelector('.side-row.add'), null, 'one create command: the labelled row is gone');
+    assert.ok(app.document.querySelector('.session-row'), 'control: the untracked session is listed under the head');
+    plus(app)!.click();
+    for (let i = 0; i < 8 && !app.document.querySelector('.dlg'); i++) await app.flush();
+    assert.ok(app.document.querySelector('.dlg'), 'the + opens the create dialog');
+  } finally { await app.close(); }
+});
+test('a server without project support: the head is the title alone (#164)', async context => {
+  const app = await (await compiled).mount(context, {
+    props: { visible: true, chips: false, openTerminal: () => {} },
+    modules: [rpc({ projectList: async () => { throw Object.assign(new Error('no'), { code: -32601 }); } })],
+  });
+  try {
+    for (let i = 0; i < 8 && !app.document.querySelector('.session-row'); i++) await app.flush();
+    assert.ok(head(app), 'the head stands over the sessions');
+    assert.equal(plus(app), null, 'no create that cannot work');
+    assert.equal(app.document.querySelector('.side-row.add'), null);
+  } finally { await app.close(); }
+});

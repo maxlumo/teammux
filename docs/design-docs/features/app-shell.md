@@ -435,7 +435,8 @@ The quiet `secondary` surface (#217: "so it reads over a terminal") is dropped i
 states, measured, not assumed: at 1280 and 717 (compact desktop), dark and light, mouse
 and touch, on Chat, Terminal (a pane printing coloured lines top to bottom) and Board,
 open and closed, the square never lies over terminal text: under it is always the page
-head, the win-bar strip or the sidebar's head row (the heads make its room), and the
+head, the win-bar strip or the sidebar's head row (the heads make its room) — at ANY
+scroll position of the sidebar since #164 (below; #127 had measured at scroll top only), and the
 bare glyph's ink against what is under it is 4.67:1 or more (light, touch, rest; 8.3:1
 dark). The drawn `panel-left` window, its `.turn` chevron, `.flip`'s turning-part rules
 and `CommandButton`'s disclosure special case for it are removed whole (no other
@@ -495,6 +496,63 @@ terminal's window title) at x=90 with `padding-left` 44px, sidebar track 240 →
 0; the terminal's `.xterm-screen` stays at y=42, h=848 throughout. Pins:
 `App.source.test.ts` (one node, fixed seat, no ride, rail without toggle,
 app.css rules, the three head classes), `Sidebar.source.test.ts`.
+
+**The head stays while the list scrolls (board #164).** Owner, 2026-11-18 03:17, with a
+frame of Chat scrolled (`.tmm/uploads/mwljnwdu-a787d0fa.webp`): "你看一下现在这个左侧边栏有一些图层错位不对".
+The head the toggle joins was a child of the scroller, so it left with the first scrolled
+pixel and rows passed under the bare toggle (#127 gave it no surface); #217 and #127 had
+measured at scroll top only. Reproduced on main in Chromium (30 projects): at the middle and
+the end of the list the point under the toggle's centre was a project row on Chat, Terminal
+and Board, wide and below 760. Mechanism: the head is ONE component, `ui/SideHead.svelte`
+(title, and the + where a create can work), the scroller's FIRST DIRECT child in all three
+sidebars, and the shared `.side-toggle-row` rules make it `position: sticky` at
+`top: calc(-1 * var(--side-toggle-x))` on `--bg2` (the sidebars' one surface) with
+`z-index: 1`. The inset is the same expression as the head's negative margin, and that
+equality is pinned (`SideHead.source.test.ts`). Measured with Playwright in Docker, not a
+native macOS result: `top: 0` sat 8px low with rows showing above it (Chromium 148, builder;
+not run in WebKit); the token inset sits exactly at rest (Chromium 148, builder; WebKit 26.4,
+validator). Why (INFERRED, not
+measured): the engines measure a sticky inset from inside the scroller's padding. The
+equality holds whatever the reason, so the head is pinned exactly where it rests and #217's numbers
+cannot move (re-measured: square 54/7 28×28, head text x=90, collapsed page head
+`padding-left` 44px and title x=90, centre 20.5). A sticky box holds only inside its parent:
+Terminal's head used to sit in Projects' section, which ends before the list does, so it moved
+to Sessions (`Projects` keeps its own header in the page dialect only). Stacking: above the
+rows, the gliding wash (z 0) and a row's hover wash; below the resize handle (z 5), the shell
+toggle, menus and popovers. A scroll the browser makes (keyboard focus, a reveal) lands below
+the head: the scroller reserves `scroll-padding-top: calc(var(--page-head-h) +
+var(--side-toggle-x))` (the head's row and its own inset). Rule (leader ruling 2, A amended):
+the element that has focus is wholly below the head at every step; measured walking Shift+Tab
+from the last row to the first, 0 steps under on all three. The scrollbar is the scroller's
+own (`scrollFade` shows it while scrolling) and the head, inside the content box, never
+covers it. Measured after (Chromium 148, and by validator in WebKit 26.4, both Playwright in Docker; 1280 dark and light, 717 mouse and coarse, top /
+middle / end): under the toggle's centre and on a 6px grid over the head's whole band only
+the head; its background equals the sidebar's; no row or wash is wider than the head.
+**The Terminal sidebar always has its head** (ruling 2): in every state — projects, only
+untracked sessions, only another server's rows, a failed list, the first load — as Chat's
+does, because the toggle is on screen in all of them. This changes #371's rule that the
+section's header belongs to THIS server's rows: whenever this server had one project the head
+already stood over the merged list, and Chat's stands over its merged list in every state, so
+it is the sidebar's head; only "this server has none" said otherwise, which is the state that
+put rows under the toggle. The empty state's labelled "New project" row (`.side-row.add`,
+2026-09-23: "this row remains ONLY while there is no list to head"; 2026-08-19: the shared row
+instead of a bordered button) is removed: its reason was the missing head, and keeping it
+would put two create commands in one empty sidebar. A VISIBLE change of the empty state, on
+the desktop track, the below-760 sheet and the phone's session sheet alike (the phone has no
+shell toggle, nothing sticks there, but its head is the same component). The + is offered
+where a create can work: once Projects has answered, on a server with project support (a list
+that failed to read still offers it, as the row did; the row was also shown on a server
+WITHOUT project support, where it could not work: now the title alone, as before the first
+answer). Under a coarse pointer the + takes a touch on a 44px box around its centre, by one
+hit overlay in `SideHead` (the back-to-tail control's pattern: `::before`, inset
+`calc((24px - var(--control-height)) / 2)`), because the removed row was the empty sheet's
+44px create target (round 1, reviewer P2-A; the 44px touch contract); under a fine pointer
+the button is its 24px square as before. Not changed here: with the Terminal search open, its bar stands above the scroller
+and the toggle over the bar's glyph (measured; its own question). Pins: `SideHead.source.test.ts`
+(every use in src, by a scan, is a scroller's first child; Projects has none; the + 's coarse overlay; the sticky rule, its
+inset and the scroll reserve as the margin's expressions; the stacking),
+`Sessions.mount.test.ts` (#164 rows), `App.source.test.ts`, `Sidebar.source.test.ts`,
+`Sessions.source.test.ts`, `Projects.source.test.ts`.
 
 **History (#174 → #202), kept for the reasons.**
 

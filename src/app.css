@@ -633,12 +633,29 @@ button:disabled {
    scrollers pad 8px = --side-toggle-x, which the head absorbs (margin-top,
    and one inset less on the left) so its text centre is the page head's and
    its text starts where the collapsed title does — 8px after the square. The
-   indent moves on --t-move with the track, so the title slides, never jumps. */
+   indent moves on --t-move with the track, so the title slides, never jumps.
+   The head STAYS while the list scrolls (board #164: rows passed under the
+   bare toggle once its head had scrolled away): sticky at the scroller's top
+   edge, where its negative margin already puts it at rest (a sticky inset is
+   measured from inside the scroller's padding, so the inset is that same
+   -8px; measured: top: 0 left it 8px low and rows showed above it), opaque on the
+   sidebars' one surface and above the rows and the gliding wash (z-index 0).
+   A sticky box holds only inside its parent, so the head is ui/SideHead, the
+   scroller's direct child, in all three sidebars. */
 .with-rail:not(.side-collapsed) .side-toggle-row {
   min-height: var(--page-head-h); box-sizing: border-box; margin-top: calc(-1 * var(--side-toggle-x));
   padding-top: 0; padding-bottom: 0; padding-left: calc(var(--side-toggle-x) + var(--control-height));
   display: flex; align-items: center;
+  position: sticky; top: calc(-1 * var(--side-toggle-x)); z-index: 1; background: var(--bg2);
 }
+/* What a scroll brings into view (keyboard focus, a reveal) lands below the
+   head, never under it (#164 ruling 1 A): its scroller reserves the head's row
+   and its own 8px inset (a focused control can sit a few px inside its row:
+   measured 6 in Terminal's).
+   Stacking (#164 D): the head is above the rows, the gliding wash (0) and a
+   row's hover wash; below the resize handle (5), the shell toggle, menus and
+   popovers. */
+.with-rail :has(> .side-toggle-row) { scroll-padding-top: calc(var(--page-head-h) + var(--side-toggle-x)); }
 .with-rail.side-page .page-head { transition: padding-left var(--t-move) ease-out; }
 /* Only while a page WITH the sidebar is on screen (#219): Files, Settings and
    Agents have no sidebar, no toggle, and no room to make. */
@@ -655,6 +672,7 @@ button:disabled {
     min-height: var(--page-head-h); box-sizing: border-box; margin-top: calc(-1 * var(--side-toggle-x));
     padding-top: 0; padding-bottom: 0; padding-left: calc(var(--side-toggle-x) + var(--control-height));
     display: flex; align-items: center;
+    position: sticky; top: calc(-1 * var(--side-toggle-x)); z-index: 1; background: var(--bg2);
   }
   .with-rail .page-head .side-toggle.side-toggle { display: none; }
 }

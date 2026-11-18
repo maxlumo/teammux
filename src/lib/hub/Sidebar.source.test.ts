@@ -59,7 +59,8 @@ test('the sidebar owns no collapse control — the shell\'s single toggle stands
   // the shell's fixed node at the head row's left — the head only makes room
   // (`.side-toggle-row`, app.css), it renders nothing.
   assert.doesNotMatch(source, /collapse\?: Snippet|@render collapse/u);
-  assert.match(source, /<div class="side-h side-head side-toggle-row"><span>\{t\('hubProjects'\)\}<\/span>\n[\s\S]{0,400}?<button class="icon-btn head-add" aria-label=\{t\('projectNew'\)\} title=\{t\('projectNew'\)\} onclick=\{oncreate\}>/u,
+  // Board #164: the head is the shared ui/SideHead (old: its own markup here), its + the create.
+  assert.match(source, /<SideHead title=\{t\('hubProjects'\)\} \{oncreate\} createLabel=\{t\('projectNew'\)\} \/>/u,
     'New project sits at the head, reachable without scrolling (owner, 2026-09-23)');
   assert.doesNotMatch(source, /<button class="side-row add" onclick=\{oncreate\}/u, 'one create entry, not a second at the foot');
   // The open row's wash is the travelling marker (motion principle 14).

@@ -8,6 +8,7 @@
   import { projectAgeLabel } from '../projects/projects.ts';
   import ServerTag from '../ui/ServerTag.svelte';
   import Icon from '../ui/Icon.svelte';
+  import SideHead from '../ui/SideHead.svelte';
   import { scrollFade } from '../core/scrollFade.ts';
   import { poll, single } from '../core/poll.ts';
   import AgentChip from '../ui/AgentChip.svelte';
@@ -442,6 +443,11 @@
    *  reason "no sessions" must stay quiet: with them listed, the column is
    *  not empty and the message contradicts what is on screen. */
   let hasProjects = $derived(trackedSessions.length > 0);
+  // Board #164 (ruling 2 addendum b): the head's + is offered where a create was offered before:
+  // once Projects has answered, on a server that has project support (a list that failed to read
+  // still offers it, as the empty state's row did). Before the first answer, and on a server
+  // without projects, the head is the title alone.
+  let canCreate = $state(false);
   /** "Empty" and "untracked" are VERDICTS, not defaults (same rule as the
    *  Hub's roomReady; owner, 2026-08-25: "不同页面切换会不会有类似的这种问
    *  题"). Before the first refresh answers, sessions=[] means "not asked
@@ -557,6 +563,11 @@
   {/if}
 
   <div class="content subtle-scroll" use:scrollFade>
+    <!-- The sidebar's head (board #164): the scroller's direct child, so it stays at the top while
+         the list scrolls, in EVERY state of the sidebar (no projects, only sessions, only another
+         server's rows, the first load), as Chat's: the shell's toggle stands over it in all of them.
+         Its + is the one create command (the empty state's labelled row went with #164). -->
+    {#if !chips}<SideHead title={t('projects')} oncreate={canCreate ? () => showNew = true : null} createLabel={t('projectNew')} />{/if}
     {#if error}
       <div class="error">{error}</div>
     {/if}
@@ -718,28 +729,12 @@
       {panes}
       dense={!chips}
       {activeTarget}
-      oncreate={() => showNew = true}
       onGoBack={(fn) => projectsGoBack = fn}
-      onTracked={(names) => { trackedSessions = names; trackedReady = true; }}
+      onTracked={(names, supported) => { trackedSessions = names; trackedReady = true; canCreate = supported; }}
       onReady={(reload) => reloadProjects = reload}
       foreign={foreignInline && foreign && !isSearching && union ? { rows: foreign.rows, order: union.included.map((s) => s.id), clock: foreignClock } : null}
       foreignRow={foreignRowView}
       localSessions={localRaw} sessionRow={localSessionRowView} />
-    <!-- Creating a project is the same ROW in every sidebar (Chat's projects,
-         Agents' definitions/skills/MCP): `.side-row.add`, quiet until hovered.
-         It used to be a full-width bordered button in a bottom bar here, which
-         is why the two sidebars read as different apps even though they open
-         the identical dialog (owner, 2026-08-19). Outside the sidebar (the
-         page dialect, `chips`) the bottom bar keeps its button.
-         Since 2026-09-23 the command sits at the Projects head (owner: "每次还
-         得滚动到最下边才能新建"), and this row remains ONLY while there is no
-         list to head: `Projects` hides itself when there is nothing to list,
-         and an empty project list is exactly when creating matters most. -->
-    {#if !chips && trackedReady && !hasProjects}
-      <button class="side-row add" onclick={() => showNew = true}>
-        <Icon name="plus" size={13} />{t('projectNew')}
-      </button>
-    {/if}
     <!-- The FIRST load unfolds (motion.md principle 15): until the list has
          answered once, four rows of the coming shape shimmer here — invisible
          for 150ms, so a fast answer never flashes them — and when the rows
@@ -850,8 +845,8 @@
 
   <div class="bottom-bar">
     <!-- Page dialect only: in sidebar mode the create affordance is the
-         `.side-row.add` row up in the list, where every other sidebar puts
-         it. What stays down here is the pair of list UTILITIES. -->
+         head's + (SideHead), where Chat's sidebar puts it. What stays down
+         here is the pair of list UTILITIES. -->
     {#if chips}
       <button class="new-btn" onclick={() => showNew = !showNew}>
         <Icon name="plus" size={16} /> {t('projectNew')}

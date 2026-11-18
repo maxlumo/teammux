@@ -21,15 +21,17 @@ test('the retired unread-notification dots stay retired (2026-09-01)', () => {
   assert.doesNotMatch(source, /attention-dot|sessionHasNotification/u);
 });
 
-test('the sidebar creates a project with the shared row, not its own button', () => {
-  // ui-unification.md: every sidebar's create affordance is `.side-row.add`
-  // (Chat's projects, Agents' defs/skills/MCP). The Terminal sidebar used a
-  // full-width bordered button in a bottom bar, which is what made the two
-  // sidebars read as different apps even though the dialog behind them is the
-  // same one (owner, 2026-08-19).
-  assert.match(source, /\{#if !chips && trackedReady && !hasProjects\}\s*<button class="side-row add"[\s\S]*?projectNew/u,
-    'the foot row remains only while there is no list to head (owner, 2026-09-23: the command moved to the Projects head)');
-  assert.match(source, /oncreate=\{\(\) => showNew = true\}/u, 'the Projects head opens the same dialog');
+test('the sidebar creates a project from its head, the one create command, in every state (#164)', () => {
+  // Old (owner 2026-08-19, then 2026-09-23): the shared `.side-row.add` row, kept only while there
+  // was no Projects head. #164 (leader ruling 2): the head is shown in every state of the sidebar,
+  // so the row's reason is gone and two create commands in one empty sidebar would remain.
+  assert.match(source, /\{#if !chips\}<SideHead title=\{t\('projects'\)\} oncreate=\{canCreate \? \(\) => showNew = true : null\} createLabel=\{t\('projectNew'\)\} \/>\{\/if\}/u,
+    'the head in every sidebar state; its + the create dialog');
+  // The + only where a create can work (ruling 2 addendum b): Projects says whether the server has
+  // project support when it answers; before that, and on a server without it, the title alone.
+  assert.match(source, /onTracked=\{\(names, supported\) => \{ trackedSessions = names; trackedReady = true; canCreate = supported; \}\}/u);
+  assert.match(source, /let canCreate = \$state\(false\);/u);
+  assert.doesNotMatch(source, /class="side-row add"/u, 'the empty state\'s labelled row is removed whole');
   // The page dialect keeps its button — but only there.
   assert.match(source, /\{#if chips\}\s*<button class="new-btn"/u);
 });

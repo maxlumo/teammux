@@ -1,6 +1,7 @@
 <script lang="ts">
   import SideHandle from '../ui/SideHandle.svelte';
   import Icon from '../ui/Icon.svelte';
+  import SideHead from '../ui/SideHead.svelte';
   import { scrollFade } from '../core/scrollFade.ts';
   import { t } from '../core/i18n.svelte.ts';
   import { projectAgeLabel, type ProjectRow } from '../projects/projects.ts';
@@ -113,14 +114,7 @@
          row instead of one row switching off and another on (owner,
          2026-09-23: "阴影直接滑动过来，增加一些动画衔接的感觉"). -->
     <span class="slide-pill soft" aria-hidden="true"></span>
-    <div class="side-h side-head side-toggle-row"><span>{t('hubProjects')}</span>
-      <!-- New project at the head, reachable without scrolling the list
-           (owner, 2026-09-23: "每次还得滚动到最下边才能新建"); the row at the
-           foot went with it. -->
-      <button class="icon-btn head-add" aria-label={t('projectNew')} title={t('projectNew')} onclick={oncreate}>
-        <Icon name="plus" size={13} />
-      </button>
-    </div>
+    <SideHead title={t('hubProjects')} {oncreate} createLabel={t('projectNew')} />
     {#each list as e (e.key)}
       {@const row = e.item}
       {@const unread = e.slice.unread[row.project.session]?.count ?? 0}
@@ -225,7 +219,6 @@
     font: inherit; cursor: pointer;
   }
   .row-menu { padding: 0; color: var(--text3); } /* its place is the shared atom's (app.css) */
-  .head-add { width: 24px; height: 24px; padding: 0; flex: none; color: var(--text3); }
   /* The rows' place above the wash and their absent in-place wash live with
      the shared row atoms in app.css. */
   .side-scroll > :global(.slide-pill) { border-radius: var(--ui-radius-row); }
@@ -234,9 +227,6 @@
   /* Sheet geometry/motion and project-row atoms remain in app.css. */
   .sidebar.sheet .side-row { min-height: 44px; }
   .side-scroll { flex: 1; overflow-y: auto; padding: 8px; position: relative; }
-  /* The head is a row; the Hub's riding collapse toggle overlays its right end
-     (#197). The look (face, size, tracking, padding) stays app.css's .side-h. */
-  .side-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
   .trash-row { cursor: default; color: var(--text3); }
   .trash-row:hover { background: var(--surface); }
   .trash-name { font-weight: 450; }

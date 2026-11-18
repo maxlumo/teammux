@@ -26,15 +26,14 @@
   import type { TmuxSession } from '../core/ws.ts';
   import { mergeTerminalRows, type ForeignInput, type TermRow } from '../sessions/terminal-merge.ts';
 
-  let { visible = false, openTerminal, panes = {}, onTracked = () => {}, onReady = () => {}, onGoBack = null, dense = false, activeTarget = '', oncreate = null, foreign = null, foreignRow = null, localSessions = [], sessionRow = null }: {
+  let { visible = false, openTerminal, panes = {}, onTracked = () => {}, onReady = () => {}, onGoBack = null, dense = false, activeTarget = '', foreign = null, foreignRow = null, localSessions = [], sessionRow = null }: {
     visible?: boolean;
-    /** The sidebar head's New project command (dense only); the host owns the dialog. */
-    oncreate?: (() => void) | null;
     openTerminal: (session: string, target: string, command?: string) => void;
     /** Live panes per session, already loaded by the Sessions page. */
     panes?: Record<string, TmuxPane[]>;
-    /** Session names that are tracked, so the session list can stop repeating them. */
-    onTracked?: (sessions: string[]) => void;
+    /** Session names that are tracked, so the session list can stop repeating them; and (board
+     * #164) whether this server can create a project at all. */
+    onTracked?: (sessions: string[], supported: boolean) => void;
     /** Hands the reload function out, so creating a project refreshes us. */
     onReady?: (reload: () => Promise<void>) => void;
     onGoBack?: ((fn: () => boolean) => void) | null;
@@ -180,17 +179,17 @@
       if (rows.length) firstFill = true;
       supported = true;
       error = '';
-      onTracked(rows.map((r) => r.project.session));
+      onTracked(rows.map((r) => r.project.session), true);
     } catch (e) {
       if (generation !== viewEpoch) return;
       const code = (e as { code?: number })?.code;
       // -32601: this server has no project support. Not an error to show.
-      if (code === -32601) { supported = false; onTracked([]); return; }
+      if (code === -32601) { supported = false; onTracked([], false); return; }
       error = (e as Error)?.message || String(e);
       // Report the LAST KNOWN tracking even on failure: the host gates its
       // untracked-session rendering on "projects have reported", and a silent
       // failure here must not leave that gate shut forever.
-      onTracked(rows.map((r) => r.project.session));
+      onTracked(rows.map((r) => r.project.session), supported);
     }
   }
 
@@ -297,24 +296,11 @@
            the same marker the Chat and Board sidebars carry. -->
       <span class="slide-pill soft" aria-hidden="true"></span>
     {/if}
-    {#if sorted.length > 0}
-    <div class="group-label" class:side-h={dense} class:side-toggle-row={dense}>
-      {#if dense}
-        <!-- A sidebar section header is a LABEL, not a control: the Chat
-             sidebar has no chevron to collapse its projects, and a list this
-             short never needed one (owner: "projects 上边还是折叠的，这个和
-             chat 里不太一样"). No count either: Chat's header is the word
-             alone, and "PROJECTS 24" next to Chat's "PROJECTS" was one of
-             the mismatches the owner named (board #235: "projects 后面写的
-             project 数量等等，这些都给我对齐一下"). -->
-        <span>{t('projects')}</span>
-        {#if oncreate}
-          <!-- New project at the head, as in Chat's sidebar (owner, 2026-09-23). -->
-          <button class="icon-btn head-add" aria-label={t('projectNew')} title={t('projectNew')} onclick={oncreate}>
-            <Icon name="plus" size={13} />
-          </button>
-        {/if}
-      {:else}
+    {#if sorted.length > 0 && !dense}
+    <!-- In the sidebar (dense) the head is the host's: Sessions renders the one SideHead as its
+         scroller's direct child, so it stays at the top while the list scrolls (board #164). A
+         section head here would leave with the section. -->
+    <div class="group-label">
         <!-- The word alone here too (#235 follow-up): with every sidebar
              count gone, the page header's badge was the last of its species
              — the Sessions page shows none, and the list below already
@@ -323,7 +309,6 @@
           <span class="chev" class:open={!collapsed}><Icon name="chevron-right" size={12} /></span>
           {t('projects')}
         </button>
-      {/if}
     </div>
     {/if}
 
@@ -504,8 +489,6 @@
   .projects.dense .proj.open { background: none; }
   .projects.dense { position: relative; }
   .projects.dense > :global(.slide-pill) { border-radius: var(--ui-radius-row); }
-  .projects.dense .group-label { justify-content: space-between; }
-  .projects.dense .head-add { width: 24px; height: 24px; padding: 0; flex: none; color: var(--text3); }
   .projects.dense .proj.live { border: none; }
   .projects.dense .proj-main { padding: 0; align-items: center; }
   /* With a tag line (Aggregate, #371) the button is two lines tall and a

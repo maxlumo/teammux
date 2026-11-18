@@ -1382,13 +1382,11 @@ test('THE sidebar toggle is one fixed shell node at the content area\'s top-left
     'the page head makes room only on a sidebar page (#219)');
   assert.doesNotMatch(css, /\.with-rail\.side-collapsed \.page-head \{/u);
   assert.match(css, /\.with-rail\.side-page \.page-head \{ transition: padding-left var\(--t-move\) ease-out; \}/u, 'the title slides with the track, never jumps');
-  // Every desktop sidebar's first head wears the class.
-  for (const [file, pattern] of [
-    ['./lib/hub/Sidebar.svelte', /class="side-h side-head side-toggle-row"/u],
-    ['./lib/hub/Board.svelte', /class="side-h side-toggle-row"/u],
-    ['./lib/projects/Projects.svelte', /class:side-h=\{dense\} class:side-toggle-row=\{dense\}/u],
-  ] as const) {
-    assert.match(await readFile(new URL(file, import.meta.url), 'utf8'), pattern, `${file} makes room in its head row`);
+  // Every desktop sidebar's first head is the ONE ui/SideHead, which wears the class (board #164;
+  // old: each sidebar's own markup, Terminal's inside Projects' section).
+  assert.match(await readFile(new URL('./lib/ui/SideHead.svelte', import.meta.url), 'utf8'), /class="side-h side-head side-toggle-row"/u);
+  for (const file of ['./lib/hub/Sidebar.svelte', './lib/hub/Board.svelte', './lib/sessions/Sessions.svelte'] as const) {
+    assert.match(await readFile(new URL(file, import.meta.url), 'utf8'), /<SideHead title=/u, `${file} makes room in its head row`);
   }
 });
 

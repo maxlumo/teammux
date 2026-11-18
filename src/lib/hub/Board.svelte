@@ -29,6 +29,7 @@
   import type { BoardUnion, BoardUnionRow } from '../app/hub-union.svelte.ts';
   import { sessionRef, refKey, type SessionRef } from '../app/refs.ts';
   import Icon from '../ui/Icon.svelte';
+  import SideHead from '../ui/SideHead.svelte';
   import Select from '../ui/Select.svelte';
   import Switch from '../ui/Switch.svelte';
   import SideHandle from '../ui/SideHandle.svelte';
@@ -1134,7 +1135,7 @@
       <!-- The chosen project's wash glides (motion principle 14), as in the
            Chat and Terminal sidebars. -->
       <span class="slide-pill soft" aria-hidden="true"></span>
-      <div class="side-h side-toggle-row">{t('hubProjects')}</div>
+      <SideHead title={t('hubProjects')} />
       <!-- The Chat sidebar's two-line row, atom for atom (board #39: "board
            侧边栏的样式也要和 chat terminal 的侧边栏对齐"): dot + name + age up
            top from the SHARED .proj-row/.p-* atoms in app.css, and the quiet
@@ -1848,7 +1849,6 @@
     background: var(--accent); box-sizing: content-box; border: 1px solid var(--bg2);
   }
   .c-assignee { color: var(--text2); }
-
 
   /* ── detail / new form ── */
   .detail { display: flex; flex-direction: column; gap: 8px; min-height: 0; flex: 1; overflow-y: auto; max-width: 1100px; margin: 0 auto; width: 100%; box-sizing: border-box; }

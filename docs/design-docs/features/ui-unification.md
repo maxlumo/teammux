@@ -384,11 +384,10 @@ Adoption:
     shared row (measured identical to Chat's: 223×35, 12.5px, radius 9, padding
     8px 10px, same ink) — since 2026-09-23 only while the list is empty; with a
     list, both sidebars put the command at the head as an `icon-btn` (owner:
-    "每次还得滚动到最下边才能新建") — the bottom bar keeps only the two list utilities
+    "每次还得滚动到最下边才能新建"); since #164 the head is there in every state,
+    so the empty-state row is gone (app-shell.md § The head stays) — the bottom bar keeps only the two list utilities
     (search + refresh, right-aligned), and the `.new-btn` survives solely in
-    the page dialect. The row sits in `Sessions`, not in `Projects`, because
-    that section hides itself when there is nothing to list — an empty project
-    list is exactly when the create row matters most.
+    the page dialect.
   - *A different column width.* A hardcoded 280px with no resize handle. Now
     `var(--sidebar-w)` + `SideHandle`, so switching rail tabs no longer makes
     the left region jump. The 280px exception was justified by project CARDS
