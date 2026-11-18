@@ -357,6 +357,18 @@ completion).
   selection also wins over any bubble tap. The row closes on outside tap,
   Escape, or project switch. Board note text stays selectable too, and a
   plain tap still opens the note's Copy overlay (same guard).
+- **One click copies one thing** (board #169; owner, 2026-11-18: "chat 聊天里的一些
+  路径，或者链接之类的，要我点击可以直接 copy，方便我使用"). A code span that is not a
+  door (a command, an id) copies its text on a click or a tap and shows
+  "Copied"; it no longer opens the action row. A door (a file path, a
+  directory, a web link) opens on a click or a tap as before; with a mouse it
+  also carries ONE floating copy control beside its last line, reached from a
+  focused door with Tab. A path copies as written (`src/a.ts:12`, `~/x.md`), a
+  link its address. A finger's tap on a door still opens it (the owner's
+  choice between that and a tap that copies is pending; Files' preview has
+  Copy path). A drag selection never copies, a failed copy says "Copy
+  failed", and a click on a web link no longer opens the action row. Fenced
+  blocks, issue references and mentions are unchanged.
 - Feed levels: chat-only / +status / +tools, chosen in Settings or from the
   project title's menu (the current one ticked). Receipts and warnings are
   always visible.

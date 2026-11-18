@@ -32,8 +32,8 @@ test('Feed exports its reading operations and owns its existing DOM lifecycle (#
   assert.deepEqual([...source.matchAll(/export (?:async )?function (\w+)/gu)].map((m) => m[1]).sort(),
     ['closeTurnRail', 'resetForRoom', 'retireTurnRail', 'scrollToTail', 'showMsg', 'withReadingAnchor']);
   assert.match(source, /following = \$bindable\(true\), newBelow = \$bindable\(false\)/u);
-  assert.match(source, /export function resetForRoom\(\) \{\s*turnRail\?\.retire\(\);\s*reading = null;\s*expanded = \{\};\s*setMessageActions\(-1\);\s*rawOpen = '';\s*\}/u,
-    '#167 also invalidates pending copy/expiry through the shared message model');
+  assert.match(source, /export function resetForRoom\(\) \{\s*turnRail\?\.retire\(\);\s*reading = null;\s*expanded = \{\};\s*setMessageActions\(-1\);\s*rawOpen = '';\s*hideDoorCopy\(\);\s*tokenCopyLifetime\.clear\(\);\s*\}/u,
+    '#167 also invalidates pending copy/expiry through the shared message model; #169 drops the door s control and a token copy s notice');
   assert.doesNotMatch(source, /hubPrefs|core\/ws|popstate|pushState|backLayers/u);
   assert.match(source, /registerActions\?\.\(\{\s*isOpen: \(\) => !!msgOpen,/u);
   assert.match(source, /if \(msgOpen && !t\?\.closest\?\.\('\.m-acts, \.bubble, \.message-feedback'\)\) setMessageActions\(-1\);/u,
@@ -41,7 +41,7 @@ test('Feed exports its reading operations and owns its existing DOM lifecycle (#
   assert.match(source, /escape: \(e\) => \{ if \(msgOpen\) \{ setMessageActions\(-1\); e\.stopPropagation\(\); \} \}/u);
   assert.doesNotMatch(source, /window\.addEventListener\('(?:keydown|pointerdown)'/u,
     'capture installation remains in Hub');
-  assert.match(source, /<div class="feed-wrap" bind:this=\{wrapEl\}>\s*\{#if railWanted\}[\s\S]*?\{\/if\}\s*<div class="feed subtle-scroll"/u,
+  assert.match(source, /<div class="feed-wrap" bind:this=\{wrapEl\}>\s*\{#if railWanted\}[\s\S]*?\{\/if\}\s*(?:<!-- svelte-ignore [^>]*-->\s*)?<div class="feed subtle-scroll"/u,
     'the turn rail (#461/#463) is a SIBLING of the scroller inside the wrap, never inside it, and mounts with a plain {#if}');
   assert.match(source, /\.feed > :global\(\*\) \{ flex: none; \}/u,
     'all direct rows, including the parent empty snippet, retain non-shrinking layout');
@@ -351,9 +351,11 @@ test('a tapped bubble reveals Copy/Raw under it — and still never an app conte
   // one-shot compatibility-click guard (a long-press's echo click) and the
   // live-selection fallback. First of all, the echo click of a held bubble's
   // double-tap pair (board #304) is consumed: the jump just closed the row.
-  assert.match(bubble,
-    /onclick=\{\(e\) => \{ if \(jumpClick === key\) \{ jumpClick = null; return; \} if \(openPathRef\(e\)\) return; if \(msgSelectionClicks\.consume\(key\)\) return; if \(typeof getSelection === 'function' && !\(getSelection\(\)\?\.isCollapsed \?\? true\)\) return; setMessageActions\(msgOpen === key \? -1 : key\); \}\}/u,
-    'the synthetic click is consumed before the selection fallback and the row toggle');
+  // Board #169: a coarse tap's decision point and every door come first, a web link is its own click,
+  // and a code span copies itself only after both selection guards, so a selection never copies.
+  assert.match(bubble.replace(/\s*\/\/[^\n]*/gu, '').replace(/\s+/gu, ' '),
+    /onclick=\{\(e\) => \{ if \(jumpClick === key\) \{ jumpClick = null; return; \} if \(doorTap\(e\) \|\| openPathRef\(e\)\) return; if \(e\.target\?\.closest\?\.\('a\[href\]'\)\) return; if \(msgSelectionClicks\.consume\(key\)\) return; if \(typeof getSelection === 'function' && !\(getSelection\(\)\?\.isCollapsed \?\? true\)\) return; const code = codeOf\(e\.target\); if \(code\) \{ copyToken\(code\.textContent \?\? '', code\); return; \} setMessageActions\(msgOpen === key \? -1 : key\); \}\}/u,
+    'the synthetic click is consumed before the selection fallback, the code copy and the row toggle');
   // The contextmenu handler only MARKS a touch-owned hold: no preventDefault,
   // no menu — native selection proceeds on touch, and a mouse right-click is
   // a no-op (the App-level guard suppresses browser chrome).

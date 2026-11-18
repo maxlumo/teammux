@@ -694,6 +694,74 @@ for nothing itself (pinned in `Feed.source.test.ts`).
 
 **A reference relative to a SUBFOLDER is found where it ends** (board #144; owner, 2026-11-16: "我发现agent 经常返回给我的路径是一个相对于某个子文件夹下的路径，不是完整的相对路径，如果文件你找不到，你能不能帮我去find一下 … 必须后边完全匹配才算，如果匹配到一个，直接显示，如果匹配到多个，就显示一个选项卡，让人二次选择"). An agent working in a worktree writes `temp/111/out.png` for `worktree/builder-111/temp/111/out.png`. The open is unchanged: `routePathRef` resolves against the project and Files stats it. Only when that stat answers not-found, for a reference that came from an agent (the bubble's links and tool-row paths through `routePathRef`, and the Hub search's file result; the board has no path links), and only for a relative one (not absolute, `~` or `../`), does Files ask `fs_find_tail` with the ORIGINAL reference and its session (`navRequest.find`). The server derives the root. So a path that exists costs nothing new (`Files.path-find.mount.test.ts`: no find request), and the pane keeps its loading state while the search runs, with no not-found flash. A COMPLETE search with one match opens it, with two or more opens the chooser (`PathChooser.svelte`, the one `ui/Dialog`), with none gives the usual not-found. A search that STOPPED EARLY never counts as exactly one, because folders were left unread; nor does one that could not LIST a folder (`stopped: "unreadable"`, the walk going on past it: a failed read is never an empty folder, validator-2 note 39, ruled 40), whose lines say some folders could not be read: one match or more opens the chooser with a line saying it stopped early and more may exist, and none gives the not-found line that says so (leader's ruling, #144 note 16). The answer belongs to the tap through ONE permanent retirement (`path-find.svelte.ts`, leader's ruling #144 note 24): each open takes its token at the tap, synchronously before its first await (Files' own stat), and the whole chain carries it, so a late not-found on a retired token starts no search (validator-2, note 29: a token taken after the stat let an unmount during it start one). Every change of what Files shows or who owns it moves the token on for good. Those changes are another entry, a directory navigation or navigation request, a file change, a session, server or scope change in either direction (a change only: a reference that arrives with the mount, the Hub opening Files on a path, keeps its token), and the unmount. A late answer or a pick from an older reference then applies nothing, and its chooser closes (validator-2, notes 14 and 23: a predicate read at answer time let a scope that went away and came back revive an old answer). The chooser's two notes are independent: the search stopped early, and known matches are not shown. An older server without `path_find` behaves as before.
 *The search* (`src-tauri/src/fs/find.rs`, measured on #144 note 1). It is an in-process walk of DIRECTORIES only, nearest first (breadth first, children by name), with one `symlink_metadata` of `<dir>/<ref>` per directory, so a match is whole trailing segments. No file listing is matched, no process is started and nothing is installed. Its time is within 1.1-1.8x of `fd` warm (teammux with its worktrees: 5,694 directories in 107-155 ms; a 55,356-directory tree in 1.0-1.5 s warm and 28 s on its first touch, disk-bound). Hence the bounds: 2 s or 100,000 directories, up to 21 matches (the chooser shows 10). The limits are on the WALK, meaning which directories are listed and descended into: a reference's own segments resolve as a direct open would, so `node_modules/pkg/x` written by an agent is found below a subfolder, and a symlinked segment of the reference is followed. Matches are distinct by CANONICAL path, the nearest spelling kept, so one file reached directly and through a symlinked segment is one match, not a chooser (leader's ruling, #144 note 13). Never entered by the walk, by exact name (`fs::find::SKIP`): `.git .hg .svn node_modules target .cargo .rustup .venv venv __pycache__ .cache .pnpm-store .gradle`. Git-ignored folders ARE searched, because agents write into `temp/` and `worktree/`. Symlinked directories are not followed, every match is canonicalized and must lie inside the root, and a wide root (`/`, HOME: `fs::too_wide`, the gate #433's preview scope uses) is refused. The RPC runs on the blocking pool like every `handle_request` (concurrent-ws-rpc.md), so no other request waits for a walk.
+### One click copies one thing: a code span, or a door's copy control (board #169, 2026-11-18)
+
+The owner, 2026-11-18 12:28: "chat 聊天里的一些路径，或者链接之类的，要我点击可以直接
+copy，方便我使用". A click cannot both open and copy the same thing, and #99 made a
+path's click OPEN its preview (the owner's own request), so leader ruling 1
+(#169 note 3) splits it:
+
+- **A code span that is not a door copies itself** on a click or a tap, on
+  every input (`codeOf`: inline `code` in a bubble's body, not inside a link
+  and not inside a fenced block), and the click is no longer a tap on the
+  bubble. Before, it only opened the action row: a command or an id had no
+  copy of its own, only the whole message's. A double-click still selects its
+  word natively (the second click finds a selection and copies nothing new).
+- **A door opens as before** (a path, a directory, a missing path's "File not
+  found", a web link, measured in Chromium 148 and WebKit 26.4 on desktop and
+  phone, #169 note 1). Under a FINE pointer it also carries ONE floating copy
+  control: a clone of the bubble's Copy `CommandButton` in a `.pop-layer`
+  `menu-surface`, placed by `doorCopyPlace` through `menuPlacementIn` beside
+  the door's LAST line box, its left edge ON the door's right edge (no gap the
+  pointer crosses; measured 0 px), centred on that line, or under the line
+  when there is no room beside it, and never over any line of the door (null
+  when no place clears it), so it never takes the click that opens the door.
+  One in the whole feed (`copyDoor`); it goes when the pointer leaves the door
+  for anything but the control (and back), on a feed scroll, when its bubble
+  is gone, on a room change and when the feed is hidden. The keyboard: a
+  focused door shows it, Tab moves to it, Shift+Tab returns to the door, Tab
+  from it goes on to what follows the door, Escape returns to the door and
+  closes it.
+- **What is copied** (`doorCopyText`): a path AS WRITTEN, the href decoded
+  back to the text it was made from, with its `:line` and its `~`
+  (`src/lib/x.ts:12`, `~/notes.md`), because that is what the person sees and
+  the code-span rule is the same; the resolved path is Files' Copy path. A
+  link copies its ADDRESS, never its label. An issue reference and a mention
+  are not copy targets.
+- **A finger on a door: one decision point, `coarseDoorTap()`** (token-copy.ts),
+  answered by the owner. Until then it is T1, `'open'`: the tap opens as
+  today and a path is copied from the preview it opens. T2 (`'copy'`: the tap
+  copies, the notice offers Open) is the other answer; the Feed's branch for
+  it exists, but App's capture handler opens a web link before the bubble's
+  handler runs, so T2 for a web link also needs that handler to step aside.
+  What a tap was is read from its pointerdown, not the click (#168: WebKit
+  types a tap's click `mouse`).
+- **One mechanism.** The clipboard door is `core/clipboard.ts`; the notice is
+  `OperationFeedback` on a `createFeedbackLifetime`, placed by
+  `feedbackPosition` on the token: what the header path's double-click copy
+  already shows ("Copied", or "Copy failed" with Close). The message-actions
+  state stays the whole-message Copy's own. A web link's click is its own
+  (found on #169: it used to open outside AND toggle the action row).
+- **Not the renderer's everywhere:** board notes and issue bodies render as
+  plain text (`Board.svelte`), so they have no tokens to copy; an ask's
+  question renders inside the bubble and behaves as the bubble does. A fenced
+  block has no copy of its own and its click opens the action row (measured,
+  reported to the owner as a possible addition).
+- **The clipboard path:** the gateway's page over plain http is not a secure
+  context (`isSecureContext` false, both engines), so every copy there goes
+  through `copyText`'s `execCommand` fallback; measured read back by a real
+  paste in both engines. The Android app serves its page from
+  `tauri.localhost`, a trustworthy origin (android-platform.md), so the
+  WebView should take `navigator.clipboard.writeText` first and fall back on
+  a throw: read from the source, NOT measured on a device.
+
+Pinned by `token-copy.test.ts` (what is copied, what is a door or a code span,
+the decision point, the placement with literal rects) and
+`Feed.token-copy.mount.test.ts` (copy and notice, a selection never copies, a
+failed copy, every door still opens and a web link opens no row, a finger's
+tap opens, one control copying a path as written and a link's address, leave
+/ travel / scroll, the keyboard).
+
 ### A `#<id>` in a bubble is a door to that issue (board #340, 2026-10-15)
 
 A `#<id>` a person or an agent writes in a message renders as a link

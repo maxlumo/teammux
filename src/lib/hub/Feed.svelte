@@ -11,7 +11,8 @@
   import { copyBody } from './copy-body.ts';
   import OperationFeedback from '../ui/OperationFeedback.svelte';
   import { feedbackPosition } from '../ui/feedback-position.ts';
-  import { scheduleCompletion } from '../ui/feedback-lifetime.ts';
+  import { createFeedbackLifetime, scheduleCompletion } from '../ui/feedback-lifetime.ts';
+  import { codeOf, coarseDoorTap, doorCopyPosition, doorCopyText, doorOf } from './token-copy.ts';
   import { MESSAGE_ACTS_IDLE, messageActsSet, messageActsCopyLanded, messageActsCopyFailed, messageActsExpired } from './message-actions.ts';
   import { renderMarkdown } from '../core/markdown.ts';
   import { handlePathLinkClick, pathLinkParts } from '../core/path-links.ts';
@@ -53,6 +54,8 @@
     expanded = {};
     setMessageActions(-1);
     rawOpen = '';
+    hideDoorCopy();
+    tokenCopyLifetime.clear();
   }
 
   // Hub installs its capture listeners in their original order. Registration
@@ -641,6 +644,80 @@
       cancelCopyExpiry = scheduleCompletion(() => { messageActs = messageActsExpired(messageActs, gen); });
     }
   }
+  // One click copies one thing (board #169; owner 2026-11-18: "chat 聊天里的一些路径，或者链接之类的，
+  // 要我点击可以直接 copy"; leader ruling 1): a code span copies on a click, a door (a path, a web link)
+  // opens and, under a fine pointer, carries the ONE floating copy control. The notice is the one the
+  // header path's copy shows (OperationFeedback on a feedback lifetime); the clipboard door is copyText.
+  let tokenFeedback = $state(null), tokenAnchor = $state(null);
+  const tokenCopyLifetime = createFeedbackLifetime((value) => { tokenFeedback = value; });
+  onDestroy(() => tokenCopyLifetime.dispose());
+  function copyToken(text, anchor) {
+    if (!text || !visible) return;
+    const attempt = tokenCopyLifetime.begin(); tokenAnchor = anchor;
+    void copyText(text).then((ok) => tokenCopyLifetime.update(attempt,
+      { kind: ok ? 'success' : 'error', message: ok ? t('copied') : t('copyFailed') }));
+  }
+  // The door the control serves: one in the whole feed, set by a mouse over a door or a focused door,
+  // gone on leave, on scroll, with its bubble, on a room change and when the feed is hidden.
+  let copyDoor = $state(null);
+  let doorCopyEl = $state(null);
+  const hideDoorCopy = () => { copyDoor = null; };
+  $effect(() => { if (!visible) untrack(() => { hideDoorCopy(); tokenCopyLifetime.clear(); }); });
+  $effect(() => { void blocks; untrack(() => { if (copyDoor && !copyDoor.isConnected) hideDoorCopy(); }); });
+  const within = (el, node) => !!node && !!el?.contains?.(node);
+  function doorOver(e) {
+    if (e.pointerType !== 'mouse') return;
+    const door = doorOf(e.target);
+    if (door && door !== copyDoor) copyDoor = door;
+  }
+  function doorOut(e) {
+    if (e.pointerType !== 'mouse' || !copyDoor || !within(copyDoor, e.target)) return;
+    if (within(copyDoor, e.relatedTarget) || within(doorCopyEl, e.relatedTarget)) return;
+    hideDoorCopy();
+  }
+  let quietFocus = null; // the door Escape returns focus to, without reopening its control
+  function doorFocus(e) {
+    const door = doorOf(e.target);
+    if (door && door === quietFocus) { quietFocus = null; return; }
+    if (door) copyDoor = door;
+  }
+  function doorBlur(e) {
+    if (!copyDoor || !within(copyDoor, e.target)) return;
+    if (within(copyDoor, e.relatedTarget) || within(doorCopyEl, e.relatedTarget)) return;
+    hideDoorCopy();
+  }
+  // The keyboard: Tab on a focused door goes to its control first; Shift+Tab there goes back to the
+  // door, Tab goes on to whatever follows the door, and Escape returns to the door and closes it.
+  const plainTab = (e) => e.key === 'Tab' && !e.altKey && !e.ctrlKey && !e.metaKey;
+  function doorKey(e) {
+    if (!plainTab(e) || e.shiftKey || !copyDoor || !within(copyDoor, e.target)) return;
+    const button = doorCopyEl?.querySelector('button');
+    if (!button) return;
+    e.preventDefault();
+    button.focus();
+  }
+  function doorCopyKey(e) {
+    const door = copyDoor;
+    if (!door) return;
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); quietFocus = door; door.focus(); quietFocus = null; hideDoorCopy(); return; }
+    if (!plainTab(e)) return;
+    e.preventDefault();
+    if (e.shiftKey) { door.focus(); return; }
+    const all = [...(feedEl?.querySelectorAll('a[href], button, [tabindex]') ?? [])].filter((el) => el === door || (el.tabIndex >= 0 && !el.disabled && !el.closest('[inert], [hidden]')));
+    const next = all[all.indexOf(door) + 1];
+    hideDoorCopy();
+    if (next) next.focus(); else door.focus();
+  }
+  // What a tap was (board #168: WebKit types a tap's click 'mouse'; the press says what it was).
+  let pressType = '';
+  /** A coarse tap on a door: the ONE decision point the owner answers (token-copy.ts). T1 opens. */
+  function doorTap(e) {
+    const door = doorOf(e.target);
+    if (!door || pressType === 'mouse' || !pressType || coarseDoorTap() !== 'copy') return false;
+    e.preventDefault(); e.stopPropagation();
+    copyToken(doorCopyText(door.getAttribute('href') ?? ''), door);
+    return true;
+  }
   const isRunning = (b) =>
     b.key === newestSteps[b.window] &&
     stateIsLive(agents.find((a) => a.name === b.window)?.state ?? '');
@@ -710,8 +787,11 @@
   <TurnRail bind:this={turnRail} {turns} current={askKey} live={visible && roomReady && turns.length >= 2}
     more={histMore || actMore} bounds={wrapEl} scroller={feedEl} jump={jumpToMsg} />
 {/if}
-<div class="feed subtle-scroll" class:reveal-tail={justLoaded} bind:this={feedEl} onscroll={onFeedScroll}
-  onloadcapture={onContentLoad} onerrorcapture={onContentLoad}>
+<!-- svelte-ignore a11y_no_static_element_interactions (delegation: the doors inside are the controls) -->
+<div class="feed subtle-scroll" class:reveal-tail={justLoaded} bind:this={feedEl} onscroll={() => { hideDoorCopy(); onFeedScroll(); }}
+  onloadcapture={onContentLoad} onerrorcapture={onContentLoad}
+  onpointerdowncapture={(e) => { pressType = e.pointerType ?? ''; }} onpointerover={doorOver} onpointerout={doorOut}
+  onfocusin={doorFocus} onfocusout={doorBlur} onkeydown={doorKey}>
   <!-- Low-presence paging feedback at the very top: fetching, or the
        confirmed beginning once both walks are parked (board #9). -->
   {#if roomReady && (loadingOlder || (!histMore && !actMore))}
@@ -960,7 +1040,18 @@
             ondblclick={() => { if (pinned && askHeld) jumpHeld(key); }}
             onpointerup={(e) => { if (e.pointerType === 'mouse') return; if (heldDoubleTap.tap({ x: e.clientX, y: e.clientY, t: e.timeStamp }) && pinned && askHeld) { jumpClick = key; jumpHeld(key); } }}
             onpointercancel={() => heldDoubleTap.reset()}
-            onclick={(e) => { if (jumpClick === key) { jumpClick = null; return; } if (openPathRef(e)) return; if (msgSelectionClicks.consume(key)) return; if (typeof getSelection === 'function' && !(getSelection()?.isCollapsed ?? true)) return; setMessageActions(msgOpen === key ? -1 : key); }}>
+            onclick={(e) => {
+              if (jumpClick === key) { jumpClick = null; return; }
+              if (doorTap(e) || openPathRef(e)) return;
+              // A web link is its own click (it opens outside); it is not a tap on the bubble (#169).
+              if (e.target?.closest?.('a[href]')) return;
+              if (msgSelectionClicks.consume(key)) return;
+              if (typeof getSelection === 'function' && !(getSelection()?.isCollapsed ?? true)) return;
+              // A code span copies itself (#169), and a drag selection never got this far.
+              const code = codeOf(e.target);
+              if (code) { copyToken(code.textContent ?? '', code); return; }
+              setMessageActions(msgOpen === key ? -1 : key);
+            }}>
             {#if b.steps}{@render lane(b.steps, true)}{/if}
             <div class="m-body" lang={hanLang(m.body ?? '')}>
               <!-- A reply's quote (board #290): the bubble's own markdown
@@ -1120,6 +1211,21 @@
     {@render emptyFeed?.()}
   {/if}
 </div>
+{#if copyDoor}
+  <!-- The ONE copy control of a door (board #169), beside the door's last line, never over it. -->
+  <!-- svelte-ignore a11y_no_static_element_interactions (the button inside is the control) -->
+  <div class="door-copy pop-layer menu-surface" bind:this={doorCopyEl} use:doorCopyPosition={{ door: copyDoor, bounds: feedEl }}
+    onpointerleave={(e) => { if (e.pointerType === 'mouse' && !within(copyDoor, e.relatedTarget)) hideDoorCopy(); }}
+    onfocusout={(e) => { if (!within(copyDoor, e.relatedTarget) && !within(doorCopyEl, e.relatedTarget)) hideDoorCopy(); }}
+    onkeydown={doorCopyKey}>
+    <CommandButton iconOnly icon="copy" label={t('hubCopy')} onclick={() => copyToken(doorCopyText(copyDoor?.getAttribute('href') ?? ''), copyDoor)} />
+  </div>
+{/if}
+{#if tokenFeedback && tokenAnchor}
+  <div class="message-feedback token-feedback pop-layer" use:feedbackPosition={{ trigger: tokenAnchor, bounds: feedEl }}>
+    <OperationFeedback value={tokenFeedback} ondismiss={tokenFeedback.kind === 'error' ? tokenCopyLifetime.clear : undefined} />
+  </div>
+{/if}
 {#if messageActs.error}
   <div class="message-feedback pop-layer" use:feedbackPosition={{ trigger: copyTrigger, bounds: feedEl, keepClear: copyTrigger?.closest('.msg')?.querySelector('.m-meta') }}>
     <OperationFeedback value={{ kind: 'error', message: messageActs.error }} ondismiss={() => setMessageActions(messageActs.open)} />
@@ -1136,6 +1242,7 @@
 
 <style>
   .message-feedback { position: fixed; z-index: 8; }
+  .door-copy { position: fixed; z-index: 8; display: flex; }
   /* Bottom padding tight against the composer: the capsule brings its own 8px
      (owner, 2026-08-21: "最后一个消息框，和发送框中间的高度也有点大"). */
   :global(.hub-root.compact) .feed { padding: 14px 10px max(6px, calc(var(--control-height) / 2)); gap: 9px; }
