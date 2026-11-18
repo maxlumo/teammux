@@ -293,6 +293,19 @@ it starts a separate question or handoff.
 
 So the pointer is board #171, unassigned. The leader decides it after re-measuring a week after B is deployed and agents have restarted onto it. The person is never settled: a duplicate costs him a glance, a missed final costs him the result. Not adopted: a name in the final's text as its recipient (agents name teammates in prose, and that would mint the reverse edge #256 forbids); any send suppressing the final (what `e1f67ffe` removed on 2026-09-08); a time limit on an edge; guessing from text.
 
+**The re-measure, so it needs no thread** (reviewer, #170 note 18). The instrument is
+builder's `measure.py` (with `mismatch.py`, which explains the 20 rows its matcher
+gets wrong). They are not tracked: on this host they are kept with the ticket's
+evidence, `temp/170-evidence/builder-170/170/`. `measure.py`'s header gives the one
+command that makes a READ-ONLY copy of `state.db` beside it; it reads senders,
+recipients, kinds, times and body lengths and prints no text; the copy is removed
+afterwards. Run it on or after 2026-11-25, once the agents have been restarted onto
+the new prompt. The numbers to compare, 7 days up to 2026-11-18, all ten rooms: 4173
+final answers posted; 502 of them to 553 recipients the agent had already addressed
+after their last input in the turn; 23 of the incident's shape (to peers only, the
+person not on the edge, a turn over one hour). If the 502 has not fallen, #171 is
+built; if it has, #171 is closed.
+
 ### Historical auto-reply design (superseded 2026-09-08)
 
 when a managed kiro window's stop hook fires, `consume_file` in `agent_notifications.rs` automatically posts the agent's final reply (`assistant_response` on the v2 engine; on kiro-cli 2.22.1's v3 engine the Stop payload carries NO text and `Backend::reply_fallback` reads the last `assistant` entry with a letter or digit — KAS closes a turn with a `"..."` placeholder row (#213) — of the session file `<KIRO_HOME>/sessions/*/<session_id>/messages.jsonl` — the agent's isolated home first, the global `~/.kiro/sessions` only as the legacy fallback (board #207, #376; agents-overview.md)) to the project room. Four invariants prevent this from misfiring; violating any one breaks the system silently so they are enforced in code, not just in prompts: **(1) Same-turn dedup** — `userPromptSubmit` resets the per-turn flags per window; a `tmm send` sets `sent_this_turn` (the agent already spoke INTO THE ROOM this turn); if the flag is set at stop time the auto-post is skipped so one turn never produces two messages. A `tmm done` does NOT set it: the summary is a report ABOUT the work while the stop hook carries the answer itself, and treating done as send made every turn that ends with the REQUIRED `tmm done` lose its final reply — the chat showed a one-line `[tmm done]` and the answer nowhere (owner, 2026-08-21: "kiro grok 都好像没看到最后返回的消息"). Instead `hub_done` records the summary (`mark_done_this_turn`) and `reply_is_the_done_summary` skips the auto-post only when the reply IS the summary verbatim — the one real duplicate. That reset is the ONLY one, so the turn-start hook has to be installed **in every config that can auto-post** — ALL FOUR backend hook sets in `projects/spawn.rs` (`kiro_hooks`/`claude_hooks`/`codex_hooks`/`grok_hooks`; claude and codex shipped without it until 2026-08-22 and their agents lost the auto-post after their first `tmm send` — `refresh_hooks` backfills on every start) as well as the global `kiro_default.json`. Ship `stop` without `userPromptSubmit` and the flag is sticky: the prompt tells the agent to report progress with `tmm send`, and the first such call kills the auto-post for every later turn of that window.
