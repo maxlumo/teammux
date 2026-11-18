@@ -402,3 +402,13 @@ closed; kept as the record of what the scattering looked like.
   `inconclusive` instead of crying wolf; closing the gap needs an RPC whose
   server work is slow while its response stays small — every current one
   couples the two.
+
+- `ui/native-context-menu.ts` (`systemOwnsContextMenu`) tells a finger's hold
+  from a desktop context menu by the `contextmenu` event's OWN `pointerType`,
+  hedged by `sourceCapabilities.firesTouchEvents`, a Chromium-only API. Board
+  #168 measured that WebKit (26.4, Playwright in Docker) types a tap's `click`
+  as `mouse`; whether it types a hold's `contextmenu` truthfully is NOT
+  measured, on WebKit or on a device. If it does not, a finger's hold on a
+  WebKit touch screen would get the app's menu instead of native text
+  selection. A line to watch, not a known fault (reviewer, #168 note 6); the
+  closed fix is #168's: read the gesture's own pointerdown.
