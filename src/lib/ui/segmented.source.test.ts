@@ -72,7 +72,56 @@ test('an icon option draws a glyph and keeps its words as the accessible name (#
   assert.doesNotMatch(source, /title=/u, 'no native title beside the shared hover card');
   // Icon cells are square and wear the icon-only ink families; the text rows
   // keep their own padding and size untouched.
-  assert.match(style, /\.segmented\.iconic button \{ display: grid; place-items: center; padding: 0; color: var\(--text2\); \}/u);
+  // #172: the square floor moved here from every option; a text cell's minimum is its text.
+  assert.match(style, /\.segmented\.iconic button \{ display: grid; place-items: center; padding: 0; color: var\(--text2\); min-width: var\(--control-height\); \}/u);
   assert.match(style, /\.segmented\.iconic button\.active \{ color: var\(--text\); \}/u);
-  assert.match(style, /\.segmented button \{[^}]*padding: 0 8px/u, 'the text dialect is unchanged');
+  // #172 moved the block padding from 0 to 4px so a wrapped label keeps off the
+  // edges; one line still fills --control-height. The inline 8px is unchanged.
+  assert.match(style, /\.segmented button \{[^}]*padding: 4px 8px/u, 'the text dialect keeps its 8px inline padding');
+});
+
+test('a cell is never narrower than its text, and the text never leaves it (#172)', async () => {
+  // The owner's frame (2026-11-20): "To me + progress" ran 34px past its cell.
+  // An explicit min-width on the option replaced the grid's content minimum,
+  // so a 1fr track shrank under nowrap text. Fail closed on each half.
+  const button = style.match(/\.segmented button \{([^}]+)\}/u)?.[1] ?? '';
+  assert.doesNotMatch(button, /(?<![-\w])min-width:/u, 'no fixed minimum in place of the content minimum');
+  assert.doesNotMatch(style, /white-space: nowrap/u, 'a label that cannot fit wraps inside its cell');
+  assert.match(button, /overflow-wrap: anywhere/u, 'a word wider than its cell breaks inside it and counts in min-content');
+  assert.match(button, /min-height: var\(--control-height\)/u, 'one line keeps the control height');
+  assert.doesNotMatch(button, /(?<![-\w])height:/u, 'a wrapped label grows the cell');
+  const group = style.match(/\.segmented \{([^}]+)\}/u)?.[1] ?? '';
+  assert.match(group, /height: max-content; min-height: var\(--control-height\)/u, 'content height, never stretched by a parent row');
+  // Icon cells keep their square floor: a glyph has no text to size them.
+  assert.match(style, /\.segmented\.iconic button \{[^}]*min-width: var\(--control-height\)/u);
+});
+
+test('a cell does not change width when the selection moves: both weights are budgeted (#172)', () => {
+  // Measured: 'To me + progress' is 113px at 400 and 110px at 600, 'Finished'
+  // 53px and 55px. A budget for the bold form alone still moved cells by 3px.
+  assert.match(source, /data-label=\{iconic \? undefined : o\.label\}/u, 'the label rides on the button for the budget');
+  const budget = style.match(/\.segmented:not\(\.iconic\) button::before, \.segmented:not\(\.iconic\) button::after \{([^}]+)\}/u)?.[1] ?? '';
+  // The plain form first: an engine that does not parse `/ ""` keeps it.
+  assert.match(budget, /content: attr\(data-label\); content: attr\(data-label\) \/ "";/u);
+  assert.match(budget, /display: block; height: 0; overflow: hidden; visibility: hidden;/u, 'laid out, never seen or announced');
+  // The budget's weights ARE the two cue weights (review P2): the chosen weight is
+  // read from .active, and the rest weight is the `font` shorthand's normal (400), so
+  // a changed cue weight cannot leave the budget stale.
+  const chosen = style.match(/\.segmented button\.active \{ font-weight: (\d+); \}/u)?.[1];
+  assert.ok(chosen, 'the chosen weight is declared once');
+  assert.match(style, new RegExp(`button::after \\{ font-weight: ${chosen}; \\}`, 'u'), 'the bold budget is the chosen weight');
+  const button = style.match(/\.segmented button \{([^}]+)\}/u)?.[1] ?? '';
+  assert.match(button, /font: var\(--fs-body\)\/var\(--control-line-height\) var\(--font-ui\);/u, 'the shorthand sets the rest weight to normal');
+  assert.doesNotMatch(button, /font-weight/u, 'and nothing changes it');
+  assert.match(style, /button::before \{ font-weight: 400; \}/u, 'the regular budget is normal (400)');
+});
+
+test('a Settings row lets a segmented control take its one-line width before it wraps (#172)', async () => {
+  const app = await readFile(new URL('../app.css', SRC), 'utf8');
+  // Fix round 1 (leader's note 10, measured at a real 776px x zoom 1.8): a floor of
+  // min(260px, 100%) is 386px with the label's 110 and the 16 gap, and pushed every
+  // segmented row out of a 353px row. The floor is what the row leaves beside the label.
+  assert.match(app, /\.preference-row:has\(> \.pref-control > \.segmented\) \{ grid-template-columns: minmax\(var\(--config-pref-label\), 1fr\) minmax\(min\(var\(--config-pref-value\), 100% - var\(--config-pref-label\) - var\(--config-pref-gap\)\), max-content\); \}/u,
+    'the value column grows from the 260px cap to the control\u2019s max-content, and its floor never exceeds the row');
+  assert.match(app, /\.preference-row \{[^}]*grid-template-columns: minmax\(var\(--config-pref-label\), 1fr\) minmax\(0, var\(--config-pref-value\)\);/u, 'every other row is unchanged');
 });

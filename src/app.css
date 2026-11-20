@@ -1482,6 +1482,13 @@ textarea.config-input {
   border-bottom: 1px solid var(--border);
   --field-paint: transparent;
 }
+/* A segmented control's equal cells take their one-line width before they wrap
+   (board #172): its value column grows past the 260px cap up to the control's
+   max-content, and the flexible label column yields. Its floor is the cap or
+   what the row leaves beside the label's minimum, whichever is less, so a narrow
+   desktop row (a real width over 760px at a large UI zoom, which is CSS zoom on
+   web and Android) never pushes the control out; the cells wrap inside it. */
+.preference-row:has(> .pref-control > .segmented) { grid-template-columns: minmax(var(--config-pref-label), 1fr) minmax(min(var(--config-pref-value), 100% - var(--config-pref-label) - var(--config-pref-gap)), max-content); }
 .preference-row:last-child { border-bottom: none; }
 .preference-row > .pref-label { min-width: 0; overflow-wrap: anywhere; }
 .preference-row > .pref-control { width: 100%; min-width: 0; max-width: 100%; }

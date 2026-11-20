@@ -532,7 +532,7 @@ existing thumb/track. No blanket pill conversion of cards, rows or fields.
 | `Slider` | Native range keyboard/input semantics, visible value and a named reset command. Provisional native values reset until the caller commits. Set min/max/step before value: Chromium otherwise rounds a fractional initial value against its default integer step. |
 | `MediaRange` | The media position bar (#453): a native range (arrows, Home/End, PageUp/Down, assistive adjust; min/max/step before value; `aria-valuetext` "m:ss of m:ss") over one painted track of buffered spans and the played part. A pointer previews on input and commits ONCE on release; a cancel or lost capture cancels; keyboard and AT commit on change. Each input is one transaction whose id rides every callback; a host `epoch` bump, a cancel or a lost capture kills the open one, and the physical press (tracked by pointer id) owns its inputs until that pointer really lifts. Its keydown stops, so a host's own arrow keys never double the step. `touch-action: none`; the dot is painted by the atom from the same `--p` as the played line, over the track inset by the dot's radius, and the browser's thumb is that size and unpainted (#462: one value, one geometry); the dot is an allowlisted round non-button. Not a settings `Slider`: no value text, no reset. |
 | `Select` | One fixed measured popover, native 28/44px trigger with 24/28px field paint; unique combobox/list relationships, active-descendant cursor and focus return. IME keys do not select/commit; disabling closes its menu and blocks queued choices. Uses its full border-box height, 6px trigger gap and 8px viewport inset. `dense` only retains the legacy text-size role, never another height. |
-| `Segmented` | One quiet neutral track, equal option targets and one travelling selection surface (`.slide-pill.control`), all on `--control-paint-radius` (a rounded rectangle since #218, not a capsule); selected text also has weight 600. No independently framed option buttons or unused tail inside the group. |
+| `Segmented` | One quiet neutral track, equal option targets and one travelling selection surface (`.slide-pill.control`), all on `--control-paint-radius` (a rounded rectangle since #218, not a capsule); selected text also has weight 600. No independently framed option buttons or unused tail inside the group. Every cell is at least as wide as its label in BOTH weights (a hidden zero-height copy at 400 and at 600), so no text leaves its cell and no cell moves when the selection does; when equal one-line cells do not fit, the label wraps inside its equal cell, a long word included, and the cell grows taller (#172). The travelling pill matches the chosen cell to within one layout pixel per edge (#172 ruling 2): `ui/indicator.ts` places it from integer `offset*` values on purpose (a client rect carries every transform, the root zoom included, #345), so a cell on a fractional position is met only to a whole layout pixel. Measured in #172 round 1: Chromium within half a layout pixel; WebKit at UI zoom 1.8 up to 1.22 layout px (761 and 776 real px, the same on main) and 1.06 (1280, Notify about), an open finding of the indicator, not of this control. |
 | `Dialog` | The ONE modal shell (#317): scrim, card, phone sheet, `aria-modal` with the caller's role and label, IME-safe Escape, Tab wrapping over the dialog's fields and buttons, focus in on open and back to the opener on close, and the one motion. Escape is CONSUMABLE — the caller's `escapeGuard` peels its innermost open step first and the dialog closes only when nothing consumed it; the scrim is not routed through it. Only the top modal answers keys; a busy dialog neither cancels nor resubmits. Callers pass WORDS and actions as children — there is no `class` prop, and the confirmation's circular corners are keyed off `[role="alertdialog"]`. Back stays with the host's layer chain. |
 | `ConfirmDialog` | Same confirmation mechanism, shared command buttons; caller supplies the verb, icon and failure text. Danger is severity, not a trash-icon classifier. Starts on Cancel, traps Tab inside, restores connected trigger focus, and does not cancel or resubmit while busy. Only the active modal handles keys. |
 
@@ -689,6 +689,32 @@ label; unusually wide content wraps to the next line, without the former
 arbitrary 240px floor. Segmented uses equal native grid columns, so its
 intrinsic width budgets for the longest option in every equal track, not
 the sum of unequal label widths.
+On the desktop grid a row holding a segmented control lets its value column
+grow up to the control's max-content, so its equal cells stay on one line
+where the row allows; when even that line is too narrow, a label wraps inside
+its equal cell (#172). The column's floor is the 260px cap or what the row
+leaves beside the label's 110px minimum and the 16px gap, whichever is less.
+A floor of the cap alone is 386px with the label and gap, and fix round 1 of
+#172 measured why that is not enough: on web and Android the UI zoom is CSS
+zoom on the root while the 760px query reads the real viewport, so a real
+776px at zoom 1.8 keeps the desktop grid with a row of about 353 layout px,
+and every segmented row left it. Two steps are left out on purpose. A desktop
+step where the control takes its own line (the compact row's step) would be a
+second row layout for one measured cell, and under a coarse pointer a
+two-line label fits the 44px cell at no cost in height. A step of unequal,
+content-width cells cannot be ordered between equal cells and wrapping in
+CSS (a grid track's minimum is either a label's one-line width or its longest
+word), and alone it overflows English at 320px (256px of labels in a 242px
+line). This is where #162's "fall back without clipping" (below) first
+reached the desktop row: before #172 it held only for the compact one. The
+owner's frame of 2026-11-20 is the reason: "To me + progress" needs 113px and
+three equal cells in 260px are 86.7px each, so it ran 34px past its cell,
+because the option's fixed `min-width` had replaced the grid's content
+minimum. Known trade-off, measured: at a 776px desktop window the English
+notify level wraps "To me + progress" onto two lines (the 110px label column
+keeps its minimum); under a coarse pointer two lines fit the 44px cell at no
+cost in height. A grown control's left edge no longer sits on the 260px
+column line.
 The row minimum is 48px with 5px vertical insets; a 44px touch control
 naturally makes it 55px including the divider. Labels and error/status text
 wrap rather than clipping; the control column has no inherited 240px floor.

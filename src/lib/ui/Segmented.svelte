@@ -39,7 +39,7 @@
   <span class="slide-pill control" aria-hidden="true"></span>
   {#each options as o (String(o.value))}
     <button type="button" class="state-ctl" class:active={o.value === value} aria-pressed={o.value === value} {disabled}
-      aria-label={iconic ? o.label : undefined}
+      aria-label={iconic ? o.label : undefined} data-label={iconic ? undefined : o.label}
       use:hoverInfo={iconic ? () => ({ title: o.label }) : null}
       onclick={() => { if (!disabled) onchange(o.value); }}
     >{#if iconic}<Icon name={o.icon ?? ''} size={14} />{:else}{o.label}{/if}</button>
@@ -50,7 +50,10 @@
   /* position: relative — the pill's containing block; the buttons sit above it. */
   .segmented {
     position: relative; display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 0; flex-shrink: 0;
-    height: var(--control-height); border-radius: var(--control-paint-radius);
+    /* Its height is its content's (board #172): one line is a --control-height
+       cell, a wrapped label grows it. `max-content`, not auto, so a parent that
+       stretches its items (a toolbar row) cannot make the cells taller. */
+    height: max-content; min-height: var(--control-height); border-radius: var(--control-paint-radius);
   }
   .segmented::before {
     content: ''; position: absolute; inset: var(--control-paint-inset) 0;
@@ -58,18 +61,39 @@
   }
   .segmented button {
     position: relative; z-index: 1;
-    height: var(--control-height); min-width: var(--control-height); padding: 0 8px;
+    /* No fixed min-width (board #172): an explicit one replaces the grid's
+       content minimum, and a 1fr track then shrank under its own text. The
+       cell's minimum is its content again; the 4px block padding keeps two
+       wrapped lines off the edges and one line at --control-height. */
+    min-height: var(--control-height); padding: 4px 8px;
     border: 0; border-radius: var(--control-paint-radius);
     background: transparent; color: var(--text);
     font: var(--fs-body)/var(--control-line-height) var(--font-ui);
-    white-space: nowrap; cursor: pointer;
+    /* The last step when even equal one-line cells do not fit (board #172):
+       the label wraps inside its cell, at a space first and, for a word wider
+       than the cell, inside the word. `anywhere` and not `break-word`: only
+       `anywhere` counts those breaks in the min-content width, so a long word
+       cannot hold a track wider than its share and push the grid out. */
+    overflow-wrap: anywhere; cursor: pointer;
   }
   /* Weight complements the single moving surface when color is unavailable. */
   .segmented button.active { font-weight: 600; }
+  /* The weight budget (board #172): a cell's width does not move when the
+     selection does. The label is laid out twice more, invisibly and with no
+     height, in both weights (this font's 600 is narrower than its 400 for some
+     labels, so budgeting the bold form alone is not enough), and the cell is
+     as wide as the widest of the three. The plain `content` comes first: an
+     engine that does not parse the `/ ""` alternative text keeps it. */
+  .segmented:not(.iconic) button::before, .segmented:not(.iconic) button::after {
+    content: attr(data-label); content: attr(data-label) / "";
+    display: block; height: 0; overflow: hidden; visibility: hidden;
+  }
+  .segmented:not(.iconic) button::before { font-weight: 400; }
+  .segmented:not(.iconic) button::after { font-weight: 600; }
   /* An icon row: square cells (the glyph carries the meaning, the accessible
      name carries the words) and the ink families the rest of the app uses for
      icon-only controls — at rest muted, chosen is full ink. */
-  .segmented.iconic button { display: grid; place-items: center; padding: 0; color: var(--text2); }
+  .segmented.iconic button { display: grid; place-items: center; padding: 0; color: var(--text2); min-width: var(--control-height); }
   .segmented.iconic button.active { color: var(--text); }
   .segmented button:active:not(:disabled) { color: var(--accent-ink); }
   .segmented button:disabled { opacity: var(--control-disabled-opacity); cursor: default; }

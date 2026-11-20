@@ -283,3 +283,14 @@ test('the three font pickers demonstrate themselves and name their scope (board 
       `${role}: reset is the undo icon button, disabled at the default`);
   }
 });
+
+test('every segmented control in Settings is a direct child of its .pref-control (#172 review)', () => {
+  // app.css derives the row's growing value column from the structure
+  // (.preference-row:has(> .pref-control > .segmented)); a control wrapped in
+  // another element would silently lose it.
+  const markup = source.replace(/<style>[\s\S]*<\/style>/u, '');
+  const uses = markup.match(/<Segmented\b/gu) ?? [];
+  assert.ok(uses.length >= 5, `found ${uses.length}`);
+  const direct = markup.match(/<div class="pref-control">\s*<Segmented\b/gu) ?? [];
+  assert.equal(direct.length, uses.length, 'each <Segmented is the first child of a <div class="pref-control">');
+});
