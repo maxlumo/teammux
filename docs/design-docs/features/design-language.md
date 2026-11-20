@@ -698,7 +698,11 @@ A floor of the cap alone is 386px with the label and gap, and fix round 1 of
 #172 measured why that is not enough: on web and Android the UI zoom is CSS
 zoom on the root while the 760px query reads the real viewport, so a real
 776px at zoom 1.8 keeps the desktop grid with a row of about 353 layout px,
-and every segmented row left it. Two steps are left out on purpose. A desktop
+and every segmented row left it. The band is real widths from 761px to
+about 835px at zoom 1.8 and to about 789px at 1.7 (a stacked row is the
+layout width less 78px). The Tauri desktop zooms the webview instead of the
+root, so its query should follow; that is read from the code, not measured.
+Two steps are left out on purpose. A desktop
 step where the control takes its own line (the compact row's step) would be a
 second row layout for one measured cell, and under a coarse pointer a
 two-line label fits the 44px cell at no cost in height. A step of unequal,

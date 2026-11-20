@@ -425,3 +425,22 @@ closed; kept as the record of what the scattering looked like.
   WebKit touch screen would get the app's menu instead of native text
   selection. A line to watch, not a known fault (reviewer, #168 note 6); the
   closed fix is #168's: read the gesture's own pointerdown.
+
+- The travelling indicator (`ui/indicator.ts`) places its pill from integer
+  `offset*` values on purpose (a client rect carries every transform, the
+  root zoom included, #345). Board #172 measured what that costs under CSS
+  zoom: in WebKit (Playwright in Docker) the pill is up to 1.22 layout px
+  from its chosen cell at zoom 1.8 and 0.65 at 1.7, on main and on #172's tip
+  alike; Chromium stays within 0.68. Who can meet it: Safari or an installed
+  PWA at UI zoom 1.7 or 1.8 (the Tauri desktop zooms the webview instead, not
+  measured; Android is Chromium). The wash has no border, so about one px
+  is not seen. A line to watch, not a known fault: it becomes one if an
+  indicator gains an edge.
+
+- `scripts/isolated.test.ts` "a recorded run … arrival order" is
+  load-sensitive: its child writes to stdout and stderr 30 ms apart and the
+  row expects the parent to read the two pipes in that order, which an
+  overloaded parent does not guarantee. Seen red once (one/three/two) at a
+  1-minute load of about 24 beside a browser rig, green 3 of 3 alone (#172).
+  `output.log` therefore orders the two streams only to within the parent's
+  scheduling; a red of this row from a loaded run is re-run alone.
