@@ -710,7 +710,8 @@ content-width cells cannot be ordered between equal cells and wrapping in
 CSS (a grid track's minimum is either a label's one-line width or its longest
 word), and alone it overflows English at 320px (256px of labels in a 242px
 line). This is where #162's "fall back without clipping" (below) first
-reached the desktop row: before #172 it held only for the compact one. The
+reached the desktop row: before #172 it held only for the compact one.
+The
 owner's frame of 2026-11-20 is the reason: "To me + progress" needs 113px and
 three equal cells in 260px are 86.7px each, so it ran 34px past its cell,
 because the option's fixed `min-width` had replaced the grid's content
@@ -719,6 +720,16 @@ notify level wraps "To me + progress" onto two lines (the 110px label column
 keeps its minimum); under a coarse pointer two lines fit the 44px cell at no
 cost in height. A grown control's left edge no longer sits on the 260px
 column line.
+
+Every text command button that `Preferences.svelte` itself renders takes the
+command button's one wrapping form (`wrap`): where one line does not fit, its
+label wraps inside the button, which never leaves its row and never makes the
+content scroll sideways (#173; at 390px and UI zoom 1.8, "Send a test
+notification", "Restore all defaults" and "Share connection link" left their
+rows). One line looks as before; icon-only commands have no label and keep
+their square. The Agent pages that Settings embeds (`AgentsPage`,
+`BackendsSection`) keep their own rules and were not measured by #173.
+
 The row minimum is 48px with 5px vertical insets; a 44px touch control
 naturally makes it 55px including the divider. Labels and error/status text
 wrap rather than clipping; the control column has no inherited 240px floor.

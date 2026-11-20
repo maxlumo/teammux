@@ -964,7 +964,7 @@
           <div class="preference-row">
             <div class="pref-label"><strong class="config-field-label">{t('hubNotifyTest')}</strong></div>
             <div class="pref-control">
-              <CommandButton label={t('hubNotifyTestAction')} icon="bell" pending={notifyBusy} onclick={testNotify} />
+              <CommandButton wrap label={t('hubNotifyTestAction')} icon="bell" pending={notifyBusy} onclick={testNotify} />
               {#if notifyTested}<div class="config-note appear" role="status">{t('hubNotifyTestSent')}</div>{/if}
               {#if notifyError}<div class="config-error appear" role="alert">{notifyError}</div>{/if}
             </div>
@@ -997,7 +997,7 @@
             {/each}
           {/each}
           {#if shortcutError && !recordingShortcut}<div class="config-error appear" role="alert">{shortcutError}</div>{/if}
-          <CommandButton label={t('shortcutReset')} icon="undo"
+          <CommandButton wrap label={t('shortcutReset')} icon="undo"
             onclick={() => { shortcuts.reset(); recordingShortcut = ''; shortcutError = ''; }} />
         </div>
       {:else if tab === 'about'}
@@ -1081,7 +1081,7 @@
                 <small class="config-note">{t('pendingInputsNote').replace('{machine}', pendingInputs.machineId ? pendingInputs.machineId.slice(0, 8) : '—')}</small>
               </div>
               <div class="pref-control">
-                <CommandButton variant="danger" label={t('pendingInputsDiscard')} icon="trash" disabled={connectionModeFrozen} onclick={() => { discardAsk = pendingInputs?.key ?? null; }} />
+                <CommandButton wrap variant="danger" label={t('pendingInputsDiscard')} icon="trash" disabled={connectionModeFrozen} onclick={() => { discardAsk = pendingInputs?.key ?? null; }} />
               </div>
             </div>
           {/if}
@@ -1095,12 +1095,12 @@
             <div class="connection-title">
               <div><strong class="config-field-label">{serverInfo.hostname || 'unknown'}<ServerTag name={serverTag} /></strong><small class="config-note connection-id">{serverInfo.machineId?.slice(0, 8) || '—'}</small></div>
               <div class="conn-actions">
-                {#if addresses.length > 1}<CommandButton label={t('sniff')} icon="refresh"
+                {#if addresses.length > 1}<CommandButton wrap label={t('sniff')} icon="refresh"
                   pending={optimizing || commands.optimize.pending}
                   onclick={() => { if (!optimizing) void runCommand(commands.optimize, onOptimize); }} />{/if}
-                <CommandButton label={t('shareLink')} icon={linkCopied ? 'check' : 'copy'}
+                <CommandButton wrap label={t('shareLink')} icon={linkCopied ? 'check' : 'copy'}
                   pending={commands.share.pending} onclick={() => runCommand(commands.share, onShare)} />
-                <CommandButton label={t('showQr')} icon="eye"
+                <CommandButton wrap label={t('showQr')} icon="eye"
                   pending={commands.qr.pending} onclick={() => runCommand(commands.qr, onShowQr)} />
               </div>
             </div>
@@ -1159,7 +1159,7 @@
           {:else}
             <div class="empty-connection">
               <span class="config-note">{t('notConnected')}</span>
-              <CommandButton label={t('connectionSetup')} icon="link" pending={commands.setup.pending}
+              <CommandButton wrap label={t('connectionSetup')} icon="link" pending={commands.setup.pending}
                 onclick={() => runCommand(commands.setup, onConnectionSetup)} />
               {#if commands.setup.error}<div class="config-error appear" role="alert">{commands.setup.error}</div>{/if}
             </div>
@@ -1167,7 +1167,7 @@
         </div>
         {#if connected}
           <div>
-            <CommandButton variant="danger" label={t('disconnect')} icon="x" pending={commands.disconnect.pending}
+            <CommandButton wrap variant="danger" label={t('disconnect')} icon="x" pending={commands.disconnect.pending}
               onclick={() => runCommand(commands.disconnect, onDisconnect)} />
             {#if commands.disconnect.error}<div class="config-error appear" role="alert">{commands.disconnect.error}</div>{/if}
           </div>

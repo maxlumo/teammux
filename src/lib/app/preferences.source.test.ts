@@ -294,3 +294,40 @@ test('every segmented control in Settings is a direct child of its .pref-control
   const direct = markup.match(/<div class="pref-control">\s*<Segmented\b/gu) ?? [];
   assert.equal(direct.length, uses.length, 'each <Segmented is the first child of a <div class="pref-control">');
 });
+
+/** Each `<CommandButton …/>` call WHOLE, across lines: the scan ends at the first `/>` outside
+ * `{…}` and quotes, so an attribute such as `onclick={() => …}` cannot end a call early. */
+function commandButtonCalls(markup: string): string[] {
+  const calls: string[] = [];
+  for (let at = markup.indexOf('<CommandButton'); at >= 0; at = markup.indexOf('<CommandButton', at + 1)) {
+    let depth = 0; let quote = '';
+    for (let i = at + '<CommandButton'.length; i < markup.length; i++) {
+      const ch = markup[i]!;
+      if (quote) { if (ch === quote) quote = ''; continue; }
+      if (ch === '"' || ch === "'" || ch === '`') { if (depth === 0) quote = ch; continue; }
+      if (ch === '{') depth++;
+      else if (ch === '}') depth--;
+      else if (depth === 0 && ch === '/' && markup[i + 1] === '>') { calls.push(markup.slice(at, i + 2)); break; }
+    }
+  }
+  return calls;
+}
+
+test('every text command button in Settings wraps its label inside the button (#173)', () => {
+  // Found on #172: at 390 wide and 180% zoom, "Send a test notification", "Share connection
+  // link" and "Restore all defaults" left their rows and the content scrolled sideways, because
+  // a command label is one line unless the button takes the ONE wrapping form, `wrap`.
+  // Icon-only buttons are excluded by how they are written (variant="icon", iconOnly): they
+  // have no label to wrap. Fails closed: no calls found, or one text call without `wrap`.
+  const markup = source.replace(/<style>[\s\S]*<\/style>/u, '');
+  const calls = commandButtonCalls(markup);
+  assert.ok(calls.length > 0, 'the scan found the CommandButton calls');
+  const text = calls.filter((c) => !/variant="icon"|\biconOnly\b/u.test(c));
+  assert.ok(text.length > 0, 'and at least one text command button');
+  // The ATTRIBUTE, not the word: a bare `wrap` between whitespace and the next attribute or
+  // the close (review P2), so icon="wrap-text" or an onclick calling wrap() does not count,
+  // and wrap={false} is excluded too.
+  const wrapped = text.filter((c) => /\swrap(?=\s|\/>)/u.test(c));
+  assert.equal(wrapped.length, text.length, `text command buttons without wrap:\n${text.filter((c) => !wrapped.includes(c)).join('\n')}`);
+  assert.ok(text.length >= 8, `today: test, restore defaults, discard, re-sniff, share, QR, set up, disconnect — got ${text.length}`);
+});
