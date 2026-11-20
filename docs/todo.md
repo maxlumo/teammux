@@ -444,3 +444,15 @@ closed; kept as the record of what the scattering looked like.
   1-minute load of about 24 beside a browser rig, green 3 of 3 alone (#172).
   `output.log` therefore orders the two streams only to within the parent's
   scheduling; a red of this row from a loaded run is re-run alone.
+
+- The UI zoom can make the layout narrower than the app's smallest designed
+  width. At 320 real px and zoom 1.8 (CSS zoom on web and Android) the layout
+  is 178 px and a Settings row about 100. Measured on #173 (Chromium and
+  WebKit, Playwright in Docker), on main as well: a stepper leaves its row
+  (right edge 313.1 against a row ending at 291.2, zoomed px; Terminal font
+  size, Tool rows, Max concurrent transfers) and, in Connection's aggregate
+  mode, the server list's check mark reaches 346.1 against 320 and the
+  content scrolls sideways. Both pass at 390 × 1.8 and wider. No wrap can fix
+  it: a stepper is three touch targets. Not a ticket; the product answer is a
+  largest zoom step that follows the screen's width (board #174, waiting for
+  the owner). Not measured at that zoom: the embedded Agent pages.
