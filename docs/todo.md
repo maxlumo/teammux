@@ -304,6 +304,14 @@
   selector. (c) A web link under T2 needs App's capture handler to step
   aside, and the notice needs its Open action. A fenced code block has no
   copy of its own (measured on #169, not built).
+- "The page of a gateway address" is spelled twice (reviewer, #175 note 22):
+  `pageOf` in `src/lib/core/connection-link.ts` (ws gives http, wss gives
+  https, the endpoint's path up to its last `/`, serialised by the URL
+  parser) and `page_url` in `src-tauri/src/bin/tmm.rs` (ws gives http, wss
+  gives https, plus `/`), which only ever sees this machine's path-less
+  probe URL. They agree today and would not for an address with a path.
+  Different processes and no credential, so not one mechanism to merge; a
+  change to where the gateway serves its page must change both.
 
 ## D. Five-Backend Inventory
 
