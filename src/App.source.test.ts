@@ -7,6 +7,12 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 
 const source = await readFile(new URL('./App.svelte', import.meta.url), 'utf8');
+/** The ONE reload in App (#175): a link typed into the app's own tab changes only the #, so it reloads into the
+ * boot's one application path. The whole line, condition included, so an edited listener stops matching and every
+ * pin that admits it goes red (reviewer note 11, ruling 3). */
+const TYPED_LINK_RELOAD = "const reloadOnLink = (e) => { if (parseConnectionLink(location.href).kind !== 'none') { e.stopImmediatePropagation(); location.reload(); } };";
+/** App's source without that one line: what the no-reload pins read. */
+const withoutTypedLinkReload = source.replace(TYPED_LINK_RELOAD, '');
 // The bound tree's navigation and back chains live in its view (#335 ③a).
 const viewSource = await readFile(new URL('./lib/app/server-view.svelte.ts', import.meta.url), 'utf8');
 // The member set and the switch module, whose boundaries the orphan rules pin (③b).
@@ -431,7 +437,13 @@ test('Terminal confirmations delegate before jump-back or drawer floor without a
   assert.ok(delegate >= 0 && delegate < jump && delegate < floor);
   assert.match(source, /if \(page === 'terminal' && fv\.sessionsGoBack\?\.\(\)\) \{ navPush\(\); return; \}/u);
   assert.match(source, /onGoBack=\{\(fn\) => v\.sessionsGoBack = fn\}/u, 'registered in its tree s view (③a-4)');
-  assert.equal([...source.matchAll(/addEventListener\('popstate'/gu)].length, 1);
+  // Two popstate listeners, both named (#175): the Back router, the one OWNER of history state, and the typed-link
+  // reload, which owns none and runs in the capture phase so the router's re-push never lands over a typed link.
+  assert.equal([...source.matchAll(/addEventListener\('popstate'/gu)].length, 2, 'the Back router and the typed-link reload (#175), no other');
+  assert.match(source, /window\.addEventListener\('popstate', handler\);/u, 'the Back router');
+  assert.match(source, /addEventListener\('popstate', reloadOnLink, true\);/u, 'the typed-link reload, capture: before the router (#175)');
+  assert.equal(source.split(TYPED_LINK_RELOAD).length, 2, 'the typed-link reload is exactly the pinned line (#175)');
+  assert.doesNotMatch(TYPED_LINK_RELOAD, /navPush|history\.|pushState|replaceState/u, 'and it owns no history (#175)');
 });
 
 test('the multi-server registry wires migrate → deep-link → boot, in that order (board #55)', () => {
@@ -519,7 +531,11 @@ test('the in-place server switch keeps its order (board 315, replaces the #55 re
   // The switch's candidate closes and the target's own runtime comes up on
   // the one bring-up road, replacing the server left only once bound.
   assert.match(source, /comeUp: \(\) => \{\s*switchCandidate\?\.close\(\);[\s\S]*?activate\(\{ replace: true, elsewhere: 'fail', up: \(\) => \{ bringUp\(\); resubscribeAll\(\); \} \}\);\s*return run\.done;/u);
-  assert.doesNotMatch(source, /location\.reload\(/u, 'no reload remains on any switch or connect path');
+  assert.doesNotMatch(withoutTypedLinkReload, /location\.reload\(/u, 'no reload remains on any switch or connect path');
+  // #175: the one reload is the typed-link line, reached from popstate alone: defined, added, removed, never called.
+  assert.equal(source.split(TYPED_LINK_RELOAD).length, 2, 'the typed-link reload is exactly the pinned line (#175)');
+  assert.equal([...source.matchAll(/location\.reload\(/gu)].length, 1, 'one reload in App, the typed link s (#175)');
+  assert.equal([...source.matchAll(/reloadOnLink/gu)].length, 3, 'reloadOnLink: its definition, its add and its remove, no caller (#175)');
   assert.doesNotMatch(source, /applySwitch/u, 'the reload-era plan is gone');
 });
 
@@ -1665,7 +1681,8 @@ test('a dropped connection is retried for the whole watchdog window by the clock
   assert.match(machine, /maxAttempts = Infinity,\s*watchdogMs = RECONNECT_WATCHDOG_MS,/u, 'the machine defaults to the clock');
   // (#495: by the dials sent so far, after a round.)
   assert.match(machine, /Math\.min\(500 \* Math\.max\(dials, 1\), RETRY_GAP_CAP_MS\)/u, 'the backoff uses the same cap');
-  assert.doesNotMatch(source, /location\.reload|window\.location\.(?:reload|assign|replace)/u, 'a lost connection never reloads the page');
+  assert.doesNotMatch(withoutTypedLinkReload, /location\.reload|window\.location\.(?:reload|assign|replace)/u, 'a lost connection never reloads the page');
+  assert.equal([...source.matchAll(/location\.reload\(/gu)].length, 1, 'the one reload is the typed link s, on no connection edge (#175)');
 });
 
 test('a given-up member is re-armed through ONE entry, by passive edges only while visible, never through a pick (#493)', () => {

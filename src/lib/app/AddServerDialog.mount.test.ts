@@ -101,6 +101,29 @@ test('a pasted connection link fills the dialog\u2019s fields and submit hands t
   } finally { await app.close(); }
 });
 
+test('the copied page link pasted into the dialog fills its fields, the field keeps the address alone, and submit hands the tuple on (#175)', async context => {
+  const submitted: unknown[] = [];
+  const app = await (await compiled).mount(context, {
+    props: { oncancel: () => {}, onsubmit: (c: unknown) => { submitted.push(c); } },
+    setup(window) { window.localStorage.setItem('tmux_locale', 'en'); },
+    modules: [],
+  });
+  try {
+    for (let i = 0; i < 8 && !app.document.querySelector('.dlg input'); i++) await app.flush();
+    const address = app.document.querySelector<HTMLInputElement>('.dlg input[type="text"]')!;
+    address.value = 'http://paste.example:9899/#?addr=ws%3A%2F%2Fpaste.example%3A9899&token=PASTED-TOKEN&socket=%2Ftmp%2Fpasted';
+    const paste = new app.window.Event('input', { bubbles: true });
+    Object.defineProperty(paste, 'inputType', { value: 'insertFromPaste' });
+    address.dispatchEvent(paste);
+    await app.flush();
+    assert.equal(address.value, 'ws://paste.example:9899', 'the field keeps the address alone');
+    assert.equal(app.document.querySelector<HTMLInputElement>('.dlg input[type="password"]')?.value, 'PASTED-TOKEN', 'the token is in the masked field');
+    [...app.document.querySelectorAll<HTMLButtonElement>('.dlg button')].find((b) => /^connect$/iu.test((b.textContent ?? '').trim()))!.click();
+    await app.flush();
+    assert.deepEqual(JSON.parse(JSON.stringify(submitted)), [{ address: 'ws://paste.example:9899', token: 'PASTED-TOKEN', socket: '/tmp/pasted' }]);
+  } finally { await app.close(); }
+});
+
 // ─── #401: the dialog refuses what carries a credential and names no server ──
 
 const FIELDS = {

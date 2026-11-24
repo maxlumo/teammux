@@ -20,6 +20,10 @@ interface MountOptions {
    * by specifier prefix (board #305: a Tauri-shell fixture loads its plugin
    * modules at init). Every other lazy import still fails. */
   pendingImports?: string[];
+  /** Record a navigation to another document (jsdom cannot perform one: a
+   * `location.reload()`, an assignment to `location.href`) instead of failing
+   * the mount, for a test that asserts one happened (`navigations()`, #175). */
+  recordNavigations?: boolean;
 }
 interface ClientApi {
   start(props: Record<string, unknown>): void;
@@ -149,8 +153,12 @@ export async function compileMount(component: URL, mockedModules: readonly URL[]
     compileMs,
     async mount(context: TestContext, options: MountOptions) {
       const errors: unknown[] = [];
+      let navigations = 0;
       const console = new VirtualConsole();
-      console.on('jsdomError', (error) => errors.push(error));
+      console.on('jsdomError', (error) => {
+        if (options.recordNavigations && /^Not implemented: navigation to another Document/u.test(error.message)) navigations++;
+        else errors.push(error);
+      });
       const dom = new JSDOM('<!doctype html><html><body></body></html>', {
         url: 'https://mount.test/', runScripts: 'outside-only',
         pretendToBeVisual: true, virtualConsole: console,
@@ -264,6 +272,8 @@ export async function compileMount(component: URL, mockedModules: readonly URL[]
          * what its teardown did — and what work it had in flight still does.
          * `close` remains idempotent after it. */
         async unmount() { await api?.stop(); await flush(); },
+        /** How many navigations to another document were asked for (`recordNavigations`). */
+        navigations: () => navigations,
       };
     },
   };

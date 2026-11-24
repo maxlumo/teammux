@@ -1,26 +1,32 @@
-// The connection link (board #401): ONE format for a connection that travels
-// outside the app, independent of any front end.
+// The connection link (board #401, #175): ONE format for a connection that
+// travels outside the app. What the app WRITES is the gateway's own web page,
+// carrying the connection after the `#`:
 //
-//   <gateway address>?token=<token>&socket=<tmux socket>
+//   <http|https>://host[:port]<page dir>#?addr=<gateway address>&token=<token>&socket=<tmux socket>
 //
-// e.g. `wss://mac.tail.ts.net/ws?token=T&socket=%2Ftmp%2Fsock` or
-// `ws://192.168.1.5:9899?token=T&socket=`. It is the address a person would
-// type, with the credentials as query parameters. A BUILT link always carries
-// both parameters, empty when the tuple has nothing for them, so it is always
-// recognisable as a link and an empty value means "none" (it clears the field
-// it is pasted over). A bare address, typed by hand, is not a link.
+// e.g. `http://192.168.1.5:9899/#?addr=ws%3A%2F%2F192.168.1.5%3A9899&token=T&socket=`
+// or `https://mac.tail.ts.net/#?addr=wss%3A%2F%2Fmac.tail.ts.net%2Fws&token=T&socket=%2Ftmp%2Fsock`.
+// The page is derived from the gateway address ALONE (ws → http, wss → https,
+// the address's directory: the inverse of `defaultConnectionAddress`), never
+// from the page the app runs from (#399). A browser opens it, and the page the
+// gateway serves connects to the address in `addr`, exactly as shared. The
+// credentials sit after `#`, the part of a URL a browser never sends to a
+// server or a proxy log. All three parameters are always written (an empty
+// value means "none": it clears the field it is pasted over), so a built link
+// is always recognisable as a link. A bare address, typed by hand, is not one.
 // Pasting it into any address field fills address, token and socket (the field
 // keeps only the address — the token never stays in plain view).
 //
-// The links the app used to copy are still accepted, and opening one in the
-// browser still connects:
+// The parser reads that form, which is the old hash row below, and every form
+// people already hold:
 //
+//   <gateway address>?token=<token>&socket=<socket>            (#401's form)
 //   <front end>/?addr=<gateway address>&token=<token>&socket=<socket>
 //
 // where `address=` and `server=` are aliases of `addr=`, and the parameters may
-// sit in the `#hash?` part. One parser reads both (`parseConnectionLink`) and
-// one builder writes the new form (`buildConnectionLink`); nothing else in the
-// app spells either. Pure, framework-free, and it never logs or throws on
+// sit in the `#hash?` part. One parser reads them all (`parseConnectionLink`)
+// and one builder writes the page form (`buildConnectionLink`); nothing else in
+// the app spells either. Pure, framework-free, and it never logs or throws on
 // its input: a token is a secret.
 //
 // The endpoint's own query (`wss://h/ws?x=1&&y`) survives byte for byte. What it
@@ -108,7 +114,7 @@ export function carriesCredentialKey(text: string): boolean {
  * when that still carries a credential (`#token=T`). */
 export function routeOfHash(hash: string): string {
   const route = hash.split('?')[0] ?? '';
-  return carriesCredentialKey(route) ? '' : route;
+  return route === '#' || carriesCredentialKey(route) ? '' : route;
 }
 
 /** `ws://host:9899/` and `ws://host:9899` name the same gateway; the saved
@@ -157,17 +163,35 @@ function hasHost(address: string): boolean {
   try { return new URL(address).hostname !== ''; } catch { return false; }
 }
 
+/** The gateway's own web page for a canonical endpoint (#175): ws gives http,
+ * wss gives https, the same host and port, and the endpoint's path up to and
+ * including its last `/` — the inverse of `defaultConnectionAddress`, which
+ * takes a page's directory plus `ws`. No query: the endpoint's own query
+ * travels inside `addr`. */
+function pageOf(endpoint: string): string | null {
+  const [, scheme = '', authority = '', path = ''] = /^(wss?):\/\/([^/?]+)([^?]*)/u.exec(endpoint) ?? [];
+  // Serialised by the URL parser, so the page part is what a browser or a chat's
+  // linkifier takes whole: a Unicode host in Punycode, a Unicode path
+  // percent-encoded (validator note 20). `addr` keeps the address as saved.
+  // It also lower-cases the host, drops a default port and resolves dot
+  // segments; none of that reaches `addr`. Null when it cannot serialise one.
+  try { return new URL(`${scheme === 'wss' ? 'https' : 'http'}://${authority}${path.slice(0, path.lastIndexOf('/') + 1) || '/'}`).href; } catch { return null; }
+}
+
 /** The link that carries `conn` out of the app, or `null` when the endpoint
  * cannot carry one (its query already holds `token` or `socket`, or it has a
- * fragment). Both parameters are always written, empty when there is no value. */
+ * fragment). All three parameters are always written, after the `#`, empty
+ * when there is no value. */
 export function buildConnectionLink(conn: { address: string; token?: string; socket?: string }): string | null {
   const endpoint = endpointOf(conn.address);
   if (endpoint.kind !== 'endpoint') return null;
-  const address = endpoint.address;
+  const page = pageOf(endpoint.address);
+  if (!page) return null;
   const params = new URLSearchParams();
+  params.set('addr', endpoint.address);
   params.set('token', conn.token ?? '');
   params.set('socket', conn.socket ?? '');
-  return `${address}${address.includes('?') ? '&' : '?'}${params.toString()}`;
+  return `${page}#?${params.toString()}`;
 }
 
 /** The parameters of the old form: those of the query, else of the `#hash?`

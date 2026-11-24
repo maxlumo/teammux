@@ -33,12 +33,66 @@ test('build then parse returns the same address, token and socket, an empty one 
   }
 });
 
-test('a built link is always recognisably a link: both parameters are written, empty when there is nothing', () => {
-  assert.equal(buildConnectionLink({ address: 'ws://h:9899', token: 'T', socket: '/s' }), 'ws://h:9899?token=T&socket=%2Fs');
-  assert.equal(buildConnectionLink({ address: 'ws://h:9899', token: 'T' }), 'ws://h:9899?token=T&socket=');
-  assert.equal(buildConnectionLink({ address: 'ws://h:9899', socket: '/s' }), 'ws://h:9899?token=&socket=%2Fs');
-  assert.equal(buildConnectionLink({ address: 'ws://h:9899' }), 'ws://h:9899?token=&socket=', 'both empty is still a link');
-  assert.doesNotMatch(buildConnectionLink({ address: 'ws://h:9899', token: 'T' })!, /https?:|addr=/u, 'and carries no front end');
+test('a seeded round trip: any token and socket of awkward characters over every endpoint shape comes back exactly (#175)', () => {
+  let seed = 175;
+  const next = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed; };
+  const ALPHABET = ['a', 'Z', '0', ' ', '&', '=', '+', '%', '/', '?', '#', '~', ':', '@', '[', ']', '\u00e9', '\u4e2d', '\ud83d\ude00', ';', ',', '"', "'"];
+  const text = () => Array.from({ length: next() % 24 }, () => ALPHABET[next() % ALPHABET.length]).join('');
+  const ENDPOINTS = ['ws://h:9899', 'wss://h/ws', 'wss://h/p/ws', 'ws://[::1]:19900', 'wss://h/ws?region=eu&&x', 'wss://h/ws?', 'wss://h.example/a/b/', 'ws://10.0.0.1:1/x%20y/ws'];
+  for (let i = 0; i < 2000; i++) {
+    const tuple = { address: ENDPOINTS[i % ENDPOINTS.length]!, token: text(), socket: text() };
+    assert.deepEqual(linkOf(buildConnectionLink(tuple)!), tuple, `case ${i}`);
+  }
+});
+
+test('a built link is always recognisably a link: all three parameters are written, empty when there is nothing (#175)', () => {
+  assert.equal(buildConnectionLink({ address: 'ws://h:9899', token: 'T', socket: '/s' }), 'http://h:9899/#?addr=ws%3A%2F%2Fh%3A9899&token=T&socket=%2Fs');
+  assert.equal(buildConnectionLink({ address: 'ws://h:9899', token: 'T' }), 'http://h:9899/#?addr=ws%3A%2F%2Fh%3A9899&token=T&socket=');
+  assert.equal(buildConnectionLink({ address: 'ws://h:9899', socket: '/s' }), 'http://h:9899/#?addr=ws%3A%2F%2Fh%3A9899&token=&socket=%2Fs');
+  assert.equal(buildConnectionLink({ address: 'ws://h:9899' }), 'http://h:9899/#?addr=ws%3A%2F%2Fh%3A9899&token=&socket=', 'both empty is still a link');
+});
+
+test('a built link is the gateway\u2019s own web page: ws gives http, wss gives https, the page is the endpoint\u2019s directory, and nothing names the page the app runs from (#175)', () => {
+  // Literals from the design note (board #175 note 2).
+  const rows: [string, string][] = [
+    ['ws://h:9899', 'http://h:9899/#?addr=ws%3A%2F%2Fh%3A9899&token=T&socket='],
+    ['ws://h:9899/ws', 'http://h:9899/#?addr=ws%3A%2F%2Fh%3A9899%2Fws&token=T&socket='],
+    ['wss://h/ws', 'https://h/#?addr=wss%3A%2F%2Fh%2Fws&token=T&socket='],
+    ['wss://h/p/ws', 'https://h/p/#?addr=wss%3A%2F%2Fh%2Fp%2Fws&token=T&socket='],
+    ['wss://h/ws?region=eu', 'https://h/#?addr=wss%3A%2F%2Fh%2Fws%3Fregion%3Deu&token=T&socket='],
+    ['ws://h:9899?x=1', 'http://h:9899/#?addr=ws%3A%2F%2Fh%3A9899%3Fx%3D1&token=T&socket='],
+    ['ws://[::1]:9899', 'http://[::1]:9899/#?addr=ws%3A%2F%2F%5B%3A%3A1%5D%3A9899&token=T&socket='],
+    ['wss://host.example/a/b/', 'https://host.example/a/b/#?addr=wss%3A%2F%2Fhost.example%2Fa%2Fb%2F&token=T&socket='],
+    ['WSS://h/p/socket', 'https://h/p/#?addr=wss%3A%2F%2Fh%2Fp%2Fsocket&token=T&socket='],
+  ];
+  for (const [address, want] of rows) assert.equal(buildConnectionLink({ address, token: 'T' }), want, address);
+});
+
+test('the page part is a browser-safe URL: a Unicode host goes to Punycode, a non-ASCII path and an escaped space stay percent-encoded, while addr keeps the address byte for byte (#175 validator note 20)', () => {
+  // Punycode from Python's idna codec ('\u7f51\u5173' -> xn--d6q013i); UTF-8 bytes of '\u56e2\u961f' are E5 9B A2 E9 98 9F.
+  const rows: [string, string][] = [
+    ['wss://\u7f51\u5173.example.test/p/ws', 'https://xn--d6q013i.example.test/p/#?addr=wss%3A%2F%2F%E7%BD%91%E5%85%B3.example.test%2Fp%2Fws&token=T&socket='],
+    ['wss://example.test/\u56e2\u961f/ws', 'https://example.test/%E5%9B%A2%E9%98%9F/#?addr=wss%3A%2F%2Fexample.test%2F%E5%9B%A2%E9%98%9F%2Fws&token=T&socket='],
+    ['wss://example.test/a%20b/ws', 'https://example.test/a%20b/#?addr=wss%3A%2F%2Fexample.test%2Fa%2520b%2Fws&token=T&socket='],
+  ];
+  for (const [address, want] of rows) {
+    assert.equal(buildConnectionLink({ address, token: 'T' }), want, address);
+    assert.deepEqual(linkOf(want), { address, token: 'T', socket: '' }, `round trip: ${address}`);
+  }
+  assert.equal(buildConnectionLink({ address: 'wss://example.test/a b/ws', token: 'T' }), null, 'a raw space is no endpoint, as before');
+  for (const t of TUPLES) assert.match(buildConnectionLink(t)!.split('#')[0]!, /^[\x21-\x7e]+$/u, 'the page part is printable ASCII');
+});
+
+test('a built link keeps every credential after the #, the part a browser never sends: the page URL has no query (#175)', () => {
+  for (const t of TUPLES) {
+    const built = buildConnectionLink(t)!;
+    const hash = built.indexOf('#');
+    assert.match(built, /^https?:\/\//u, 'an http(s) link');
+    assert.ok(hash > 0, 'credentials after #');
+    assert.equal(built.slice(0, hash).includes('?'), false, 'no query before the #');
+    assert.equal(carriesCredentialKey(built.slice(0, hash)), false, 'no credential before the #');
+    assert.equal(new URL(built).search, '', 'what a browser would send carries no query');
+  }
 });
 
 test('parsing is by PRESENCE of the parameter, not truthiness: an empty value is a value that clears', () => {
@@ -57,7 +111,7 @@ test('a hand-typed bare address is just an address', () => {
 test('the endpoint\u2019s own query survives byte for byte; the credentials come out of it', () => {
   const endpoint = 'wss://h/ws?a=b%20c&x=1/2&y';
   const built = buildConnectionLink({ address: endpoint, token: 'T', socket: '/s' })!;
-  assert.equal(built, `${endpoint}&token=T&socket=%2Fs`);
+  assert.equal(built, 'https://h/#?addr=wss%3A%2F%2Fh%2Fws%3Fa%3Db%2520c%26x%3D1%2F2%26y&token=T&socket=%2Fs', 'the endpoint query travels inside addr, encoded');
   assert.deepEqual(linkOf(built), { address: endpoint, token: 'T', socket: '/s' });
   assert.deepEqual(linkOf('wss://h/ws?x=1&token=T&y=2'), { address: 'wss://h/ws?x=1&y=2', token: 'T', socket: null });
 });
@@ -169,6 +223,8 @@ test('the route kept after a link is taken from the address bar never carries a 
   assert.equal(routeOfHash('#token=T'), '');
   assert.equal(routeOfHash('#%74oken=T'), '');
   assert.equal(routeOfHash('#/a&socket=%2Fs'), '');
+  assert.equal(routeOfHash('#?addr=ws%3A%2F%2Fh%3A1&token=T&socket='), '', 'a link with no route leaves no bare # behind (#175)');
+  assert.equal(routeOfHash('#'), '');
 });
 
 test('a decoded old addr is an endpoint like any other: a fragment, a hidden credential or a foreign scheme makes the whole link unusable (a hidden credential has its own reason), and the outer token is never approval', () => {

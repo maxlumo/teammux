@@ -221,6 +221,8 @@ test('a socket the person typed does not survive picking a saved server that has
 const NEW_LINK = 'wss://paste.example/ws?token=PASTED-TOKEN&socket=%2Ftmp%2Fpasted';
 const OLD_LINK = 'https://some-front-end.example/app/?addr=wss%3A%2F%2Fpaste.example%2Fws&token=PASTED-TOKEN&socket=%2Ftmp%2Fpasted';
 const OLD_HASH_LINK = 'https://some-front-end.example/#/files?address=wss://paste.example/ws&token=PASTED-TOKEN&socket=/tmp/pasted';
+/** What the app copies since #175: the gateway's own page, the connection after the #. */
+const PAGE_LINK = 'https://paste.example/#?addr=wss%3A%2F%2Fpaste.example%2Fws&token=PASTED-TOKEN&socket=%2Ftmp%2Fpasted';
 
 type Mounted = Awaited<ReturnType<typeof mount>>;
 /** A whole text arriving at once, the way a browser reports a paste. */
@@ -248,7 +250,7 @@ async function typeOut(app: Mounted, selector: string, text: string, { commit = 
   if (commit) { el.dispatchEvent(new app.window.Event('change', { bubbles: true })); await app.flush(); }
 }
 
-for (const [form, link] of [['the new form', NEW_LINK], ['the old front-end form', OLD_LINK], ['the old front-end hash form', OLD_HASH_LINK]]) {
+for (const [form, link] of [['the new form', NEW_LINK], ['the old front-end form', OLD_LINK], ['the old front-end hash form', OLD_HASH_LINK], ['the page form (#175)', PAGE_LINK]]) {
   test(`pasting a connection link in ${form} into the address field fills address, token and socket, and the field keeps only the address`, async context => {
     const app = await mount(context, {});
     await app.answer();
@@ -430,6 +432,7 @@ test('on a touch layout the Scan command is there, and a scan of a connection li
 for (const [what, text, address, token] of [
   ['a bare gateway address fills the address alone and clears the previous credentials', 'wss://bare.example/ws', 'wss://bare.example/ws', ''],
   ['an old front-end link is read like a pasted one', 'https://front.example/?addr=wss%3A%2F%2Fold.example%2Fws&token=OLD-TOKEN', 'wss://old.example/ws', 'OLD-TOKEN'],
+  ['the page link the app now shows as a code is read like a pasted one (#175)', 'https://page.example/#?addr=wss%3A%2F%2Fpage.example%2Fws&token=PAGE-TOKEN&socket=', 'wss://page.example/ws', 'PAGE-TOKEN'],
 ] as const) {
   test(`a scan: ${what}`, async context => {
     const app = await mount(context, { ...HELD, ...MOBILE, tmux_server_current: 's0' }, undefined, scanning(text));

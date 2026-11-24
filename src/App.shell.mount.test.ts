@@ -558,7 +558,7 @@ function twoServerTransport(calls: string[], machineAt: MachineAt = byAddress, e
  * and each case says what the client wakes up with. */
 async function bootApp(
   context: TestContext, seed: Record<string, string>, machineAt?: MachineAt,
-  more: { rpc?: Record<string, unknown>; setup?: (window: any) => void; calls?: string[]; gate?: DialGate; stale?: 'answer' | 'reject' } = {},
+  more: { rpc?: Record<string, unknown>; setup?: (window: any) => void; calls?: string[]; gate?: DialGate; stale?: 'answer' | 'reject'; recordNavigations?: boolean } = {},
 ) {
   const calls: string[] = more.calls ?? [];
   const transport = twoServerTransport(calls, machineAt, more.rpc, more.gate, more.stale);
@@ -579,6 +579,7 @@ async function bootApp(
     },
     // The editor's highlighter loads lazily; this tier cannot paint it.
     pendingImports: ['@tauri-apps/', 'highlight.js/'],
+    recordNavigations: more.recordNavigations,
   });
   const settle = async () => { for (let i = 0; i < 10; i++) await app.flush(); };
   await settle();
@@ -2018,6 +2019,34 @@ test('a deep link to B on a client that is on A: A s live state goes to A s slot
   await app.advance(1000);
   assert.equal(onScreen(), 'work:2.0');
   assert.equal(app.window.location.search, '', 'and the token left the address bar');
+});
+
+test('#175: the copied page link opened on a fresh client connects to its address, and the address bar is left with no credential and no bare #', async (context) => {
+  const { app } = await bootApp(context, { tmux_layout_mode: 'desktop' }, undefined,
+    { setup(window) { window.history.replaceState(null, '', '/#?addr=ws%3A%2F%2Fa%3A9899&token=tokA&socket=%2Ftmp%2FsockA'); } });
+  const ls = app.window.localStorage;
+  const id = ls.getItem('tmux_server_current')!;
+  const saved = JSON.parse(ls.getItem('tmux_servers')!) as { id: string; address: string; token: string; socket?: string }[];
+  assert.deepEqual(saved.map((s) => [s.id === id, s.address, s.token, s.socket]), [[true, 'ws://a:9899', 'tokA', '/tmp/sockA']], 'one server, exactly the shared address, current');
+  assert.ok(app.document.querySelector('.term-page'), 'the server pages mounted');
+  assert.equal(app.window.location.href, 'https://mount.test/', 'no token, socket, address or bare # left behind');
+});
+
+// #175: a link typed into the app's own tab changes only the #, so no load and no boot happen; the app reloads
+// into the one boot path. jsdom cannot reload: the mount records the navigation instead.
+for (const [what, hash, reloads] of [
+  ['a page link', '#?addr=ws%3A%2F%2Fb%3A9899&token=tokB&socket=', 1],
+  ['an unusable text that carries a credential (no server)', '#token=SECRET-ONE', 1],
+  ['a plain route change', '#/files', 0],
+] as const) for (const layout of ['desktop', 'mobile'] as const) test(`#175: ${what} typed into the app's own tab (${layout}) ${reloads ? 'reloads the page into the boot path' : 'does nothing'}`, async (context) => {
+  const h = await bootApp(context, { ...twoServers({ live: legacyNav('work:1.0'), parked: legacyNav('work:2.0') }), tmux_layout_mode: layout }, undefined, { recordNavigations: true });
+  const before = h.app.window.history.length;
+  h.app.window.location.hash = hash;
+  await h.app.advance(10);                       // jsdom queues popstate and hashchange as tasks
+  await h.settle();
+  assert.equal(h.app.navigations(), reloads, 'one reload, or none');
+  assert.equal(h.app.window.localStorage.getItem('tmux_server_current'), 'a', 'nothing applied in place: the boot after the reload applies it');
+  if (reloads) assert.equal(h.app.window.history.length, before + 1, 'the Back router pushed nothing over the typed entry');
 });
 
 test('a fresh client opens the connect card, and a first connect folds and brings the server up', async (context) => {
@@ -9047,7 +9076,8 @@ test('③c-5: the owner-bound surfaces say whose they are when several servers a
   [...h.app.document.querySelectorAll<HTMLButtonElement>('.preferences button')].find((b) => /share connection link/iu.test(b.textContent ?? ''))!.click();
   for (let i = 0; i < 4; i++) await h.settle();
   assert.equal(linkTuple((h.app.window as any).__copied ?? '')?.address, 'ws://a:9899', 'A s link, the connection itself (#401)');
-  assert.doesNotMatch((h.app.window as any).__copied ?? '', /addr=|https?:/u, 'with no front end in it');
+  assert.match((h.app.window as any).__copied ?? '', /^http:\/\/a:9899\/#\?addr=/u, 'the gateway s own page, the connection after the # (#175)');
+  assert.ok(!((h.app.window as any).__copied ?? '').includes(h.app.window.location.host), 'and nothing of the page the app runs from');
   // Focus B: the title follows; the link is B s.
   await pickServer(h, 'beta');
   for (let i = 0; i < 4; i++) await h.settle();
@@ -10298,7 +10328,7 @@ test('#400 review P1-A + P2-C: a server deleted on the OLD build left in the mir
   await first.settle();
   assert.equal(copied.length, 1, 'the copy command ran');
   assert.deepEqual(linkTuple(copied[0]!), { address: 'ws://a:9899', token: 'tokA', socket: '/tmp/sockA' }, 'the whole tuple of the connected server, as the connection link (#401)');
-  assert.match(copied[0]!, /^ws:\/\/a:9899\?/u, 'the link starts at the gateway address');
+  assert.match(copied[0]!, /^http:\/\/a:9899\/#\?/u, 'the link starts at the gateway s own page (#175)');
   assert.doesNotMatch(copied[0]!, /tokB|sockB|b:9899/u, 'and nothing of the deleted one');
   [...doc.querySelectorAll<HTMLButtonElement>('.preferences button')].find((b) => /^disconnect$/iu.test((b.textContent ?? '').trim()))!.click();
   await first.settle();
@@ -10605,7 +10635,7 @@ test('#402 review P1-B: through the real dialog a pasted or typed connection lin
   const type = async (text: string) => { field.value = text; field.dispatchEvent(new h.app.window.Event('input', { bubbles: true })); await h.settle(); };
   const before = JSON.stringify(dumpStorage(h.app));
   // A pasted link (new form, then the old front-end form): cleared at once.
-  for (const link of [`ws://b-ts:9899?token=${SECRET}&socket=`, `https://front.example/?addr=ws://b-ts:9899&token=${SECRET}`]) {
+  for (const link of [`ws://b-ts:9899?token=${SECRET}&socket=`, `https://front.example/?addr=ws://b-ts:9899&token=${SECRET}`, `http://b-ts:9899/#?addr=ws%3A%2F%2Fb-ts%3A9899&token=${SECRET}&socket=`]) {
     await paste(link);
     assert.equal(field.value, '', 'the link does not stay in the field');
     assert.match(alert(), /that is a connection link, not an address/iu);

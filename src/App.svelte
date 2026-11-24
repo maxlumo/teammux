@@ -2998,17 +2998,10 @@
     }
   }
 
-  // Deep-link connect: a front-end URL can name the connection and auto-jump
-  // in, e.g.  https://app/?addr=ws://host:9899&token=XXX  (also accepts
-  // address=/server=, an optional socket=, and params inside the #hash). That
-  // is the OLD share-link form, still opened here; the form the app copies now
-  // is the connection itself (lib/core/connection-link.ts), which a browser
-  // cannot open and which is pasted into an address field instead. We copy the
-  // parameters into the same localStorage keys the normal flow uses — so the
-  // existing auto-connect effect below picks them up — then STRIP them from the
-  // URL so the token isn't left sitting in the address bar or re-applied on
-  // refresh. (Caveat: a token in a link can still land in browser/proxy
-  // history before we strip it — only share such links over trusted channels.)
+  // Deep-link connect: the page URL can carry the connection, after the # (what the app copies, #175) or as the
+  // older ?addr= (lib/core/connection-link.ts). Its parameters go into the keys the normal flow uses, then are
+  // STRIPPED from the URL so the token never sits in the address bar or re-applies on refresh. A link is a
+  // credential: share it over trusted channels (an old ?addr= link also reaches server logs).
   /** The connection a deep link names, or null; the link is stripped from the
    * address bar either way, so a token never stays there. */
   function takeConnectLink() {
@@ -3021,6 +3014,12 @@
       return parsed.kind === 'link' ? parsed.link : null;
     } catch { return null; } // malformed URL — ignore, fall back to saved/settings
   }
+  // A link typed into THIS tab changes only the # (no load, no boot; the browser fires popstate first): the app's one
+  // programmatic reload sends it through the boot's one application path (#175). Capture, so it runs before the Back
+  // router, which would re-push an entry that still holds the link.
+  const reloadOnLink = (e) => { if (parseConnectionLink(location.href).kind !== 'none') { e.stopImmediatePropagation(); location.reload(); } };
+  addEventListener('popstate', reloadOnLink, true);
+  onDestroy(() => removeEventListener('popstate', reloadOnLink, true));
   /** Apply a deep link: the same keys the normal flow uses, so the boot dial
    * picks them up, and — with an address — the registry. */
   function applyConnectLink({ address, token, socket }) {

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { renderMarkdown } from './markdown.ts';
 import { pathRef } from './path-links.ts';
+import { buildConnectionLink } from './connection-link.ts';
 
 test('a single tilde is text, not strikethrough', () => {
   // The bug: a weather reply full of ranges (`26~32℃`) came back with several
@@ -345,4 +346,12 @@ test('the span render has its own cache, in either call order (#434)', () => {
   const c = 'spans:cache order three';
   assert.ok(!renderMarkdown(c).includes('data-src'));
   assert.ok(renderMarkdown(c, { spans: true }).includes('data-src="1-1"'));
+});
+
+test('a copied connection link pasted into chat is ONE link, whole, for a Unicode host, a non-ASCII path and an escaped space (#175 validator note 20)', () => {
+  for (const address of ['wss://example.test/p/ws', 'wss://\u7f51\u5173.example.test/p/ws', 'wss://example.test/\u56e2\u961f/ws', 'wss://example.test/\u53f0/ws?region=eu', 'wss://example.test/a%20b/ws']) {
+    const link = buildConnectionLink({ address, token: 'FAKE-TOKEN', socket: '/tmp/s' })!;
+    const hrefs = [...renderMarkdown(link).matchAll(/href="([^"]*)"/gu)].map((m) => m[1]!.replaceAll('&amp;', '&'));
+    assert.deepEqual(hrefs, [link], address);
+  }
 });

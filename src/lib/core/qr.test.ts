@@ -40,6 +40,16 @@ test('encode then decode returns the link, and the link returns the tuple', () =
   }
 });
 
+test('the page link of a realistic worst case (IPv6 with a port, a 64-character token, a long socket path) is a small code that round-trips (#175)', () => {
+  const tuple = { address: 'ws://[2001:db8:85a3:0:0:8a2e:370:7334]:19899', token: TOKEN, socket: '/var/folders/zz/zyxvpxvq6csfxvn_n0000000000000/T/tmux-501/default' };
+  const link = buildConnectionLink(tuple)!;
+  assert.match(link, /^http:\/\/\[2001:db8:85a3::8a2e:370:7334\]:19899\/#\?addr=/u);
+  assert.equal(link.length, 279, '279 characters: the 282 measured before #175 note 20, less the 3 the IPv6 page host loses to its compressed form');
+  const matrix = qrMatrix(link);
+  assert.equal(matrix.length, 65, 'version 12 of 40 at medium correction');
+  for (const scale of [3, 4]) assert.deepEqual(parseConnectionLink(decodeQR(raster(matrix, scale))), { kind: 'link', link: tuple }, `scale ${scale}`);
+});
+
 test('a code decodes at the scale a phone screen gives it', () => {
   const link = buildConnectionLink(TUPLES[0]!)!;
   for (const scale of [3, 4, 8]) assert.equal(decodeQR(raster(qrMatrix(link), scale)), link, `scale ${scale}`);

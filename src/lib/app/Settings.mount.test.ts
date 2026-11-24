@@ -54,10 +54,10 @@ async function mount(context: TestContext, copy: (link: string) => boolean | Pro
 test('Settings copy failure stays visible and directly retryable; only success expires (#167)', async context => {
   let calls = 0;
   const app = await mount(context, link => {
-    // The connection itself (#401): the gateway address with the credentials
-    // as parameters, nothing of the front end that served this page.
-    assert.ok(link.startsWith('wss://fixture.test/ws?'), 'the link starts at the gateway address');
-    assert.doesNotMatch(link, /mount\.test|addr=/u, 'and carries no front end');
+    // The gateway's own page with the connection after the # (#175, #401):
+    // nothing of the front end that served this page.
+    assert.ok(link.startsWith('https://fixture.test/#?addr='), 'the link starts at the gateway s own page');
+    assert.doesNotMatch(link, /mount\.test/u, 'and carries no front end');
     assert.deepEqual(parseConnectionLink(link), { kind: 'link', link: { address: 'wss://fixture.test/ws', token: 'fake-token&=+', socket: '/tmp/fake socket' } });
     return ++calls > 1;
   });
