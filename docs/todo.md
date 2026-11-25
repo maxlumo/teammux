@@ -312,6 +312,12 @@
   probe URL. They agree today and would not for an address with a path.
   Different processes and no credential, so not one mechanism to merge; a
   change to where the gateway serves its page must change both.
+- `ui/Select.svelte` registers with the popover Back registry only when its
+  `menuEl` is bound (`menuEl ? openPopover(...) : () => {}`). The fallback is
+  dead today (the effect runs after render), but a future change that left
+  `menuEl` unset would make Back stop closing the Select silently, caught only
+  by the App.shell mount row. Register unconditionally, or assert the element
+  (reviewer, #157 note 7). A tidy-up with no behaviour change today.
 
 ## D. Five-Backend Inventory
 
