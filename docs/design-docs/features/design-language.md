@@ -805,6 +805,20 @@ keeps its minimum); under a coarse pointer two lines fit the 44px cell at no
 cost in height. A grown control's left edge no longer sits on the 260px
 column line.
 
+The UI zoom never makes the layout narrower than 320 px, the app's smallest
+designed width (board #174). At 320 real px and zoom 1.8 the layout was 178 px:
+a stepper (three touch targets) and the server list's check mark left their
+Settings rows and the content scrolled sideways (#173, measured on main too),
+and no wrap can fit three targets in a row of about 100 px. So the largest step
+offered is `uiZoomCap(realWidth)` (`ui-zoom.ts`): the largest tenth with
+realWidth / step ≥ 320, never below 100%; the zoom applied and shown is the
+stored one clamped to it, and the stored value is never rewritten by the cap.
+The real width is `innerWidth` on web and Android (CSS zoom on the root leaves
+it unchanged: measured in Chromium and WebKit) and `innerWidth` × the applied
+zoom on the Tauri desktop, whose webview zoom shrinks it (inferred, not measured
+on a device). One module owns the zoom (`ui-zoom.svelte.ts`) and is the one
+writer of `tmux_ui_zoom`.
+
 Every text command button that `Preferences.svelte` itself renders takes the
 command button's one wrapping form (`wrap`): where one line does not fit, its
 label wraps inside the button, which never leaves its row and never makes the

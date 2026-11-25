@@ -1,13 +1,13 @@
 // A stand-in for the Tauri packages Files imports lazily (board #474):
 // `@tauri-apps/plugin-dialog`, `-fs`, `-opener`, `@tauri-apps/api/path` and
-// `/webview`, one module for all five. It records every call in the realm's
+// `/webview`, one module for all five (and the desktop zoom's `setZoom`, #174). It records every call in the realm's
 // `__tauri.calls`, answers the dialog with `__tauri.pick` and `readFile` with
 // `__tauri.files[path]`, so a test can see WHICH path a gesture took. The
 // dialog and the fs plugin both export `open`: a PATH argument is fs's
 // (a positioned file handle over `__tauri.files`, board #23), anything else
 // the dialog's.
 type Call = { fn: string; args: unknown[] };
-type Realm = { calls: Call[]; pick: unknown; files: Record<string, Uint8Array> };
+type Realm = { calls: Call[]; pick: unknown; files: Record<string, Uint8Array>; zoom?: (scale: number) => Promise<void> };
 const realm = ((globalThis as { __tauri?: Realm }).__tauri ??= { calls: [], pick: null, files: {} });
 const record = (fn: string, args: unknown[]) => { realm.calls.push({ fn, args }); };
 
@@ -44,5 +44,9 @@ export async function openPath(...args: unknown[]) { record('opener.openPath', a
 export async function downloadDir() { record('path.downloadDir', []); return '/downloads'; }
 export async function join(...parts: string[]) { return parts.join('/'); }
 export function getCurrentWebview() {
-  return { onDragDropEvent: async (handler: unknown) => { record('webview.onDragDropEvent', [typeof handler]); return () => {}; } };
+  return {
+    onDragDropEvent: async (handler: unknown) => { record('webview.onDragDropEvent', [typeof handler]); return () => {}; },
+    // The desktop's UI zoom (board #174): answered by `__tauri.zoom` when a test sets one.
+    setZoom: (scale: number) => { record('webview.setZoom', [scale]); return realm.zoom ? realm.zoom(scale) : Promise.resolve(); },
+  };
 }

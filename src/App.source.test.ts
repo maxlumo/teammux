@@ -1754,3 +1754,21 @@ test('under a finger the rail buttons are the 44 px touch floor; a mouse keeps 3
   const coarse = [...source.matchAll(/@media \(any-pointer: coarse\) \{([\s\S]*?)\n  \}/gu)].map((m) => m[1] ?? '');
   assert.match(coarse[0] ?? '', /\.rail-btn \{ width: 44px; height: 44px; \}/u, 'in the file\'s one coarse block');
 });
+
+test('tmux_ui_zoom has ONE writer, the zoom\'s set, so the cap can never rewrite the stored value (#174 R3)', async () => {
+  const { readdir } = await import('node:fs/promises');
+  const files: string[] = [];
+  const walk = async (dir: URL) => { for (const e of await readdir(dir, { withFileTypes: true })) {
+    const u = new URL(e.name + (e.isDirectory() ? '/' : ''), dir);
+    if (e.isDirectory()) await walk(u); else if (/\.(svelte|ts|js)$/u.test(e.name) && !/\.test\./u.test(e.name) && !/\.test\.svelte$/u.test(e.name)) files.push(u.pathname);
+  } };
+  await walk(new URL('./', import.meta.url));
+  const writers: string[] = [];
+  for (const f of files) { const text = await readFile(f, 'utf8'); for (const m of text.matchAll(/setItem\('tmux_ui_zoom'/gu)) writers.push(f.replace(/^.*\/src\//u, 'src/') + '@' + m.index); }
+  assert.equal(writers.length, 1, writers.join(', '));
+  assert.match(writers[0]!, /^src\/lib\/app\/ui-zoom\.svelte\.ts@/u);
+  const zoom = await readFile(new URL('./lib/app/ui-zoom.svelte.ts', import.meta.url), 'utf8');
+  assert.match(zoom, /async function set\(request: number, \{ apply: applyIt = true \} = \{\}\): Promise<void> \{\n {4}if \(normalizeUiZoom\(request\) > max\) return;/u, 'a request above the cap stores nothing');
+  assert.match(zoom, /if \(z !== requested \|\| \(desktop && !booted\)\) void apply\(z\);/u, 'the effect guards on what was ASKED, so one gesture is one native call (#174 round 2)');
+  assert.match(zoom, /void set\(UI_ZOOM_DEFAULT, \{ apply: false \}\);/u, 'the desktop failure reset stores without asking the webview again (#174 round 1)');
+});

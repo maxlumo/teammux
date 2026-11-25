@@ -224,6 +224,54 @@ test('Settings changes the style and the accent at once, and the keys persist (#
   assert.deepEqual(['tmux_theme', 'tmux_theme_dark', 'tmux_theme_light', 'tmux_accent'].map((k) => app.window.localStorage.getItem(k)), ['dark', 'brand', 'brand', 'cyan']);
 });
 
+/** Board #174: the screen's width as the app reads it (innerWidth; CSS zoom does not change it, measured). */
+function screenWidth(window: any, width: number) {
+  Object.defineProperty(window, 'innerWidth', { configurable: true, get: () => width });
+  return (next: number) => { width = next; window.dispatchEvent(new window.Event('resize')); };
+}
+async function openZoomRow(app: Awaited<ReturnType<typeof mount>>) {
+  app.document.querySelector<HTMLButtonElement>('.gear-btn')!.click(); await app.settle();
+  const group = app.document.querySelector<HTMLElement>('.page-layer:not(.hidden) .preferences [role="group"][aria-label="Interface scale"]')!;
+  const [minus, plus] = [...group.querySelectorAll<HTMLButtonElement>('button')];
+  return { shown: () => group.querySelector('output')!.textContent, minus: minus!, plus: plus! };
+}
+
+test('a stored zoom above the screen\'s cap boots clamped, and the stored value is left as it is (#174 A3)', async (context) => {
+  const app = await mount(context, (w) => { screenWidth(w, 390); w.localStorage.setItem('tmux_ui_zoom', '1.8'); });
+  assert.equal(app.document.documentElement.style.zoom, '1.2', '390 px: the cap is 120%');
+  const row = await openZoomRow(app);
+  assert.equal(row.shown(), '120%', 'the stepper shows the clamped value');
+  assert.equal(row.plus.disabled, true, 'and offers no step above the cap');
+  assert.equal(app.window.localStorage.getItem('tmux_ui_zoom'), '1.8', 'the stored value is untouched');
+});
+
+test('a step from the clamped value stores clamped minus one step: the person\'s choice replaces the stored one (#174 R4)', async (context) => {
+  const app = await mount(context, (w) => { screenWidth(w, 390); w.localStorage.setItem('tmux_ui_zoom', '1.8'); });
+  const row = await openZoomRow(app);
+  row.minus.click(); await app.settle();
+  assert.equal(app.window.localStorage.getItem('tmux_ui_zoom'), '1.1');
+  assert.equal(app.document.documentElement.style.zoom, '1.1');
+  assert.equal(row.shown(), '110%');
+});
+
+test('narrowing applies the cap and widening brings the stored zoom back, storing nothing meanwhile (#174 R4)', async (context) => {
+  let resize!: (w: number) => void;
+  const writes: string[] = [];
+  const app = await mount(context, (w) => {
+    resize = screenWidth(w, 1280); w.localStorage.setItem('tmux_ui_zoom', '1.8');
+    const set = w.localStorage.setItem.bind(w.localStorage);
+    w.localStorage.setItem = (k: string, v: string) => { if (k === 'tmux_ui_zoom') writes.push(v); set(k, v); };
+  });
+  assert.equal(app.document.documentElement.style.zoom, '1.8');
+  resize(320); await app.settle();
+  assert.equal(app.document.documentElement.style.zoom, '1', '320 px: the layout keeps 320, so 100%');
+  resize(575); await app.settle();
+  assert.equal(app.document.documentElement.style.zoom, '1.7', 'one step below 576 / 1.8');
+  resize(1280); await app.settle();
+  assert.equal(app.document.documentElement.style.zoom, '1.8', 'wide again: the stored zoom returns');
+  assert.deepEqual(writes, [], 'the cap never wrote tmux_ui_zoom');
+});
+
 /** #495: a reconnect walks its entry's own address first; these cases need C's
  * reconnect to land on the alias address, as the probe used to choose it — so
  * C's own address is in the cooldown memory, and the round dials it last. */

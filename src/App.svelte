@@ -38,7 +38,8 @@
   import { layout } from './lib/app/layout.svelte.ts';
   import { sectionOfDraft } from './lib/hub/agents-draft.svelte.ts';
   import { applyFontVars } from './lib/app/fonts.svelte.ts';
-  import { normalizeUiZoom, stepUiZoom, UI_ZOOM_DEFAULT } from './lib/app/ui-zoom.ts';
+  import { stepUiZoom, UI_ZOOM_DEFAULT } from './lib/app/ui-zoom.ts';
+  import { createUiZoom } from './lib/app/ui-zoom.svelte.ts';
   import { agentsLivesInSettings, defaultPage, landingPage, restoreNav, retarget } from './lib/app/nav-state.ts';
   import { RAIL_GAP, RAIL_ORDER_KEY, parseRailOrder, railDropAt, railDropIndex, railDropOffset, railOrderToStore, visibleRailSlots } from './lib/app/nav-order.ts';
   import { createReconnectMachine } from './lib/app/reconnect.ts';
@@ -900,13 +901,8 @@
   let themeChoice = $state(readThemeChoice(localStorage)); // mode, a style per mode, the accent (#176; theme.ts owns it)
   let theme = $derived(themeChoice.mode);
   let fontSize = $state(parseInt(localStorage.getItem('tmux_fontsize')) || 14);
-  const initialUiZoom = normalizeUiZoom(localStorage.getItem('tmux_ui_zoom'));
-  let uiZoom = $state(initialUiZoom);
-  let zoomApplyVersion = 0;
-  let zoomApplyQueue = Promise.resolve();
-  const currentWebview = isTauriDesktop
-    ? import('@tauri-apps/api/webview').then(({ getCurrentWebview }) => getCurrentWebview())
-    : null;
+  // The UI zoom (board #174): the stored one, clamped to the screen's cap, applied (ui-zoom.svelte.ts).
+  const zoom = createUiZoom(isTauriDesktop);
   const FONT_MIN = 6, FONT_MAX = 40;
   // Terminal font size is independent from desktop UI zoom. Changing it
   // flows to every Terminal instance and triggers xterm's deferred re-fit.
@@ -916,48 +912,6 @@
     fontSize = v;
     localStorage.setItem('tmux_fontsize', v);
   }
-  async function setUiZoom(value) {
-    const next = normalizeUiZoom(value);
-    uiZoom = next;
-    localStorage.setItem('tmux_ui_zoom', String(next));
-    if (!isTauriDesktop) {
-      // Web / Android: CSS zoom on the root scales the whole interface.
-      // Two compensations keep the geometry honest:
-      // - --ui-zoom lets the full-height containers divide their pixel
-      //   --app-height back down (the writers keep writing raw innerHeight);
-      // - the terminal host counter-zooms to 1.0 so xterm's cell metrics
-      //   stay in physical pixels — terminal text size is its OWN setting,
-      //   and mixing scaled cell rects with unscaled clientHeight would
-      //   mis-fit cols×rows.
-      document.documentElement.style.zoom = String(next);
-      document.documentElement.style.setProperty('--ui-zoom', String(next));
-      requestAnimationFrame(() => {
-        window.dispatchEvent(new CustomEvent('app-zoom-change', { detail: { scale: next } }));
-      });
-      return;
-    }
-    const version = ++zoomApplyVersion;
-    zoomApplyQueue = zoomApplyQueue.then(async () => {
-      try {
-        const webview = await currentWebview;
-        await webview.setZoom(next);
-        if (version !== zoomApplyVersion) return;
-        requestAnimationFrame(() => requestAnimationFrame(() => {
-          document.documentElement.style.setProperty('--app-height', window.innerHeight + 'px');
-          window.dispatchEvent(new CustomEvent('app-zoom-change', { detail: { scale: next } }));
-        }));
-      } catch (error) {
-        if (version === zoomApplyVersion) {
-          uiZoom = UI_ZOOM_DEFAULT;
-          localStorage.setItem('tmux_ui_zoom', String(UI_ZOOM_DEFAULT));
-        }
-      }
-    });
-    await zoomApplyQueue;
-  }
-
-  if (isTauriDesktop || initialUiZoom !== 1) setUiZoom(initialUiZoom);
-
   // Settings is a PAGE (ui-unification.md "Settings as a page"), not a modal.
   // The gear toggles into it and back to where you were.
   let pageBeforePrefs = 'terminal';
@@ -1013,7 +967,7 @@
   // Remove the legacy CSS zoom. Desktop UI scaling now uses WKWebView's
   // native pageZoom through Tauri, so viewport geometry and visual scale stay
   // in the same coordinate system. The DESKTOP only (board #56 round 2,
-  // validator-2's lead): Android scales with CSS zoom (setUiZoom above), and
+  // validator-2's lead): Android scales with CSS zoom (ui-zoom.svelte.ts), and
   // clearing it there left --ui-zoom dividing every shell height and width by
   // a zoom that was no longer applied.
   if (isTauriDesktop) {
@@ -1202,6 +1156,7 @@
     };
     const onResize = () => {
       wideEnough = window.innerWidth >= SPLIT_MIN_WIDTH;
+      zoom.measure();
       syncDesktopHeight();
       // WKWebView can deliver the resize event before its layout viewport has
       // adopted the new window size. Measure again on the next frame so a
@@ -1229,11 +1184,11 @@
     const onKey = (e) => {
       if (!(e.metaKey || e.ctrlKey) || e.altKey) return;
       if (e.key === '=' || e.key === '+') {
-        e.preventDefault(); setUiZoom(stepUiZoom(uiZoom, 1));
+        e.preventDefault(); zoom.set(stepUiZoom(zoom.value, 1));
       } else if (e.key === '-' || e.key === '_') {
-        e.preventDefault(); setUiZoom(stepUiZoom(uiZoom, -1));
+        e.preventDefault(); zoom.set(stepUiZoom(zoom.value, -1));
       } else if (e.key === '0') {
-        e.preventDefault(); setUiZoom(UI_ZOOM_DEFAULT);
+        e.preventDefault(); zoom.set(UI_ZOOM_DEFAULT);
       }
     };
     window.addEventListener('keydown', onKey, { capture: true });
@@ -4321,7 +4276,7 @@
       {optimizing} {linkCopied}
       onClose={togglePrefs}
       {themeChoice} onThemeChoice={setThemeChoice}
-      {uiZoom} showUiZoom={true} showShortcuts={shortcutsOn} {shortcutHost} onUiZoom={setUiZoom}
+      uiZoom={zoom.value} uiZoomMax={zoom.max} showUiZoom={true} showShortcuts={shortcutsOn} {shortcutHost} onUiZoom={zoom.set}
       onFontSize={setFontSize}
       onOptimize={optimizeConnection}
       onShare={shareConnectionLink} onShowQr={showConnectionQr}

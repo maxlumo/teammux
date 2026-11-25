@@ -16,3 +16,29 @@ export function normalizeUiZoom(value: unknown): number {
 export function stepUiZoom(value: unknown, direction: 1 | -1): number {
   return normalizeUiZoom(normalizeUiZoom(value) + direction * UI_ZOOM_STEP);
 }
+
+/** The narrowest layout the app is designed for (board #174; design-language.md § zoom). */
+export const UI_ZOOM_MIN_LAYOUT = 320;
+
+/** The largest zoom step that keeps the layout at least UI_ZOOM_MIN_LAYOUT wide on a screen of
+ *  `realWidth` CSS px, within [100%, UI_ZOOM_MAX]: never below 100%, so the default is always
+ *  offered. A width that is not a positive number (no window yet) leaves the full range. */
+export function uiZoomCap(realWidth: number): number {
+  if (!Number.isFinite(realWidth) || realWidth <= 0) return UI_ZOOM_MAX;
+  // Tenths in integers, so 576 / 320 = 1.8 is exactly 18 and not 17.999….
+  const tenths = Math.floor((realWidth * 10) / UI_ZOOM_MIN_LAYOUT + 1e-9);
+  return Math.max(UI_ZOOM_DEFAULT, Math.min(UI_ZOOM_MAX, tenths / 10));
+}
+
+/** The zoom applied and shown: the stored one, clamped to the cap. The stored value is never
+ *  rewritten by the cap, so a wider screen later gets it back. */
+export function effectiveUiZoom(stored: unknown, cap: number): number {
+  return Math.min(normalizeUiZoom(stored), cap);
+}
+
+/** The screen's own width in CSS px. CSS zoom on <html> (web, Android) leaves innerWidth as it is
+ *  (measured in Chromium and WebKit, #174); the Tauri desktop's webview zoom shrinks it, so there
+ *  the window's width is innerWidth times the zoom applied (inferred, not measured on a device). */
+export function realViewportWidth(innerWidth: number, appliedZoom: number, webviewZoom: boolean): number {
+  return webviewZoom ? Math.round(innerWidth * appliedZoom) : innerWidth;
+}

@@ -40,6 +40,7 @@
     onThemeChoice = () => {},
     fontSize = 14,
     uiZoom = 1,
+    uiZoomMax = UI_ZOOM_MAX,
     showUiZoom = false,
     showShortcuts = false,
     shortcutHost = null,
@@ -88,6 +89,8 @@
     onThemeChoice?: (patch: Partial<ThemeChoice>) => void;
     fontSize?: number;
     uiZoom?: number;
+    /** The largest step this screen offers (board #174: the layout stays at least 320 px wide). */
+    uiZoomMax?: number;
     showUiZoom?: boolean;
     showShortcuts?: boolean;
     /** App's shortcut host: lets a row say it is unavailable here (board 316). */
@@ -878,7 +881,7 @@
             <div class="preference-row">
               <div class="pref-label"><strong class="config-field-label">{t('uiZoom')}</strong></div>
               <fieldset class="pref-control config-fields" aria-busy={zoomCommand.pending}>
-                <Stepper value={uiZoom} min={UI_ZOOM_MIN} max={UI_ZOOM_MAX} step={UI_ZOOM_STEP}
+                <Stepper value={uiZoom} min={UI_ZOOM_MIN} max={uiZoomMax} step={UI_ZOOM_STEP}
                   label={t('uiZoom')} format={(value) => `${Math.round(value * 100)}%`} disabled={zoomCommand.pending}
                   decreaseLabel={`${t('configDecrease')} ${t('uiZoom')}`}
                   increaseLabel={`${t('configIncrease')} ${t('uiZoom')}`}

@@ -135,13 +135,11 @@ where Agents is a page of its own, reads as one plain list):
 - Theme selector: Auto / Light / Dark (`ui/Segmented`)
 - Dark style: Default / Pure black (`#000000`, for OLED); Light style: Default / Paper (a warm off-white); Default is the brand look; Accent: Cyan (brand, default) / Blue / Violet / Magenta, each with a colour swatch. Auto switches between the chosen dark and light styles with the system. Every surface follows at once: the shell, the logo (drawn in the accent), the terminal (background, cursor, selection, ANSI blue) and the browser bar colour. Stored per device: `tmux_theme_dark`, `tmux_theme_light`, `tmux_accent` beside `tmux_theme` (board #176; design-language.md § Colour)
 - Message notifications (own category): `ui/Switch`, persisted immediately to localStorage `tmux_notify`; turning it on is the user gesture that previews the cue and requests system-notification permission (Android's runtime prompt inside the app). The caption says when only sound can play. The separate test command plays the cue and attempts a notification; it cannot race an outstanding permission request. Moved here from the Hub header (board #72).
-- Desktop interface scale (60%–180%, persisted to localStorage `tmux_ui_zoom`; Cmd/Ctrl `+`, `-`, and `0` use the same value)
-  - The scale is offered on every layout and screen width. On web and Android it is CSS zoom on the
-    root, so the layout's width is the real width divided by the scale: 320px at 180% is a 178px
-    layout, narrower than the smallest layout the app is designed for (320px). Segmented controls
-    and command buttons still stay inside their Settings rows there (#172, #173); a stepper and the
-    server list's check mark do not (`docs/todo.md` § E). Capping the largest step by the screen's
-    width is board #174, an improvement waiting for the owner.
+- Interface scale (60%–180%, persisted to localStorage `tmux_ui_zoom`; Cmd/Ctrl `+`, `-`, and `0` on the desktop use the same value). The largest step offered follows the screen: the layout never gets narrower than 320 px (320 px → 100%, 390 → 120%, 576 and wider → 180%; never below 100%). A stored scale above that is shown and applied clamped and is left stored as it is, so a wider screen (a resize, a fold, a rotation) gets it back; a step from the clamped value stores the new value (board #174)
+  - Why: on web and Android the scale is CSS zoom on the root, so the layout's width is the real
+    width divided by the scale. Before #174, 320px at 180% gave a 178px layout and a stepper and the
+    server list's check mark left their Settings rows (#173); at the cap, 320px shows 100% and both
+    stay inside (measured, #174).
 - Terminal font size control (`ui/Stepper`, 6-40px), independent from interface scale; tool-row count and interface scale use the same Stepper with their own bounds and localized action names
 - Terminal font family (in Appearance with the other two font roles, followed by the terminal's size and line spacing; the list offers only families the DEVICE resolves — the suggestion pool is probed with the same registry check the validator uses, so nothing offered can fail on pick; another family may still be typed; only a valid local font is applied and persisted to localStorage `tmux_font`; empty = system default)
 - Terminal line spacing (0.40–1.60, persisted to localStorage `tmux_line_height`; applies live to every normal, split, and Team terminal)
