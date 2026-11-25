@@ -318,6 +318,13 @@
   `menuEl` unset would make Back stop closing the Select silently, caught only
   by the App.shell mount row. Register unconditionally, or assert the element
   (reviewer, #157 note 7). A tidy-up with no behaviour change today.
+- `src/lib/test/upload-channel.ts`, the stand-in upload channel, honours a
+  job's signal only inside the committing PUT; a real fetch rejects at ENTRY
+  with AbortError when the signal is already aborted, for every chunk. With
+  today's one-chunk fixtures nothing differs, and the error direction is a
+  false red (more requests recorded than the real channel would make), never
+  a false green; a multi-chunk fixture later would mis-model the channel. One
+  line at fetch entry fixes it (reviewer, #158 note 8).
 
 ## D. Five-Backend Inventory
 
