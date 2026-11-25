@@ -91,7 +91,7 @@ function transport(calls: string[]) {
   };
 }
 
-async function mount(context: TestContext) {
+async function mount(context: TestContext, seed?: (window: any) => void) {
   const calls: string[] = [];
   const app = await (await compiled).mount(context, {
     props: {},
@@ -100,6 +100,7 @@ async function mount(context: TestContext) {
       // A fresh client: no saved server, no token, nothing parked.
       window.localStorage.clear();
       window.localStorage.setItem('tmux_locale', 'en');
+      seed?.(window);
       // jsdom has no canvas, and the font previews draw on one. An
       // environment stub, not a production bypass: nothing under test paints.
       (window as any).HTMLCanvasElement.prototype.getContext = () => new Proxy({
@@ -168,6 +169,59 @@ test('a fresh client sees the Connection card, and its own settings behind the g
   assert.equal(app.document.querySelector('.preferences ~ .page-layer'), null,
     'and no second layer came up behind it');
   assert.deepEqual(app.calls, [], 'the whole walk touched no server');
+});
+
+/** Board #176: a controllable `(prefers-color-scheme: dark)`; every other query keeps the harness's answer. */
+function systemScheme(window: any, dark: boolean) {
+  const listeners = new Set<() => void>();
+  const mq = { get matches() { return dark; }, media: '(prefers-color-scheme: dark)', addEventListener: (_: string, f: () => void) => listeners.add(f), removeEventListener: (_: string, f: () => void) => listeners.delete(f) };
+  const mm = window.matchMedia;
+  window.matchMedia = (q: string) => (/prefers-color-scheme/u.test(q) ? mq : mm(q));
+  return { set(v: boolean) { dark = v; for (const f of listeners) f(); } };
+}
+const themeAttrs = (app: { document: Document }) => {
+  const html = app.document.documentElement;
+  return [html.getAttribute('data-theme'), html.getAttribute('data-style'), html.getAttribute('data-accent')];
+};
+
+for (const [stored, system, expected] of [[null, true, 'dark'], [null, false, 'light'], ['system', true, 'dark'], ['system', false, 'light'], ['dark', false, 'dark'], ['light', true, 'light']] as const) {
+  test(`a stored tmux_theme=${stored} with the system ${system ? 'dark' : 'light'} boots ${expected}, with no style or accent attribute (#176 A6)`, async (context) => {
+    const app = await mount(context, (w) => { systemScheme(w, system); if (stored) w.localStorage.setItem('tmux_theme', stored); });
+    assert.deepEqual(themeAttrs(app), [expected, null, null]);
+  });
+}
+
+test('the stored style and accent boot applied, and Auto follows the system between the two chosen styles (#176 A6)', async (context) => {
+  let scheme!: ReturnType<typeof systemScheme>;
+  const app = await mount(context, (w) => {
+    scheme = systemScheme(w, true);
+    w.localStorage.setItem('tmux_theme', 'system');
+    w.localStorage.setItem('tmux_theme_dark', 'black');
+    w.localStorage.setItem('tmux_theme_light', 'paper');
+    w.localStorage.setItem('tmux_accent', 'magenta');
+  });
+  assert.deepEqual(themeAttrs(app), ['dark', 'black', 'magenta']);
+  scheme.set(false); await app.settle();
+  assert.deepEqual(themeAttrs(app), ['light', 'paper', 'magenta'], 'the system went light: the chosen light style');
+  scheme.set(true); await app.settle();
+  assert.deepEqual(themeAttrs(app), ['dark', 'black', 'magenta'], 'and back');
+});
+
+test('Settings changes the style and the accent at once, and the keys persist (#176)', async (context) => {
+  const app = await mount(context, (w) => { systemScheme(w, true); w.localStorage.setItem('tmux_theme', 'dark'); });
+  app.document.querySelector<HTMLButtonElement>('.gear-btn')!.click(); await app.settle();
+  const prefs = app.document.querySelector('.page-layer:not(.hidden) .preferences')!;
+  const option = (row: string, label: string) => [...prefs.querySelectorAll<HTMLButtonElement>(`[aria-label="${row}"] button`)].find((b) => b.textContent!.trim() === label)!;
+  option('Dark style', 'Pure black').click(); await app.settle();
+  assert.deepEqual(themeAttrs(app), ['dark', 'black', null]);
+  option('Accent', 'Violet').click(); await app.settle();
+  assert.deepEqual(themeAttrs(app), ['dark', 'black', 'violet']);
+  const swatches = [...prefs.querySelectorAll<HTMLElement>('[aria-label="Accent"] button .swatch')];
+  assert.equal(swatches.length, 4, 'every accent wears its swatch');
+  option('Accent', 'Cyan').click(); await app.settle();
+  option('Dark style', 'Default').click(); await app.settle();
+  assert.deepEqual(themeAttrs(app), ['dark', null, null], 'back to the brand: no attribute at all');
+  assert.deepEqual(['tmux_theme', 'tmux_theme_dark', 'tmux_theme_light', 'tmux_accent'].map((k) => app.window.localStorage.getItem(k)), ['dark', 'brand', 'brand', 'cyan']);
 });
 
 /** #495: a reconnect walks its entry's own address first; these cases need C's

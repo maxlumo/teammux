@@ -92,6 +92,8 @@ html {
   --control-icon-size: 16px;
   --control-line-height: 18px;
   --control-disabled-opacity: 0.4;
+  /* A colour choice's swatch (ui/Segmented, board #176): a micro rounded square. */
+  --swatch-size: 10px; --swatch-gap: 6px; --swatch-radius: 3px;
   --menu-row-height: 28px;
   --menu-font-size: var(--fs-ui);
   --menu-padding: 5px;
@@ -283,6 +285,79 @@ html[data-theme="light"] {
   --input-bg: rgba(0,0,0,0.02); --input-border: rgba(0,0,0,0.08);
   --code-bg: rgba(0,0,0,0.03);
   --scroll-thumb: rgba(26,26,46,0.16); --scroll-thumb-hover: rgba(26,26,46,0.30);
+}
+
+/* The theme choice (board #176, owner 2026-11-25: "深色模式要一个背景纯黑的，可以更加
+   省电"). A STYLE replaces only the canvas family of its mode; `data-style` is set
+   only for a non-default style (lib/app/theme.ts), so the two blocks above stay
+   the default, byte for byte. Each value is chosen so every step and ink is no
+   less distinct than on the brand canvas of the same mode (design-language.md
+   § Colour has the measured table). */
+html[data-theme="dark"][data-style="black"] {
+  /* OLED: a true #000 canvas. bg2/bg3 keep the brand's step against the canvas
+     (1.039/1.065 vs 1.036/1.060); nothing can be darker than black, so the tab
+     frame IS the canvas and the band (--bubble-in) lifts a little more instead. */
+  --bg: #000000; --bg2: #06060c; --bg3: #0a0a12;
+  --hub-tab-frame: #000000;
+  --bubble-in: color-mix(in srgb, var(--bg) 89%, white 11%);
+  /* Washes over #000 composite to less than over the brand canvas: each alpha is
+     the smallest that keeps today's step (--border and --surface2: 1.124 on brand). */
+  --border: rgba(255,255,255,0.075); --border2: rgba(255,255,255,0.05);
+  --surface: rgba(255,255,255,0.035); --surface2: rgba(255,255,255,0.075);
+  --nav-bg: rgba(0,0,0,0.95);
+}
+html[data-theme="light"][data-style="paper"] {
+  /* A warm paper off-white; ink and controls warm with it. */
+  --bg: #f8f6f1; --bg2: #f1eee7; --bg3: #ebe7df;
+  --text: #26211b; --text2: #5f5850; --text3: #aaa7a2;
+  --hub-tab-frame: #e7e3d9;
+  --surface: rgba(255,255,255,0.8);
+  --control-border: #7d776d;
+  --control-surface: #efebe3;
+  --control-hover: #e6e2d9;
+  --control-field-bg: #f3f0e9;
+  --nav-bg: rgba(248,246,241,0.95);
+}
+
+/* The ACCENT choice (board #176): `data-accent` is set only for a non-brand
+   accent, so the brand cyan/blue above stays the default. Each block names the
+   accent, its solid fill (white ink >= 4.5:1) and its readable ink (>= 4.5:1 on
+   every surface of both styles of the mode); the washes are the brand's own
+   alphas over the accent, and --accent-line already derives from it. Shades are
+   chosen no closer to any agent ink or --status-* than the brand accent is to
+   its nearest (design-language.md § Colour, the accent table). */
+html[data-theme="dark"][data-accent] {
+  --accent-bg: color-mix(in srgb, var(--accent) 12%, transparent);
+  --accent-glow: color-mix(in srgb, var(--accent) 10%, transparent);
+  /* The brand's 70% line, mixed from the INK: equal to the brand rule where the
+     ink is the accent (blue, magenta); violet's lighter ink keeps its line >= 3:1. */
+  --accent-line: color-mix(in srgb, var(--accent-ink) 70%, var(--bg));
+}
+html[data-theme="light"][data-accent] {
+  --accent-bg: color-mix(in srgb, var(--accent) 8%, transparent);
+  --accent-glow: color-mix(in srgb, var(--accent) 6%, transparent);
+}
+/* The palette, each accent stated ONCE per mode: the accent blocks below and the
+   Settings swatches read it. Cyan restates the brand block's own --accent, which
+   stays untouched as the default. */
+html[data-theme="dark"] { --palette-cyan: #00d4ff; --palette-blue: #3b82f6; --palette-violet: #8b5cf6; --palette-magenta: #e040fb; }
+html[data-theme="light"] { --palette-cyan: #0088cc; --palette-blue: #3b62b0; --palette-violet: #8050a5; --palette-magenta: #9d1fa8; }
+html[data-theme="dark"][data-accent="blue"] { --accent: var(--palette-blue); --accent-fill: #2563eb; --accent-ink: var(--accent); }
+html[data-theme="dark"][data-accent="violet"] { --accent: var(--palette-violet); --accent-fill: #7c3aed; --accent-ink: #a885f8; }
+html[data-theme="dark"][data-accent="magenta"] { --accent: var(--palette-magenta); --accent-fill: #a21caf; --accent-ink: var(--accent); }
+html[data-theme="light"][data-accent="blue"] { --accent: var(--palette-blue); --accent-fill: var(--accent); --accent-ink: var(--accent); }
+html[data-theme="light"][data-accent="violet"] { --accent: var(--palette-violet); --accent-fill: var(--accent); --accent-ink: var(--accent); }
+html[data-theme="light"][data-accent="magenta"] { --accent: var(--palette-magenta); --accent-fill: var(--accent); --accent-ink: var(--accent); }
+
+/* The brand mark (board #176, owner: "logo icon也要能跟着变颜色"): the ONE mark
+   file, used as a MASK painted with --accent, so the logo follows every style and
+   accent with no per-accent file; its own fill is ignored here. A mask clips
+   everything its box paints, a filter's shadow included, so a glow goes on a
+   wrapper (App.svelte .logo, Settings .icon), never on .brand-mark itself. */
+.brand-mark {
+  display: inline-block; flex: none; background: var(--accent);
+  -webkit-mask: url(/assets/icon.svg) center / contain no-repeat;
+  mask: url(/assets/icon.svg) center / contain no-repeat;
 }
 
 /* ─── Base elements ────────────────────────────────────────────────────── */

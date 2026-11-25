@@ -39,6 +39,7 @@
   import { createKeyQueue, pasteOrFallback } from './terminal-input.ts';
   import { openExternalUrl } from '../core/external-links.ts';
   import { watchLabels } from '../hub/session-labels.svelte.ts';
+  import { terminalTheme } from './terminal-theme.ts';
 
   // Timing constants
   const WINDOW_LIST_POLL_MS = 5000;
@@ -239,51 +240,23 @@
     }
   }
 
-  let theme = $state(document.documentElement.getAttribute('data-theme') || 'dark');
+  // The xterm theme follows the theme choice (board #176): the mode's ANSI table, with the
+  // background from --bg and the cursor, selection and ANSI blue from --accent (terminal-theme.ts).
+  // Re-read whenever html's theme attributes change; the live-options effect below applies it.
+  const readTermTheme = () => {
+    const html = document.documentElement, cs = getComputedStyle(html);
+    return terminalTheme(html.getAttribute('data-theme') === 'light' ? 'light' : 'dark', cs.getPropertyValue('--bg'), cs.getPropertyValue('--accent'));
+  };
+  let termTheme = $state(readTermTheme());
 
   $effect(() => {
-    const obs = new MutationObserver(() => {
-      theme = document.documentElement.getAttribute('data-theme') || 'dark';
-    });
-    obs.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+    const obs = new MutationObserver(() => { termTheme = readTermTheme(); });
+    obs.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-style', 'data-accent'] });
     return () => obs.disconnect();
   });
 
-  const darkTheme = {
-    background: '#0a0a0f', foreground: '#c9d1d9', cursor: '#00d4ff',
-    selectionBackground: 'rgba(0, 212, 255, 0.18)',
-    // Overlay scrollbar slider — kept very translucent so it barely occludes
-    // terminal content at rest, lifting slightly on hover/drag.
-    scrollbarSliderBackground: 'rgba(201, 209, 217, 0.12)',
-    scrollbarSliderHoverBackground: 'rgba(201, 209, 217, 0.28)',
-    scrollbarSliderActiveBackground: 'rgba(201, 209, 217, 0.40)',
-    black: '#0a0a0f', brightBlack: '#484848',
-    red: '#ff5050', brightRed: '#ff6b6b',
-    green: '#4ade80', brightGreen: '#6ee7a0',
-    yellow: '#fbbf24', brightYellow: '#fcd34d',
-    blue: '#00d4ff', brightBlue: '#38bdf8',
-    magenta: '#c084fc', brightMagenta: '#d8b4fe',
-    cyan: '#22d3ee', brightCyan: '#67e8f9',
-    white: '#c9d1d9', brightWhite: '#f1f5f9',
-  };
-  const lightTheme = {
-    background: '#f5f5f7', foreground: '#1a1a2e', cursor: '#0088cc',
-    selectionBackground: 'rgba(0, 136, 204, 0.18)',
-    scrollbarSliderBackground: 'rgba(26, 26, 46, 0.12)',
-    scrollbarSliderHoverBackground: 'rgba(26, 26, 46, 0.26)',
-    scrollbarSliderActiveBackground: 'rgba(26, 26, 46, 0.38)',
-    black: '#f5f5f7', brightBlack: '#9ca3af',
-    red: '#dc2626', brightRed: '#ef4444',
-    green: '#16a34a', brightGreen: '#22c55e',
-    yellow: '#ca8a04', brightYellow: '#eab308',
-    blue: '#0088cc', brightBlue: '#2563eb',
-    magenta: '#9333ea', brightMagenta: '#a855f7',
-    cyan: '#0891b2', brightCyan: '#06b6d4',
-    white: '#1a1a2e', brightWhite: '#0f0f1a',
-  };
-
   function getTermTheme() {
-    return theme === 'light' ? lightTheme : darkTheme;
+    return termTheme;
   }
 
   // LIVE option updates. A theme / font / line-height change is an
@@ -2328,6 +2301,11 @@
     position: absolute;
     transform: translate(-50%, -100%);
     z-index: 9;
+    /* The one literal left here (#176 review P2-b): in dark the toolbar is a RAISED
+       grey, not the canvas, and no token holds that grey. No color-mix of the
+       tokens meets today's rgba(20,20,28,.95) pixel (the nearest, --bg toward
+       --text at 5%, is 21,21,26), and on pure black the raised grey is what keeps
+       the floating toolbar visible. Light uses the canvas, as before. */
     background: rgba(20, 20, 28, 0.95);
     border: 1px solid var(--border, #2a2a3a);
     border-radius: var(--ui-radius-row);
@@ -2341,7 +2319,7 @@
     transform: translate(-50%, 0);
   }
   :global(html[data-theme="light"]) .sel-toolbar {
-    background: rgba(245, 245, 247, 0.95);
+    background: color-mix(in srgb, var(--bg) 95%, transparent);
   }
   .sel-toolbar-btn {
     background: transparent;
@@ -2376,7 +2354,7 @@
   :global(html.keyboard-open) .input-area { padding: 0 4px 2px; }
 
   .input-bar {
-    background: rgba(10,10,15,0.65);
+    background: color-mix(in srgb, var(--bg) 65%, transparent);
     backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
     border: 1px solid var(--border);
     border-radius: var(--ui-radius-panel);
@@ -2385,7 +2363,6 @@
     flex-direction: column;
     gap: 8px;
   }
-  :global(html[data-theme="light"]) .input-bar { background: rgba(245,245,247,0.65); }
   :global(html.keyboard-open) .input-bar {
     border-radius: var(--ui-radius-row);
     padding: 4px 6px;

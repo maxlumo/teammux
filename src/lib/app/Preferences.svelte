@@ -11,6 +11,7 @@
   import { scrollFade } from '../core/scrollFade.ts';
   import Select from '../ui/Select.svelte';
   import Segmented from '../ui/Segmented.svelte';
+  import { DEFAULT_THEME_CHOICE, type ThemeChoice } from './theme.ts';
   import ConfirmDialog from '../ui/ConfirmDialog.svelte';
   import { hoverInfo, infoPress } from '../ui/hover.ts';
   import { t, i18n, setLocale } from '../core/i18n.svelte.ts';
@@ -35,7 +36,8 @@
 
   let {
     connected = false,
-    theme = 'system',
+    themeChoice = DEFAULT_THEME_CHOICE,
+    onThemeChoice = () => {},
     fontSize = 14,
     uiZoom = 1,
     showUiZoom = false,
@@ -51,7 +53,6 @@
     optimizing = false,
     linkCopied = false,
     onClose = () => {},
-    onTheme = () => {},
     onUiZoom = () => {},
     onFontSize = () => {},
     onOptimize = () => {},
@@ -82,7 +83,9 @@
     connectionModeFrozen = false,
   }: {
     connected?: boolean;
-    theme?: string;
+    /** The mode, the style of each mode and the accent (board #176; lib/app/theme.ts). */
+    themeChoice?: ThemeChoice;
+    onThemeChoice?: (patch: Partial<ThemeChoice>) => void;
     fontSize?: number;
     uiZoom?: number;
     showUiZoom?: boolean;
@@ -114,7 +117,6 @@
     optimizing?: boolean;
     linkCopied?: boolean;
     onClose?: () => void;
-    onTheme?: (theme: string) => void;
     onUiZoom?: (value: number) => void | Promise<void>;
     onFontSize?: (size: number) => void;
     onOptimize?: () => void | Promise<void>;
@@ -832,8 +834,30 @@
           <div class="preference-row">
             <div class="pref-label"><strong class="config-field-label">{t('theme')}</strong></div>
             <div class="pref-control">
-            <Segmented value={theme} onchange={onTheme} ariaLabel={t('theme')}
+            <Segmented value={themeChoice.mode} onchange={(mode) => onThemeChoice({ mode })} ariaLabel={t('theme')}
               options={[{ value: 'system', label: t('themeAuto') }, { value: 'light', label: t('themeLight') }, { value: 'dark', label: t('themeDark') }]} />
+            </div>
+          </div>
+          <div class="preference-row">
+            <div class="pref-label"><strong class="config-field-label">{t('themeDarkStyle')}</strong></div>
+            <div class="pref-control">
+            <Segmented value={themeChoice.dark} onchange={(dark) => onThemeChoice({ dark })} ariaLabel={t('themeDarkStyle')}
+              options={[{ value: 'brand', label: t('themeStyleBrand') }, { value: 'black', label: t('themeStyleBlack') }]} />
+            </div>
+          </div>
+          <div class="preference-row">
+            <div class="pref-label"><strong class="config-field-label">{t('themeLightStyle')}</strong></div>
+            <div class="pref-control">
+            <Segmented value={themeChoice.light} onchange={(light) => onThemeChoice({ light })} ariaLabel={t('themeLightStyle')}
+              options={[{ value: 'brand', label: t('themeStyleBrand') }, { value: 'paper', label: t('themeStylePaper') }]} />
+            </div>
+          </div>
+          <div class="preference-row">
+            <div class="pref-label"><strong class="config-field-label">{t('themeAccent')}</strong></div>
+            <div class="pref-control">
+            <Segmented value={themeChoice.accent} onchange={(accent) => onThemeChoice({ accent })} ariaLabel={t('themeAccent')}
+              options={[{ value: 'cyan', label: t('accentCyan'), swatch: '--palette-cyan' }, { value: 'blue', label: t('accentBlue'), swatch: '--palette-blue' },
+                { value: 'violet', label: t('accentViolet'), swatch: '--palette-violet' }, { value: 'magenta', label: t('accentMagenta'), swatch: '--palette-magenta' }]} />
             </div>
           </div>
           <div class="preference-row">

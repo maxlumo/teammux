@@ -18,6 +18,7 @@
   import SideHandle from './lib/ui/SideHandle.svelte';
   import InstallPrompt from './lib/ui/InstallPrompt.svelte';
   import Preferences from './lib/app/Preferences.svelte';
+  import { applyTheme as applyThemeChoice, readThemeChoice, resolveTheme, saveThemeChoice } from './lib/app/theme.ts';
   import { copyText } from './lib/core/clipboard.ts';
   import { createFeedbackLifetime } from './lib/ui/feedback-lifetime.ts';
   import SystemStatus from './lib/system/SystemStatus.svelte';
@@ -896,7 +897,8 @@
   function resubscribeAll() {
     live()?.resubscribeActive();
   }
-  let theme = $state(localStorage.getItem('tmux_theme') || 'system');
+  let themeChoice = $state(readThemeChoice(localStorage)); // mode, a style per mode, the accent (#176; theme.ts owns it)
+  let theme = $derived(themeChoice.mode);
   let fontSize = $state(parseInt(localStorage.getItem('tmux_fontsize')) || 14);
   const initialUiZoom = normalizeUiZoom(localStorage.getItem('tmux_ui_zoom'));
   let uiZoom = $state(initialUiZoom);
@@ -1238,25 +1240,21 @@
     return () => window.removeEventListener('keydown', onKey, { capture: true });
   });
 
-  function setTheme(t) {
-    theme = t;
-    localStorage.setItem('tmux_theme', t);
+  function setThemeChoice(patch) {
+    themeChoice = { ...themeChoice, ...patch };
+    saveThemeChoice(localStorage, themeChoice);
     applyTheme();
   }
 
-  let isDark = $state(true);
-
   function applyTheme() {
-    isDark = theme === 'dark' || (theme === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
-    document.documentElement.setAttribute('data-theme', isDark ? 'dark' : 'light');
+    const systemDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+    applyThemeChoice(document, resolveTheme(themeChoice, systemDark), getComputedStyle);
   }
-
-  let iconSrc = $derived(isDark ? 'assets/icon-dark.svg' : 'assets/icon-light.svg');
 
   $effect(() => {
     applyTheme();
     const mq = window.matchMedia('(prefers-color-scheme: dark)');
-    const handler = () => { if (theme === 'system') applyTheme(); };
+    const handler = () => { if (themeChoice.mode === 'system') applyTheme(); };
     mq.addEventListener('change', handler);
     return () => mq.removeEventListener('change', handler);
   });
@@ -4019,7 +4017,7 @@
   {#if !shell}
     <nav class="topbar">
       <div class="brand">
-        <img class="logo" src={iconSrc} alt="" width="24" height="24" />
+        <span class="logo" aria-hidden="true"><span class="brand-mark"></span></span>
         <span class="brand-text">Team<span class="brand-accent">mux</span></span>
       </div>
       <div class="nav-right">
@@ -4048,7 +4046,7 @@
            and a mid-flip transform do not enter; collapsed while an icon is
            being dragged and re-placed on release. -->
       <span class="slide-pill soft" aria-hidden="true"></span>
-      <img class="rail-brand" src={iconSrc} alt="" width="26" height="26" draggable="false" />
+      <span class="rail-brand brand-mark" aria-hidden="true"></span>
       {#each railSlots as slot (slot)}
         <!-- One wrapper per slot so the list can `animate:flip` (Svelte wants
              the animated element to be the each block's only child). It also
@@ -4322,7 +4320,7 @@
       {serverName} onServers={connected && layout.phone ? toggleServerMenu : null} serversOpen={serverMenuOpen} serversControls={serverPickerId}
       {optimizing} {linkCopied}
       onClose={togglePrefs}
-      onTheme={setTheme}
+      {themeChoice} onThemeChoice={setThemeChoice}
       {uiZoom} showUiZoom={true} showShortcuts={shortcutsOn} {shortcutHost} onUiZoom={setUiZoom}
       onFontSize={setFontSize}
       onOptimize={optimizeConnection}
@@ -4634,7 +4632,7 @@
     border-right: 1px solid var(--border);
     z-index: 12;
   }
-  .rail-brand { border-radius: var(--ui-radius-control); margin-bottom: 8px; flex: none; }
+  .rail-brand { width: 26px; height: 26px; border-radius: var(--ui-radius-control); margin-bottom: 8px; flex: none; }
   /* The sidebar toggle's seat (#217): the rail's width in, one --side-toggle-x
      inset, centred on the page-head row. Fixed, so neither the collapsing
      track nor a page's own scrolling moves it; above page content, below
@@ -4897,13 +4895,15 @@
     gap: 8px;
     padding: 2px 0;
   }
+  /* The glow is on this wrapper: a mask clips a shadow on its own box (#176). */
   .logo {
-    width: 24px; height: 24px;
-    filter: drop-shadow(0 0 6px rgba(0, 212, 255, 0.4));
+    display: inline-flex; width: 24px; height: 24px;
+    filter: drop-shadow(0 0 6px color-mix(in srgb, var(--accent) 40%, transparent));
   }
   :global(html[data-theme="light"]) .logo {
-    filter: brightness(0.7) drop-shadow(0 0 4px rgba(0, 136, 204, 0.3));
+    filter: brightness(0.7) drop-shadow(0 0 4px color-mix(in srgb, var(--accent) 30%, transparent));
   }
+  .logo .brand-mark { width: 100%; height: 100%; }
   .brand-text {
     font-weight: 600;
     font-size: var(--fs-title);

@@ -12,13 +12,26 @@ const hex = (h: string) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16))
 const over = (ink: number[], a: number, bg: number[]) => ink.map((c, i) => Math.round(bg[i]! + a * (c - bg[i]!)));
 
 test('ink tokens are opaque in both themes, so overlapping strokes cannot double (#321)', () => {
-  const themes = [...css.matchAll(/--bg: (#[0-9a-f]{6});[^]*?--text: (#[0-9a-f]{6}); --text2: ([^;]+); --text3: ([^;]+);/gu)];
-  assert.equal(themes.length, 2, 'dark and light both declare the ink triplet');
-  for (const [, , text, text2, text3] of themes) {
-    for (const ink of [text, text2, text3]) assert.match(ink!, /^#[0-9a-f]{6}$/u, `${ink} must be an opaque hex`);
+  // Every theme block, the #176 style blocks included (html[data-theme…][data-style…]).
+  const blocks = [...css.matchAll(/^html\[data-theme="(dark|light)"\](\[data-style="(\w+)"\])? \{([^}]*)\}/gmu)]
+    .map(([, mode, , style, body]) => ({ id: `${mode}/${style ?? 'brand'}`, body: body! }));
+  const get = (body: string, name: string) => body.match(new RegExp(`${name}: ([^;]+);`, 'u'))?.[1];
+  assert.deepEqual(blocks.filter((b) => get(b.body, '--bg')).map((b) => b.id), ['dark/brand', 'light/brand', 'dark/black', 'light/paper'],
+    'the two brand blocks and the two #176 styles declare a canvas');
+  for (const b of blocks) {
+    for (const n of ['--text', '--text2', '--text3']) {
+      const ink = get(b.body, n);
+      if (ink) assert.match(ink, /^#[0-9a-f]{6}$/u, `${b.id} ${n}: ${ink} must be an opaque hex`);
+    }
   }
   // The values are the retired rgba inks over each theme's canvas.
-  const [dark, light] = themes;
-  assert.deepEqual(hex(dark![4]!), over([226, 232, 240], 0.45, hex(dark![1]!)), 'dark: rgba(226,232,240,.45) on --bg');
-  assert.deepEqual(hex(light![4]!), over([26, 26, 46], 0.35, hex(light![1]!)), 'light: rgba(26,26,46,.35) on --bg');
+  const at = (id: string) => blocks.find((b) => b.id === id)!.body;
+  const dark = at('dark/brand'), light = at('light/brand');
+  assert.deepEqual(hex(get(dark, '--text3')!), over([226, 232, 240], 0.45, hex(get(dark, '--bg')!)), 'dark: rgba(226,232,240,.45) on --bg');
+  assert.deepEqual(hex(get(light, '--text3')!), over([26, 26, 46], 0.35, hex(get(light, '--bg')!)), 'light: rgba(26,26,46,.35) on --bg');
+  // Pure black keeps brand dark's --text3 (#176): the composite on #000 fell below brand's contrast on
+  // the lifted bubble, so the style declares no ink of its own.
+  assert.equal(get(at('dark/black'), '--text3'), undefined);
+  // Paper's --text3 is darkened to at least brand light's contrast (leader, #176 ruling R2), so it is
+  // not the composite; design-language.md § Colour has the measured pair.
 });

@@ -339,7 +339,7 @@
 <div class="wrapper">
   <div class="card">
     <div class="card-header">
-      <div class="icon"><img class="icon-dark" src="assets/icon-dark.svg" alt="" width="72" height="72" /><img class="icon-light" src="assets/icon-light.svg" alt="" width="72" height="72" /></div>
+      <div class="icon"><span class="brand-mark" aria-hidden="true"></span></div>
       <h2>Team<span class="accent">mux</span></h2>
       <p class="subtitle">{t('connectTitle')}</p>
     </div>
@@ -437,9 +437,7 @@
     filter: drop-shadow(0 0 12px var(--accent-glow));
     margin-bottom: 4px;
   }
-  .icon-light { display: none; }
-  :global(html[data-theme="light"]) .icon-dark { display: none; }
-  :global(html[data-theme="light"]) .icon-light { display: inline; }
+  .icon .brand-mark { width: 72px; height: 72px; }
 
   h2 {
     margin: 0;

@@ -237,10 +237,11 @@ test('every page icon is draggable and the brand is not', () => {
   assert.doesNotMatch(String(serverBtn), /data-rail-slot|onpointerdown/u,
     'a control: never a drag handle, never a drop anchor');
 
-  const brand = rail.match(/<img class="rail-brand"[^>]*>/u)?.[0] ?? '';
+  // #176: the brand is the accent-painted mask (.brand-mark), a span, so it has no native image drag.
+  const brand = rail.match(/<span class="rail-brand brand-mark"[^>]*>/u)?.[0] ?? '';
   assert.ok(brand, 'the brand stays at the top of the rail');
   assert.doesNotMatch(brand, /data-rail-slot|onpointerdown/u, 'the brand is not a drag handle');
-  assert.match(brand, /draggable="false"/u, 'and its native image drag must not fight the gesture');
+  assert.doesNotMatch(rail, /<img class="rail-brand"/u, 'no image whose native drag could fight the gesture');
 
   // The gap is a member of the order (so a drag can cross it) but never a handle.
   const spacer = rail.match(/<div class="rail-spacer"[^>]*>/u)?.[0] ?? '';
@@ -1364,7 +1365,7 @@ test('THE sidebar toggle is one fixed shell node at the content area\'s top-left
   // the same square at the same screen point leads the page head.
   const rail = source.match(/<nav\s+class="rail"[\s\S]*?<\/nav>/u)?.[0] ?? '';
   assert.doesNotMatch(rail, /CommandButton|panel-left|rail-head/u, 'the rail is brand + tabs again; no toggle, no head group, no rule');
-  assert.match(source, /<img class="rail-brand"[^>]*\/>\s*\n\s*\{#each railSlots as slot \(slot\)\}/u, 'the brand is followed by the tabs');
+  assert.match(source, /<span class="rail-brand brand-mark"[^>]*><\/span>\s*\n\s*\{#each railSlots as slot \(slot\)\}/u, 'the brand is followed by the tabs');
   assert.match(source, /<\/nav>\s*\n(?:\s*<!--[\s\S]*?-->\s*\n)?\s*\{#if pageHasSidebar && !switching\}\s*<div class="shell-side-toggle">\s*<CommandButton variant="icon" iconOnly icon=\{shellSideShown \? 'chevron-left' : 'menu'\} expanded=\{shellSideShown\} inside\s+label=\{shellSideShown \? t\('hubSidebarCollapse'\) : t\('hubSidebarExpand'\)\}\s+onclick=\{toggleShellSidebar\} \/>\s*<\/div>\s*\{\/if\}\s*\{\/if\}/u,
     'rendered once, beside the rail, under the desktop-connected guard AND only on a page that has the sidebar (#219); since #127 the bare icon command in both states (owner, 2026-11-14 17:41: "和手机模式一样三个横线就可以…展开以后 折叠的按钮不要背景色了"), and since #128 the three lines to expand, the left chevron to collapse (owner, 18:41: "展开后 应该按钮变为向左收起的按钮 不应该是三个横杠了")');
   // #219 (owner: "files页面里，多显示了折叠左侧边栏的按钮，还有设置这些页面也都没兼容好"):
@@ -1384,7 +1385,7 @@ test('THE sidebar toggle is one fixed shell node at the content area\'s top-left
   assert.match(seat, /left: calc\(46px \+ var\(--side-toggle-x\)\)/u, 'the rail\'s width in, one inset');
   assert.match(seat, /top: calc\(var\(--sat\) \+ \(var\(--page-head-h\) - var\(--control-height\)\) \/ 2\)/u, 'centred on the page-head row, under the status bar (#332)');
   assert.doesNotMatch(seat, /--side-open|transition/u, 'it does NOT ride the partition (#197)');
-  assert.match(style, /\.rail-brand \{ border-radius: var\(--ui-radius-control\); margin-bottom: 8px; flex: none; \}/u, 'the brand spaces itself again (#215\'s head group is gone whole)');
+  assert.match(style, /\.rail-brand \{ width: 26px; height: 26px; border-radius: var\(--ui-radius-control\); margin-bottom: 8px; flex: none; \}/u, 'the brand spaces itself again (#215\'s head group is gone whole)');
   assert.doesNotMatch(style, /rail-head/u);
 
   // The rows it joins make room for it — ONE rule set in app.css, keyed on the shell state.

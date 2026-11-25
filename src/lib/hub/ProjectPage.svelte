@@ -377,7 +377,7 @@
       const el = frameDoc()?.head?.querySelector('style[data-tmm-base]');
       if (el) el.textContent = sheet();
     });
-    mo.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'style', 'class'] });
+    mo.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-style', 'data-accent', 'style', 'class'] });
     return () => mo.disconnect();
   });
 

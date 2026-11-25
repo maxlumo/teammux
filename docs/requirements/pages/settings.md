@@ -133,6 +133,7 @@ where Agents is a page of its own, reads as one plain list):
   round walks, after the address that last answered (board #222, #495)
 - Language selector: EN / 中文 (`ui/Segmented`, the travelling pill)
 - Theme selector: Auto / Light / Dark (`ui/Segmented`)
+- Dark style: Default / Pure black (`#000000`, for OLED); Light style: Default / Paper (a warm off-white); Default is the brand look; Accent: Cyan (brand, default) / Blue / Violet / Magenta, each with a colour swatch. Auto switches between the chosen dark and light styles with the system. Every surface follows at once: the shell, the logo (drawn in the accent), the terminal (background, cursor, selection, ANSI blue) and the browser bar colour. Stored per device: `tmux_theme_dark`, `tmux_theme_light`, `tmux_accent` beside `tmux_theme` (board #176; design-language.md § Colour)
 - Message notifications (own category): `ui/Switch`, persisted immediately to localStorage `tmux_notify`; turning it on is the user gesture that previews the cue and requests system-notification permission (Android's runtime prompt inside the app). The caption says when only sound can play. The separate test command plays the cue and attempts a notification; it cannot race an outstanding permission request. Moved here from the Hub header (board #72).
 - Desktop interface scale (60%–180%, persisted to localStorage `tmux_ui_zoom`; Cmd/Ctrl `+`, `-`, and `0` use the same value)
   - The scale is offered on every layout and screen width. On web and Android it is CSS zoom on the
@@ -185,7 +186,7 @@ where Agents is a page of its own, reads as one plain list):
 - Connection state (disconnected/connecting/connected)
 - Saved servers (localStorage `tmux_servers`); the connect form's address list is read off them, there is no separate history
 - Locale / language preference (localStorage `tmux_locale`)
-- Interface scale, terminal font size, theme, terminal font name preference (localStorage)
+- Interface scale, terminal font size, theme (mode, dark style, light style, accent), terminal font name preference (localStorage)
 - Server info (hostname, machine_id, build)
 - State restore on reload (page, session, view mode) — per server, from that server's own slot (`tmux_state::<id>` and the other resident keys); in Aggregate the mode, the excluded set and the focus are restored too, and every member's tree from its own slot
 - Connection mode and excluded set (localStorage `tmux_connection_mode`, `tmux_excluded_servers`)

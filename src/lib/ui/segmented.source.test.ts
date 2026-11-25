@@ -12,7 +12,7 @@ const source = await readFile(new URL('ui/Segmented.svelte', SRC), 'utf8');
 const style = source.match(/<style>[\s\S]*<\/style>/u)?.[0] ?? '';
 
 test('the pill is the atom and the action places it', () => {
-  assert.match(source, /<div class="segmented" class:iconic role="group"[^>]*use:slideIndicator=\{\{ key: value, active: '\.active' \}\}>/u,
+  assert.match(source, /<div class="segmented" class:iconic class:swatched role="group"[^>]*use:slideIndicator=\{\{ key: value, active: '\.active' \}\}>/u,
     'the container carries the action keyed on the value');
   assert.match(source, /<span class="slide-pill control" aria-hidden="true"><\/span>/u, 'the shared compact paint variant is the first child');
   assert.match(source, /class="state-ctl" class:active=\{o\.value === value\} aria-pressed=\{o\.value === value\}/u,
@@ -59,11 +59,11 @@ test('an icon option draws a glyph and keeps its words as the accessible name (#
   // The scratch panel's two edges are icons ("你用两个小图标去做状态切换"), and
   // that is a MODE of the one segmented control, not two hand-rolled buttons:
   // same travelling pill, same aria-pressed, same disabled contract.
-  assert.match(source, /options: \{ value: T; label: string; icon\?: string \}\[\];/u, 'the icon is part of the option');
+  assert.match(source, /options: \{ value: T; label: string; icon\?: string; swatch\?: string \}\[\];/u, 'the icon is part of the option');
   assert.match(source, /const iconic = \$derived\(options\.every\(\(o\) => !!o\.icon\)\);/u,
     'a row is iconic only when EVERY option is — the pill cannot travel between cells of two shapes');
   assert.match(source, /aria-label=\{iconic \? o\.label : undefined\}/u, 'the label becomes the accessible name');
-  assert.match(source, /\{#if iconic\}<Icon name=\{o\.icon \?\? ''\} size=\{14\} \/>\{:else\}\{o\.label\}\{\/if\}/u,
+  assert.match(source, /\{#if iconic\}<Icon name=\{o\.icon \?\? ''\} size=\{14\} \/>\{:else\}\{#if swatched\}[^]*?\{\/if\}\{o\.label\}\{\/if\}/u,
     'and the whole row follows one verdict, so a mixed row cannot render half-iconic');
   // An icon-only control needs a NAME on hover, and the app has exactly one
   // way to give it: the shared hover card (design-language §3 — a native
@@ -124,4 +124,20 @@ test('a Settings row lets a segmented control take its one-line width before it 
   assert.match(app, /\.preference-row:has\(> \.pref-control > \.segmented\) \{ grid-template-columns: minmax\(var\(--config-pref-label\), 1fr\) minmax\(min\(var\(--config-pref-value\), 100% - var\(--config-pref-label\) - var\(--config-pref-gap\)\), max-content\); \}/u,
     'the value column grows from the 260px cap to the control\u2019s max-content, and its floor never exceeds the row');
   assert.match(app, /\.preference-row \{[^}]*grid-template-columns: minmax\(var\(--config-pref-label\), 1fr\) minmax\(0, var\(--config-pref-value\)\);/u, 'every other row is unchanged');
+});
+
+test('a colour choice draws a rounded-square swatch beside its words, all options or none (#176)', () => {
+  // Leader's ruling R6 on #176: a colour choice is not a state, so its mark is a
+  // small ROUNDED SQUARE, never the circle of the status dot language (.live-dot);
+  // every option keeps its text label (the colour's name).
+  assert.match(source, /const swatched = \$derived\(!iconic && options\.every\(\(o\) => !!o\.swatch\)\);/u,
+    'a row is swatched only when EVERY option has a swatch, as the iconic rule');
+  assert.match(source, /\{#if swatched\}<span class="swatch" style:background=\{`var\(\$\{o\.swatch\}\)`\} aria-hidden="true"><\/span>\{\/if\}\{o\.label\}/u,
+    'the swatch is a token reference, decorative, and the label still follows');
+  const sw = style.match(/\.segmented \.swatch \{([^}]+)\}/u)?.[1] ?? '';
+  assert.match(sw, /width: var\(--swatch-size\); height: var\(--swatch-size\)/u, 'a square');
+  assert.match(sw, /border-radius: var\(--swatch-radius\)/u, 'rounded on the micro step');
+  assert.doesNotMatch(style, /\.swatch[^{]*\{[^}]*(50%|var\(--ui-radius-pill\))/u, 'never a circle');
+  assert.match(style, /\.segmented\.swatched button::before, \.segmented\.swatched button::after \{ padding-inline-start: calc\(var\(--swatch-size\) \+ var\(--swatch-gap\)\); \}/u,
+    'the weight budget counts the swatch, so a cell keeps its width when the selection moves');
 });

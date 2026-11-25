@@ -208,7 +208,10 @@ danger semantics.
   track alike (on a 24px paint square `--ui-radius-control 10` or
   `--control-radius 12` IS a circle, which is what the owner stopped); a
   dense `.compact-tools` group paints 20px squares and scales the corner to
-  5px with them (#219 — 7 on 20 read as circles in the Files toolbar). The
+  5px with them (#219 — 7 on 20 read as circles in the Files toolbar). A colour
+  choice's swatch (`ui/Segmented`, #176) is a 10px square on `--swatch-radius 3`,
+  the micro step: 3 on 10 is the command paint's 7 on 24, so it reads as a rounded
+  square and never as the status dot. The
   circle/capsule exceptions, by reason: agent avatars, the composer's Send
   (`CommandButton round`, its only wearer), the switch knob/track, tags and
   chips (day pills, count badges, `.pick`/AgentChip membership), dots (including `MediaRange`'s thumb, #453),
@@ -268,6 +271,87 @@ danger semantics.
   single user, and that the dialog builds no HTML and never sees the link). The
   exception is the code's two colours and nothing around them: the dialog, its
   text and its buttons are ordinary tokens.
+- **The theme choice: a mode, a style per mode, an accent; the brand is the
+  default** (board #176, owner 2026-11-25: "外观里增加主题配置，可以配置不同的主题色，
+  注意我们的logo icon也要能跟着变颜色，有不同风格深色和浅色，比如深色模式要一个背景纯黑的，
+  可以更加省电"). ONE set of tokens, selected by three attributes on `html`, set by
+  ONE module, `lib/app/theme.ts` (App.svelte only calls it):
+  - `data-theme` = `dark`|`light`, as before (Settings → Theme: Auto / Light / Dark,
+    localStorage `tmux_theme`, read unchanged).
+  - `data-style` = `black` (dark) or `paper` (light), present ONLY for a non-brand
+    style (`tmux_theme_dark` = `brand`|`black`, `tmux_theme_light` = `brand`|`paper`).
+    Auto follows the system between the chosen dark style and the chosen light style.
+  - `data-accent` = `blue`|`violet`|`magenta`, present ONLY for a non-brand accent
+    (`tmux_accent`, `cyan` = the brand). An unknown stored value is the default.
+  With no attribute the two original blocks apply untouched, so the default is
+  today's look by construction, and measured: all 165 custom properties of
+  `app.css` read from `html` were equal to e5f6b42d's in dark, light, Auto (both
+  system modes) and an empty store (#176 A1, Chromium). The ONE deliberate change:
+  `<meta name="theme-color">` follows the computed `--bg` in every style, so the
+  default light browser bar is now #f5f5f7 instead of #0a0a0f (leader's ruling R4).
+  A style block replaces only the canvas family; an accent block names the accent,
+  its fill and its ink, and derives the washes with `color-mix` at the brand's
+  alphas; in dark its line is the brand's 70% mix, taken from the ink. Each accent
+  colour is stated ONCE, as `--palette-*` per mode, which the accent blocks and the
+  Settings swatches both read. The brand mark is ONE file, `assets/icon.svg`, drawn
+  as a CSS mask painted with `--accent` (`.brand-mark`: the top bar, the rail, the
+  connect card); light keeps the top bar's `brightness(0.7)`, and the glow is a
+  `color-mix` of `--accent` at the old alphas. A mask clips everything its own box
+  paints, a shadow included, so the glow is on a WRAPPER around the mark (the top
+  bar's `.logo`, the card's `.icon`); on the mark itself it rendered nothing
+  (#176, validator-2 note 15, measured by pixels). The one literal kept: the
+  terminal's selection toolbar in dark is a raised grey (rgba(20,20,28,.95)) that
+  no token holds and no mix of tokens meets; on pure black that grey is what keeps
+  it visible. In Settings the default style is labelled Default / 默认 (the stored
+  value is `brand`). The terminal
+  takes `--bg` and `--accent` (`terminal/terminal-theme.ts`; color-adaptation.md). On
+  Android the shell is edge-to-edge, so the system bars show `--bg` through the
+  WebView (inferred from `enableEdgeToEdge()`; the device check is the owner's).
+
+  | style | `--bg` | `--bg2` | `--bg3` | `--hub-tab-frame` | ink / other |
+  |---|---|---|---|---|---|
+  | dark brand (default) | #0a0a0f | #0f0f18 | #12121a | #06060a | — |
+  | dark pure black | #000000 | #06060c | #0a0a12 | #000000 (nothing is darker) | `--bubble-in` 11% white; `--border` .075, `--border2` .05, `--surface` .035, `--surface2` .075 (each the least that keeps today's step); `--nav-bg` black .95; brand `--text3` |
+  | light brand (default) | #f5f5f7 | #eeeef0 | #e8e8ec | #e2e2e8 | — |
+  | light paper | #f8f6f1 | #f1eee7 | #ebe7df | #e7e3d9 | `--text` #26211b, `--text2` #5f5850, `--text3` #aaa7a2; warm controls; `--surface` white .8 |
+
+  | accent | dark accent / fill / ink | light accent / fill / ink | ΔE to the nearest agent or status ink (dark · light) |
+  |---|---|---|---|
+  | cyan (brand, default) | #00d4ff / #056f87 / #00d4ff | #0088cc / #0074ad / #006699 | 8.9 (agent-1) · 28.4 (agent-1): the bar |
+  | blue | #3b82f6 / #2563eb / #3b82f6 | #3b62b0 / same | 23.0 (agent-2) · 37.8 (agent-1) |
+  | violet | #8b5cf6 / #7c3aed / #a885f8 | #8050a5 / same | 29.5 (agent-2) · 36.5 (agent-6) |
+  | magenta | #e040fb / #a21caf / #e040fb | #9d1fa8 / same | 49.4 (agent-2) · 32.5 (agent-2) |
+
+  **The accent rule** (leader's ruling 2 on #176): an offered accent is at least as
+  far (CIE76 ΔE in Lab) from every agent ink and every `--status-*` of its mode as
+  the brand accent is from its nearest one, agent-1 (dark 8.9, light 28.4): one bar,
+  the app's own practice. Green, amber, orange, red and
+  grey are never offered: the accent means "in motion". A sweep over HSL (hue 3°,
+  saturation .5–1, lightness .2–.85) against the stricter first bar ("as far as two
+  agent inks", 31.3/28.4) found no dark blue or violet and only near-black navy and
+  plum in light; teal clears the bar in dark (#1b9878) but no light teal both clears
+  it and meets the glyph floor, so teal and pink (pink was agent-5's exact ink) are
+  not offered.
+
+  **Contrast** (#176 A2, measured: every colour resolved by the browser on the
+  rendered page, translucent ones composited on `--bg`; Chromium for all 16 mode ×
+  style × accent cells, WebKit for the 8 dark cells with equal numbers). A pair
+  passes at its floor, or at no worse than the same pair today (brand style, brand
+  accent, same mode; leader's ruling R2). Dividers and surface steps are compared
+  with today, never floored. Zero failures. The cells that pass by the second clause:
+
+  | pair (floor) | today dark | pure black | today light | paper |
+  |---|---|---|---|---|
+  | `--text3` on every surface (4.5) | 3.26 | 3.33 | 1.83 | 1.87 |
+  | `--danger-ink` on every surface (4.5) | ≥ 4.5 | ≥ 4.5 | 4.19 | 4.22 |
+  | `--status-warn` on `--bg` (3) | ≥ 3 | ≥ 3 | 2.70 | 2.72 |
+  | `--status-sleep` on `--bg` (3) | ≥ 3 | ≥ 3 | 2.50 | 2.52 |
+
+  Every accent glyph (≥ 3), accent ink (≥ 4.5), white on accent fill (≥ 4.5) and
+  accent line (≥ 3) passes at its floor in every style; the agent inks pass 4.5 on
+  every surface of every style; on pure black every step (`--bg2`, `--bg3`,
+  `--border*`, `--surface*`, `--control-surface`, band vs frame) is at least today's.
+  The full 512-row table is #176's evidence (`temp/176/a2-table.tsv`).
 - **Agent name inks are identity, the one exception to "one hue"** (board #292,
   owner 2026-10-01: "名字多个颜色更好看，可以的"). Six theme-aware tokens
   `--agent-1..6` in each theme block, chosen by ONE pure function,
@@ -532,7 +616,7 @@ existing thumb/track. No blanket pill conversion of cards, rows or fields.
 | `Slider` | Native range keyboard/input semantics, visible value and a named reset command. Provisional native values reset until the caller commits. Set min/max/step before value: Chromium otherwise rounds a fractional initial value against its default integer step. |
 | `MediaRange` | The media position bar (#453): a native range (arrows, Home/End, PageUp/Down, assistive adjust; min/max/step before value; `aria-valuetext` "m:ss of m:ss") over one painted track of buffered spans and the played part. A pointer previews on input and commits ONCE on release; a cancel or lost capture cancels; keyboard and AT commit on change. Each input is one transaction whose id rides every callback; a host `epoch` bump, a cancel or a lost capture kills the open one, and the physical press (tracked by pointer id) owns its inputs until that pointer really lifts. Its keydown stops, so a host's own arrow keys never double the step. `touch-action: none`; the dot is painted by the atom from the same `--p` as the played line, over the track inset by the dot's radius, and the browser's thumb is that size and unpainted (#462: one value, one geometry); the dot is an allowlisted round non-button. Not a settings `Slider`: no value text, no reset. |
 | `Select` | One fixed measured popover, native 28/44px trigger with 24/28px field paint; unique combobox/list relationships, active-descendant cursor and focus return. IME keys do not select/commit; disabling closes its menu and blocks queued choices. Uses its full border-box height, 6px trigger gap and 8px viewport inset. `dense` only retains the legacy text-size role, never another height. |
-| `Segmented` | One quiet neutral track, equal option targets and one travelling selection surface (`.slide-pill.control`), all on `--control-paint-radius` (a rounded rectangle since #218, not a capsule); selected text also has weight 600. No independently framed option buttons or unused tail inside the group. Every cell is at least as wide as its label in BOTH weights (a hidden zero-height copy at 400 and at 600), so no text leaves its cell and no cell moves when the selection does; when equal one-line cells do not fit, the label wraps inside its equal cell, a long word included, and the cell grows taller (#172). The travelling pill matches the chosen cell to within one layout pixel per edge (#172 ruling 2): `ui/indicator.ts` places it from integer `offset*` values on purpose (a client rect carries every transform, the root zoom included, #345), so a cell on a fractional position is met only to a whole layout pixel. Measured in #172 round 1: Chromium within half a layout pixel; WebKit at UI zoom 1.8 up to 1.22 layout px (761 and 776 real px, the same on main) and 1.06 (1280, Notify about), an open finding of the indicator, not of this control. |
+| `Segmented` | A colour choice (board #176, Settings → Accent) gives every option a `swatch` (a `--palette-*` token) drawn as a small ROUNDED SQUARE (`--swatch-size`/`--swatch-radius`) before its label; all options or none, as with icons; never a circle, which is the status dot language. One quiet neutral track, equal option targets and one travelling selection surface (`.slide-pill.control`), all on `--control-paint-radius` (a rounded rectangle since #218, not a capsule); selected text also has weight 600. No independently framed option buttons or unused tail inside the group. Every cell is at least as wide as its label in BOTH weights (a hidden zero-height copy at 400 and at 600), so no text leaves its cell and no cell moves when the selection does; when equal one-line cells do not fit, the label wraps inside its equal cell, a long word included, and the cell grows taller (#172). The travelling pill matches the chosen cell to within one layout pixel per edge (#172 ruling 2): `ui/indicator.ts` places it from integer `offset*` values on purpose (a client rect carries every transform, the root zoom included, #345), so a cell on a fractional position is met only to a whole layout pixel. Measured in #172 round 1: Chromium within half a layout pixel; WebKit at UI zoom 1.8 up to 1.22 layout px (761 and 776 real px, the same on main) and 1.06 (1280, Notify about), an open finding of the indicator, not of this control. |
 | `Dialog` | The ONE modal shell (#317): scrim, card, phone sheet, `aria-modal` with the caller's role and label, IME-safe Escape, Tab wrapping over the dialog's fields and buttons, focus in on open and back to the opener on close, and the one motion. Escape is CONSUMABLE — the caller's `escapeGuard` peels its innermost open step first and the dialog closes only when nothing consumed it; the scrim is not routed through it. Only the top modal answers keys; a busy dialog neither cancels nor resubmits. Callers pass WORDS and actions as children — there is no `class` prop, and the confirmation's circular corners are keyed off `[role="alertdialog"]`. Back stays with the host's layer chain. |
 | `ConfirmDialog` | Same confirmation mechanism, shared command buttons; caller supplies the verb, icon and failure text. Danger is severity, not a trash-icon classifier. Starts on Cancel, traps Tab inside, restores connected trigger focus, and does not cancel or resubmit while busy. Only the active modal handles keys. |
 

@@ -5,6 +5,7 @@ AI CLIs (Kiro, Claude Code, etc.) ship ANSI truecolor / 256-color codes tuned fo
 
 - Dark: `#0a0a0f` (near-black)
 - Light: `#f5f5f7` (near-white)
+- Since board #176 the background is the chosen style's `--bg`: also pure black `#000000` and paper `#f8f6f1`. The adapter reads it from the xterm theme it is given (`terminal-theme.ts` builds that theme from `--bg`/`--accent`), and its cache key includes the background, so a style change re-adapts. The matrix in `ansi-colors.test.ts` runs on all four backgrounds.
 
 Unchanged, a Kiro "Tasks" panel with BG `rgb(238,238,238)` reads as a **blinding near-white block** on our dark background, and in light mode the previous behavior (flat `255 - c` RGB inversion) produced **pure-black blocks and wrong hues**.
 
