@@ -1235,7 +1235,9 @@ covered: a link that is a control with its own paint (Settings' About link), whi
   (`anchorOf`/`pointAnchor` divide by `--ui-zoom`), styled `--bg` surface,
   1px `--border`, the shared `menu-surface` frame and `menu-item` rows;
   invisible until measured. Dismissal set: outside pointerdown, Escape, any
-  ancestor scroll, resize — and every transient layer auto-hides after its
+  ancestor scroll, resize, and the phone's Back where the app owns it
+  (`ui/popover-back.ts`, board #157: registered by the popover itself, never
+  by its caller; app-shell.md § The phone's BACK gesture) — and every transient layer auto-hides after its
   job (owner rule, 2026-08-22). "Ancestor scroll" is a CAPTURE listener on
   window, which also hears the layer's own list scrolling — each layer spares
   itself (a long Select closed the moment it was scrolled; review 2026-09-03;

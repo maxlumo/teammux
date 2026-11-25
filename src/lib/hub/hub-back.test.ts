@@ -3,10 +3,11 @@ import test from 'node:test';
 import { createHubBackRegistry } from './hub-back.ts';
 import type { HubBackLayer } from './hub-back.ts';
 
-// #168 removes agentMenu/recipient/send-arm whole; surviving priority is unchanged.
+// #168 removes agentMenu/recipient/send-arm whole; surviving priority is unchanged. #157 removes the
+// ContextMenu slot: an open popover is App's layer above every page chain (ui/popover-back.ts).
 // The contract is independent of the implementation's order table.
 const priority: HubBackLayer[] = [
-  'lightbox', 'contextMenu', 'turnRail', 'palette',
+  'lightbox', 'turnRail', 'palette',
   'action', 'trash', 'picker', 'create', 'rename', 'search', 'filter', 'files', 'drawer', 'sidebar',
 ];
 

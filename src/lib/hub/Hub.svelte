@@ -2436,7 +2436,6 @@
     if (!onGoBack) return;
     const disposers = [
       backLayers.register('lightbox', () => { if (shotView) { closeShot(); return true; } return false; }),
-      backLayers.register('contextMenu', () => { if (ctxAt) { closeCtx(); return true; } return false; }),
       backLayers.register('turnRail', () => { if (feedView?.closeTurnRail()) return true; return false; }),
       backLayers.register('action', () => { if (!pendingAct) return false; if (!acting) setConfirm(null); return true; }),
       backLayers.register('trash', () => { if (!trashAsk) return false; if (!purging) trashAsk = null; return true; }),

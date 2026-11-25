@@ -11501,3 +11501,81 @@ for (const narrow of [false, true]) test(`the shell sidebar toggle is the three 
     }
   }
 });
+
+// Board #157: in the phone layout an open popover is the top Back layer. One Back closes it and
+// nothing else, with the history length unchanged; the next Back does what it did before.
+async function phoneAppearance(context: TestContext, coarse = false) {
+  const h = await bootApp(context, { ...twoServers({ live: legacyNav('work:1.0'), parked: legacyNav('work:2.0') }), tmux_layout_mode: 'mobile' },
+    undefined, { setup(window: any) {
+      sandbox.setup(window);
+      if (coarse) { const mm = window.matchMedia; window.matchMedia = (q: string) => Object.assign(mm(q), { matches: /coarse/u.test(q) || mm(q).matches }); }
+    } });
+  for (let i = 0; i < 4; i++) { await h.app.advance(500); await h.settle(); }
+  return h;
+}
+const categoryOpen = (doc: Document) => !!doc.querySelector('.preferences .sel-combo');
+
+test('#157: Back with a Select open closes the Select only; the category stays, the entry count is unchanged, and the next Back closes the category', async (context) => {
+  const h = await phoneAppearance(context);
+  const doc = h.app.document, win = h.app.window as any;
+  await settingsTab(h, /^appearance/iu);
+  assert.ok(categoryOpen(doc), 'Appearance is open');
+  const before = win.history.length;
+  doc.querySelector<HTMLInputElement>('.preferences .sel-combo input')!.click();
+  await h.settle();
+  assert.ok(doc.querySelector('[role="listbox"]'), 'the dropdown is open');
+  await realBack(h, context);
+  assert.equal(doc.querySelector('[role="listbox"]'), null, 'Back closed the dropdown');
+  assert.ok(categoryOpen(doc), 'and nothing else: the category is still open');
+  assert.equal(win.history.length, before, 'no entry was spent or added');
+  assert.equal(win.history.state?.app, true);
+  await realBack(h, context);
+  assert.equal(categoryOpen(doc), false, 'the next Back closes the category, as before');
+});
+
+test('#157: Back with #125\'s info popup open closes the popup only; Settings stays', async (context) => {
+  const h = await phoneAppearance(context, true);
+  const doc = h.app.document, win = h.app.window as any;
+  if (!doc.querySelector('.page-layer:not(.hidden) .preferences')) {
+    [...doc.querySelectorAll<HTMLButtonElement>('.tabbar button')].find((b) => /settings/iu.test(b.textContent ?? ''))!.click();
+    for (let i = 0; i < 3; i++) await h.settle();
+  }
+  const row = [...doc.querySelectorAll<HTMLButtonElement>('.preferences .side-row')].find((b) => /^appearance$/iu.test((b.textContent ?? '').trim()))!;
+  assert.ok(row, 'the category list is shown');
+  const before = win.history.length;
+  const touch = (type: string, list: unknown[]) => { const e = new win.Event(type, { bubbles: true, cancelable: true }); Object.defineProperty(e, 'touches', { value: list }); return e; };
+  row.dispatchEvent(touch('touchstart', [{ clientX: 20, clientY: 20 }]));
+  await h.app.advance(600); await h.settle();
+  row.dispatchEvent(touch('touchend', []));
+  await h.settle();
+  assert.ok(doc.querySelector('.ctx[role="dialog"]'), 'the long-press opened the info popup');
+  await realBack(h, context);
+  assert.equal(doc.querySelector('.ctx'), null, 'Back closed the popup');
+  assert.ok(doc.querySelector('.page-layer:not(.hidden) .preferences .side-row'), 'and Settings is still the page');
+  assert.equal(win.history.length, before, 'no entry was spent or added');
+});
+
+test('#157: a Dialog opened over an open popover answers Back first; the popover is next', async (context) => {
+  const h = await phoneAppearance(context, true);
+  const doc = h.app.document, win = h.app.window as any;
+  await settingsTab(h, /^connection/iu);
+  const press = doc.querySelector<HTMLElement>('.preferences .server-list .sm-pick')!;
+  assert.ok(press, 'a saved server row (ui/info-press)');
+  const touch = (type: string, list: unknown[]) => { const e = new win.Event(type, { bubbles: true, cancelable: true }); Object.defineProperty(e, 'touches', { value: list }); return e; };
+  press.dispatchEvent(touch('touchstart', [{ clientX: 20, clientY: 20 }]));
+  await h.app.advance(600); await h.settle();
+  press.dispatchEvent(touch('touchend', []));
+  await h.settle();
+  assert.ok(doc.querySelector('.ctx[role="dialog"]'), 'a server row\'s info popup is open');
+  // A click() sends no pointerdown, so the popup stays under the dialog it opens.
+  [...doc.querySelectorAll<HTMLButtonElement>('.preferences button')].find((b) => /^add a server/iu.test((b.getAttribute('aria-label') ?? b.textContent ?? '').trim()))!.click();
+  await h.settle();
+  const addDialog = () => [...doc.querySelectorAll('.dlg')].find((d) => d.querySelector('input[type="text"]'));
+  assert.ok(addDialog(), 'Add server is open over the popup');
+  await realBack(h, context);
+  assert.equal(addDialog(), undefined, 'the first Back closed the dialog');
+  assert.ok(doc.querySelector('.ctx[role="dialog"]'), 'not the popover under it');
+  await realBack(h, context);
+  assert.equal(doc.querySelector('.ctx'), null, 'the second Back closed the popover');
+  assert.ok(doc.querySelector('.preferences .server-list'), 'and Connection is still the page');
+});

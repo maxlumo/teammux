@@ -154,7 +154,6 @@
       if (cancelPendingAct()) return true;
       if (imageView) { closeImage(); return true; } // the viewer is the topmost layer (board #188)
       if (reading) { reading = false; return true; } // reading mode is a layer over the preview (board #226)
-      if (fileMenu) { closeFileMenu(); return true; }
       // navAnim('back') rides only the branches that CHANGE the view — the
       // git panel's internal peel and the unsaved-changes dialog move
       // nothing, so they must not slide the page.

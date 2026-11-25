@@ -219,8 +219,7 @@ test('Back keeps the original priority and current live guards in one dispatcher
   const region = source.slice(source.indexOf('const backLayers ='), source.indexOf('function agentItems'));
   const guards = {
     lightbox: "if (shotView) { closeShot(); return true; }",
-    contextMenu: 'if (ctxAt) { closeCtx(); return true; }',
-    // #461: an open turn preview (hover, scrub or keyboard) is the top-most thing a Back can peel after a menu.
+    // #461: an open turn preview (hover, scrub or keyboard) is the top-most thing a Back can peel after the lightbox.
     turnRail: 'if (feedView?.closeTurnRail()) return true;',
     // #95 round 6: the confirm is closed through its one writer, which moves the confirm epoch.
     action: 'if (!pendingAct) return false; if (!acting) setConfirm(null); return true;',
@@ -249,7 +248,7 @@ test('Back keeps the original priority and current live guards in one dispatcher
     assert.ok(region.includes(`backLayers.register('${layer}', () => { ${guard}${suffix} })`),
       `${layer} keeps its current guard/action inside a live callback`);
   }
-  assert.equal([...region.matchAll(/backLayers\.register\(/g)].length, 16, 'the reply chip (#290) peels after the filter; a jump\'s cleared filter (#322) comes back first; the search box (#432) closes before the filter peels; an open turn preview (#461) peels right after a context menu; the agent Rename dialog (#21) peels right after the header rename');
+  assert.equal([...region.matchAll(/backLayers\.register\(/g)].length, 15, 'the reply chip (#290) peels after the filter; a jump\'s cleared filter (#322) comes back first; the search box (#432) closes before the filter peels; an open turn preview (#461) peels right after the lightbox (a context menu is the popovers\' own layer above every page chain, #157); the agent Rename dialog (#21) peels right after the header rename');
   assert.ok(region.includes("backLayers.register('rename', () => { if (renaming) { renaming = false; return true; } return false; }),\n      backLayers.register('agentRename', () => { if (!agentRenaming) return false; closeAgentRename(); return true; }),"),
     'Back closes the agent Rename dialog (unless it is saving), after the header rename (#21)');
   assert.match(source, /registerBack=\{onGoBack \? backLayers\.register : null\}/u,

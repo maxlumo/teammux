@@ -2,6 +2,7 @@
   const listId = $props.id();
   import { activeModal } from './modal.ts';
   import { nextMenuIndex } from './menu-navigation.ts';
+  import { openPopover } from './popover-back.ts';
   // The app's ONE dropdown. A native <select> pops the OS menu — a different
   // font, a different palette, a different animation, and on desktop WKWebView
   // a separate window entirely — which is exactly the seam the owner asked to
@@ -178,12 +179,16 @@
       if (menuEl && e.target instanceof Node && menuEl.contains(e.target)) return;
       hide();
     };
+    // The phone's Back closes it like an outside tap, without raising the keyboard again (board
+    // #157): the one registration, ui/popover-back.ts. The list is rendered by the time this runs.
+    const unback = menuEl ? openPopover(menuEl, () => hide()) : () => {};
     window.addEventListener('pointerdown', onDown, true);
     window.addEventListener('keydown', onKey, true);
     const onResize = () => hide();
     window.addEventListener('resize', onResize);
     window.addEventListener('scroll', onScroll, true);   // capture: any ancestor
     return () => {
+      unback();
       window.removeEventListener('pointerdown', onDown, true);
       window.removeEventListener('keydown', onKey, true);
       window.removeEventListener('resize', onResize);

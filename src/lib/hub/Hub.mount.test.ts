@@ -653,7 +653,7 @@ test('a pending attachment blocks Enter until the real Hub can send the complete
   context.diagnostic(`attachment scenario after shared compilation ${(performance.now() - started).toFixed(1)}ms`);
 });
 
-test('the local Hub Back callback peels ContextMenu before palette and stops at the compact floor', { timeout: 60000 }, async (context) => {
+test('the local Hub Back callback peels the palette and stops at the compact floor; a ContextMenu is not its layer (#157)', { timeout: 60000 }, async (context) => {
   const fixture = await compiledHub();
   const started = performance.now();
   const { rpc } = roomFixture();
@@ -678,14 +678,6 @@ test('the local Hub Back callback peels ContextMenu before palette and stops at 
     input.dispatchEvent(new app.window.Event('input', { bubbles: true }));
     await app.flush();
     assert.ok(app.document.querySelector('.cmd-menu'));
-    stripCard(app.document, 'alice').querySelector('.agent-select')!.dispatchEvent(new app.window.MouseEvent('contextmenu', { bubbles: true }));
-    await app.flush();
-    assert.ok(app.document.querySelector('.ctx'));
-
-    assert.equal(back(), true);
-    await app.flush();
-    assert.equal(app.document.querySelector('.ctx'), null, 'ContextMenu is peeled first');
-    assert.ok(app.document.querySelector('.cmd-menu'), 'palette survives the first Back');
     assert.equal(back(), true);
     await app.flush();
     assert.equal(app.document.querySelector('.cmd-menu'), null);

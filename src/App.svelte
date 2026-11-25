@@ -1,5 +1,6 @@
 <script>
   import { takeOwnBack } from './lib/core/own-back.ts';
+  import { closeTopPopover } from './lib/ui/popover-back.ts';
   import { onDestroy, tick, untrack } from 'svelte';
   import { SvelteSet } from 'svelte/reactivity';
   import { activeModal } from './lib/ui/modal.ts';
@@ -3590,11 +3591,11 @@
     const handler = (e) => {
       // The app's OWN history.back() (a preview link's entry, board #111): exactly one event, swallowed.
       if (takeOwnBack()) return;
-      // The shell's OWN dialogs are the first layers (#317): a dialog is modal,
-      // so a Back that peeled a page layer behind it would act on something
-      // the reader cannot even see. Every other dialog in the app is peeled
-      // by the page that owns it (Hub's backLayers, Projects/Sessions/Files'
-      // goBack) — the one mechanism, one registration per host.
+      // An open menu, dropdown or info popup is the top layer (#157); one under a modal is not.
+      if (closeTopPopover(document)) { navPush(); return; }
+      // Then the shell's OWN dialogs (#317): a Back that peeled a page layer behind a modal acts on
+      // what the reader cannot see. Every other dialog is peeled by the page that owns it (Hub's
+      // backLayers, Projects/Sessions/Files' goBack): one mechanism, one registration per host.
       //
       // They are asked BEFORE the bottom-of-stack branch below, whatever state
       // this pop carries (board #403, validator): on a fresh login page the stack
@@ -3661,8 +3662,7 @@
       navPush();
     };
     window.addEventListener('popstate', handler);
-    // Seed one entry
-    navPush();
+    navPush(); // seed one entry
     return () => { window.removeEventListener('popstate', handler); router = 0; };
   });
   // ── The rail's icon ORDER is the user's, and remembered ─────────────────

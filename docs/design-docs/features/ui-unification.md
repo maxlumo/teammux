@@ -116,6 +116,17 @@ found the gap that rule creates if a host forgets: **Sessions** hosts
 IS the Terminal page's drawer — Back could not dismiss New Project at all. It
 registers it now, and `Sessions.mount.test.ts` exercises the real chain.
 
+**A popover registers ITSELF; a dialog's host registers it (board #157, 2026-11-25).** The
+host rule above left the same gap for menus: Files and Hub put their own ContextMenu into
+their Back chain, and every other ContextMenu caller and every Select did not, so on a phone
+Back peeled the page under an open menu, dropdown or #125's info popup (measured on main
+`e5f6b42d`, Chromium and WebKit at 390 px with touch: the info popup left Settings, a Select
+closed its category). A popover has no host decision to make (one Back closes it, as an
+outside tap does), so it registers in `ui/popover-back.ts` from its own dismiss effect, once
+in `ui/ContextMenu` and once in `ui/Select`. No caller registers a popover with a Back chain
+(`ui/popover-back.source.test.ts`), and the two per-caller slots were removed. Where it sits
+in App's Back order is in app-shell.md § The phone's BACK gesture.
+
 **Escape is a CONSUMABLE dismissal (#317 review, 2026-10-09).** The shell owns
 one window-level listener, so by default it answered for layers it knows
 nothing about: cancelling a NAME in `DirPicker`'s new-folder field closed the

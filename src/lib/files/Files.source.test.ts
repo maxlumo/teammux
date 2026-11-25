@@ -313,11 +313,10 @@ test('reading mode: the header hides as a cut, the return floats above the safe 
   assert.match(source, /let readingEligible = \$derived\(layout\.phone && view === 'preview' && !!currentFile\n\s+&& !\['image', 'video', 'audio'\]\.includes\(mimeCategory\(currentFile\.stat\?\.mime_hint\)\)\);/u);
   assert.match(source, /\$effect\(\(\) => \{ if \(!readingEligible \|\| !visible\) reading = false; \}\);/u);
   assert.match(source, /\$effect\(\(\) => \{ onimmersive\?\.\(reading\); \}\);/u, 'the host hides its chrome from this one signal');
-  // Back order: the viewer, then reading mode, then the file menu.
+  // Back order: the viewer, then reading mode (the file menu is the popovers' own layer, #157).
   const back = source.indexOf('if (imageView) { closeImage(); return true; }');
   const reading = source.indexOf('if (reading) { reading = false; return true; }');
-  const menu = source.indexOf('if (fileMenu) { closeFileMenu(); return true; }');
-  assert.ok(back > 0 && back < reading && reading < menu, 'reading mode is the layer under the viewer');
+  assert.ok(back > 0 && back < reading, 'reading mode is the layer under the viewer');
 });
 
 test('a download that ends while Files is hidden reports once, outside the outcome slot (board #301, #420)', () => {

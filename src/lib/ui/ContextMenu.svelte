@@ -12,6 +12,7 @@
   import { menuHeightLimit, menuPlacement, pointAnchor, popOrigin, viewBox, scrollMovesTrigger } from './placement.ts';
   import { activeModal } from './modal.ts';
   import { nextMenuIndex } from './menu-navigation.ts';
+  import { openPopover } from './popover-back.ts';
   const menuId = $props.id();
 
   /**
@@ -144,7 +145,10 @@
     window.addEventListener('keydown', onKey, true);
     window.addEventListener('resize', oncancel);
     window.addEventListener('scroll', onScroll, true);
+    // The phone's Back is a fifth way (board #157): the one registration, ui/popover-back.ts.
+    const unback = openPopover(menu, () => oncancel());
     return () => {
+      unback();
       window.removeEventListener('pointerdown', outside, true);
       window.removeEventListener('keydown', onKey, true);
       window.removeEventListener('resize', oncancel);

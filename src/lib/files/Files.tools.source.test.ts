@@ -55,7 +55,6 @@ test('Files menus reuse the shared menu and long-press, without taking preview s
   assert.match(source, /import \{ longpress \} from '\.\.\/ui\/longpress\.ts'/u);
   assert.match(source, /<ContextMenu at=\{fileMenu\?\.at\}/u);
   assert.match(source, /entryToolActions\(entry,/u);
-  assert.match(source, /if \(fileMenu\) \{ closeFileMenu\(\); return true; \}/u);
   assert.match(source, /systemOwnsContextMenu\(event\)/u);
   // Files.browser.test-fixture.ts executes the dirty-draft regression in Chromium
   // with real highlighting; compileMount's heavy-import guards stay strict.
