@@ -72,6 +72,8 @@ struct Rec {
     /// Turn START: the `userPromptSubmit` hook. The agent accepted a prompt, so
     /// a turn is open from here until an end arrives.
     prompt: Option<u64>,
+    /// The millisecond of `prompt`'s fact (board #149); 0 when only seconds are known.
+    prompt_ms: u64,
     /// Turn END: ("completed" | "failed", ts) from the stop / StopFailure hook.
     /// Separate from `ask` because they are different questions — "is a turn
     /// running" vs "is it blocked on me" — and one Option cannot answer both
@@ -81,6 +83,8 @@ struct Rec {
     ask: Option<(String, u64)>,
     /// Last hook tool event: (activity line, ts). Work observed inside a turn.
     tool: Option<(String, u64)>,
+    /// The millisecond of `tool`'s fact (board #149); 0 when only seconds are known.
+    tool_ms: u64,
     /// The calls of the open turn that named their id (board #87): (id, ts,
     /// arrival) of each Pre, at most TOOL_IDS_MAX, oldest first. Only a
     /// Post naming one of these folds into it. Pruned of every call older
@@ -218,6 +222,11 @@ pub struct AgentStatus {
     /// When the state began — the turn's start for `running`, so a client can
     /// render "running 2m14s" without keeping its own clock.
     pub since: u64,
+    /// The start of the OPEN turn in MILLISECONDS, 0 when no turn is open (idle,
+    /// a window no hook ever spoke for, a CLI starting or exited). For `running`
+    /// it is `since`'s instant to the ms; while `waiting` it is the turn's start,
+    /// not the ask's (board #149: a row's status line belongs to this turn).
+    pub turn_ms: u64,
     /// The provider's error text, redacted and bounded, when the turn ended
     /// on a failure only a person can clear (board #39, detail
     /// `provider_failed`). '' otherwise, and not sent.
@@ -884,6 +893,7 @@ fn recover_open_turns(session: &str) -> Result<(), String> {
 fn replay_turn_facts(r: &mut Rec, facts: &super::store::TurnFacts) {
     if let Some(f) = &facts.prompt {
         r.prompt = Some(f.ts / 1000);
+        r.prompt_ms = f.ts;
         r.prompt_seq = recovered_arrival(f.id);
         // The log keeps no CLI turn id (board #39 slice 2): unknown.
         r.cli_turn = None;
@@ -891,6 +901,7 @@ fn replay_turn_facts(r: &mut Rec, facts: &super::store::TurnFacts) {
     if let Some(f) = &facts.tool {
         let line = if f.text.is_empty() { f.tool.clone() } else { format!("{} {}", f.tool, f.text) };
         r.tool = Some((line, f.ts / 1000));
+        r.tool_ms = f.ts;
         r.tool_seq = recovered_arrival(f.id);
     }
     if let Some(f) = &facts.ask {
@@ -993,25 +1004,25 @@ static IN_END_HOOK: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new(None);
 fn turn_fact_unless(
     session: &str,
     window: &str,
-    at: Option<u64>,
+    at_ms: Option<u64>,
     same: impl FnOnce(&Rec) -> bool,
     event: Option<(&str, String, String, String, Vec<DeliveryRef>)>,
     apply: impl FnOnce(&mut Rec, u64, u64),
 ) -> bool {
-    turn_fact_unless_row(session, window, at, same, event, apply, None)
+    turn_fact_unless_row(session, window, at_ms, same, event, apply, None)
 }
 
 fn turn_fact_unless_row(
     session: &str,
     window: &str,
-    at: Option<u64>,
+    at_ms: Option<u64>,
     same: impl FnOnce(&Rec) -> bool,
     event: Option<(&str, String, String, String, Vec<DeliveryRef>)>,
     apply: impl FnOnce(&mut Rec, u64, u64),
     requesters: Option<Vec<String>>,
 ) -> bool {
     let order = turn_order();
-    turn_fact_held(&order, session, window, at, same, event, apply, requesters)
+    turn_fact_held(&order, session, window, at_ms, same, event, apply, requesters)
 }
 
 /// `turn_fact_unless_row` for a caller already holding `turn_order()`.
@@ -1020,13 +1031,13 @@ fn turn_fact_held(
     order: &std::sync::MutexGuard<'static, ()>,
     session: &str,
     window: &str,
-    at: Option<u64>,
+    at_ms: Option<u64>,
     same: impl FnOnce(&Rec) -> bool,
     event: Option<(&str, String, String, String, Vec<DeliveryRef>)>,
     apply: impl FnOnce(&mut Rec, u64, u64),
     requesters: Option<Vec<String>>,
 ) -> bool {
-    turn_fact_held_row(order, session, window, at, same, event, apply, requesters).0
+    turn_fact_held_row(order, session, window, at_ms, same, event, apply, requesters).0
 }
 
 /// `turn_fact_held`, also answering the durable row the fact was written
@@ -1036,7 +1047,7 @@ fn turn_fact_held_row(
     _order: &std::sync::MutexGuard<'static, ()>,
     session: &str,
     window: &str,
-    at: Option<u64>,
+    at_ms: Option<u64>,
     same: impl FnOnce(&Rec) -> bool,
     event: Option<(&str, String, String, String, Vec<DeliveryRef>)>,
     apply: impl FnOnce(&mut Rec, u64, u64),
@@ -1053,9 +1064,10 @@ fn turn_fact_held_row(
     // its own here (a numbered prompt's, written by its transaction) is
     // dated by its caller from that row.
     let (row, ts) = match event {
-        Some((kind, text, tool, via, deliveries)) => push_full_with(session, window, at, kind, text, tool, via, deliveries, requesters),
-        None => (None, at.map_or_else(now_ms, |secs| secs * 1000)),
+        Some((kind, text, tool, via, deliveries)) => push_full_with(session, window, at_ms.map(|ms| ms / 1000), kind, text, tool, via, deliveries, requesters),
+        None => (None, at_ms.unwrap_or_else(now_ms)),
     };
+    let ts_ms = ts;
     let ts = ts / 1000;
     // A numbered producer's fact that did not reach the log changes no live
     // state either (board #404 round 5): its envelope is retried, and until
@@ -1074,6 +1086,14 @@ fn turn_fact_held_row(
         // An end fact takes this row as its durable identity (`end_row`).
         if r.end_seq == seq {
             r.end_row = row.unwrap_or(0);
+        }
+        // Board #149: a turn start's own millisecond, for the dashboard's status rule (the
+        // record's clock is seconds; a line sent earlier in the same second is not this turn's).
+        if r.prompt_seq == seq {
+            r.prompt_ms = ts_ms;
+        }
+        if r.tool_seq == seq {
+            r.tool_ms = ts_ms;
         }
     });
     (true, row)
@@ -1180,7 +1200,7 @@ fn notification(session: &str, window: &str, kind: &str, at: Option<u64>, qualit
     let event = ("notif", kind.to_string(), detail, String::new(), Vec::new());
     let kind = kind.to_string();
     let mut fact_seq = 0;
-    let (_, row) = turn_fact_held_row(&order, session, window, at, |_| false, Some(event), |r, ts, seq| match kind.as_str() {
+    let (_, row) = turn_fact_held_row(&order, session, window, at.map(|secs| secs * 1000), |_| false, Some(event), |r, ts, seq| match kind.as_str() {
         "permission_required" | "input_required" => {
             r.ask = Some((kind, ts));
             r.ask_seq = seq;
@@ -2208,7 +2228,7 @@ fn record_numbered_prompt(
     ev.id = row_id;
     ring_push(session, ev);
     settle_next_command(prompt, next_command, command_hit, won_ids.is_empty());
-    turn_fact_held(order, session, window, Some(ts_ms / 1000), |_| false, None, |r, ts, seq| {
+    turn_fact_held(order, session, window, Some(ts_ms), |_| false, None, |r, ts, seq| {
         r.prompt = Some(ts);
         r.prompt_seq = seq;
         r.cli_turn = cli_turn.filter(|t| !t.trim().is_empty()).map(str::to_string);
@@ -2970,7 +2990,7 @@ pub const RESTORE_NOT_READY_DETAIL: &str = "restore_not_ready";
 fn restore_view(session: &str, window: &str, st: AgentStatus) -> AgentStatus {
     let socket = super::restore::socket_key();
     if super::with_store(|s| s.restore_not_ready_window(&socket, session, window)).unwrap_or(false) {
-        return AgentStatus { state: "idle".into(), detail: RESTORE_NOT_READY_DETAIL.into(), ..st };
+        return AgentStatus { state: "idle".into(), detail: RESTORE_NOT_READY_DETAIL.into(), turn_ms: 0, ..st };
     }
     st
 }
@@ -3050,7 +3070,7 @@ fn derive_from(rec: &Rec, activity_ts: u64, now: u64) -> AgentStatus {
     // which is all a hookless backend gives us.
     if newest == 0 {
         let state = if now.saturating_sub(activity_ts) < ACTIVE_SECS { "running" } else { "idle" };
-        return AgentStatus { state: state.into(), detail: String::new(), since: activity_ts, error: String::new() };
+        return AgentStatus { state: state.into(), detail: String::new(), since: activity_ts, turn_ms: 0, error: String::new() };
     }
 
     // A turn that ended is REST, however it ended. A failed stop names
@@ -3067,13 +3087,21 @@ fn derive_from(rec: &Rec, activity_ts: u64, now: u64) -> AgentStatus {
             String::new()
         };
         let error = if rec.person_error.0 != 0 && rec.person_error.0 == rec.end_seq { rec.person_error.1.clone() } else { String::new() };
-        return AgentStatus { state: "idle".into(), detail, since: turn_end, error };
+        return AgentStatus { state: "idle".into(), detail, since: turn_end, turn_ms: 0, error };
     }
 
+    // The open turn's start: its prompt, else (no prompt hook) its first observed tool; `turn_ms`
+    // (board #149), from the fact's own millisecond when the record has it.
+    let open = if prompt_ts > 0 { prompt_ts } else { tool_ts };
+    // Every production fact writes its ms beside its second (turn_fact_held_row, replay_turn_facts),
+    // so the guard below takes the shadow; its seconds-only fallback is for a record written OUTSIDE
+    // that path, which is only a test setting `r.prompt`/`r.tool` directly, never a live case.
+    let at_ms = |secs: u64, ms: u64| if ms / 1000 == secs { ms } else { secs * 1000 };
+    let open_ms = if prompt_ts > 0 { at_ms(prompt_ts, rec.prompt_ms) } else { at_ms(tool_ts, rec.tool_ms) };
     // Blocked on the human, and nothing has happened since.
     if ask_k > tool_k && ask_k >= prompt_k {
         let kind = rec.ask.as_ref().map(|(k, _)| k.clone()).unwrap_or_default();
-        return AgentStatus { state: "waiting".into(), detail: kind, since: ask_ts, error: String::new() };
+        return AgentStatus { state: "waiting".into(), detail: kind, since: ask_ts, turn_ms: open_ms, error: String::new() };
     }
 
     // A turn is open. Its last observed tool explains what it is doing.
@@ -3083,8 +3111,7 @@ fn derive_from(rec: &Rec, activity_ts: u64, now: u64) -> AgentStatus {
         .filter(|_| tool_k >= prompt_k)
         .map(|(l, _)| l.clone())
         .unwrap_or_default();
-    let since = if prompt_ts > 0 { prompt_ts } else { tool_ts };
-    AgentStatus { state: "running".into(), detail, since, error: String::new() }
+    AgentStatus { state: "running".into(), detail, since: open, turn_ms: open_ms, error: String::new() }
 }
 
 /// Test-only (board #414, #419): the store's activity clock held at the
@@ -3115,91 +3142,12 @@ pub(crate) fn fix_activity_clock_at_next_second() -> FixedActivityClock {
 }
 
 #[cfg(test)]
+#[path = "telemetry/turn_fact_tests.rs"]
+mod turn_fact_tests;
+
+#[cfg(test)]
 mod tests {
 
-    /// Review C3 and C1b, the attribution of one numbered envelope from
-    /// window A. Its acceptance is A's TURN FACTS alone: a delivery warning
-    /// for B written in the same call (an auto-post refused by B's pane) or a
-    /// prompt fact of B whose INSERT fails, or A's own warn row failing, never
-    /// refuses A; A's own notif failing does. And the fence is per window: A's
-    /// mark never fences B, across a restart (it is read back from meta).
-    #[test]
-    fn a_numbered_envelope_is_accepted_by_its_own_windows_turn_facts_only() {
-        crate::projects::tests::use_test_store();
-        PERSIST_IN_TEST.with(|p| p.set(true));
-        let session = format!("tmm-404-attr-{}", uuid::Uuid::new_v4().simple());
-        let sql = |q: String| crate::projects::with_store(|s| s.exec_test_sql(&q)).unwrap();
-        sql(format!(
-            "CREATE TEMP TRIGGER attr404 BEFORE INSERT ON activity WHEN NEW.session = '{session}' AND (NEW.win = 'B' OR NEW.kind = 'warn')
-             BEGIN SELECT RAISE(ABORT, 'disk full'); END;"
-        ));
-        let failed = with_numbered(Some((&session, "A")), || {
-            record_prompt(&session, "A", "[tmm chat 2026-10-16 16:00] lead: @A go");
-            record_undelivered(&session, "B", "[tmm chat 2026-10-16 16:00] A: [reply] done", "pane in copy mode");
-            record_prompt(&session, "B", "a prompt fact of another window");
-            push_event(&session, "A", "warn", "a warn row of A itself".into());
-            record_notification(&session, "A", "completed");
-            numbered_write_failed()
-        });
-        sql("DROP TRIGGER attr404;".into());
-        assert!(!failed, "only A's own turn facts decide A's acceptance");
-        sql(format!(
-            "CREATE TEMP TRIGGER attr404b BEFORE INSERT ON activity WHEN NEW.session = '{session}' AND NEW.win = 'A' AND NEW.kind = 'notif'
-             BEGIN SELECT RAISE(ABORT, 'disk full'); END;"
-        ));
-        let failed = with_numbered(Some((&session, "A")), || {
-            record_prompt(&session, "A", "[tmm chat 2026-10-16 16:01] lead: @A again");
-            record_notification(&session, "A", "completed");
-            numbered_write_failed()
-        });
-        sql("DROP TRIGGER attr404b;".into());
-        assert!(failed, "A's own end fact did not reach the log: not accepted");
-        assert!(!with_numbered(None, || {
-            sql(format!("CREATE TEMP TRIGGER attr404c BEFORE INSERT ON activity WHEN NEW.session = '{session}' BEGIN SELECT RAISE(ABORT, 'disk full'); END;"));
-            record_notification(&session, "A", "completed");
-            sql("DROP TRIGGER attr404c;".into());
-            numbered_write_failed()
-        }), "an unnumbered consumption stays fail-soft");
-
-        set_hook_mark(&session, "A", 1792000000000042).unwrap();
-        // A restart reads the store, not this process's memory.
-        assert_eq!(hook_mark(&session, "A"), Ok(1792000000000042));
-        assert_eq!(hook_mark(&session, "B"), Ok(0), "A's sequence never fences B");
-        // A stored value that is not a number is unknown, never a 0 fence.
-        crate::projects::with_store(|s| s.meta_set(&hook_mark_key(&session, "C"), "junk")).unwrap();
-        assert!(hook_mark(&session, "C").is_err());
-        PERSIST_IN_TEST.with(|p| p.set(false));
-    }
-
-    /// Board #422 round 3: a restore releases a held window on a prompt only
-    /// when that prompt reached the log. `persisted` is that fact, apart
-    /// from the receipt answer: a person's own prompt wins no row of ours
-    /// (not acked) and is persisted; a refused INSERT is not, on the plain
-    /// and the numbered path alike.
-    #[test]
-    fn a_prompt_outcome_says_whether_the_prompt_reached_the_log_apart_from_its_receipt() {
-        crate::projects::tests::use_test_store();
-        PERSIST_IN_TEST.with(|p| p.set(true));
-        let session = format!("tmm-422-outcome-{}", uuid::Uuid::new_v4().simple());
-        let sql = |q: String| crate::projects::with_store(|s| s.exec_test_sql(&q)).unwrap();
-        let lost = PromptOutcome { acked: false, row: None };
-        let plain = record_prompt_outcome(&session, "A", "a person typed this", None, None);
-        assert!(!plain.acked && plain.persisted(), "{plain:?}");
-        let numbered = with_numbered(Some((&session, "A")), || record_prompt_outcome(&session, "A", "numbered", None, None));
-        assert!(!numbered.acked && numbered.persisted(), "{numbered:?}");
-        let rows = crate::projects::with_store(|s| s.activity_page(&session, 0, None, 10)).unwrap().0;
-        assert_eq!(rows.iter().map(|r| Some(r.id)).collect::<Vec<_>>(), vec![plain.row, numbered.row], "each names its own durable row");
-        sql(format!(
-            "CREATE TEMP TRIGGER outcome422 BEFORE INSERT ON activity WHEN NEW.session = '{session}' AND NEW.kind = 'prompt'
-             BEGIN SELECT RAISE(ABORT, 'disk full'); END;"
-        ));
-        let plain = record_prompt_outcome(&session, "A", "lost on the plain path", None, None);
-        let numbered = with_numbered(Some((&session, "A")), || record_prompt_outcome(&session, "A", "lost numbered", None, None));
-        sql("DROP TRIGGER outcome422;".into());
-        assert_eq!(plain, lost, "a refused INSERT is not persisted");
-        assert_eq!(numbered, lost, "nor on the numbered path");
-        PERSIST_IN_TEST.with(|p| p.set(false));
-    }
     use super::*;
 
     fn rec() -> Rec {

@@ -117,6 +117,34 @@ whole `hub_dashboard` 44.1 ms. Pinned by
 `the_latest_status_survives_traffic_and_a_malformed_newer_candidate` and
 `the_latest_status_read_cost_on_a_real_sized_room`.
 
+### A status line is shown only for the agent's current work (board #149, 2026-11-25)
+
+The owner's screenshot of 2026-11-17 03:10: under Now, validator's row named the issue it held
+(#147) and, as its status line, "#145 own Docker modules green …", a progress note it had sent about
+seven hours earlier on another ticket. The age was on the row, but the words described finished work
+under a different issue, which is not a true read of now. So the line is shown only if it was sent
+during the agent's CURRENT work: at or after the start of its OPEN turn, and, when the row names an
+issue that was handed to the agent, at or after that hand-off (`status_is_current` in
+`hub_rpc/dashboard.rs`, the one predicate; the line is still chosen by `latest_status`, then
+judged). No open turn (idle, a CLI starting or back at the shell, a window no hook ever spoke for):
+no line; so a row that needs a person after its turn ENDED (a provider failure) and an exited
+CLI show no status line either, while the row's detail carries the cause (reviewer on #149:
+accepted as one predicate, with no second "ended turn" notion). Every time is derived, none is read from text: the open turn's start is telemetry's
+(`AgentStatus.turn_ms`, set in `derive_from` beside `since`, in milliseconds; while the agent WAITS on
+an ask it is the turn's start, not the ask's), the hand-off is the board's own record (`issue_handoffs`, STORED with
+an assignment's brief at its room row's time, board #120; typing it into the pane follows, later
+for a busy agent, so a line sent in the same turn after the brief was stored but before it was typed
+is hidden under the new issue, which is the intended reading), the line's time is its room row's; all three are
+compared in milliseconds, so a line sent earlier in the turn's own second is not this turn's
+(validator's boundary on #149: a turn at .630 had shown a line from .629 when the turn was read in
+seconds). A SELF-take
+(`tmm board take`) records no hand-off, so for a self-taken issue the turn edge alone decides: a
+line from the same turn, sent before the take, stays. The rule is the server's, so the gateway's
+update fixes every client already deployed. Pinned by `dashboard_tests.rs` (#149: the owner's case,
+a line of this turn also while it waits on an ask, no open turn, a hand-off after the line, a
+self-take, the millisecond boundary) and `telemetry.rs`
+`the_open_turn_is_known_to_the_millisecond_live_and_replayed`.
+
 ### Notes for you are the client's (leader, note 4)
 
 The bell's "to me" predicate lives in the client (`notifications.ts`), so the
@@ -204,7 +232,9 @@ server behind its scope.
   A row for every agent that is not idle (needs you, not running, waiting,
   working, in that order), each
   with the one dot (`stateDotColor`, `.live-dot`), its label, the issue it
-  holds and its status line with its age; no status line when it has none.
+  holds and its status line with its age; no status line when it has none,
+  or when its line was not sent during its current work (§ A status line is
+  shown only for the agent's current work).
   Every age (status, note, finished) is the shared `.side-age` atom beside its
   words: the words elide, the age never does (#109 S5). An age is elapsed
   time against the page's CURRENT clock, the Board's one 1 s tick

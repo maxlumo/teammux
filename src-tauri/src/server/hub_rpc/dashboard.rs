@@ -18,6 +18,16 @@ use serde_json::{json, Value};
 /// The Finished window, in the board's unit (seconds, as `issues.updated_at`).
 pub(in crate::server) const FINISHED_SECS: i64 = 24 * 3600;
 
+/// Board #149, THE rule for a row's status line (the owner's screenshot of 2026-11-17 03:10: a
+/// line about #145, seven hours old, under the #147 the agent held): it is shown only if it was
+/// sent during the agent's current work, at or after the start of its OPEN turn (`turn_ms`, the
+/// derived one; 0 = none open: no line) and at or after the newest hand-off (ms) of the issue the
+/// row names to this agent, when there is one (a self-take records none: the turn decides). All
+/// three times are milliseconds: a line sent earlier in the turn's own second is not this turn's.
+pub(in crate::server) fn status_is_current(sent_ms: i64, turn_ms: u64, handoff_ms: Option<i64>) -> bool {
+    turn_ms > 0 && sent_ms >= turn_ms as i64 && handoff_ms.is_none_or(|h| sent_ms >= h)
+}
+
 /// `ws` is the workspace the roster fold read (ONE project read, round 3).
 pub(in crate::server) fn dashboard(session: &str, room: &str, roster: &Value, ws: Option<&str>) -> Result<Value, RpcError> {
     dashboard_with(session, room, roster, ws, &crate::projects::managed::managed_state)
@@ -51,8 +61,13 @@ pub(in crate::server) fn dashboard_with(session: &str, room: &str, roster: &Valu
         .iter()
         .map(|a| {
             let name = a["name"].as_str().unwrap_or("");
-            let issue = held.iter().find(|(who, _, _)| who == name).map(|(_, n, t)| json!({ "id": n, "title": t }));
-            let line = status.get(name).map(|(text, ts)| json!({ "text": text, "ts": ts }));
+            let mine = held.iter().find(|(who, _, _, _)| who == name);
+            let issue = mine.map(|(_, n, t, _)| json!({ "id": n, "title": t }));
+            let turn = a["turn_ms"].as_u64().unwrap_or(0);
+            let line = status
+                .get(name)
+                .filter(|(_, ts)| status_is_current(*ts, turn, mine.and_then(|(_, _, _, h)| *h)))
+                .map(|(text, ts)| json!({ "text": text, "ts": ts }));
             json!({ "name": name, "label": a["label"], "state": a["state"], "detail": a["detail"], "since": a["since"], "issue": issue, "status": line })
         })
         .collect();

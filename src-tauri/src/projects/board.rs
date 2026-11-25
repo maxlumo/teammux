@@ -59,7 +59,7 @@ pub fn board_list(session: &str) -> Result<Value, String> {
 /// the oldest last change in doing, the issues done since `since`, and the
 /// issue each assignee holds in doing.
 #[allow(clippy::type_complexity)]
-pub fn dashboard_board(session: &str, since: i64) -> Result<(Option<(i64, String, String, i64)>, Vec<(i64, String, String, i64)>, Vec<(String, i64, String)>), String> {
+pub fn dashboard_board(session: &str, since: i64) -> Result<(Option<(i64, String, String, i64)>, Vec<(i64, String, String, i64)>, Vec<(String, i64, String, Option<i64>)>), String> {
     with_store(|store| Ok((store.issue_oldest_change(session, "doing")?, store.issues_done_since(session, since)?, store.issues_held(session)?)))
 }
 

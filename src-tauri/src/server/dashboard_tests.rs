@@ -125,6 +125,8 @@ fn the_dashboard_is_one_derived_answer() {
     let old = crate::projects::board_save(&s, None, Some("shipped long ago"), None, Some("done"), None, "human").unwrap();
     crate::projects::restore_hold::with_store_for_test(|st| st.exec_for_test(&format!("UPDATE issues SET done_at = done_at - {} WHERE session = '{s}' AND project_number = {old}", super::hub_rpc::dashboard::FINISHED_SECS + 60))).unwrap();
     crate::projects::board_save(&s, None, Some("next"), None, None, None, "human").unwrap();
+    // Board #149: a status line is shown for the open turn it was sent in.
+    crate::projects::telemetry::record_prompt(&s, "dev", "wire it");
     let ask = rig.call("hub_ask", json!({ "from": "dev", "question": "Which layout?" })).unwrap();
     rig.call("hub_post", json!({ "from": "dev", "body": "compiling the store", "status": true })).unwrap();
     rig.call("hub_post", json!({ "from": "dev", "body": "running the suite", "status": true })).unwrap();
@@ -407,6 +409,7 @@ fn the_dashboard_reads_each_home_marker_once() {
 fn the_latest_status_survives_traffic_and_a_malformed_newer_candidate() {
     let Some(rig) = Rig::start("dash-status") else { return };
     let room = super::hub_rpc::project_room(&rig.session).unwrap();
+    crate::projects::telemetry::record_prompt(&rig.session, "dev", "build it"); // board #149: an open turn
     rig.call("hub_post", json!({ "from": "dev", "body": "compiled the store", "status": true })).unwrap();
     for i in 0..2001 {
         crate::projects::rooms::post(&room, "human", &format!("unrelated {i}")).unwrap();
@@ -426,9 +429,13 @@ fn the_latest_status_survives_traffic_and_a_malformed_newer_candidate() {
 fn the_latest_status_read_cost_on_a_real_sized_room() {
     let Some(rig) = Rig::start("dash-cost") else { return };
     let room = super::hub_rpc::project_room(&rig.session).unwrap();
-    crate::projects::rooms::seed_msg(&room, "cost-status", 1, "dev", &[], "[tmm status working] the oldest line");
+    // Board #149: the line belongs to the open turn, so the seeded clock starts at it (the OLDEST row
+    // is still the status line: the order is the rows', not the clock's).
+    crate::projects::telemetry::record_prompt(&rig.session, "dev", "build it");
+    let t0 = crate::projects::rooms::now_ms();
+    crate::projects::rooms::seed_msg(&room, "cost-status", t0, "dev", &[], "[tmm status working] the oldest line");
     for i in 0..12_600 {
-        crate::projects::rooms::seed_msg(&room, &format!("cost-{i}"), 2 + i, if i % 3 == 0 { "dev" } else { "human" }, &[], &format!("message {i}"));
+        crate::projects::rooms::seed_msg(&room, &format!("cost-{i}"), t0 + 1 + i, if i % 3 == 0 { "dev" } else { "human" }, &[], &format!("message {i}"));
     }
     let t = std::time::Instant::now();
     let s = crate::projects::rooms::latest_status(&room, &["dev".to_string()]).unwrap();
@@ -440,4 +447,115 @@ fn the_latest_status_read_cost_on_a_real_sized_room() {
     assert_eq!(s.get("dev").map(|(t, _)| t.as_str()), Some("the oldest line"));
     assert_eq!(d["agents"][0]["status"]["text"].as_str(), Some("the oldest line"));
     assert!(status_ms < 1000.0 && dash_ms < 3000.0, "status {status_ms} ms, dashboard {dash_ms} ms");
+}
+
+// Board #149 (the owner's screenshot of 2026-11-17 03:10: validator's row named #147 and showed a
+// status line it had sent about #145 seven hours earlier): a row shows its agent's status line only
+// if it was sent during the agent's CURRENT work, at or after the start of its open turn and, when
+// the row names an issue that was handed to it, at or after that hand-off. No open turn: no line.
+// The turn is the derived one (telemetry), the hand-off the board's own record; no text is read.
+
+/// The row's status text, or None.
+fn status_of(rig: &Rig) -> Option<String> {
+    let d = rig.call("hub_dashboard", json!({})).unwrap();
+    d["agents"][0]["status"]["text"].as_str().map(str::to_string)
+}
+/// A status line at a chosen time (ms), as `tmm send --status` stores it.
+fn status_at(rig: &Rig, ts: i64, text: &str) {
+    let room = super::hub_rpc::project_room(&rig.session).unwrap();
+    crate::projects::rooms::seed_msg(&room, &uuid::Uuid::new_v4().to_string(), ts, "dev", &[], &format!("[tmm status working] {text}"));
+}
+
+#[test]
+fn the_owners_case_a_status_from_earlier_work_is_not_shown_in_a_new_turn() {
+    let Some(rig) = Rig::start("dash-149-owner") else { return };
+    let s = rig.session.clone();
+    // 7 h ago, on #145: its last status line; that turn ended.
+    status_at(&rig, crate::projects::rooms::now_ms() - 7 * 3600 * 1000, "#145 own Docker modules green");
+    // Now it holds #147 and a new turn runs.
+    crate::projects::board_save(&s, None, Some("#147's work"), None, Some("doing"), Some("dev"), "dev").unwrap();
+    crate::projects::telemetry::record_prompt(&s, "dev", "verify #147");
+    let d = rig.call("hub_dashboard", json!({})).unwrap();
+    assert_eq!(d["agents"][0]["state"].as_str(), Some("running"), "control: a turn is open: {d}");
+    assert_eq!(d["agents"][0]["issue"]["title"].as_str(), Some("#147's work"), "control: the row names the issue it holds");
+    assert_eq!(status_of(&rig), None, "a line from earlier work is not this row's status");
+}
+
+#[test]
+fn a_status_sent_in_the_open_turn_is_shown_also_while_it_waits_on_an_ask() {
+    let Some(rig) = Rig::start("dash-149-turn") else { return };
+    let s = rig.session.clone();
+    crate::projects::telemetry::record_prompt(&s, "dev", "build it");
+    rig.call("hub_post", json!({ "from": "dev", "body": "compiling the store", "status": true })).unwrap();
+    assert_eq!(status_of(&rig).as_deref(), Some("compiling the store"), "this turn's line");
+    crate::projects::telemetry::record_notification(&s, "dev", "permission_required");
+    let d = rig.call("hub_dashboard", json!({})).unwrap();
+    assert_eq!(d["agents"][0]["state"].as_str(), Some("waiting"), "control: it waits on an ask: {d}");
+    assert_eq!(status_of(&rig).as_deref(), Some("compiling the store"), "the open turn began at its prompt, not at the ask");
+}
+
+#[test]
+fn an_agent_with_no_open_turn_shows_no_status_line() {
+    let Some(rig) = Rig::start("dash-149-rest") else { return };
+    let s = rig.session.clone();
+    crate::projects::telemetry::record_prompt(&s, "dev", "build it");
+    rig.call("hub_post", json!({ "from": "dev", "body": "done with it", "status": true })).unwrap();
+    crate::projects::telemetry::record_notification(&s, "dev", "completed");
+    assert_eq!(status_of(&rig), None, "at rest: no line");
+    let roster = rig.call("hub_agents", json!({})).unwrap();
+    let dev = roster["agents"].as_array().unwrap().iter().find(|a| a["name"] == "dev").cloned().unwrap();
+    assert_eq!((dev["state"].as_str(), dev["turn_ms"].as_u64()), (Some("idle"), Some(0)), "the roster says no turn is open: {dev}");
+}
+
+#[test]
+fn an_issue_handed_to_the_agent_after_its_status_hides_that_status() {
+    let Some(rig) = Rig::start("dash-149-handoff") else { return };
+    let s = rig.session.clone();
+    crate::projects::telemetry::record_prompt(&s, "dev", "build it");
+    // The line at the very start of the open turn (its millisecond), so the hand-off below is later.
+    let roster = rig.call("hub_agents", json!({})).unwrap();
+    let turn = roster["agents"].as_array().unwrap().iter().find(|a| a["name"] == "dev").unwrap()["turn_ms"].as_i64().unwrap_or(0);
+    status_at(&rig, turn, "finishing the old issue");
+    assert_eq!(status_of(&rig).as_deref(), Some("finishing the old issue"), "control: this turn's line");
+    let id = crate::projects::board_save(&s, None, Some("the next issue"), None, Some("todo"), None, "human").unwrap();
+    rig.call("hub_board_save", json!({ "id": id, "assignee": "dev", "status": "doing", "who": "human", "dispatch": true })).unwrap();
+    let d = rig.call("hub_dashboard", json!({})).unwrap();
+    assert_eq!(d["agents"][0]["issue"]["id"].as_i64(), Some(id), "control: the row names the handed issue: {d}");
+    assert!(crate::projects::restore_hold::with_store_for_test(|st| st.issue_handoff_last(&s, id, "dev")).unwrap().is_some(), "control: the hand-off is recorded");
+    assert_eq!(status_of(&rig), None, "the line was about other work");
+    rig.call("hub_post", json!({ "from": "dev", "body": "reading the next issue", "status": true })).unwrap();
+    assert_eq!(status_of(&rig).as_deref(), Some("reading the next issue"), "a line after the hand-off is shown");
+}
+
+#[test]
+fn a_self_taken_issue_has_no_hand_off_so_the_turn_alone_decides() {
+    let Some(rig) = Rig::start("dash-149-take") else { return };
+    let s = rig.session.clone();
+    crate::projects::telemetry::record_prompt(&s, "dev", "build it");
+    rig.call("hub_post", json!({ "from": "dev", "body": "picking the next one", "status": true })).unwrap();
+    let id = crate::projects::board_save(&s, None, Some("taken by itself"), None, Some("todo"), None, "human").unwrap();
+    rig.call("hub_board_save", json!({ "id": id, "assignee": "dev", "status": "doing", "who": "dev" })).unwrap();
+    assert!(crate::projects::restore_hold::with_store_for_test(|st| st.issue_handoff_last(&s, id, "dev")).unwrap().is_none(), "control: a self-take records no hand-off");
+    assert_eq!(status_of(&rig).as_deref(), Some("picking the next one"), "the line of the open turn stays");
+}
+
+/// Validator's boundary (note on #149): every time is a millisecond, so a line sent 1 ms before the
+/// turn's start, in the same second, is not this turn's; one at the start is.
+#[test]
+fn the_rule_reads_milliseconds_a_line_sent_just_before_the_turn_in_its_second_is_not_shown() {
+    use super::hub_rpc::dashboard::status_is_current;
+    assert!(!status_is_current(1_795_600_000_629, 1_795_600_000_630, None), "1 ms before the turn, same second");
+    assert!(status_is_current(1_795_600_000_630, 1_795_600_000_630, None), "at the turn's start");
+    assert!(!status_is_current(1_795_600_000_700, 0, None), "no open turn");
+    assert!(!status_is_current(1_795_600_000_700, 1_795_600_000_630, Some(1_795_600_000_701)), "1 ms before the hand-off");
+    assert!(status_is_current(1_795_600_000_701, 1_795_600_000_630, Some(1_795_600_000_701)), "at the hand-off");
+    let Some(rig) = Rig::start("dash-149-ms") else { return };
+    crate::projects::telemetry::record_prompt(&rig.session, "dev", "build it");
+    let roster = rig.call("hub_agents", json!({})).unwrap();
+    let turn = roster["agents"].as_array().unwrap().iter().find(|a| a["name"] == "dev").unwrap()["turn_ms"].as_i64().unwrap_or(0);
+    assert!(turn > 1_000_000_000_000, "the roster's turn is milliseconds: {turn}");
+    status_at(&rig, turn - 1, "sent just before the turn");
+    assert_eq!(status_of(&rig), None, "1 ms before the open turn's start is not this turn's");
+    status_at(&rig, turn, "sent at the turn's start");
+    assert_eq!(status_of(&rig).as_deref(), Some("sent at the turn's start"));
 }

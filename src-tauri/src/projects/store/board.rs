@@ -232,13 +232,21 @@ impl Store {
 
     /// Who holds an issue in doing, per assignee (board #108): the issue an
     /// agent "holds" on the dashboard. The lowest number when it holds several.
-    pub fn issues_held(&self, session: &str) -> Result<Vec<(String, i64, String)>, String> {
+    /// With the newest hand-off (ms) of that issue to its assignee (board #149), None when it was
+    /// never handed to them (a self-take records none).
+    pub fn issues_held(&self, session: &str) -> Result<Vec<(String, i64, String, Option<i64>)>, String> {
         let mut stmt = self
             .conn
-            .prepare("SELECT assignee, MIN(project_number), title FROM issues WHERE session = ?1 AND status = 'doing' AND assignee <> '' GROUP BY assignee")
+            .prepare(
+                "SELECT i.assignee, i.project_number, i.title,
+                        (SELECT MAX(h.ts) FROM issue_handoffs h WHERE h.issue_id = i.id AND h.name = i.assignee)
+                   FROM issues i
+                  WHERE i.session = ?1 AND i.status = 'doing' AND i.assignee <> ''
+                    AND i.project_number = (SELECT MIN(j.project_number) FROM issues j WHERE j.session = i.session AND j.status = 'doing' AND j.assignee = i.assignee)",
+            )
             .map_err(|e| e.to_string())?;
         let rows = stmt
-            .query_map(rusqlite::params![session], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .query_map(rusqlite::params![session], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
             .map_err(|e| e.to_string())?
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| e.to_string())?;
@@ -722,7 +730,7 @@ mod tests {
         assert_eq!(store.issue_oldest_change("proj", "doing").unwrap().map(|r| r.0), Some(b), "a note is a change");
         let mut held = store.issues_held("proj").unwrap();
         held.sort();
-        assert_eq!(held, vec![("dev".to_string(), a, "a".to_string()), ("qa".to_string(), c, "c".to_string())]);
+        assert_eq!(held, vec![("dev".to_string(), a, "a".to_string(), None), ("qa".to_string(), c, "c".to_string(), None)]);
         assert_eq!(store.issue_oldest_change("proj", "review").unwrap(), None);
     }
 

@@ -67,6 +67,7 @@ pub fn shown_owned(session: &str, workspace: Option<&str>, pane: &TmuxPane, mut 
     st.state = state.to_string();
     st.detail = detail.to_string();
     st.error = String::new();
+    st.turn_ms = 0; // a CLI starting or back at the shell has no open turn (board #149)
     st
 }
 

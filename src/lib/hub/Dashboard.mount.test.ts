@@ -610,3 +610,23 @@ test('a compact question that fits its clamp is plain text, not a control: no ro
     assert.ok(!q.classList.contains('open'), 'a tap does nothing');
   } finally { await app.close(); }
 });
+
+// Board #149: the server sends a row's status only when it belongs to the agent's current work (the rule is
+// `status_is_current`, dashboard.rs); the row then shows the issue it holds and no status line, in both layouts.
+for (const layout of ['desktop', 'mobile'] as const) test(`a row with a current status shows it; a row whose status the server withheld shows none (#149, ${layout})`, async (context) => {
+  const agents = [
+    { name: 'dev', state: 'running', detail: '', since: 1, issue: { id: 4, title: 'wire it' }, status: { text: 'compiling', ts: 1000 } },
+    { name: 'validator', state: 'running', detail: '', since: 1, issue: { id: 147, title: 'verify it' }, status: null },
+  ];
+  const app = await (await compiled).mount(context, {
+    props: { session: 'fixture', visible: true }, setup: setup({ tmux_layout_mode: layout }), modules: [rpc({ dashboard: async () => dash({ agents }) })],
+  });
+  try {
+    await flush(app);
+    const rows = [...app.document.querySelectorAll<HTMLElement>('.dash-agent')];
+    const of = (name: string) => rows.find((r) => r.querySelector('.side-win-name')?.textContent === name)!;
+    assert.equal(of('robin').querySelector('.dash-status-text')?.textContent, 'compiling', 'the current line is shown');
+    assert.match(of('validator').textContent ?? '', /#147 verify it/u, 'the row still names the issue it holds');
+    assert.equal(of('validator').querySelector('.dash-status'), null, 'and has no status line');
+  } finally { await app.close(); }
+});

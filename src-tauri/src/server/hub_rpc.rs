@@ -3318,10 +3318,10 @@ pub(super) fn roster_with_markers(
                 // only); only a window that is no agent and no home is "shell".
                 "state": if agent.is_some() || home_managed { st.state.as_str() } else { "shell" },
                 "detail": st.detail,
-                // The provider's error text of a `provider_failed` end (board
-                // #39), redacted at the door; absent otherwise.
+                // The provider's error text of a `provider_failed` end (board #39), redacted at the door; absent otherwise.
                 "error": if st.error.is_empty() { serde_json::Value::Null } else { st.error.clone().into() },
                 "since": st.since,
+                "turn_ms": st.turn_ms, // board #149: the open turn's start (ms), 0 when none; the dashboard's status rule
                 "vitals": if vitals.is_empty() { serde_json::Value::Null } else { serde_json::to_value(&vitals).unwrap_or(serde_json::Value::Null) },
                 // queue|steer this session runs, where the backend has the choice (#271).
                 "input_mode": input_mode,
