@@ -325,6 +325,17 @@
   false red (more requests recorded than the real channel would make), never
   a false green; a multi-chunk fixture later would mis-model the channel. One
   line at fetch entry fixes it (reviewer, #158 note 8).
+- A window's conversation id is remembered in memory at each hook and
+  written to its slot row by the capture loop every 20 s (`capture::observe`
+  → `merge_preserving`, sticky when the map is empty). A gateway restart
+  within those 20 s of an id CHANGE (omp `/new`, claude `/clear`) loses the
+  change, and the next agent restart resumes the previous conversation.
+  Measured on #177: the id itself survives a gateway restart (A4 row); the
+  20 s window is inferred from the interval. Closing it means
+  `remember_session` writing the slot, a second writer of that row (ruling 1
+  R4 on #177 left it). A moved or renamed project folder gets a fresh start
+  although its conversations are in the home: omp scopes conversations by
+  cwd, and the room line now says "none for this directory".
 
 - A conversation id learned less than 20 s before a gateway restart is lost
   (board #177, leader's ruling R4; inferred, not measured). The hub keeps the
