@@ -6,7 +6,8 @@
 // inside begin, before the upload is live, so a test can keep it from
 // starting (a deferred) or have the server refuse it (a rejection, which
 // `uploadFile` throws as is); `put(path)` runs inside the PUT that commits,
-// so a test can keep an upload live. `rpc` goes into the mocked ws module;
+// so a test can keep an upload live, until the request's signal aborts it
+// (board #158: then nothing commits). `rpc` goes into the mocked ws module;
 // `fetch` onto the realm's window.
 
 export type Committed = { path: string; data: string };
@@ -18,12 +19,17 @@ export function uploadChannel(
   const live = new Map<string, { path: string; size: number; bytes: number[] }>();
   const begun: string[] = [];
   const committed: Committed[] = [];
+  /** Destinations whose session was aborted (`fs_upload_abort`), and the signal of every PUT by destination. */
+  const aborted: string[] = [];
+  const signals = new Map<string, AbortSignal | undefined>();
   let n = 0;
   return {
     /** Destinations in the order begin was called. */
     begun,
     /** Destinations whose last byte landed, with the bytes as base64. */
     committed,
+    aborted,
+    signals,
     rpc: {
       fsUploadBegin: async (path: string, size: number) => {
         begun.push(path);
@@ -34,7 +40,7 @@ export function uploadChannel(
         return { id, url: `http://gw/up/${id}`, chunk: 4 * 1024 * 1024, received: 0 };
       },
       fsUploadResume: async (id: string) => { throw new Error(`no such upload: ${id}`); },
-      fsUploadAbort: async () => ({ ok: true }),
+      fsUploadAbort: async (id: string) => { const u = live.get(id); if (u) { aborted.push(u.path); live.delete(id); } return { ok: true }; },
       /** What exists is what committed (fs_stat errors on a missing path). */
       fsStat: async (path: string) => {
         const c = committed.find((x) => x.path === path);
@@ -45,12 +51,19 @@ export function uploadChannel(
     fetch: async (url: string, init: RequestInit) => {
       const id = url.split('/').pop()!;
       const u = live.get(id)!;
+      signals.set(u.path, init.signal ?? undefined);
       const raw = init.body as Blob | Uint8Array;
       const body = typeof (raw as Blob).arrayBuffer === 'function' ? new Uint8Array(await (raw as Blob).arrayBuffer()) : Uint8Array.from(raw as Uint8Array);
       u.bytes.push(...body);
       const done = u.bytes.length === u.size;
       if (done) {
-        await put(u.path);
+        // A held commit honours the request's signal, as a real fetch does: an abort rejects it.
+        const signal = init.signal;
+        await new Promise<void>((resolve, reject) => {
+          if (signal?.aborted) { reject(new DOMException('aborted', 'AbortError')); return; }
+          signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')), { once: true });
+          Promise.resolve(put(u.path)).then(() => resolve(), reject);
+        });
         live.delete(id);
         committed.push({ path: u.path, data: Buffer.from(u.bytes).toString('base64') });
       }

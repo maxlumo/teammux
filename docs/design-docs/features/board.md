@@ -55,13 +55,14 @@ showing another record does not (ruling 36). Before each request of its own (the
 the `.gitignore`'s two stats, the image's encoding) and before each call into the transfer layer
 (the `.gitignore` and each file's upload) a job asks one liveness question, its record is the one
 it was staged into and its own entry is still there, and a retired job starts nothing more of its
-own (ruling 36 as amended, note 45). The exceptions (ruling 33): a request already sent may finish,
-and a file it already committed stays in `.tmm/uploads` as an orphan, referenced by nothing; and
-what one upload does once called (its wait for a transfer slot, the begin, the chunks, a resume) is
-the transfer's own sequence, which the stager does not cancel, in this composer or the chat's, so a
-job retired while its upload waits for a slot still begins that upload when one frees (one orphan
-file, nothing written into a draft; the remedy, the transfer layer's own cancel for both composers,
-is #158). The
+own (ruling 36 as amended, note 45). **A retired job's upload is cancelled (#158):** the job owns one
+`AbortController`, passed as `uploadFile`'s signal, and the store runs its cancel at the ONE place an entry
+leaves a record (`drop`: a removed chip, a Discard, a reset, a created or deleted record), so an upload
+waiting for a transfer slot leaves the line and never begins, and a running one aborts its request and its
+session (`fs_upload_abort`), which removes the part on the gateway; nothing lands in `.tmm/uploads`
+(measured on main: all four cells landed the removed file; hub-composer.md § A retired attachment's upload
+is cancelled). A job that settled has nothing to cancel, and the uploads folder's own `.gitignore` is never
+cancelled. The
 chat composer keeps its own staged set. Not kept: the caret, the selection, the scroll, the undo
 stack; drafts across an app restart; the project page's typed fields (#147's residual). Pins:
 `Board.drafts.mount.test.ts`, validator-2's `doors.test.ts` rows, `board-drafts.test.ts`, and

@@ -72,7 +72,11 @@ export function createBoardDrafts(revoke: (url: string) => void = (url) => URL.r
   const open = new Map<string, OpenEditor>();
   let epochs = 0; // never restarts, never reused
   const ik = (session: string, id: number) => `${session}\n${id}`;
-  const drop = (lost: Attachment[]) => { for (const a of lost) if (a.thumb) revoke(a.thumb); };
+  /** Board #158: the cancel of every upload job still in flight, by its entry's key (job keys are unique). */
+  const cancels = new Map<string, () => void>();
+  /** The ONE place an entry leaves a record: its thumbnail is revoked and its upload, if still in flight,
+   * is cancelled (a removed chip, a Discard, a reset, a created or deleted record). */
+  const drop = (lost: Attachment[]) => { for (const a of lost) { if (a.thumb) revoke(a.thumb); cancels.get(a.key)?.(); cancels.delete(a.key); } };
   const resetEdit = (r: IssueRecord) => { r.draft = { ...r.base }; drop(r.bodyImages); r.bodyImages = []; r.editRev++; };
   const resetNote = (r: IssueRecord) => { r.note = ''; r.agreement = false; drop(r.noteImages); r.noteImages = []; r.noteRev++; };
   const makeNew = (session: string): NewRecord => {
@@ -119,6 +123,7 @@ export function createBoardDrafts(revoke: (url: string) => void = (url) => URL.r
           settle: (jobKey, next) => {
             if (!live() || !list(r).some((a) => a.key === jobKey)) { if (next.thumb) revoke(next.thumb); return false; }
             setList(r, list(r).map((a) => (a.key === jobKey ? next : a))); bump(r);
+            cancels.delete(jobKey); // settled: nothing left to cancel
             return true;
           },
           text: () => text(r),
@@ -126,6 +131,7 @@ export function createBoardDrafts(revoke: (url: string) => void = (url) => URL.r
           entries: () => (live() ? list(r) : []),
           live: (jobKey) => live() && list(r).some((a) => a.key === jobKey),
           mark: (jobKey, patch) => { if (live()) setList(r, list(r).map((a) => (a.key === jobKey ? { ...a, ...patch } : a))); },
+          onRetire: (jobKey, cancel) => { if (live() && list(r).some((a) => a.key === jobKey)) cancels.set(jobKey, cancel); else cancel(); },
         };
       },
     };

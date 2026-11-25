@@ -19,7 +19,7 @@
     },
     fsUploadBegin: async (dest, size) => { log.push(`begin ${dest.split('/').pop()}`); return { id: 'u', url: 'http://gw/up/u', chunk: 1 << 20, received: 0 }; },
     fsUploadResume: async () => ({ url: 'http://gw/up/u', received: 0 }),
-    fsUploadAbort: async () => ({}),
+    fsUploadAbort: async (id) => { log.push(`abort ${id}`); return {}; },
   };
   const stager = createStager({ api, ws: () => '/ws', getText: () => text, setText: (v) => { text = v; } });
   globalThis.__att = {

@@ -53,7 +53,10 @@ export type JobHome = { id: string; add(entries: Attachment[]): void; settle(key
    * was staged into and its own entry is still there (board #148 ruling 36). */
   live(key: string): boolean;
   /** The job's state on its entry (waiting for a slot or not), read by every host; not an edit. */
-  mark(key: string, patch: Partial<Attachment>): void };
+  mark(key: string, patch: Partial<Attachment>): void;
+  /** Board #158: `cancel` runs when the job's entry leaves its record (its chip removed, a Discard, the
+   * record reset or gone): the store's one departure. It is forgotten once the job settles. */
+  onRetire(key: string, cancel: () => void): void };
 
 export type StagerHost = {
   /** The RPCs the uploads go through, the host's own server's (board #335
@@ -108,7 +111,10 @@ export function createStager(host: StagerHost) {
   // uploading, while one is. Booked PER GENERATION like the stage jobs (validator #134): a stale job's
   // upload still waits, but it is not the composer on screen, so it says nothing there.
   let waitingGens = $state<number[]>([]);
-  const put = async (dest: string, blob: Blob, gen: number, watch?: JobWatch) => {
+  // Board #158: `signal` is the job's own: aborted where the job is retired, it cancels the upload in either
+  // state (waiting: it leaves the line and never begins; running: the request and its session are aborted, so
+  // the gateway removes the part). A retired job's UploadCancelled lands in its catch, which writes nothing.
+  const put = async (dest: string, blob: Blob, gen: number, signal: AbortSignal | undefined, watch?: JobWatch) => {
     let waits = false;
     const done = () => {
       if (!waits) return;
@@ -118,7 +124,7 @@ export function createStager(host: StagerHost) {
       if (at >= 0) waitingGens = waitingGens.filter((_, i) => i !== at);
     };
     try {
-      await uploadFile({ dest, size: blob.size, source: async (start, end) => blob.slice(start, end), api,
+      await uploadFile({ dest, size: blob.size, source: async (start, end) => blob.slice(start, end), api, signal,
         onWaiting: () => { waits = true; waitingGens = [...waitingGens, gen]; watch?.waiting(true); },
         onProgress: done });
     } finally { done(); }
@@ -138,7 +144,8 @@ export function createStager(host: StagerHost) {
     // none of its own entries is live (board #148).
     if (gen !== attachGen || !live()) return;
     try {
-      await put(path, new Blob(['*\n']), gen, watch);
+      // The uploads dir's own file serves every later job and is 2 bytes: no job's retirement cancels it.
+      await put(path, new Blob(['*\n']), gen, undefined, watch);
     } catch (err) {
       if (/upload in progress/.test(errText(err))) return;
       // The recovery stat is a request too: a retired store-owned job starts none (board #148 round 3).
@@ -160,6 +167,9 @@ export function createStager(host: StagerHost) {
   // via its finally — unlocks a job the new set started, because every job
   // adds and removes only its OWN entry (lead review, board #25).
   let jobGens = $state<number[]>([]);
+  // Board #158: the in-flight jobs' cancels. clear() is the chat's one retirement of a job (its chips exist
+  // only once their files are up), and it aborts them all; each job removes its own when it ends.
+  const inFlight = new Set<AbortController>();
   let pending = $state<Attachment[]>([]);
   let attachSeq = 1;
   const failedAttachment = (f: File, error: string): Attachment => ({
@@ -199,6 +209,8 @@ export function createStager(host: StagerHost) {
 
     clear() {
       attachGen++; // any in-flight stage job is now stale — it must not refill
+      for (const job of inFlight) job.abort(); // ...and its upload is cancelled (#158)
+      inFlight.clear();
       for (const a of pending) if (a.thumb) URL.revokeObjectURL(a.thumb);
       pending = [];
       attachSeq = 1;
@@ -211,11 +223,13 @@ export function createStager(host: StagerHost) {
       // caret is live.
       let at = host.caret?.() ?? host.getText().length;
       // Generation snapshot: every await below is a chance for the user to
-      // switch context (clear() bumps the gen). A stale job may still finish
-      // its upload — a harmless orphan in .tmm/uploads — but must never touch
-      // the staged set, the text or the sequence counter again.
+      // switch context (clear() bumps the gen and cancels this job's upload,
+      // #158). A stale job must never touch the staged set, the text or the
+      // sequence counter again.
       const gen = attachGen;
       const stale = () => gen !== attachGen;
+      const job = new AbortController();
+      inFlight.add(job);
       jobGens = [...jobGens, gen];
       try {
         await fsMkdir(`${ws}/.tmm/uploads`); // create_dir_all — idempotent
@@ -234,7 +248,7 @@ export function createStager(host: StagerHost) {
               const { blob, ext } = await encodeImage(f);
               if (stale()) return;
               const path = uploadImagePath(ws, imageId(), ext);
-              await put(path, blob, gen);
+              await put(path, blob, gen, job.signal);
               if (stale()) return;
               item = { key: path, path, kind: 'image', name: f.name, n: attachSeq++, thumb: URL.createObjectURL(f) };
             } else {
@@ -245,7 +259,7 @@ export function createStager(host: StagerHost) {
                 continue;
               }
               const path = uploadFilePath(ws, imageId(), f.name);
-              await put(path, f, gen);
+              await put(path, f, gen, job.signal);
               if (stale()) return;
               item = { key: path, path, kind: 'file', name: f.name, n: attachSeq++, thumb: '' };
             }
@@ -273,6 +287,7 @@ export function createStager(host: StagerHost) {
         if (!stale()) pending = [...pending, ...files.map((f) => failedAttachment(f, t('hubAttachFailed').replace('{err}', errText(err))))];
       } finally {
         // Remove exactly THIS job's entry — never a blanket reset.
+        inFlight.delete(job);
         const i = jobGens.indexOf(gen);
         if (i >= 0) jobGens = [...jobGens.slice(0, i), ...jobGens.slice(i + 1)];
       }
@@ -286,7 +301,7 @@ export type Stager = ReturnType<typeof createStager>;
  * entry enters the target as uploading at the stage, and the same entry becomes done (its token
  * written into the target's text) or failed. Nothing goes stale with the host: the target was
  * captured before the first await, and the job lands there. */
-function targetStager(host: StagerHost, of: () => StagedTarget | null, genNow: () => number, put: (dest: string, blob: Blob, gen: number, watch?: JobWatch) => Promise<void>,
+function targetStager(host: StagerHost, of: () => StagedTarget | null, genNow: () => number, put: (dest: string, blob: Blob, gen: number, signal: AbortSignal | undefined, watch?: JobWatch) => Promise<void>,
   ignoreSelf: (path: string, gen: number, live?: () => boolean, watch?: JobWatch) => Promise<void>, failedAttachment: (f: File, error: string) => Attachment) {
   const entries = () => of()?.entries() ?? [];
   return {
@@ -316,9 +331,12 @@ function targetStager(host: StagerHost, of: () => StagedTarget | null, genNow: (
       let at = host.caret?.() ?? home.text().length;
       const jobs = files.map((f) => ({ f, key: `job-${imageId()}`, image: !!f.type?.startsWith('image/') })); // unique across instances
       home.add(jobs.map((j) => ({ key: j.key, path: '', kind: (j.image ? 'image' : 'file') as Attachment['kind'], name: j.f.name, n: 0, thumb: '', uploading: true })));
+      // Board #158: each job owns its cancel, aborted where its entry leaves the record (the store's drop).
+      const cancels = new Map(jobs.map((j) => [j.key, new AbortController()]));
+      for (const j of jobs) home.onRetire(j.key, () => cancels.get(j.key)!.abort());
       const fail = (key: string, f: File, error: string) => home.settle(key, { ...failedAttachment(f, error), key });
-      // Before EVERY request it starts, the job asks whether it is still alive (ruling 36); a request
-      // already sent may finish (its file then an orphan in .tmm/uploads), but nothing starts after it.
+      // Before EVERY request it starts, the job asks whether it is still alive (ruling 36), and its upload
+      // is cancelled when its entry leaves the record (#158); nothing starts after it.
       const anyLive = () => jobs.some((j) => home.live(j.key));
       try {
         if (!anyLive()) return;
@@ -339,12 +357,12 @@ function targetStager(host: StagerHost, of: () => StagedTarget | null, genNow: (
             const { blob, ext } = await encodeImage(j.f);
             if (!home.live(j.key)) continue;
             const path = uploadImagePath(ws, imageId(), ext);
-            await put(path, blob, gen, watch);
+            await put(path, blob, gen, cancels.get(j.key)!.signal, watch);
             item = { key: j.key, path, kind: 'image', name: j.f.name, n: 0, thumb: URL.createObjectURL(j.f) };
           } else {
             if (j.f.size > FILE_CAP) { fail(j.key, j.f, t('hubAttachTooLarge').replace('{mb}', String(FILE_CAP / 1024 / 1024))); continue; }
             const path = uploadFilePath(ws, imageId(), j.f.name);
-            await put(path, j.f, gen, watch);
+            await put(path, j.f, gen, cancels.get(j.key)!.signal, watch);
             item = { key: j.key, path, kind: 'file', name: j.f.name, n: 0, thumb: '' };
           }
         } catch (err) {

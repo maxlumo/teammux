@@ -83,11 +83,98 @@ test('a stage job whose .gitignore stat answers after clear() books its wait to 
 test('put takes the stage job\'s generation and has no default: a missing one is a type error, not the live value (#134)', async () => {
   const src = await readFile(new URL('./attachments.svelte.ts', import.meta.url), 'utf8');
   // #148: an optional watch reports the job's own slot wait to its entry; the generation stays required.
-  assert.match(src, /const put = async \(dest: string, blob: Blob, gen: number, watch\?: JobWatch\) =>/u);
+  // #158: and the job's cancel signal, required too (undefined only where no job's retirement may cancel).
+  assert.match(src, /const put = async \(dest: string, blob: Blob, gen: number, signal: AbortSignal \| undefined, watch\?: JobWatch\) =>/u);
   assert.doesNotMatch(src, /gen: number = attachGen/u, 'no live-generation default');
   assert.match(src, /await ignoreSelf\(`\$\{ws\}\/\.tmm\/uploads\/\.gitignore`, gen\);/u, 'the gen goes through ignoreSelf');
   const calls = src.split('\n').filter((line) => /await put\(/u.test(line));
   assert.equal(calls.length, 5, 'the three uploads: .gitignore, an image, a file; and the store-owned set\'s image and file (#148)');
-  for (const line of calls) assert.match(line, /, gen(?:, watch)?\)/u, `every put names its job's generation: ${line.trim()}`);
-  for (const line of calls) assert.match(line, /, gen(?:, watch)?\);\s*$/u, `every put passes its gen: ${line.trim()}`);
+  for (const line of calls) assert.match(line, /, gen, [^,]+(?:, watch)?\)/u, `every put names its job's generation: ${line.trim()}`);
+  for (const line of calls) assert.match(line, /, gen, [^,]+(?:, watch)?\);\s*$/u, `every put passes its gen: ${line.trim()}`);
+});
+
+test('every upload a stager starts carries its job\'s cancel (#158 ruling 1, R1)', async () => {
+  const src = await readFile(new URL('./attachments.svelte.ts', import.meta.url), 'utf8');
+  // The one call into the transfer layer passes the signal it was given.
+  const uploads = src.split('\n').filter((line) => /uploadFile\(/u.test(line) && !/^\s*(?:\/\/|\*)/u.test(line) && !/^import /u.test(line));
+  assert.equal(uploads.length, 1, 'one call into the transfer layer');
+  assert.match(uploads[0]!, /uploadFile\(\{[^}]*\bsignal,/u, 'it carries the signal');
+  // Each stager's file uploads pass their job's own signal; only the uploads dir's .gitignore passes none.
+  const calls = src.split('\n').filter((line) => /await put\(/u.test(line));
+  assert.deepEqual(calls.map((l) => /, gen, (undefined|job\.signal|cancels\.get\(j\.key\)!\.signal)\b/u.exec(l)?.[1]), ['undefined', 'job.signal', 'job.signal', 'cancels.get(j.key)!.signal', 'cancels.get(j.key)!.signal']);
+  assert.match(calls[0]!, /new Blob\(\['\*\\n'\]\)/u, 'the one without a cancel is the .gitignore');
+  // Where each job is retired: the chat's clear() aborts its in-flight jobs; the board store's drop() runs the cancel.
+  assert.match(src, /clear\(\) \{\s*attachGen\+\+;[^\n]*\n\s*for \(const job of inFlight\) job\.abort\(\);/u);
+  const drafts = await readFile(new URL('./board-drafts.svelte.ts', import.meta.url), 'utf8');
+  assert.match(drafts, /const drop = \(lost: Attachment\[\]\) => \{ for \(const a of lost\) \{ if \(a\.thumb\) revoke\(a\.thumb\); cancels\.get\(a\.key\)\?\.\(\); cancels\.delete\(a\.key\); \} \};/u);
+  assert.equal([...drafts.matchAll(/cancels\.get\(/gu)].length, 1, 'one place runs a cancel');
+});
+
+// Board #158 (A1 measured on main e5f6b42d: a room left behind still uploaded its waiting and running
+// attachments): the chat's only retirement of an in-flight upload is clear() (a chat chip exists only once its
+// file is up), and it cancels the job through uploadFile's signal.
+/** Did `p` settle within a few turns? A cancel that does not reach the upload leaves it pending: red, not a hang. */
+async function ended(app: { flush(): Promise<void> }, p: Promise<unknown>) {
+  let done = false;
+  p.then(() => { done = true; }, () => { done = true; });
+  for (let i = 0; i < 20 && !done; i++) await app.flush();
+  return done;
+}
+test('clear() cancels a WAITING upload: it gives up its place, never begins, and the next job gets the slot (#158)', async (context) => {
+  const app = await (await compiled).mount(context, { modules: [], setup(w) {
+    w.localStorage.setItem('tmux_transfer_limit', '1');
+    (w as any).fetch = async () => new Response(null, { status: 201, headers: { 'Upload-Offset': '3' } });
+  } });
+  const att = (app.window as any).__att;
+  const held = await att.slots.acquire();
+  const staged = att.stager.stage([new app.window.File(['abc'], 'left.txt', { type: 'text/plain' })]);
+  for (let i = 0; i < 10 && att.slots.waiting !== 1; i++) await app.flush();
+  assert.equal(att.slots.waiting, 1, 'control: it waits in the real limiter');
+  att.stager.clear();
+  assert.equal(await ended(app, staged), true, 'the job ends');
+  assert.equal(att.slots.waiting, 0, 'it left the line');
+  held();
+  for (let i = 0; i < 5; i++) await app.flush();
+  assert.deepEqual([...att.log], [], 'no session was begun for it');
+  await att.stager.stage([new app.window.File(['abc'], 'next.txt', { type: 'text/plain' })]);
+  assert.deepEqual([...att.log], ['begin ' + att.log[0]?.split(' ')[1]], 'the next job got the slot');
+  assert.match(att.log[0], /next\.txt$/u);
+  await app.close();
+});
+
+test('clear() cancels a RUNNING upload: its request is aborted, its session is aborted, and it requests nothing more (#158)', async (context) => {
+  const signals: AbortSignal[] = [];
+  const app = await (await compiled).mount(context, { modules: [], setup(w) {
+    w.localStorage.setItem('tmux_transfer_limit', '1');
+    (w as any).fetch = (_url: string, init: RequestInit) => new Promise((_resolve, reject) => {
+      const signal = init.signal!;
+      signals.push(signal);
+      signal.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
+    });
+  } });
+  const att = (app.window as any).__att;
+  const staged = att.stager.stage([new app.window.File(['abc'], 'running.txt', { type: 'text/plain' })]);
+  for (let i = 0; i < 10 && !signals.length; i++) await app.flush();
+  assert.equal(signals.length, 1, 'control: its PUT is in flight');
+  assert.equal(att.slots.running, 1);
+  att.stager.clear();
+  assert.equal(await ended(app, staged), true, 'the job ends');
+  assert.equal(signals[0]!.aborted, true, 'the PUT was aborted');
+  assert.deepEqual([...att.log].map((l: string) => l.replace(/ .*running\.txt$/u, ' running.txt')), ['begin running.txt', 'abort u'], 'its session was aborted, so the gateway removes the part; nothing after');
+  assert.equal(att.slots.running, 0, 'the slot is released');
+  assert.equal(att.text, '');
+  await app.close();
+});
+
+test('clear() leaves an upload that already finished alone: nothing to abort (#158)', async (context) => {
+  const app = await (await compiled).mount(context, { modules: [], setup(w) {
+    (w as any).fetch = async () => new Response(null, { status: 201, headers: { 'Upload-Offset': '3' } });
+  } });
+  const att = (app.window as any).__att;
+  await att.stager.stage([new app.window.File(['abc'], 'done.txt', { type: 'text/plain' })]);
+  att.stager.clear();
+  for (let i = 0; i < 5; i++) await app.flush();
+  assert.equal(att.log.length, 1);
+  assert.match(att.log[0], /^begin .*done\.txt$/u, 'one begin, no abort');
+  await app.close();
 });

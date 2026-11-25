@@ -15,16 +15,17 @@ const pair = compileMount(new URL('./BoardPair.test.svelte', import.meta.url), [
 type Issue = { id: number; title: string; body: string; status: string; assignee: string; editable: boolean; created_at: number; updated_at: number; notes: unknown[] };
 const fresh = (): Issue[] => [{ id: 1, title: 'Keep this issue', body: 'Body', status: 'todo', assignee: '', editable: true, created_at: 100, updated_at: 100, notes: [] }];
 
-async function mount(context: TestContext, props: Record<string, unknown> = {}, hold?: { ignore?: Promise<void>; save?: Promise<void>; note?: Promise<void>; create?: Promise<void>; mkdir?: Promise<void>; stat?: Promise<void>; bitmap?: Promise<void>; encode?: Promise<void>; upload?: Promise<void> | ((path: string) => Promise<void> | void) }) {
+async function mount(context: TestContext, props: Record<string, unknown> = {}, hold?: { ignore?: Promise<void>; save?: Promise<void>; note?: Promise<void>; create?: Promise<void>; mkdir?: Promise<void>; stat?: Promise<void>; bitmap?: Promise<void>; encode?: Promise<void>; upload?: Promise<void> | ((path: string) => Promise<void> | void); commit?: (path: string) => Promise<void> | void; limit?: number }) {
   const issues = fresh();
   const calls = { saves: [] as any[], notes: [] as any[], revoked: [] as string[], entered: [] as string[] };
   let guard: { ask: (action: () => void) => void; dirty: () => boolean } | null = null;
-  const ch = uploadChannel((path) => (path.endsWith('/.gitignore') ? hold?.ignore : typeof hold?.upload === 'function' ? hold.upload(path) : hold?.upload));
+  const ch = uploadChannel((path) => (path.endsWith('/.gitignore') ? hold?.ignore : typeof hold?.upload === 'function' ? hold.upload(path) : hold?.upload), (path) => hold?.commit?.(path));
   let thumbs = 0;
   const app = await (await pair).mount(context, {
     props: { tab: false, drawer: true, tabVisible: true, drawerVisible: true, createRequest: null, onCloseGuard: (g: typeof guard) => { guard = g; }, ...props },
     setup(window) {
       window.Element.prototype.getAnimations = () => [];
+      if (hold?.limit) window.localStorage.setItem('tmux_transfer_limit', String(hold.limit));
       const w = window as any;
       w.createImageBitmap = async () => { calls.entered.push('bitmap'); await hold?.bitmap; return { width: 10, height: 10, close() {} }; };
       w.HTMLCanvasElement.prototype.getContext = () => ({ drawImage() {} });
@@ -125,4 +126,53 @@ test('live job still makes recovery stat after gitignore begin error', async con
   assert.equal(app.calls.entered.filter(x=>x==='stat').length,2,'live recovery is meaningful');
   assert.equal(app.document.querySelectorAll('.drawer-host .pend-chip.err').length,1,'live failure is visible');
  } finally {g.release();await app.close();}
+});
+
+// Board #158 (A1 measured on main e5f6b42d: a removed chip's waiting or running upload still landed its file):
+// a retired job's upload is CANCELLED through uploadFile's signal, at the store's one departure (drop). The
+// real limiter holds one transfer (tmux_transfer_limit 1); the first image's commit is held, so it RUNS, and
+// a second paste WAITS for its slot.
+const images = (app: { channel: { begun: string[] } }) => app.channel.begun.filter((p) => !p.endsWith('/.gitignore'));
+for (const kind of ['new', 'body', 'note']) for (const action of ['remove', 'discard']) for (const which of ['waiting', 'running'] as const) test(`#158: a ${which} upload whose job is retired (${kind}/${action}) is cancelled and lands nothing`, async (context) => {
+  const commit = gate(), app = await mount(context, {}, { limit: 1, commit: (path) => (path.endsWith('/.gitignore') ? undefined : commit.p) });
+  try {
+    if (kind === 'new') { await app.openNew(); await app.type(app.q('drawer', 'textarea.n-title'), 'Cancel'); } else await app.openCard('drawer');
+    const field = kind === 'new' ? '.d-body-edit.fill' : kind === 'body' ? '.d-body-edit' : 'textarea.note-input';
+    await app.paste(app.q<HTMLTextAreaElement>('drawer', field)!);
+    assert.equal(images(app).length, 1, 'control: the first upload runs (its commit is held)');
+    await app.paste(app.q<HTMLTextAreaElement>('drawer', field)!);
+    assert.equal(images(app).length, 1, 'control: the second waits for the slot, nothing begun');
+    assert.equal(app.document.querySelectorAll('.drawer-host .pend-chip.uploading').length, 2);
+    const first = images(app)[0]!;
+    if (action === 'remove') { app.document.querySelectorAll<HTMLButtonElement>('.drawer-host .pend-x')[which === 'running' ? 0 : 1]!.click(); await app.flush(); }
+    else { app.q<HTMLButtonElement>('drawer', '[aria-label="' + (kind === 'new' ? 'Cancel' : 'Back') + '"]')!.click(); await app.flush(); confirmBtn(app, true).click(); await app.flush(); }
+    await app.flush();
+    const retiredRunning = which === 'running' || action === 'discard';
+    const retiredWaiting = which === 'waiting' || action === 'discard';
+    if (retiredRunning) {
+      assert.equal(app.channel.signals.get(first)?.aborted, true, 'the running PUT was aborted');
+      assert.deepEqual(app.channel.aborted, [first], 'its session was aborted, so the gateway removes the part');
+    }
+    commit.release(); await app.flush(); await app.flush();
+    const landed = app.channel.committed.map((c) => c.path).filter((p) => !p.endsWith('/.gitignore'));
+    if (retiredRunning) assert.ok(!landed.includes(first), 'the running file never committed');
+    else assert.ok(landed.includes(first), 'control: the chip left alone still lands');
+    if (retiredWaiting) assert.equal(images(app).length, 1, 'the waiting job never began a session');
+    else { assert.equal(images(app).length, 2, 'the other chip of the same draft is untouched: it begins once the slot frees'); assert.equal(landed.length, 1, 'and lands'); }
+    assert.equal(app.document.querySelectorAll('.drawer-host .pend-chip.uploading').length, 0, 'nothing is left uploading');
+    assert.equal(app.document.querySelectorAll('.drawer-host .pend-x').length, action === 'discard' ? 0 : 1, 'the attachment left alone is there, done');
+  } finally { commit.release(); await app.close(); }
+});
+
+test('#158: a chip whose upload already settled is removed without any cancel, and a new job gets the slot', async (context) => {
+  const app = await mount(context, {}, { limit: 1 });
+  try {
+    await app.openNew(); await app.type(app.q('drawer', 'textarea.n-title'), 'Settled');
+    await app.paste(app.q<HTMLTextAreaElement>('drawer', '.d-body-edit.fill')!);
+    assert.equal(app.document.querySelectorAll('.drawer-host .pend-chip.uploading').length, 0, 'control: it settled');
+    app.q<HTMLButtonElement>('drawer', '.pend-x')!.click(); await app.flush();
+    assert.deepEqual(app.channel.aborted, [], 'nothing to cancel');
+    await app.paste(app.q<HTMLTextAreaElement>('drawer', '.d-body-edit.fill')!);
+    assert.equal(images(app).length, 2, 'the slot was free for the next job');
+  } finally { await app.close(); }
 });
