@@ -619,6 +619,22 @@ mod tests {
         assert_eq!(now_shell.slots[0].agent_session_id, None);
     }
 
+    /// Board #177 A4: a gateway restart starts with an empty hook map (the
+    /// remembered ids live in memory), so the first capture after it observes
+    /// no id; the slot row in state.db keeps the one its last turn recorded,
+    /// and that is what the next restart resumes. Measured in the live rig
+    /// too: slot unchanged after the gateway restart, the agent resumed it.
+    #[test]
+    fn a_gateway_restart_keeps_the_recorded_conversation() {
+        let before = merge(&[], &[agent_obs("omp-2", Some("01a1b6ad-a3a9-707b-a614-b533f530c85d"))], 1_000, 120);
+        let fresh = crate::agent_notifications::AgentNotificationHub::load_at(crate::config::test_scratch("tmm-177-fresh-hub"));
+        let seen = fresh.agent_session_for("sound-factory", "omp-2", "kiro");
+        assert_eq!(seen, None, "the restarted gateway knows no id yet");
+        let after = merge(&before.slots, &[agent_obs("omp-2", seen.as_deref())], 1_020, 120);
+        assert_eq!(after.slots[0].agent_session_id.as_deref(), Some("01a1b6ad-a3a9-707b-a614-b533f530c85d"));
+        assert!(!after.dirty, "nothing to write");
+    }
+
     #[test]
     fn a_new_window_is_remembered_but_not_restorable_yet() {
         let m = merge(&[], &[obs("shell", "")], 1_000, 120);

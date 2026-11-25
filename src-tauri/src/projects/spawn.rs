@@ -1653,7 +1653,7 @@ pub fn relaunch_line_exact(project_path: &str, window_name: &str, session_id: &s
     let b = crate::backends::Backend::parse(&backend).ok_or_else(|| format!("{window_name}: unknown backend '{backend}'"))?;
     let cmd = b
         .resume_exact(&cmd, session_id, Some(&home), window_name)
-        .ok_or_else(|| format!("{window_name}: {backend} cannot resume exactly {session_id}"))?;
+        .ok_or_else(|| format!("{window_name}: {backend} cannot resume exactly {session_id}: not an id it resumes, or no such conversation in {}; `tmm agent restart {window_name}` starts it without that id", home.display()))?;
     Ok(with_env(&env, &cmd))
 }
 

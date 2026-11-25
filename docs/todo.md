@@ -326,6 +326,17 @@
   a false green; a multi-chunk fixture later would mis-model the channel. One
   line at fetch entry fixes it (reviewer, #158 note 8).
 
+- A conversation id learned less than 20 s before a gateway restart is lost
+  (board #177, leader's ruling R4; inferred, not measured). The hub keeps the
+  ids its hooks report in memory (`agent_notifications::remember_session`),
+  and the capture tick (20 s) copies them to `slots.agent_session_id`, which
+  keeps its previous id while the map has none. So an id CHANGE (omp `/new`,
+  claude `/clear`) followed within one tick by a redeploy leaves the slot on
+  the previous conversation, and the next restart resumes that. An unchanged
+  id survives (measured in the omp live rig). The shape of a fix:
+  `remember_session` writes the slot itself, which is a second writer of the
+  slot beside the capture merge, so it waits for a decision.
+
 ## D. Five-Backend Inventory
 
 For section A's second item; recorded from the code on 2026-09-09.

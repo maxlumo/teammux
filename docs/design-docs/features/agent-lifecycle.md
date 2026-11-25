@@ -160,7 +160,7 @@ detail, and the stop itself stays in the activity log and the feed.
 | Chat messages (`bus`, SQLite `team.db`) | ✅ | ✅ | ✅ |
 | Project + agent slots + resume ids (`state.db`) | ✅ | ✅ | ✅ |
 | Isolated homes, hooks, prompts (`<ws>/.tmm/agents/`) | ✅ | ✅ | ✅ |
-| Per-window conversation-id memory | ✅ | ❌ (re-learned from the next hook) | ❌ |
+| Per-window conversation-id memory | ✅ | ❌ (re-learned from the next hook; the slot keeps the last one, #177) | ❌ |
 | Telemetry: tool rows, prompt rows, warnings | ✅ | ❌ | ❌ |
 | Reply targets (activity recovery), pending deliveries | ✅ | ✅ | ❌ (turn gone) |
 | The agent process itself | ✅ (tmux outlives us) | ✅ | ❌ |
@@ -173,6 +173,32 @@ After a host reboot (#422): settled windows that were live at the last
 checkpoint come back; agents relaunch with their saved conversation id;
 processes, split layouts, plain shells' running commands and sessions created
 after the last tick do not (projects.md § Known edges).
+
+**A restart resumes only a conversation the CLI can open** (board #177,
+2026-11-25). A restart, `up` and a reboot restore read the slot's
+`agent_session_id` in `state.db`, the one durable place for it: the hooks'
+ids are remembered in memory, the capture tick (20 s) copies them to the
+slot, and the slot keeps its id while the memory has none, so it survives a
+gateway restart (measured in the omp live rig; one 20 s gap is recorded in
+todo.md § C). Only the window's own CLI writes it: a sub-agent's events never
+do (agent-status.md § a sub-agent's event). A restart whose recorded id is
+not a conversation in the agent's home does not type a resume its CLI
+refuses. Through the backend's resume door (`Backend::resume_command`), it
+falls back in this order: the newest conversation the home holds for the
+directory the agent starts in (its workspace), resumed by that conversation's
+own id, else a fresh one. The room line says which, with the short ids:
+`[tmm] restarted explainer, resumed its newest conversation 01a1b6ad: 01a206c6
+is not in its home`, or `…, fresh conversation: 01a206c6 is not in its home,
+which holds none for this directory`. "For this directory" because another
+directory's conversations do not count: a project folder that was moved or
+renamed leaves its old conversations under the old directory, and resuming
+one of them would put the agent back in a place it no longer works in
+(validator-2, #177 note 11). omp is the backend measured (agents-overview.md
+§ omp). The
+strict restore after a reboot never falls back (#422): it refuses, naming the
+id and the home. Incident: sound-factory's explainer restarted on an omp
+sub-agent's id, omp printed `Session "01a206c6…" not found` and exited, and
+the agent stayed at the shell until the leader repaired the slot by hand.
 
 One more thing does NOT survive that the table cannot show: a **running CLI's
 config**. The CLI reads it once at launch, so `refresh_hooks` patching the disk

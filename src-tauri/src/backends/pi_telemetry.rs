@@ -49,6 +49,22 @@ function sessionId(ctx: any): string {
   try { return String(ctx?.sessionManager?.getSessionId?.() ?? ""); } catch { return ""; }
 }
 
+// Board #177: the ids of the session this event is for. omp runs a task
+// sub-agent in this process and this hook fires for it too; its session is
+// filed INSIDE its parent's (<parent>.jsonl beside a <parent>/ directory
+// holding <Name>.jsonl), and its header names the parent's file. That file
+// is sent as `parent_session`, so the gateway never takes the sub-agent's
+// session for the window's. A session filed beside its parent names none.
+function ids(ctx: any): Record<string, string> {
+  const out: Record<string, string> = { session_id: sessionId(ctx) };
+  try {
+    const parent = String(ctx?.sessionManager?.getHeader?.()?.parentSession ?? "");
+    const file = String(ctx?.sessionManager?.getSessionFile?.() ?? "");
+    if (parent.endsWith(".jsonl") && file.startsWith(parent.slice(0, -".jsonl".length) + "/")) out.parent_session = parent;
+  } catch {}
+  return out;
+}
+
 function textOf(content: unknown): string {
   if (typeof content === "string") return content;
   if (Array.isArray(content)) {
@@ -102,7 +118,7 @@ const OMP_PROMPT: &str = r#"  // The prompt receipt (board #4, measured on omp 1
       const i = typed.findIndex((t) => canon(t) === key);
       if (i < 0) return;
       const [line] = typed.splice(i, 1);
-      send({ hook_event_name: "UserPromptSubmit", prompt: line, session_id: sessionId(ctx) });
+      send({ hook_event_name: "UserPromptSubmit", prompt: line, ...ids(ctx) });
     } catch {}
   });
 "#;
@@ -125,8 +141,8 @@ const OMP_SETTLE: &str = r#"  // agent_end with willContinue is an auto-continua
         }
       }
     } catch {}
-    if (failure) send({ hook_event_name: "StopFailure", ...failure, session_id: sessionId(ctx) });
-    else send({ hook_event_name: "Stop", last_assistant_message: reply, session_id: sessionId(ctx) });
+    if (failure) send({ hook_event_name: "StopFailure", ...failure, ...ids(ctx) });
+    else send({ hook_event_name: "Stop", last_assistant_message: reply, ...ids(ctx) });
   });
 "#;
 
@@ -134,7 +150,7 @@ const OMP_SETTLE: &str = r#"  // agent_end with willContinue is an auto-continua
 const OMP_SESSION: &str = r#"  // Board #28: `/new` (and a fork) switches to a NEW session, written at
   // once; reported as claude's SessionStart so a restart resumes it.
   pi.on("session_switch", async (event: any, ctx: any) => {
-    send({ hook_event_name: "SessionStart", source: String(event?.reason ?? "switch"), session_id: sessionId(ctx) });
+    send({ hook_event_name: "SessionStart", source: String(event?.reason ?? "switch"), ...ids(ctx) });
   });
 "#;
 
@@ -172,7 +188,7 @@ const PI_PROMPT: &str = r#"  let typed: string[] = [];
       if (skill) i = typed.findIndex((t) => { const s = skillOf(t); return !!s && s[0] === skill[0] && s[1] === skill[1]; });
       if (i < 0) return;
       const [line] = typed.splice(i, 1);
-      send({ hook_event_name: "UserPromptSubmit", prompt: line, session_id: sessionId(ctx) });
+      send({ hook_event_name: "UserPromptSubmit", prompt: line, ...ids(ctx) });
     } catch {}
   });
 "#;
@@ -201,8 +217,8 @@ const PI_SETTLE: &str = r#"  let ended: any[] | null = null;
       }
     } catch {}
     ended = null;
-    if (failure) send({ hook_event_name: "StopFailure", ...failure, session_id: sessionId(ctx) });
-    else send({ hook_event_name: "Stop", last_assistant_message: reply, session_id: sessionId(ctx) });
+    if (failure) send({ hook_event_name: "StopFailure", ...failure, ...ids(ctx) });
+    else send({ hook_event_name: "Stop", last_assistant_message: reply, ...ids(ctx) });
   });
 "#;
 
@@ -211,16 +227,16 @@ const PI_SETTLE: &str = r#"  let ended: any[] | null = null;
 /// under the new id), reported as claude's SessionStart so a restart
 /// resumes the session the pane is in.
 const PI_SESSION: &str = r#"  pi.on("session_start", async (event: any, ctx: any) => {
-    send({ hook_event_name: "SessionStart", source: String(event?.reason ?? "startup"), session_id: sessionId(ctx) });
+    send({ hook_event_name: "SessionStart", source: String(event?.reason ?? "startup"), ...ids(ctx) });
   });
 "#;
 
 /// The tool events and the hook's end, the same in every dialect.
 const TAIL: &str = r#"  pi.on("tool_call", async (event: any, ctx: any) => {
-    send({ hook_event_name: "PreToolUse", tool_name: event?.toolName ?? "tool", tool_input: event?.input ?? {}, session_id: sessionId(ctx) });
+    send({ hook_event_name: "PreToolUse", tool_name: event?.toolName ?? "tool", tool_input: event?.input ?? {}, ...ids(ctx) });
   });
   pi.on("tool_result", async (event: any, ctx: any) => {
-    send({ hook_event_name: "PostToolUse", tool_name: event?.toolName ?? "tool", tool_input: event?.input ?? {}, session_id: sessionId(ctx) });
+    send({ hook_event_name: "PostToolUse", tool_name: event?.toolName ?? "tool", tool_input: event?.input ?? {}, ...ids(ctx) });
   });
 }
 "#;
@@ -247,7 +263,8 @@ mod tests {
                 "import hook from './ext.ts';\nconst h: Record<string, any[]> = {{}};\n\
                  hook({{ on: (e: string, f: any) => {{ (h[e] ??= []).push(f); }} }});\n\
                  const ctx = {{ sessionManager: {{ getSessionId: () => 'sess-1' }} }};\n\
-                 for (const [e, p] of {events}) for (const f of h[e] ?? []) await f(p, ctx);\n"
+                 const as = (c: any) => c ? {{ sessionManager: {{ getSessionId: () => c.id, getSessionFile: () => c.file, getHeader: () => c.header }} }} : ctx;\n\
+                 for (const [e, p, c] of {events}) for (const f of h[e] ?? []) await f(p, as(c));\n"
             ),
         )
         .unwrap();
@@ -256,6 +273,37 @@ mod tests {
         let hooks = std::fs::read_dir(&sink).unwrap().map(|e| serde_json::from_str(&std::fs::read_to_string(e.unwrap().path()).unwrap()).unwrap()).collect();
         let _ = std::fs::remove_dir_all(&dir);
         Some(hooks)
+    }
+
+    /// Board #177, the emitted field (measured on omp 18.15.0 in the live
+    /// rig): a task sub-agent's events carry its own id, and its session file
+    /// is filed inside its parent's directory with `parentSession` naming the
+    /// parent's file; that file rides as `parent_session`. The window's own
+    /// session and a session filed BESIDE the one it names (a fork) send none.
+    #[test]
+    fn a_sub_agents_events_name_their_parent_session() {
+        let parent = "/h/sessions/--w--/2026-11-25T18-36-27-738Z_01a213fe.jsonl";
+        let own = json!({"id": "01a213fe", "file": parent, "header": {"type": "session", "id": "01a213fe"}});
+        let sub = json!({"id": "01a213ff", "file": "/h/sessions/--w--/2026-11-25T18-36-27-738Z_01a213fe/SubDone.jsonl", "header": {"type": "session", "id": "01a213ff", "parentSession": parent}});
+        let fork = json!({"id": "01a21400", "file": "/h/sessions/--w--/2026-11-25T18-40-00-000Z_01a21400.jsonl", "header": {"type": "session", "id": "01a21400", "parentSession": parent}});
+        for dialect in [Dialect::Omp, Dialect::Pi] {
+            let Some(hooks) = replay(dialect, json!([
+                ["agent_start", {}, own], ["session_start", {"reason": "startup"}, sub],
+                ["tool_call", {"toolName": "bash", "input": {"command": "echo"}}, sub],
+                ["agent_end", {"messages": []}, sub], ["agent_settled", {}, sub],
+                ["session_switch", {"reason": "fork"}, fork], ["session_start", {"reason": "fork"}, fork],
+                ["agent_end", {"messages": []}, own], ["agent_settled", {}, own],
+            ])) else { return };
+            let named: Vec<(String, String, String)> = hooks.iter()
+                .map(|h| (h["hook_event_name"].as_str().unwrap().into(), h["session_id"].as_str().unwrap().into(), h["parent_session"].as_str().unwrap_or("-").into()))
+                .collect();
+            for (event, id, parent_of) in &named {
+                let want = if id == "01a213ff" { parent } else { "-" };
+                assert_eq!(parent_of, want, "{dialect:?} {event} of {id}");
+            }
+            assert!(named.iter().any(|(e, id, _)| e == "Stop" && id == "01a213ff"), "{dialect:?}: the sub-agent's Stop is sent, named: {named:?}");
+            assert!(named.iter().any(|(e, id, _)| e == "PreToolUse" && id == "01a213ff"), "{dialect:?}: its tool call too");
+        }
     }
 
     fn of(hooks: &[Value], event: &str, field: &str) -> Vec<String> {

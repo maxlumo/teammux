@@ -68,13 +68,17 @@
 #   live-check codex-limit   board #66: the provider's request-body limit, bisected with unbilled
 #                      requests (a model nobody serves: 404 under the limit, 413 over it), and that
 #                      codex takes `model_auto_compact_token_limit` from a profile file.
+#   live-check omp-resume  board #177: a managed omp runs a task sub-agent: its id never becomes the
+#                      window's and its final is not posted; the id survives a gateway restart; a
+#                      restart on an id the home does not hold resumes the newest conversation of its
+#                      directory by id (or fresh, with none there), and the room says which.
 #   live-check codex-picker  board #66: the footers of codex's menus are printed; a person opens
 #                      /new's picker in a git repo, then /experimental; a delivery sent while each is
 #                      open is held (the menu stays open, no worktree), and is typed and answered once
 #                      Escape closes it.
 set -euo pipefail
 check="${1:-smoke}"
-case "$check" in smoke|codex-models|codex-provider|codex-start|write-guard|pi|pi-tools|asks|pi-paste|pi-start|dsh-tools|omp-tools|codex-limit|codex-picker|page) ;; *) echo "live-check: unknown check '$check' (known: smoke, codex-models, codex-provider, codex-start, write-guard, pi, pi-tools, asks, pi-paste, pi-start, dsh-tools, omp-tools, codex-limit, codex-picker, page)" >&2; exit 2 ;; esac
+case "$check" in smoke|codex-models|codex-provider|codex-start|write-guard|pi|pi-tools|asks|pi-paste|pi-start|dsh-tools|omp-tools|omp-resume|codex-limit|codex-picker|page) ;; *) echo "live-check: unknown check '$check' (known: smoke, codex-models, codex-provider, codex-start, write-guard, pi, pi-tools, asks, pi-paste, pi-start, dsh-tools, omp-tools, omp-resume, codex-limit, codex-picker, page)" >&2; exit 2 ;; esac
 
 cfg="$HOME/.config/teammux"
 mkdir -p "$cfg" /work/live
@@ -523,6 +527,81 @@ reply with the single word multi" >/dev/null
   echo "live-check: pi-paste: --- the user messages pi recorded:"; users | sed 's/^/    /'
   tmm log --project live --limit 60 | grep -E 'lpi|unconfirmed' | sed 's/^/    log|/'
   [ $rc = 0 ] && echo "live-check: pi-paste: PASS"
+  exit $rc
+fi
+
+if [ "$check" = omp-resume ]; then
+  # Board #177: a managed omp's conversation id is only ever its own, and a restart on an id its
+  # home does not hold comes back on its newest conversation (or fresh), saying so in the room.
+  # omp's model comes from a ~/.omp/agent in the owner's provider shape (UST, haiku: cheap turns).
+  [ -n "${UST_API_KEY:-}" ] || { echo "live-check: omp-resume: skipped: UST_API_KEY not set"; exit 2; }
+  [ -f "$HOME/.codex/config.toml" ] || { echo "live-check: omp-resume: skipped: no UST base URL (codex config not staged)"; exit 2; }
+  base=$(sed -n 's/^base_url *= *"\(.*\)"/\1/p' "$HOME/.codex/config.toml" | head -1)
+  O="$HOME/.omp/agent"; mkdir -p "$O"
+  printf 'providers:\n  ust:\n    baseUrl: %s\n    api: anthropic-messages\n    auth: apiKey\n    apiKey: UST_API_KEY\n    models:\n      - id: claude-sonnet-5-5\n        reasoning: true\n' "${base%/v1}" > "$O/models.yml"
+  printf 'modelRoles:\n  default: ust/claude-sonnet-5-5\ndefaultThinkingLevel: low\n' > "$O/config.yml"
+  rc=0; ok() { echo "live-check: omp-resume: $*"; }; bad() { echo "live-check: omp-resume: FAIL ($*)"; rc=1; }
+  H=/work/live/.tmm/agents/lomp
+  pane() { tmux list-panes -a -F '#{pane_id} #{window_name}' | awk '$2=="lomp"{print $1; exit}'; }
+  shown() { tmux capture-pane -p -t "$(pane)" | grep -v '^\s*$' | tail -${1:-3} | tr '\n' '|'; }
+  idle() { tmm agent list --project live | grep -q "lomp \[[a-z]*\] idle"; }
+  wait_idle() { end=$((SECONDS + ${1:-180})); until idle || [ $SECONDS -ge $end ]; do sleep 2; done; idle; }
+  said() { tmm log --project live --limit 40 | grep -F -- "$1"; }
+  turn() { tmm send --project live "@lomp $1" >/dev/null; sleep 5; wait_idle 300; }
+  slot() { node --no-warnings -e 'const {DatabaseSync}=require("node:sqlite");const d=new DatabaseSync(process.argv[1],{readOnly:true});console.log(d.prepare("SELECT agent_session_id AS id FROM slots WHERE window_name=?").get("lomp")?.id ?? "")' "$cfg/state.db"; }
+  setslot() { node --no-warnings -e 'const {DatabaseSync}=require("node:sqlite");const d=new DatabaseSync(process.argv[1]);d.prepare("UPDATE slots SET agent_session_id=? WHERE window_name=?").run(process.argv[2],"lomp")' "$cfg/state.db" "$1"; }
+  # A capture tick (20 s) writes the remembered id to the slot; read it after one has passed.
+  slot_settled() { sleep 25; slot; }
+  gw_stop() { pkill -x server || true; for _ in $(seq 1 50); do pgrep -x server >/dev/null || break; sleep 0.2; done; ! pgrep -x server >/dev/null; }
+  gw_start() { server >>"$HOME/server.log" 2>&1 & for _ in $(seq 1 100); do tmm project list >/dev/null 2>&1 && return 0; sleep 0.2; done; return 1; }
+  top() { find "$H/sessions" -mindepth 2 -maxdepth 2 -name '*.jsonl' 2>/dev/null | sort; }
+  tmm registry save --name lomp --backend omp --system "Live check agent. Do exactly what you are asked." >/dev/null
+  tmm spawn lomp --project live >/dev/null
+  wait_idle 120 || bad "omp never came up: $(shown 5)"
+
+  # 1. A sub-agent's events never become the window's: its id is not recorded, its final not posted.
+  turn "Use your task tool to run exactly one sub-agent whose whole job is to reply with the word sub-done-177. Wait for its result, then reply with the single word done-177."
+  ok "sub-agent files: $(find "$H/sessions" -mindepth 3 -name '*.jsonl' | sed "s|$H/||" | tr '\n' ' ')"
+  [ -n "$(find "$H/sessions" -mindepth 3 -name '*.jsonl')" ] || bad "no sub-agent ran (no nested session file)"
+  own=$(top | head -1 | sed 's/.*_\(.*\)\.jsonl$/\1/'); ok "the window's conversation: $own ($(top | wc -l) top-level file)"
+  said "] lomp: done-177" >/dev/null && ok "the window's final is posted" || bad "no 'lomp: done-177' in the room"
+  if said "] lomp: sub-done-177" >/dev/null; then bad "the sub-agent's final was posted as lomp's reply"; else ok "no sub-agent final in the room"; fi
+  s=$(slot_settled); [ "$s" = "$own" ] && ok "slot after the turn: $s (the window's)" || bad "slot after the turn is $s, not the window's $own"
+
+  # 2. A4: the id survives a gateway restart, and a restart resumes it.
+  gw_stop && gw_start || bad "the gateway did not restart"
+  s=$(slot_settled); [ "$s" = "$own" ] && ok "slot after a gateway restart: $s" || bad "slot after a gateway restart is $s"
+  tmm agent restart lomp --project live >/dev/null; sleep 5; wait_idle 120 || bad "not back after the restart: $(shown 4)"
+  turn "Reply with the single word back-177."
+  s=$(slot_settled); n=$(top | wc -l)
+  [ "$s" = "$own" ] && [ "$n" = 1 ] && ok "after gateway + agent restart: resumed $s (still $n top-level file)" || bad "after gateway + agent restart: slot $s, $n top-level files"
+
+  # 3. A3: a recorded id its home does not hold → the newest conversation, said in the room.
+  gw_stop; setslot 01a20000-0000-7000-8000-000000000000; gw_start || bad "the gateway did not start"
+  ok "slot corrupted: $(slot)"
+  tmm agent restart lomp --project live >/dev/null; sleep 5
+  if wait_idle 120; then ok "back after the restart: $(shown 2)"; else bad "not back after a restart on a missing id: $(shown 4)"; fi
+  line=$(said "] lomp: [tmm] restarted lomp" | tail -1); ok "room: $line"
+  case "$line" in *"resumed its newest conversation ${own:0:8}: 01a20000 is not in its home"*) ;; *) bad "the room did not say it resumed the newest, by its id" ;; esac
+  turn "Reply with the single word again-177."
+  s=$(slot_settled); [ "$s" = "$own" ] && [ "$(top | wc -l)" = 1 ] && ok "resumed its previous conversation: $s" || bad "after the missing-id restart: slot $s, $(top | wc -l) top-level files"
+
+  # 4. Only ANOTHER directory's conversation (validator-2's note 11: a moved project folder): the
+  # window's own file is moved under another cwd directory with its header naming that cwd. Fresh,
+  # and the room says 'for this directory' (never 'resumed').
+  gw_stop; mv "$H/sessions" /work/sessions-aside; mkdir -p "$H/sessions/-work-else"
+  f=$(find /work/sessions-aside -mindepth 2 -maxdepth 2 -name "*_$own.jsonl" | head -1)
+  sed '0,/"type":"session"/s|"cwd":"/work/live"|"cwd":"/work/else"|' "$f" > "$H/sessions/-work-else/$(basename "$f")"
+  ok "the other directory's header: $(grep -m1 -o '"type":"session"[^}]*"cwd":"[^"]*"' "$H/sessions/-work-else/$(basename "$f")" | grep -o '"cwd":"[^"]*"')"
+  setslot 01a20000-0000-7000-8000-000000000000; gw_start || bad "the gateway did not start"
+  tmm agent restart lomp --project live >/dev/null; sleep 5
+  if wait_idle 120; then ok "back, fresh: $(shown 2)"; else bad "not back after a restart with no conversation for its directory: $(shown 4)"; fi
+  line=$(said "] lomp: [tmm] restarted lomp" | tail -1); ok "room: $line"
+  case "$line" in *"fresh conversation: 01a20000 is not in its home, which holds none for this directory"*) ;; *) bad "the room did not say fresh for this directory" ;; esac
+  mkdir -p /work/omp-empty/agent; cp "$O/models.yml" "$O/config.yml" /work/omp-empty/agent/
+  tmux new-window -d -t live -n bare -c /work/live "PI_CODING_AGENT_DIR=/work/omp-empty/agent omp --continue; echo EXITED-\$?; sleep 600"
+  sleep 20; ok "measured: bare 'omp --continue' in a home with no conversation: $(tmux capture-pane -p -t live:bare | grep -v '^\s*$' | tail -3 | tr '\n' '|')"
+  [ $rc = 0 ] && echo "live-check: omp-resume: PASS"
   exit $rc
 fi
 

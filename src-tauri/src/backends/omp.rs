@@ -468,16 +468,115 @@ fn exact_line(cmd: &str, id: &str) -> String {
 
 /// The strict form for a restore after a reboot (board #422): `Some` only
 /// when this builder put the exact id on the line; an empty id or command
-/// is `None`, never a recent or blank start.
-pub(crate) fn resume_exact(cmd: &str, id: &str) -> Option<String> {
-    (!cmd.trim().is_empty() && super::shared::exact_id_ok(id)).then(|| exact_line(cmd, id))
+/// is `None`, never a recent or blank start. Nor is an id whose conversation
+/// is not in the agent's home (board #177): omp refuses it and exits.
+pub(crate) fn resume_exact(cmd: &str, id: &str, home: Option<&std::path::Path>) -> Option<String> {
+    let missing = home.is_some_and(|h| conversations(h, Some(id)).is_some_and(|c| c.missing));
+    (!cmd.trim().is_empty() && super::shared::exact_id_ok(id) && !missing).then(|| exact_line(cmd, id))
 }
 
-pub(crate) fn resume_command(cmd: &str, id: Option<&str>) -> String {
-    match id {
-        Some(id) => exact_line(cmd, id),
-        None => format!("{cmd} --continue"),
+/// A restart's line (board #177). An id whose conversation is not in the
+/// home resumes the newest conversation of the launch directory by its own
+/// id instead, or starts fresh when there is none: `omp --resume <missing
+/// id>` prints `Session "<id>" not found` and exits to the shell (measured on
+/// omp 18.15.0 and 18.22.2: sound-factory's explainer, 2026-11-25). Never
+/// `--continue` for it: that picks by its own rule, while `--resume <id>`
+/// opens exactly that file of the home (validator-2, #177 note 11).
+pub(crate) fn resume_command(cmd: &str, id: Option<&str>, home: Option<&std::path::Path>) -> String {
+    match (id, home.and_then(|h| conversations(h, id))) {
+        (Some(_), Some(Conversations { missing: true, newest: Some(newest) })) => exact_line(cmd, &newest),
+        (Some(_), Some(Conversations { missing: true, newest: None })) => cmd.to_string(),
+        (Some(id), _) => exact_line(cmd, id),
+        (None, _) => format!("{cmd} --continue"),
     }
+}
+
+/// The room's clause for a restart that does not resume `id` (board #177),
+/// `None` when it does.
+pub(crate) fn resume_notice(id: Option<&str>, home: &std::path::Path) -> Option<String> {
+    let short = |id: &str| id.chars().take(8).collect::<String>();
+    let id = id?;
+    match conversations(home, Some(id))? {
+        Conversations { missing: false, .. } => None,
+        Conversations { newest: Some(newest), .. } => Some(format!("resumed its newest conversation {}: {} is not in its home", short(&newest), short(id))),
+        Conversations { newest: None, .. } => Some(format!("fresh conversation: {} is not in its home, which holds none for this directory", short(id))),
+    }
+}
+
+/// What the home's conversation store holds.
+struct Conversations {
+    /// The recorded id names no conversation of the home.
+    missing: bool,
+    /// The id of the launch directory's newest conversation, if any.
+    newest: Option<String>,
+}
+
+/// omp files a conversation as the FILE `<home>/sessions/<dir>/<stamp>_<id>.jsonl`,
+/// `<stamp>` its start (`2026-11-07T15-43-15-370Z`, so names sort by it), and
+/// its `session` header line records the `cwd` it runs in (measured on
+/// 18.15.0 and 18.22.2). A directory of that name is not one, and a
+/// sub-agent's file lies one level deeper, inside its parent's directory
+/// (validator-2, #177 note 11). `--resume <id>` finds an id under any
+/// directory of the home, so `missing` counts them all; the newest is chosen
+/// among the conversations whose header names the launch directory, which a
+/// restart starts the agent in: the workspace of the managed layout
+/// `<ws>/.tmm/agents/<name>`, canonicalized (claude's rule, `cwd_has_transcript`).
+/// The header is read rather than omp's directory name for a cwd, which is
+/// its own encoding (`-work-projects-sound-factory` for a cwd under HOME on
+/// 18.22.2, `--work-live--` for `/work/live` on 18.15.0). A home outside the
+/// layout counts every conversation. `None` when the store cannot be read
+/// (the id is then used as recorded).
+fn conversations(home: &std::path::Path, id: Option<&str>) -> Option<Conversations> {
+    let workspace = home
+        .parent()
+        .filter(|a| a.file_name().is_some_and(|n| n == "agents"))
+        .and_then(std::path::Path::parent)
+        .filter(|t| t.file_name().is_some_and(|n| n == ".tmm"))
+        .and_then(std::path::Path::parent)
+        .map(|ws| std::fs::canonicalize(ws).unwrap_or_else(|_| ws.to_path_buf()));
+    let mut missing = id.is_some();
+    let mut newest: Option<(String, String)> = None;
+    let dirs = match std::fs::read_dir(home.join("sessions")) {
+        Ok(d) => d,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(Conversations { missing, newest: None }),
+        Err(_) => return None,
+    };
+    for dir in dirs {
+        let dir = dir.ok()?.path();
+        if !dir.is_dir() {
+            continue;
+        }
+        for file in std::fs::read_dir(&dir).ok()? {
+            let file = file.ok()?;
+            let name = file.file_name().to_string_lossy().to_string();
+            let Some((stamp, conv)) = name.strip_suffix(".jsonl").and_then(|n| n.rsplit_once('_')) else { continue };
+            if !file.file_type().ok()?.is_file() || !super::shared::exact_id_ok(conv) {
+                continue;
+            }
+            if id == Some(conv) {
+                missing = false;
+            }
+            let here = match &workspace {
+                Some(ws) => header_cwd(&file.path()).is_some_and(|c| std::fs::canonicalize(&c).unwrap_or(c) == *ws),
+                None => true,
+            };
+            if here && newest.as_ref().is_none_or(|(s, _)| stamp > s.as_str()) {
+                newest = Some((stamp.to_string(), conv.to_string()));
+            }
+        }
+    }
+    Some(Conversations { missing, newest: newest.map(|(_, c)| c) })
+}
+
+/// The `cwd` of a conversation file's `session` header line (the first
+/// lines; a title line comes first).
+fn header_cwd(file: &std::path::Path) -> Option<std::path::PathBuf> {
+    use std::io::BufRead;
+    let lines = std::io::BufReader::new(std::fs::File::open(file).ok()?).lines();
+    lines.take(4).map_while(Result::ok).find_map(|line| {
+        let v: Value = serde_json::from_str(&line).ok()?;
+        (v.get("type")?.as_str()? == "session").then(|| v.get("cwd")?.as_str().map(std::path::PathBuf::from))?
+    })
 }
 
 /// The variable by which a process OUTSIDE the pane holds this home (board
@@ -544,6 +643,17 @@ pub(crate) fn provider_failure(payload: &serde_json::Map<String, Value>) -> Opti
     let status = payload.get("error_status").and_then(Value::as_u64).and_then(|s| u16::try_from(s).ok());
     let message = crate::agent_notifications::string_field(payload, &["error_message"]).unwrap_or_default();
     super::shared::provider_failure(status, None, &message)
+}
+
+/// A sub-agent's event (board #177, measured on omp 18.15.0 in the live
+/// rig): omp runs a task sub-agent in the window's own process and our
+/// telemetry extension fires for it, with the sub-agent's session id. Its
+/// session header names the parent's file (`parentSession`), which the
+/// extension sends as `parent_session`; the window's own session has none.
+/// Returns the sub-agent's session id.
+pub(crate) fn subagent_thread(payload: &Value) -> Option<&str> {
+    payload.get("parent_session").and_then(Value::as_str).filter(|p| !p.is_empty())?;
+    payload.get("session_id").and_then(Value::as_str).or(Some(""))
 }
 
 /// omp speaks claude's dialect by construction — the telemetry extension

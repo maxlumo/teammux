@@ -138,7 +138,7 @@ agent 不声明状态；`send --status` 只是一条不打扰其他人的房间�
 | 聊天消息（`bus`，SQLite `team.db`） | ✅ | ✅ | ✅ |
 | 项目 + agent 槽 + resume id（`state.db`） | ✅ | ✅ | ✅ |
 | 隔离 home、hooks、prompt（`<ws>/.tmm/agents/`） | ✅ | ✅ | ✅ |
-| 每窗口会话 id 记忆 | ✅ | ❌（下一个 hook 重新学到） | ❌ |
+| 每窗口会话 id 记忆 | ✅ | ❌（下一个 hook 重新学到；槽里保留上一个，#177） | ❌ |
 | 遥测：工具行、输入行、警告 | ✅ | ❌ | ❌ |
 | 回复目标（activity 恢复）、待确认投递 | ✅ | ✅ | ❌（turn 已消失） |
 | agent 进程本身 | ✅（tmux 比我们活得久） | ✅ | ❌ |
@@ -147,6 +147,8 @@ agent 不声明状态；`send --status` 只是一条不打扰其他人的房间�
 最后三行的不对称就是这套设计最诚实的总结：**对话是持久的，观测不是。**
 
 整机重启后（#422）：上次 checkpoint 时在线、已稳定的窗口会回来，agent 用保存的对话 id 重新启动；进程、窗口内的分屏布局、普通 shell 里正在跑的命令，以及最后一次 tick 之后才建的 session 不会回来（见 projects.md § Known edges）。
+
+**重启只恢复 CLI 打得开的对话**（board #177，2026-11-25）。重启、`up` 和整机重启后的恢复都读 `state.db` 里槽的 `agent_session_id`，这是它唯一持久的位置：hook 报来的 id 记在内存里，capture tick（20 秒）把它抄进槽，内存里没有时槽保留原值，所以网关重启后它还在（在 omp live rig 里实测；有一个 20 秒的空档，记在 todo.md § C）。只有窗口自己的 CLI 会写它，sub-agent 的事件不会（agent-status.md § sub-agent 的事件）。如果记录的 id ���是 agent home 里的对话，重启不会去敲一条 CLI 会拒绝的 resume，而是经由后端的 resume 入口（`Backend::resume_command`）按顺序退回：home 里属于 agent 启动目录（它的 workspace）的最新对话，用那个对话自己的 id 恢复；否则一个新对话。房间里一行说明是哪一种，带短 id：`[tmm] restarted explainer, resumed its newest conversation 01a1b6ad: 01a206c6 is not in its home`，或 `…, fresh conversation: 01a206c6 is not in its home, which holds none for this directory`。说 "for this directory"，是因为别的目录的对话不算：项目文件夹被移动或改名后，旧对话留在旧目录下，恢复它们会把 agent 带回一个它已经不在那里工作的地方（validator-2，#177 note 11）。实测的后端是 omp（agents-overview.md § omp）。整机重启后的严格恢复从不退回（#422）：它拒绝，并写出 id 和 home。事故：sound-factory 的 explainer 带着一个 omp sub-agent 的 id 重启，omp 打印 `Session "01a206c6…" not found` 后退出，agent 一直停在 shell，直到 leader 手工修好槽。
 
 还有一样东西表格里放不下，但同样不会"存活"：**运行中 CLI 的配置**。CLI 只在
 启动时读一次配置，所以 `refresh_hooks` 修补磁盘只能救*下一次*启动，救不了当前

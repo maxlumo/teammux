@@ -977,9 +977,10 @@ pub(crate) fn resume_command(cmd: &str, id: Option<&str>, home: Option<&std::pat
 /// Why the restart `resume_command` builds for (`id`, `home`) starts fresh
 /// instead of resuming its thread (board #74), for the room; `None` when it
 /// resumes, or starts fresh for a reason of its own (#29's cleared thread).
+/// The room line's whole clause (board #177).
 pub(crate) fn resume_notice(id: Option<&str>, home: &std::path::Path) -> Option<String> {
     match resume_target(id, Some(home)) {
-        Target::Thread(t) => resume_refusal(home, &t),
+        Target::Thread(t) => resume_refusal(home, &t).map(|why| format!("fresh conversation: {why}")),
         _ => None,
     }
 }

@@ -8,11 +8,12 @@
 /// start and after its re-render. A changed one starts FRESH (a conversation
 /// id never crosses backends), and the room says so. So does a conversation
 /// its CLI will not resume (`notice`, board #74: a codex chat from another
-/// provider); otherwise as before.
+/// provider; board #177: an omp conversation not in its home, which resumes
+/// its newest instead): the notice is the whole clause; otherwise as before.
 pub(crate) fn restart_line(agent: &str, before: Option<crate::backends::Backend>, after: Option<crate::backends::Backend>, notice: Option<&str>) -> String {
     match (before, after, notice) {
         (Some(b), Some(a), _) if b != a => format!("[tmm] restarted {agent} on {}, fresh conversation", a.name()),
-        (_, _, Some(why)) => format!("[tmm] restarted {agent}, fresh conversation: {why}"),
+        (_, _, Some(clause)) => format!("[tmm] restarted {agent}, {clause}"),
         _ => format!("[tmm] restarted {agent}"),
     }
 }
@@ -56,7 +57,10 @@ mod tests {
         assert_eq!(restart_line("val", None, Some(Backend::Codex), None), "[tmm] restarted val", "no recipe before: nothing to compare");
         // Board #74: a chat its CLI will not resume is said, with the reason.
         let why = "its chat was started on amazon-bedrock-runtime and codex is now on ust, which codex will not resume";
-        assert_eq!(restart_line("val", Some(Backend::Codex), Some(Backend::Codex), Some(why)), format!("[tmm] restarted val, fresh conversation: {why}"));
+        assert_eq!(restart_line("val", Some(Backend::Codex), Some(Backend::Codex), Some(&format!("fresh conversation: {why}"))), format!("[tmm] restarted val, fresh conversation: {why}"));
+        // Board #177: the clause is the notice's own, so omp's resume of its newest is not called fresh.
+        assert_eq!(restart_line("ex", Some(Backend::Omp), Some(Backend::Omp), Some("resumed its newest conversation 01a1b6ad: 01a206c6 is not in its home")),
+            "[tmm] restarted ex, resumed its newest conversation 01a1b6ad: 01a206c6 is not in its home");
     }
 
     /// Board #74, measured on codex-cli 0.166.0: codex refuses `resume <id>`
@@ -128,7 +132,7 @@ mod tests {
         let why = crate::backends::codex::resume_refusal(&home, id).expect("the reason");
         assert!(why.contains("amazon-bedrock-runtime") && why.contains("ust"), "{why}");
         // The room's reason comes from the same choice (board #74 AC1).
-        assert_eq!(resume_notice(wss, "cx", Some(id), None), Some(why.clone()));
+        assert_eq!(resume_notice(wss, "cx", Some(id), None), Some(format!("fresh conversation: {why}")));
         assert_eq!(resume_notice(wss, "cx", Some(id), Some("omp")), None, "a backend switch says its own line");
 
         // The managed profile can name the provider; it wins over config.toml.
@@ -171,5 +175,91 @@ mod tests {
         crate::backends::codex::set_test_version(Some("0.166.0"));
         assert_eq!(line(id), cmd);
         crate::backends::codex::set_test_version(None);
+    }
+
+    /// Board #177 (A2, R3; round 1 after validator-2's note 11), measured on
+    /// omp 18.15.0 in the live rig and on sound-factory's explainer (18.22.2):
+    /// `omp --resume <id>` of an id its home does not hold prints `Session
+    /// "<id>" not found` and exits to the shell. A restart resumes, by its own
+    /// id, the newest conversation whose header names the launch directory
+    /// (the workspace), or starts fresh when there is none, and the room says
+    /// which. Another directory's conversations do not count (a moved
+    /// project folder leaves its old ones there); a DIRECTORY named like a
+    /// conversation file is not one; a sub-agent's nested file is never one;
+    /// the newest is by the name's start stamp. An id the home holds resumes
+    /// as before. A strict restore refuses, naming the id and the home (#422).
+    #[test]
+    fn an_omp_conversation_not_in_its_home_resumes_the_newest_of_its_directory_or_starts_fresh() {
+        let scratch = crate::config::test_scratch("tmm-relaunch-omp-missing");
+        // A workspace whose name omp's directory encoding changes ('.', ' ').
+        let ws = scratch.join("sound.factory v2");
+        let wss = ws.to_str().unwrap();
+        let home = agent_home(wss, "ex");
+        std::fs::create_dir_all(&home).unwrap();
+        LaunchRecipe { backend: "omp", env: &[], cmd: "omp --x", spawned_by: "", team: None, agent_def: "", member: "", from_member: "", input_mode: "" }.write(&home).unwrap();
+        let own = "01a1b6ad-a3a9-707b-a614-b533f530c85d";
+        let gone = "01a206c6-c8ae-7208-8e95-051215c0d80c";
+        let line = |id: &str| relaunch_line(wss, "ex", Some(id), Some("omp")).unwrap().unwrap();
+        let notice = |id: &str| resume_notice(wss, "ex", Some(id), Some("omp"));
+        let fresh = "fresh conversation: 01a206c6 is not in its home, which holds none for this directory";
+        let conversation = |dir: &str, stamp: &str, id: &str, cwd: &std::path::Path| {
+            let d = home.join("sessions").join(dir);
+            std::fs::create_dir_all(&d).unwrap();
+            let header = serde_json::json!({"type": "session", "version": 3, "id": id, "cwd": cwd.to_string_lossy()});
+            std::fs::write(d.join(format!("{stamp}_{id}.jsonl")), format!("{{\"type\":\"title\",\"v\":1}}\n{header}\n")).unwrap();
+        };
+
+        // No conversation at all (no sessions/ yet): fresh.
+        assert_eq!(line(gone), "omp --x");
+        assert_eq!(notice(gone).as_deref(), Some(fresh));
+
+        // Only another directory's conversation (the project folder moved):
+        // fresh, and the line says 'for this directory'. Its own id still
+        // resumes, since --resume opens any conversation of the home.
+        let other = "01a1a000-0000-7000-8000-00000000e15e";
+        conversation("-work-elsewhere", "2026-11-20T10-00-00-000Z", other, std::path::Path::new("/work/elsewhere"));
+        assert_eq!(line(gone), "omp --x");
+        assert_eq!(notice(gone).as_deref(), Some(fresh));
+        assert_eq!(line(other), format!("omp --x --resume {other}"));
+
+        // A directory named like a conversation file is not one.
+        let cwd_dir = "-sound.factory-v2";
+        std::fs::create_dir_all(home.join("sessions").join(cwd_dir).join(format!("2026-11-07T15-43-15-370Z_{gone}.jsonl"))).unwrap();
+        assert_eq!(line(gone), "omp --x", "a directory is not the conversation");
+        assert_eq!(notice(gone).as_deref(), Some(fresh));
+
+        // A sub-agent's file, nested inside its parent's directory, never counts.
+        let nested = home.join("sessions").join(cwd_dir).join(format!("2026-11-07T15-43-15-370Z_{own}"));
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::write(nested.join("Ascent8.jsonl"), format!("{{\"type\":\"session\",\"id\":\"{gone}\",\"cwd\":\"{wss}\"}}\n")).unwrap();
+        assert_eq!(line(gone), "omp --x", "a sub-agent's file is never a conversation to resume");
+
+        // This directory's conversation: resumed by its own id, never a dead --resume.
+        conversation(cwd_dir, "2026-11-07T15-43-15-370Z", own, &ws);
+        assert_eq!(line(gone), format!("omp --x --resume {own}"));
+        assert_eq!(notice(gone).as_deref(), Some("resumed its newest conversation 01a1b6ad: 01a206c6 is not in its home"));
+        assert_eq!(restart_line("ex", Some(crate::backends::Backend::Omp), Some(crate::backends::Backend::Omp), notice(gone).as_deref()),
+            "[tmm] restarted ex, resumed its newest conversation 01a1b6ad: 01a206c6 is not in its home");
+
+        // Two of this directory's conversations: the newest by its start
+        // stamp, even when the older one was written last.
+        let newer = "01a21000-0000-7000-8000-0000000000aa";
+        conversation(cwd_dir, "2026-11-23T05-00-20-526Z", newer, &ws);
+        conversation(cwd_dir, "2026-11-07T15-43-15-370Z", own, &ws);
+        assert_eq!(line(gone), format!("omp --x --resume {newer}"));
+        assert_eq!(notice(gone).as_deref(), Some("resumed its newest conversation 01a21000: 01a206c6 is not in its home"));
+
+        // The id the home holds: unchanged, no line.
+        assert_eq!(line(own), format!("omp --x --resume {own}"));
+        assert_eq!(notice(own), None);
+        // No id recorded: omp's own --continue, as before, and no line.
+        assert_eq!(relaunch_line(wss, "ex", None, Some("omp")).unwrap().unwrap(), "omp --x --continue");
+        assert_eq!(resume_notice(wss, "ex", None, Some("omp")), None);
+
+        // R3: the strict restore after a reboot refuses the missing id.
+        let err = crate::projects::spawn::relaunch_line_exact(wss, "ex", gone, Some("omp")).unwrap_err();
+        assert!(err.contains(gone) && err.contains(&home.to_string_lossy().to_string()), "names the id and the home: {err}");
+        assert_eq!(crate::projects::spawn::relaunch_line_exact(wss, "ex", own, Some("omp")).unwrap(), format!("omp --x --resume {own}"));
+        std::fs::remove_dir_all(&scratch).ok();
     }
 }

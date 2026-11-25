@@ -713,12 +713,13 @@ impl Backend {
     }
 
     /// The child thread id when a hook payload comes from a SUB-AGENT thread
-    /// of this window's agent rather than the agent itself (board #169). Only
-    /// codex spawns in-process sub-agents whose hooks fire on the parent's
-    /// pane; the other backends never report one.
+    /// of this window's agent rather than the agent itself (board #169). codex
+    /// and omp (board #177) run in-process sub-agents whose hooks fire on the
+    /// parent's pane; the other backends never report one.
     pub fn subagent_thread<'a>(self, payload: &'a serde_json::Value) -> Option<&'a str> {
         match self {
             Backend::Codex => codex::subagent_thread(payload),
+            Backend::Omp => omp::subagent_thread(payload),
             _ => None,
         }
     }
@@ -820,17 +821,19 @@ impl Backend {
     /// The backend's resume dialect on one persisted identity command. `home`
     /// is the agent's isolated home and `agent` its window name, which only
     /// kiro reads: its v3 store is that home, and an id the home does not hold
-    /// for THIS agent must not be resumed (board #379).
+    /// for THIS agent must not be resumed (board #379). omp reads the home
+    /// too: an id it does not hold resumes the newest instead (board #177).
     /// The strict exact-resume line for a restore after a reboot (board
     /// #422), built by each backend's own `resume_command` construction:
-    /// `Some` only when that construction carries the exact `id`.
+    /// `Some` only when that construction carries the exact `id` (and, for
+    /// omp, its home holds that conversation, board #177).
     pub fn resume_exact(self, cmd: &str, id: &str, home: Option<&std::path::Path>, agent: &str) -> Option<String> {
         match self {
             Backend::Kiro => kiro::resume_exact(cmd, id, home, agent),
             Backend::Claude => claude::resume_exact(cmd, id),
             Backend::Codex => codex::resume_exact(cmd, id),
             Backend::Grok => grok::resume_exact(cmd, id),
-            Backend::Omp => omp::resume_exact(cmd, id),
+            Backend::Omp => omp::resume_exact(cmd, id, home),
             Backend::Pi => pi::resume_exact(cmd, id),
             Backend::Kimi => kimi::resume_exact(cmd, id),
             Backend::Dsh => dsh::resume_exact(cmd, id),
@@ -859,11 +862,13 @@ impl Backend {
     /// Why a restart of this backend's agent in `home`, recorded on `id`,
     /// starts a fresh conversation instead of resuming it, in words for the
     /// room (board #74), or `None` when it resumes as `resume_command`
-    /// builds it. Only codex refuses a chat on its own terms (a provider
-    /// switch). Declared in the backend's file.
+    /// builds it: codex refuses a chat on its own terms (a provider switch),
+    /// omp one that is not in its home (board #177). The whole clause the
+    /// room line carries ("fresh conversation: …"). Declared in the backend's file.
     pub fn resume_notice(self, id: Option<&str>, home: &std::path::Path) -> Option<String> {
         match self {
             Backend::Codex => codex::resume_notice(id, home),
+            Backend::Omp => omp::resume_notice(id, home),
             _ => None,
         }
     }
@@ -874,7 +879,7 @@ impl Backend {
             Backend::Claude => claude::resume_command(cmd, id, home),
             Backend::Codex => codex::resume_command(cmd, id, home),
             Backend::Grok => grok::resume_command(cmd, id),
-            Backend::Omp => omp::resume_command(cmd, id),
+            Backend::Omp => omp::resume_command(cmd, id, home),
             Backend::Pi => pi::resume_command(cmd, id),
             Backend::Kimi => kimi::resume_command(cmd, id),
             Backend::Dsh => dsh::resume_command(cmd, id),

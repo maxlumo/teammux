@@ -8,6 +8,8 @@ use std::sync::{Arc, Mutex};
 mod payload;
 #[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
 mod final_read_tests;
+#[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
+mod subagent_tests;
 const MAX_INBOX_BYTES: u64 = 256 * 1024;
 /// The ONE bound on a stored final reply (board #42 AC2): 256 KiB, the bound
 /// every hook payload already has (`MAX_INBOX_BYTES`), so a hook-sourced
@@ -554,19 +556,17 @@ impl AgentNotificationHub {
                 // It writes no fact: a store failure keeps it for a retry.
                 crate::projects::restore_hold::on_session_start(launch, &envelope.pane_id, source).map_err(|e| Consume::Retain(format!("its release could not be recorded ({e})")))?;
             }
-            // Board #28: the conversation this window now runs. After a CLI's
-            // own new-conversation command (claude `/clear`, omp `/new`) this
-            // is the only edge before the next turn's end, and a restart in
-            // between must resume the NEW conversation, never the cleared one.
-            if let Some(id) = envelope.payload.as_object().and_then(|p| string_field(p, &["session_id", "sessionId"])).filter(|id| !id.trim().is_empty()) {
-                let (session, window, _) = envelope.pane()?;
-                self.remember_session(&session, &window, &envelope.backend, id);
-            }
-            // Board #45: the effect a typed `/clear` or `/compact` waits for
-            // (claude; codex `/compact`), so the lines held behind it go now.
-            // A sub-agent's own SessionStart is never the window's.
-            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            // A sub-agent's own SessionStart is never the window's (board #177).
             if crate::backends::Backend::parse(&envelope.backend).and_then(|b| b.subagent_thread(&envelope.payload)).is_none() {
+                // Board #28: the conversation this window now runs. After `/clear` or
+                // omp's `/new` this is the only edge before the turn's end: a restart
+                // in between resumes the NEW conversation, never the cleared one.
+                if let Some(id) = envelope.payload.as_object().and_then(|p| string_field(p, &["session_id", "sessionId"])).filter(|id| !id.trim().is_empty()) {
+                    let (session, window, _) = envelope.pane()?;
+                    self.remember_session(&session, &window, &envelope.backend, id);
+                }
+                // Board #45: the effect a typed `/clear` or `/compact` waits for, so the lines held behind it go now.
+                #[cfg(not(any(target_os = "android", target_os = "ios")))]
                 if let Ok((session, window, _)) = envelope.pane() {
                     crate::projects::delivery::command_session_started(&session, &window, envelope.payload.get("source").and_then(Value::as_str), envelope.produced);
                     // Board #88: pi's ready edge (a backend that declares it).
