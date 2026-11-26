@@ -46,8 +46,8 @@ test('a card top and the lane height never read the lane\u2019s own scroll (revi
 
 test('the Files page takes the strip reserve when its content fills the strip corner (#434 validator on 4500d422)', async () => {
   const files = await readFile(new URL('./Files.svelte', import.meta.url), 'utf8');
-  assert.match(files, /const stripOverContent = \$derived\(!splitEligible \|\| \(view !== 'list' && !wideEnough\)\);/u,
-    'single-pane, or the split with its list hidden below 900px');
+  assert.match(files, /const stripOverContent = \$derived\(!splitEligible \|\| \(view !== 'list' && !listShown\)\);/u,
+    'single-pane, or the split with its list not on screen beside a view (below 900px, or hidden by the person, #179)');
   assert.match(files, /<div class="files"[^>]*class:strip-over=\{stripOverContent\}/u);
   assert.doesNotMatch(source.slice(source.indexOf('<style>')), /--sys-sidebar-h|z-index: \d{3,}/u, 'no private offset, no new layer in the review itself');
 });

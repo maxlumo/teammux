@@ -488,7 +488,8 @@ show it** (board #219, owner 2026-09-20: "files页面里，多显示了折叠左
 and puts `.side-page` on `<main>`, and the page-head room rule is keyed on
 it — Files, Settings and Agents have no sidebar, so no toggle and no indent;
 the collapsed STATE stays app-wide (#200) so hidden Terminal/Board tracks
-keep their rest position. The node is `.shell-side-toggle` (the Board owns a
+keep their rest position. Files's own list toggle beside a view (#179,
+file-handling.md) wears this toggle's glyphs and size but keeps its own state. The node is `.shell-side-toggle` (the Board owns a
 phone-only `.side-toggle` of its own). The rail is brand + tabs again; #215's head
 group and rule went with the toggle (a rule with no reason is not kept).
 Measured at 1440 on Chat, Terminal and Board, open → collapsed → open: the

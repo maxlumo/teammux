@@ -296,6 +296,72 @@ the preview; the initial listing uses all 1394px available. Every touch toolbar
 button measures 44px, not the former 24px. Native pickers/downloads and a full
 App/browser-history workflow remain owner/device acceptance, not fixture claims.
 
+### Beside a view the list can be hidden (board #179, 2026-11-26)
+
+Owner, 2026-11-26 03:38: "文件浏览页面，在预览文件的时候，目录列表是不是也可以做成可以隐藏的".
+Until then the desktop list left the screen only below 900px. Now, beside an
+open view (preview, edit, info, git, downloads), ONE control hides it and the
+same control brings it back. The two-pane markup and its rules moved out of
+`Files.svelte` into `FilesSplit.svelte` with this change, so Files did not grow.
+
+- **Seat.** One node, `position: absolute` at the split's top-left (the list
+  toolbar's first slot). The list's grid track shrinks over its content, which
+  is pinned at its width, so the control stays at the same screen point in both
+  states. Shown, it leads the list's toolbar; hidden, it leads the view's head.
+  Both heads reserve its square (`padding-left`, and a `min-height` of the
+  square plus the toolbar's block inset). This is the shell toggle's #217
+  reasoning. A seat inside the view head would ride the list's 320-520px width
+  away from the pointer (#197). A snippet in whichever head is leftmost would be
+  recreated at each toggle and lose hover and keyboard focus at the moment of
+  use (reviewer, note 4).
+- **Glyph and size.** These are the shell toggle's (app-shell.md, #127/#128).
+  Hidden shows `menu`, shown shows `chevron-left`, as a swap. It uses `variant="icon"`
+  and `inside`, so it has no engaged wash while it stands in the list it
+  discloses. `aria-expanded` and the label (Hide/Show file list) give the
+  state. The square is the split's own `--control-height`, captured once as
+  `--list-toggle`: 28px, or 44×44 under a coarse pointer. It is never the 30px
+  dense pitch of `.compact-tools`. Measured in Chromium (Playwright 1.60.0) at
+  1280 and 1000, dark and light, fine and coarse: the toggle sits at x=52, y=2
+  in both states. Its centre is within 0.5px of the first tool's centre in
+  either head. The ink contrast matches the shell toggle's in every cell; the
+  light/fine `menu` glyph at 3.31:1 is the shared atom's (#180).
+- **State.** `tmux_files_list_hidden` (`files-list.svelte.ts`, the one writer,
+  one storage write per toggle). It is Files's own key. It is not the shell's
+  app-wide collapsed state (#200), which exists because ONE projects sidebar is
+  shared by Chat, Terminal and Board. Files's list is a content listing, and
+  #219 removed the shell toggle from Files for that reason, so hiding a file
+  list never collapses Chat's projects. It is a preference: it survives view
+  changes and the next file opened. The list view ignores it, because the list
+  view IS the list. Hiding is not a navigation: no history entry, Back unchanged.
+- **`listShown` is still the one condition**, now `splitEligible && wideEnough &&
+  !listHidden`. Everything keyed on it follows: the server door moves into the
+  view's head (#366), GitPanel's `lead`, Show in folder's one-pane path (it lists
+  the folder in the list view and does not unhide), the leave-editor guard,
+  `stripOverContent` (the status strip is then over the view), and the
+  SideHandle, which is not rendered while the list is hidden. A hidden list
+  stays MOUNTED, `inert` and, at rest, `visibility: hidden`: it is out of the
+  tab order and the accessibility tree, and its scroll position, open panels
+  and selection are the ones it had when it comes back (the DOM is never
+  rebuilt; reviewer, P2 on 1ee4463f).
+- **Motion.** Motion uses the one reveal mechanism (`hub/reveal.ts`). Beside a
+  view `.files-split` changes from the flex row it was into a GRID, because
+  the reveal moves a grid track: its first track is `--files-list-w ×
+  --side-open`, the view takes `minmax(0, 1fr)`. In the list view (no view
+  open) it stays the flex row and the list fills it. `--side-open` is registered `inherits: false`, so the split
+  declares its own rest value (`1`, and `0` with `.list-hidden`) as the Hub's
+  grid does (reviewer, note 4). `pinTrack(list, 'end')` + `moveTrack(split,
+  '--side-open', …)` on `--t-move`; under reduced motion it cuts.
+- **Below 900px in forced Desktop** nothing changed (leader ruling 1): the list is
+  `display: none` beside a view, the split's track is 0, and no control is
+  offered, because a control that cannot show the list would be false. The
+  same holds on the phone and in the Hub drawer (`singlePane`).
+
+Pins: `Files.list-toggle.mount.test.ts` (hide/show, door, SideHandle, one write
+per toggle, remembered across a view change, absent at 717 forced Desktop, 390
+and in the drawer) and `Files.source.test.ts` (one node, the glyph swap, no
+shell state, the one key, the one reveal mechanism and tempo, the split's own
+rest value).
+
 ### An image preview opens the one Lightbox (board #188, 2026-09-12)
 
 Owner: "预览图片的时候，要能够点击图片全屏放大，最好图片这种增加在图片上的触摸板两指放大

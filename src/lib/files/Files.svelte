@@ -45,7 +45,7 @@
   import { anchorOf } from '../ui/placement.ts';
   import { systemOwnsContextMenu } from '../ui/native-context-menu.ts';
   import { copyActions, entryToolActions, visibleToolCount } from './file-tools.ts';
-  import SideHandle from '../ui/SideHandle.svelte';
+  import FilesSplit from './FilesSplit.svelte';
   import GitPanel from './GitPanel.svelte';
   import { hoverInfo, infoPress, touchInfo } from '../ui/hover.ts';
   import { JUMP_HIT_MS, revealMs } from '../ui/motion.ts';
@@ -61,6 +61,7 @@
   import { handlePathLinkClick, resolvePathRef } from '../core/path-links.ts';
   import { uploadProgress, uploadSummary } from './file-upload.ts';
   import { uploadFile, UploadCancelled, UploadFailed } from './http-upload.ts';
+  import { filesList } from './files-list.svelte.ts';
 
   // This server's Files record — memory and download rows together — and its
   // RPCs, from the scope this subtree is bound to (board #335 ②b-2-1, ②b-3),
@@ -219,8 +220,11 @@
    * AND the 900px the stylesheet's `.preview-open .files-left` rule needs —
    * forced Desktop below 900 takes the split DOM yet hides the list. The ONE
    * condition for whether a view's own header carries the server door: the
-   * list's path row carries it whenever the list is visible. */
-  const listShown = $derived(splitEligible && wideEnough);
+   * list's path row carries it whenever the list is visible. The person can
+   * hide it beside a view (#179, `filesList`); the list view IS the list. */
+  const listCanShow = $derived(splitEligible && wideEnough && view !== 'list');
+  const listHidden = $derived(listCanShow && filesList.hidden);
+  const listShown = $derived(splitEligible && wideEnough && !listHidden);
   /** The fixed system-status strip (App's `.sys-sidebar`, bottom-left over
    * the sidebar width) is over THIS page's content, not over the list
    * column that reserves its height (#434 validator on 4500d422): the
@@ -228,7 +232,7 @@
    * one reserve rule then gives the page the same `--sys-sidebar-h` bottom
    * the sidebars take, so a bottom control (the review fold, Show all lines)
    * is never under the strip. */
-  const stripOverContent = $derived(!splitEligible || (view !== 'list' && !wideEnough));
+  const stripOverContent = $derived(!splitEligible || (view !== 'list' && !listShown));
 
   $effect(() => {
     const onResize = () => { wideEnough = window.innerWidth >= SPLIT_MIN_WIDTH; };
@@ -2028,6 +2032,15 @@
     </div>
 {/snippet}
 
+{#snippet splitView()}
+  {#if view === 'preview'}{@render previewPanel()}
+  {:else if view === 'edit'}{@render editPanel()}
+  {:else if view === 'info'}{@render infoPanel()}
+  {:else if view === 'git'}<GitPanel bind:this={gitPanelRef} {cwd} {fontSize} lead={listShown ? null : serverDoor} onOpenFile={(entry) => { fromGit = true; openEntry(entry); }} onClose={() => { view = 'list'; }} />
+  {:else if view === 'local'}{@render localPanel()}
+  {/if}
+{/snippet}
+
 {#snippet folderDoor()}<CommandButton variant="icon" icon="folder" label={t('filesShowInFolder')} onclick={showInFolder} />{/snippet}
 
 {#snippet previewPanel()}
@@ -2242,27 +2255,8 @@
     <div class="error appear">{error}</div>
   {/if}
   {#if splitEligible}
-    <!-- Desktop: folder browser (left) | draggable splitter | preview (right). -->
-    <div class="files-split" class:preview-open={view !== 'list'}>
-      <!-- A content listing owns its width, independently of app navigation. -->
-      <div class="files-left">
-        {#if view !== 'list'}
-          <SideHandle varName="--files-list-w" storeKey="tmux_files_list_w"
-            min={LIST_WIDTH.min} max={LIST_WIDTH.max} def={LIST_WIDTH.default} label={t('filesResizeList')} />
-        {/if}
-        {@render listPanel()}
-      </div>
-      {#if view !== 'list'}
-      <div class="files-right">
-        {#if view === 'preview'}{@render previewPanel()}
-        {:else if view === 'edit'}{@render editPanel()}
-        {:else if view === 'info'}{@render infoPanel()}
-        {:else if view === 'git'}<GitPanel bind:this={gitPanelRef} {cwd} {fontSize} lead={listShown ? null : serverDoor} onOpenFile={(entry) => { fromGit = true; openEntry(entry); }} onClose={() => { view = 'list'; }} />
-        {:else if view === 'local'}{@render localPanel()}
-        {/if}
-      </div>
-      {/if}
-    </div>
+    <!-- Desktop: folder browser (left) | draggable splitter | the open view (right). -->
+    <FilesSplit open={view !== 'list'} canHide={listCanShow} shown={listShown} bounds={LIST_WIDTH} list={listPanel} view={splitView} />
   {:else}
     <!-- Mobile / narrow / touch: single-pane view chain (unchanged). -->
     {#if view === 'list'}{@render listPanel()}
@@ -2339,22 +2333,7 @@
     .files.snap { transition: none; }
   }
 
-  /* Desktop two-pane: folder browser | splitter | preview. The columns must be
-     flex-column themselves so each panel's sticky header (flex-shrink:0) +
-     scrollable body (flex:1; overflow) constrain correctly — `.files` gave them
-     that in single-pane mode; here the columns must. */
-  .files-split { display: flex; flex: 1; min-width: 0; min-height: 0; width: 100%; }
-  .files-left, .files-right {
-    display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden;
-  }
-  /* Listing width is a content budget, not the global navigation width. */
-  .files-left { position: relative; flex: 1; width: 100%; background: var(--bg2); }
-  .preview-open .files-left { flex: none; width: var(--files-list-w, var(--files-list-default)); }
-  .files-right { flex: 1; border-left: 1px solid var(--border); }
-  @media (max-width: 899px) {
-    /* Forced desktop on a narrow screen retains the same Back/view chain. */
-    .preview-open .files-left { display: none; }
-  }
+  /* The desktop two-pane's own rules live in FilesSplit.svelte (#179). */
 
   /* The server door (#358, #366): a small pill at the head of the path line
      (and of each one-pane view's header) — the ONE tag atom at --fs-micro,

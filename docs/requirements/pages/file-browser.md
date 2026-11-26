@@ -45,6 +45,11 @@ directory, or the server's home directory when no session is open yet.
   preview its independent, resizable width defaults to 400px (320-520px), not
   the global navigation sidebar width. File sizes sit to the right of complete
   names, on the same row; ordinary file and folder rows share a height.
+- Beside an open view on desktop (two panes, 900px and wider), one control at the
+  list's top-left hides the list and the same control brings it back (#179); the
+  choice is remembered on the device (`tmux_files_list_hidden`), the list view
+  always shows the list, and there is no control on the phone, in the Hub drawer
+  or below 900px.
 - Bookmark panel (star current dir, scrollable saved paths of folders and files, #494)
 - Recent files panel (last 20 opened files, scrollable, capped to 40vh)
 - File preview: Markdown (rendered through the shared safe renderer, `core/markdown.ts`, + mermaid + KaTeX), CSV (table), code (syntax highlighted; the lined view shows the first 3000 lines with a "Show all N lines" button), HTML (sandboxed iframe), PDF (pdf.js), images (the whole picture fits the preview body on every layout, letterboxed, never clipped, and a smaller one keeps its natural size (#130); tap → the fullscreen Lightbox with pinch/wheel zoom and a download button for the file shown (#447); a trackpad pinch on the inline image opens it instead of zooming the page), video (the browser's `<video>` streaming ranges from the signed `/dl` URL — mp4/m4v/webm/mov/mkv/ogv, any size — under our own controls (#453): a tap shows or hides the bar, a drag on the position bar commits one seek on release, speed is in More, mute only (no volume range), fullscreen where the host gives it and picture-in-picture where the API exists; until the first frame is on screen the box shows our own placeholder tile, never the WebView's default poster (#470); design-docs/features/file-handling.md), audio (our player on the same stream — mp3 (`audio/mpeg`), m4a (`audio/mp4`), aac (`audio/aac`), ogg/oga/opus (`audio/ogg`), wav, flac, weba (`audio/webm`), any size; no waveform, playlist, background playback or cover art; hiding the page — a tab or server switch — pauses video and audio, and showing it again never plays). pdf.js, mermaid and highlight.js load on first use, not at startup.

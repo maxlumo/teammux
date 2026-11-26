@@ -4,6 +4,8 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 
 const source = await readFile(new URL('./Files.svelte', import.meta.url), 'utf8');
+// The desktop two-pane, moved out of Files by board #179.
+const split = await readFile(new URL('./FilesSplit.svelte', import.meta.url), 'utf8');
 // The download attempt moved out of Files (board #447): its rules are pinned where the text lives.
 const saveFile = await readFile(new URL('./save-file.ts', import.meta.url), 'utf8');
 // Files' drop helpers, moved unchanged by board #151 (the pins below read them where they live).
@@ -399,16 +401,16 @@ test('the door is a small pill at the head of the path line, not a row of its ow
   // column is ON SCREEN (two panes AND >= 900px — forced Desktop below 900
   // takes the split DOM yet hides the list; #366 review P1), not which DOM
   // branch renders.
-  assert.match(source, /const listShown = \$derived\(splitEligible && wideEnough\);/u, 'the list is visible: split AND the 900 the stylesheet needs');
-  assert.match(source, /@media \(max-width: 899px\) \{[^}]*\.preview-open \.files-left \{ display: none; \}/u, 'the stylesheet rule that condition mirrors (SPLIT_MIN_WIDTH 900)');
+  assert.match(source, /const listShown = \$derived\(splitEligible && wideEnough && !listHidden\);/u, 'the list is visible: split AND the 900 the stylesheet needs AND not hidden by the person (#179)');
+  assert.match(split, /@media \(max-width: 899px\) \{[^}]*\.preview-open \.files-left \{ display: none; \}/u, 'the stylesheet rule that condition mirrors (SPLIT_MIN_WIDTH 900)');
   // The two numbers are one breakpoint (reviewer calibration on cef81bdd):
   // the JS width the list needs and the CSS width below which it hides.
-  const split = Number(/const SPLIT_MIN_WIDTH = (\d+);/u.exec(source)?.[1]);
-  assert.ok(Number.isFinite(split), 'SPLIT_MIN_WIDTH is a literal const');
+  const splitMin = Number(/const SPLIT_MIN_WIDTH = (\d+);/u.exec(source)?.[1]);
+  assert.ok(Number.isFinite(splitMin), 'SPLIT_MIN_WIDTH is a literal const');
   assert.match(source, /let wideEnough = \$state\([^)]*window\.innerWidth >= SPLIT_MIN_WIDTH\);/u, 'wideEnough reads it at init');
   assert.match(source, /wideEnough = window\.innerWidth >= SPLIT_MIN_WIDTH;/u, 'and on every resize');
-  const hides = [...source.matchAll(/@media \(max-width: (\d+)px\) \{[^}]*\.preview-open \.files-left \{ display: none; \}/gu)].map((m) => Number(m[1]));
-  assert.deepEqual(hides, [split - 1], `the one rule hiding the list is max-width: ${split - 1}px — SPLIT_MIN_WIDTH - 1`);
+  const hides = [...`${source}${split}`.matchAll(/@media \(max-width: (\d+)px\) \{[^}]*\.preview-open \.files-left \{ display: none; \}/gu)].map((m) => Number(m[1]));
+  assert.deepEqual(hides, [splitMin - 1], `the one rule hiding the list is max-width: ${splitMin - 1}px — SPLIT_MIN_WIDTH - 1`);
   assert.equal(after.match(/\{#if !listShown\}\{@render serverDoor\(\)\}\{\/if\}/gu)?.length, 4, 'preview, edit, downloads, info');
   assert.equal(source.match(/<GitPanel bind:this=\{gitPanelRef\} \{cwd\} \{fontSize\} lead=\{listShown \? null : serverDoor\}/gu)?.length, 2, 'git, on both layouts chains');
   assert.doesNotMatch(source, /!splitEligible\}\{@render serverDoor|lead=\{splitEligible/u, 'no door decision reads the DOM branch');
@@ -492,4 +494,21 @@ test('Show in folder: the owner token is bound to Files\' owner, and every own-p
   assert.match(source, /function openGitView\(\) \{\n {4}reveals\.retire\(\); view = 'git';/u, 'the Git view retires it');
   assert.match(source, /async function openLocalFiles\(\) \{\n {4}reveals\.retire\(\);[^\n]*\n {4}try \{\n {6}await readDownloads\(\);/u, 'the Downloads TAP retires it, before the door\'s own read (round 3, note 38)');
   assert.match(source, /const current = \(\) => alive && reveals\.live\(token\) && !\(single && isEdited\);/u, 'the belt: a single pane never lands over unsaved text');
+});
+
+test('#179: ONE list toggle wearing the shell toggle\'s two glyphs, Files\'s own state, not the shell\'s', async () => {
+  const pref = await readFile(new URL('./files-list.svelte.ts', import.meta.url), 'utf8');
+  const both = `${source}${split}`;
+  assert.equal([...both.matchAll(/class="files-list-toggle/gu)].length, 1, 'one node, never one per head');
+  assert.match(split, /<div class="files-list-toggle">\s*<CommandButton variant="icon" iconOnly icon=\{shown \? 'chevron-left' : 'menu'\} expanded=\{shown\} inside\n/u, '#128\'s swap through Icon, variant icon');
+  assert.doesNotMatch(both, /shell-side-toggle|hubPrefs|setSidebarCollapsed/u, 'not the app-wide #200 state (#219)');
+  assert.match(source, /const listShown = \$derived\(splitEligible && wideEnough && !listHidden\);/u, 'listShown stays the ONE condition, extended');
+  assert.match(source, /<FilesSplit open=\{view !== 'list'\} canHide=\{listCanShow\} shown=\{listShown\}/u, 'the split is told, never decides');
+  assert.match(split, /\{#if shown && open\}\s*<SideHandle/u, 'no SideHandle while hidden');
+  assert.equal([...`${both}${pref}`.matchAll(/'tmux_files_list_hidden'/gu)].length, 1, 'one key, named once, in its one writer');
+  assert.doesNotMatch(pref, /navPush|history/u, 'hiding is not a navigation');
+  assert.match(pref, /pinTrack\(list, 'end'\)[\s\S]*moveTrack\(split, '--side-open'/u, 'the one reveal mechanism');
+  assert.match(split, /\.files-split:global\(\.moving\) \{ transition: --side-open var\(--t-move\) ease-out; \}/u, 'the one move tempo');
+  assert.match(split, /\.files-split\.list-hidden \{ --side-open: 0; \}/u, 'the split declares its own rest value');
+  assert.match(split, /\.files-split \{ --list-toggle: var\(--control-height\); \}/u, 'the square is the control height (44 under coarse), never the dense pitch');
 });

@@ -4,6 +4,9 @@ import { readFile } from 'node:fs/promises';
 
 const source = await readFile(new URL('./Files.svelte', import.meta.url), 'utf8');
 const style = source.slice(source.indexOf('<style>'));
+// The desktop two-pane moved to FilesSplit.svelte (board #179): its pins read it there.
+const split = await readFile(new URL('./FilesSplit.svelte', import.meta.url), 'utf8');
+const splitStyle = split.slice(split.indexOf('<style>'));
 
 test('Files uses named shared tools rather than a private 24px dialect (#157)', () => {
   assert.match(source, /import CommandButton from '\.\.\/ui\/CommandButton\.svelte'/u);
@@ -16,9 +19,10 @@ test('Files uses named shared tools rather than a private 24px dialect (#157)', 
 });
 
 test('the empty preview yields its space and file names do not lose to size metadata (#157)', () => {
-  assert.match(source, /class:preview-open=\{view !== 'list'\}/u);
-  assert.match(source, /varName="--files-list-w" storeKey="tmux_files_list_w"/u);
-  assert.doesNotMatch(style, /\.files-left \{[^}]*width: var\(--sidebar-w\)/u);
+  assert.match(source, /<FilesSplit open=\{view !== 'list'\}/u);
+  assert.match(split, /class:preview-open=\{open\}/u);
+  assert.match(split, /varName="--files-list-w" storeKey="tmux_files_list_w"/u);
+  assert.doesNotMatch(splitStyle, /\.files-left \{[^}]*width: var\(--sidebar-w\)/u);
   assert.match(style, /\.file-name \{[^}]*white-space: pre-wrap;[^}]*overflow-wrap: anywhere/u);
   assert.doesNotMatch(style, /\.file-name \{[^}]*overflow-x: auto/u);
   // The owner's03:00 revision deliberately retires #157's size-below rule.
@@ -74,7 +78,7 @@ test('Files confirmations name the scope and keep errors/Discard semantics in th
 
 test('long code cannot expand the Files flex item beyond its allocated pane (#157)', () => {
   assert.match(style, /\.files \{[^}]*min-width: 0/u);
-  assert.match(style, /\.files-split \{[^}]*min-width: 0/u);
+  assert.match(splitStyle, /\.files-split \{[^}]*min-width: 0/u);
 });
 
 test('the session-directory tool wears the house (board #194)', () => {

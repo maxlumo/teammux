@@ -65,6 +65,8 @@ const GLOBAL: Record<string, Record<string, string>> = {
   // by host, SERVER and project, so a record is only ever read back for its own server's page.
   'hub/page-fields.ts': { records: 'keyed by host, server and project; read only for its own server' },
   'app/shortcuts.svelte.ts': { state: 'a preference' },
+  // Files's list hidden beside a view (board #179): the person's per-device preference, like tmux_files_list_w.
+  'files/files-list.svelte.ts': { hidden: 'a preference of this device, not of a server' },
   // The person's and the window's Hub preferences (feed level, tool-row cap,
   // sidebar collapse). ONE owner however many servers are on screen, which is
   // the point: a shared storage key is not shared state, and two live
