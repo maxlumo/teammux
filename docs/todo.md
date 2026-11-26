@@ -336,6 +336,12 @@
   R4 on #177 left it). A moved or renamed project folder gets a fresh start
   although its conversations are in the home: omp scopes conversations by
   cwd, and the room line now says "none for this directory".
+- A turn's reply edge keeps at most `MAX_REPLY_TARGETS` = 32 distinct
+  requesters (`agent_notifications.rs`, a memory bound), while `agent_cap` now
+  allows up to 64 agents in a project (#178). A turn that carries more than 32
+  requests returns its final to the earliest 32 only. Not reachable with the
+  default of 16; raise the bound with the cap if a project ever runs that
+  many (builder, #178 note 5).
 
 - A conversation id learned less than 20 s before a gateway restart is lost
   (board #177, leader's ruling R4; inferred, not measured). The hub keeps the
