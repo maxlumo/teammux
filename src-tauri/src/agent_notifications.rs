@@ -1632,8 +1632,8 @@ fn recovered_targets(session: &str, window: &str) -> Vec<String> {
 /// bounded by PEOPLE, never by inputs (orchestrator, #256 review: cap the
 /// deduplicated requesters, not the prompts). A turn keeps its EARLIEST
 /// requesters when it hits the cap, so the one who opened it is never the
-/// one dropped; a project has at most `SPAWN_CAP` agents, so real turns sit
-/// far below it.
+/// one dropped; a project runs at most `config::agent_cap()` agents (16 by
+/// default, 64 at most, board #178), so real turns sit below it.
 const MAX_REPLY_TARGETS: usize = 32;
 
 fn join_targets(targets: &mut Vec<String>, more: Vec<String>) {

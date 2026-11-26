@@ -313,8 +313,9 @@ completion).
   team editor. Shared guidance is labelled **Team rules** and is injected into
   every member. Member cards are readable summaries that expand one at a time;
   the expanded bare-agent prompt uses a full-width editor, and compact layouts
-  stack every field into one column. At most 8 agents after sub-team expansion
-  (the spawn cap).
+  stack every field into one column. At most `agent_cap` agents after sub-team
+  expansion (config.toml, default 16); the server judges it at save, and the
+  editor shows the member count with no limit of its own (board #178).
   MCP servers (the MCP section, and inline servers inside an agent or team
   definition) never show a secret: every env and header value reads `"<set>"`,
   and saving it keeps the stored value; replacing it changes the value and

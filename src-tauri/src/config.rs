@@ -35,6 +35,10 @@ struct FileConfig {
     // peer, as before. Read loosely (any TOML value) so a wrong shape turns
     // only this key off, never the whole file. config.toml only.
     trusted_proxies: Option<toml::Value>,
+    // How many managed agents one project may run at once (board #178,
+    // `agent_cap()`). Read loosely, like trusted_proxies: a wrong shape costs
+    // this key only. Read at every spawn and team expansion.
+    agent_cap: Option<toml::Value>,
 }
 
 #[derive(Clone)]
@@ -100,6 +104,54 @@ pub fn kiro_engine() -> String {
         })
         .unwrap_or_default();
     normalize_engine(&raw)
+}
+
+/// The agent cap when nothing valid is set (board #178). The owner said 8 was
+/// too small and gave no number; 16 is the leader's choice (2026-11-26).
+pub const AGENT_CAP_DEFAULT: usize = 16;
+/// The largest agent cap accepted; a larger value is a typo, not a plan.
+pub const AGENT_CAP_MAX: usize = 64;
+
+/// How many managed agents one project may run at once — the ONE reader of
+/// the cap (board #178; until then a constant 8 in spawn.rs): `AGENT_CAP` env,
+/// else `agent_cap` in config.toml, else 16. Side-effect free and read at
+/// every spawn and team expansion, so a change applies with no gateway
+/// restart. An unreadable file is unset.
+pub fn agent_cap() -> usize {
+    let file = std::fs::read_to_string(config_path())
+        .ok()
+        .and_then(|t| toml::from_str::<FileConfig>(&t).ok())
+        .and_then(|c| c.agent_cap);
+    agent_cap_from(std::env::var("AGENT_CAP").ok().as_deref(), file.as_ref())
+}
+
+/// The cap from one env value and one file value (`agent_cap`): a whole
+/// number 1..=64, else the default with a note on stderr — never a 0 that
+/// would refuse every hire.
+fn agent_cap_from(env: Option<&str>, file: Option<&toml::Value>) -> usize {
+    let (key, value) = match (env.map(str::trim).filter(|v| !v.is_empty()), file) {
+        (Some(v), _) => ("AGENT_CAP", v.parse::<i64>().map_err(|_| format!("{v:?}"))),
+        (None, Some(v)) => ("agent_cap", v.as_integer().ok_or_else(|| v.to_string())),
+        (None, None) => return AGENT_CAP_DEFAULT,
+    };
+    match value {
+        Ok(n) if (1..=AGENT_CAP_MAX as i64).contains(&n) => n as usize,
+        Ok(n) => agent_cap_note(key, &n.to_string()),
+        Err(shown) => agent_cap_note(key, &shown),
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test seam (#178 round 2): how many cap notes this thread has said.
+    pub(crate) static AGENT_CAP_NOTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn agent_cap_note(key: &str, shown: &str) -> usize {
+    #[cfg(test)]
+    AGENT_CAP_NOTES.with(|n| n.set(n.get() + 1));
+    eprintln!("config: {key} {shown} is not a whole number from 1 to {AGENT_CAP_MAX} — using {AGENT_CAP_DEFAULT}");
+    AGENT_CAP_DEFAULT
 }
 
 pub fn normalize_engine(raw: &str) -> String {
@@ -360,7 +412,7 @@ fn optional_env_override(value: Option<String>, fallback: Option<String>) -> Opt
 }
 
 /// The environment variables that override config.toml (`Config::load`).
-pub const ENV_OVERRIDES: &[&str] = &["HOST", "PORT", "TOKEN", "TMUX_SOCKET", "TLS_CERT", "TLS_KEY", "SCROLLBACK", "DISCONNECT_GRACE_SECS", "KIRO_ENGINE"];
+pub const ENV_OVERRIDES: &[&str] = &["HOST", "PORT", "TOKEN", "TMUX_SOCKET", "TLS_CERT", "TLS_KEY", "SCROLLBACK", "DISCONNECT_GRACE_SECS", "KIRO_ENGINE", "AGENT_CAP"];
 
 impl Config {
     /// Where a client on THIS machine reaches the gateway this config
@@ -687,6 +739,30 @@ fn harden_path_0600(_path: &std::path::Path) {}
 
 #[cfg(all(test, unix))]
 mod tests {
+
+    /// Board #178: the agent cap's door. Unset → 16; a whole number 1..=64
+    /// from the file or the env (env wins); anything else → 16, never a 0
+    /// that would refuse every hire.
+    #[test]
+    fn the_agent_cap_reads_env_over_file_and_falls_back_to_16() {
+        let file = |t: &str| toml::from_str::<FileConfig>(t).unwrap().agent_cap;
+        assert_eq!(agent_cap_from(None, None), 16, "unset");
+        assert_eq!(agent_cap_from(None, file("agent_cap = 24").as_ref()), 24, "the file");
+        assert_eq!(agent_cap_from(Some("12"), file("agent_cap = 24").as_ref()), 12, "env over file");
+        assert_eq!(agent_cap_from(Some(" "), file("agent_cap = 24").as_ref()), 24, "a blank env is unset");
+        assert_eq!(agent_cap_from(None, file("agent_cap = 1").as_ref()), 1);
+        assert_eq!(agent_cap_from(None, file("agent_cap = 64").as_ref()), 64);
+        for bad in ["agent_cap = 0", "agent_cap = -3", "agent_cap = 65", "agent_cap = 2.5", "agent_cap = \"many\"", "agent_cap = true"] {
+            assert_eq!(agent_cap_from(None, file(bad).as_ref()), 16, "{bad}");
+        }
+        for bad in ["0", "x", "65", "-1", "8.0"] {
+            assert_eq!(agent_cap_from(Some(bad), None), 16, "env {bad}");
+        }
+        // A wrong shape costs this key only: the rest of the file still loads.
+        let text = "agent_cap = \"many\"\nport = 19879\n";
+        assert!(validate_file(text).is_ok());
+        assert_eq!(toml::from_str::<FileConfig>(text).unwrap().port, Some(19879));
+    }
 
     /// Board #323: the service view reads config.toml ALONE (the environment
     /// is never consulted), and the read-only view creates nothing.

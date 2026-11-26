@@ -55,7 +55,7 @@ pub(crate) fn team_availability(
         return json!({ "state": "unknown" });
     }
     let base = |n: &str| agents.iter().find(|a| a.name == n).map(|a| a.backend.clone());
-    match super::teams::expand(team, lookup, usize::MAX).ok().and_then(|flat| super::teams::unavailable_member(&flat, &base, grey)) {
+    match super::teams::expand(team, lookup, None).ok().and_then(|flat| super::teams::unavailable_member(&flat, &base, grey)) {
         Some(mut why) => {
             why["state"] = json!("unavailable");
             why
@@ -423,7 +423,8 @@ pub fn teams_save_based(def: &Value) -> Result<Value, TeamRefusal> {
             store.teams_list()?.into_iter().map(|t| t.name).collect(),
         ))
     })?;
-    let members = teams::validate(&team, &known, &known_teams, spawn::SPAWN_CAP)?;
+    let cap = crate::config::agent_cap(); // read ONCE per save: one note for an invalid value (#178 note 20)
+    let members = teams::validate(&team, &known, &known_teams, cap)?;
     // Nesting: the EXPANSION must be acyclic and fit the cap — including the
     // saved team itself, so a team cannot be made to reach itself by editing
     // a sub-team later either (the sub-team's save runs this same check with
@@ -433,10 +434,10 @@ pub fn teams_save_based(def: &Value) -> Result<Value, TeamRefusal> {
         if n == saved.name { return Ok(Some(saved.clone())); }
         team_get(n)
     };
-    teams::expand(&team, &lookup, spawn::SPAWN_CAP)?;
+    teams::expand(&team, &lookup, Some(cap))?;
     for t in with_store(|store| store.teams_list())? {
         if t.name != team.name && teams::parse_members(&t).map(|ms| ms.iter().any(|m| m.team.trim() == team.name)).unwrap_or(false) {
-            teams::expand(&t, &lookup, spawn::SPAWN_CAP).map_err(|e| format!("saving would break team '{}': {e}", t.name))?;
+            teams::expand(&t, &lookup, Some(cap)).map_err(|e| format!("saving would break team '{}': {e}", t.name))?;
         }
     }
     for m in &members {

@@ -637,7 +637,6 @@
   // A member has exactly one source: a BARE coding backend configured here, a
   // registry agent inherited whole, or a sub-team inherited whole. Only the
   // bare source owns prompt / Skills / MCP in this editor.
-  const TEAM_MAX = 8; // mirrors the server's spawn cap (validated there too, on the EXPANSION)
   const blankMember = () => ({ name: '', base: defs[0]?.name ?? '', team: '', role: '', model: '', effort: '', input_mode: '', agent: null, expanded: true });
   /** A bare member's draft: its stored agent, or (none) a new one, which
    * starts in its backend's default mode (#336). */
@@ -707,7 +706,7 @@
     });
   }
   function addMember() {
-    if (saving || !editingTeam || editingTeam.members.length >= TEAM_MAX) return;
+    if (saving || !editingTeam) return;
     editingTeam.members = [
       ...editingTeam.members.map((member) => ({ ...member, expanded: false })),
       blankMember(),
@@ -1265,7 +1264,7 @@
           <div class="config-fields">
           <div class="members-head">
             <span class="config-field-label">{t('teamsMembers')}</span>
-            <span class="members-count">{editingTeam.members.length}/{TEAM_MAX}</span>
+            <span class="members-count">{editingTeam.members.length}</span>
           </div>
           {#each editingTeam.members as m, i (i)}
             <div class="member" class:open={m.expanded}>
@@ -1405,11 +1404,7 @@
               {/if}
             </div>
           {/each}
-          {#if editingTeam.members.length < TEAM_MAX}
-            <div><CommandButton icon="plus" label={t('teamsAddMember')} disabled={saving || removing} onclick={addMember} /></div>
-          {:else}
-            <p class="hint">{t('teamsMax').replace('{n}', String(TEAM_MAX))}</p>
-          {/if}
+          <div><CommandButton icon="plus" label={t('teamsAddMember')} disabled={saving || removing} onclick={addMember} /></div>
         </div>
       </fieldset></div>
     {:else if editing}

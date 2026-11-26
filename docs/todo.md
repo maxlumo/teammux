@@ -95,7 +95,7 @@
   loss went with the index → name round-trip. Identical-body receipts and
   delivery backpressure followed (board #122, 2026-09-09: duplicates are
   distinct promises settled count-wise per echo, v21; one mutex per pane
-  target inside `send_command` serializes bursts). `SPAWN_CAP` counts managed
+  target inside `send_command` serializes bursts). The spawn cap counts managed
   agents only since board #126 (2026-09-09) — the cluster is closed.
 - [ ] Backend parity, blocked on measurement rather than effort: claude's
   `/` palette is not transcribed (mechanical once captured — transcribe the

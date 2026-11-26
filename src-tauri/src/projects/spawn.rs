@@ -29,13 +29,6 @@ pub mod restart_notice;
 
 use super::store::RegAgent;
 
-/// Max agents per project for `spawn` — a lead that needs more than this is
-/// fanning out instead of thinking (and each window burns real tokens).
-/// Agent windows per project. 4 until 2026-09-02; raised for NESTED teams
-/// (owner: the dev squad includes the four-reviewer board), so 8 = a squad of
-/// four plus its review board. Still counts every agent-looking window.
-pub const SPAWN_CAP: usize = 8;
-
 /// How many of the project's windows count against the spawn cap: MANAGED
 /// agents only (board #126). The cap is fan-out control — how many agents
 /// this app will run at once for one project (tmm-cli.md: "a resource gate
@@ -243,11 +236,17 @@ fn check_def(def: &RegAgent) -> Result<(), String> {
 
 /// The cap counts MANAGED agents only (board #126) — see managed_window_count.
 fn check_cap(workspace: &str, panes: &[tmux::TmuxPane]) -> Result<(), String> {
-    let agent_windows = managed_window_count(workspace, panes);
-    if agent_windows >= SPAWN_CAP {
-        return Err(format!("project already has {agent_windows} agents (cap {SPAWN_CAP}) — finish or close one first"));
+    let (agent_windows, cap) = (managed_window_count(workspace, panes), crate::config::agent_cap());
+    if agent_windows >= cap {
+        return Err(format!("project already has {agent_windows} agents (agent_cap {cap}) — raise agent_cap in config.toml or finish one"));
     }
     Ok(())
+}
+
+/// Team expansion counts its LEAVES against the same cap (`check_cap`).
+fn check_team_cap(team_name: &str, new: usize, existing: usize) -> Result<(), String> {
+    let cap = crate::config::agent_cap();
+    (existing + new <= cap).then_some(()).ok_or_else(|| format!("team '{team_name}' expands to {new} agents and the project already has {existing} (agent_cap {cap}) — raise agent_cap in config.toml or stop some first"))
 }
 
 /// Open the window and start the CLI in it: everything AFTER an agent has been
@@ -753,7 +752,7 @@ fn team_member_def(workspace: &str, team_path: &str, member: &str, window_name: 
             return Ok(None);
         }
     }
-    let flat = super::teams::expand(&team, &|n| super::team_get(n), SPAWN_CAP).map_err(cannot(format!("team '{root}'")))?;
+    let flat = super::teams::expand(&team, &|n| super::team_get(n), None).map_err(cannot(format!("team '{root}'")))?;
     let Some(f) = flat.iter().find(|f| f.path == team_path && f.member.name.trim() == member) else { return Ok(None) };
     *kind = member_kind(f);
     let base = match f.member.base.trim() {
@@ -1307,9 +1306,7 @@ pub fn set_agent_team(workspace: &str, window_name: &str, team: &str, seed: &dyn
 /// reads it (`teams::member_role`; reviewer P2-1: sub-teams may each have a
 /// `dev`).
 pub fn team_mates(workspace: &str, root: &str, window_name: &str) -> Vec<(String, String)> {
-    let flat = super::team_get(root).ok().flatten()
-        .and_then(|t| super::teams::expand(&t, &|n| super::team_get(n), SPAWN_CAP).ok())
-        .unwrap_or_default();
+    let flat = super::team_get(root).ok().flatten().and_then(|t| super::teams::expand(&t, &|n| super::team_get(n), None).ok()).unwrap_or_default();
     team_homes(workspace, root).into_iter()
         .filter(|(w, _, _)| w != window_name)
         .map(|(w, path, member)| { let role = super::teams::member_role(&flat, &path, &member); (w, role) })
@@ -1344,7 +1341,7 @@ fn check_join(workspace: &str, root: &str) -> Result<(), String> {
 /// teammates the recipes in this workspace record.
 fn with_joined_block(def: &RegAgent, workspace: &str, root: &str, window_name: &str) -> RegAgent {
     let team = super::team_get(root).ok().flatten();
-    let flat = team.as_ref().and_then(|t| super::teams::expand(t, &|n| super::team_get(n), SPAWN_CAP).ok()).unwrap_or_default();
+    let flat = team.as_ref().and_then(|t| super::teams::expand(t, &|n| super::team_get(n), None).ok()).unwrap_or_default();
     let block = super::teams::joined_block(root, team.as_ref(), &flat, window_name, &team_homes(workspace, root));
     let mut out = def.clone();
     let system = out.system.trim();
@@ -1434,16 +1431,14 @@ pub fn team_plan(homes: &[(String, String, String)], current: &[(String, String)
 pub fn in_current_team(team_path: &str, member: &str) -> bool {
     let Some(root) = team_path.split('/').next() else { return false };
     let Ok(Some(team)) = super::team_get(root) else { return false };
-    super::teams::expand(&team, &|n| super::team_get(n), SPAWN_CAP)
-        .map(|flat| flat.iter().any(|f| f.path == team_path && f.member.name.trim() == member))
-        .unwrap_or(false)
+    super::teams::expand(&team, &|n| super::team_get(n), None).is_ok_and(|flat| flat.iter().any(|f| f.path == team_path && f.member.name.trim() == member))
 }
 
 /// The inputs of `team_plan` for `team_name` in `session`, read from the
 /// registry, the recipes and tmux.
 pub fn team_plan_for(session: &str, team_name: &str) -> Result<TeamPlan, String> {
     let team = super::team_get(team_name)?.ok_or_else(|| format!("no team named '{team_name}'"))?;
-    let flat = super::teams::expand(&team, &|n| super::team_get(n), SPAWN_CAP)?;
+    let flat = super::teams::expand(&team, &|n| super::team_get(n), None)?;
     let project = super::project_for_session(session)?.ok_or_else(|| format!("no project for session '{session}'"))?;
     let mut homes: Vec<(String, String, String)> = team_windows_from_recipes(&project.path, &team.name)
         .into_iter()
@@ -1466,7 +1461,7 @@ pub fn spawn_team_members(session: &str, team_name: &str, brief: &str, by: &str,
     // Nested teams flatten here (board #74 follow-up): every leaf remembers
     // the path it came in on, which is what the recipe records and the
     // roster groups on.
-    let flat = super::teams::expand(&team, &|n| super::team_get(n), SPAWN_CAP)?;
+    let flat = super::teams::expand(&team, &|n| super::team_get(n), None)?;
     let project = super::project_for_session(session)?
         .ok_or_else(|| format!("no project for session '{session}'"))?;
     let panes = panes_now(session)?;
@@ -1474,13 +1469,7 @@ pub fn spawn_team_members(session: &str, team_name: &str, brief: &str, by: &str,
     let has_home = |f: &super::teams::Flat| homes.get(&(f.path.clone(), f.member.name.trim().to_string())).cloned();
     let wanted = |f: &super::teams::Flat| has_home(f).is_none() && only.is_none_or(|o| o.iter().any(|n| n == f.member.name.trim()));
     let new = flat.iter().filter(|f| wanted(f)).count();
-    // Team expansion counts its LEAVES against the same cap, as before.
-    let existing = managed_window_count(&project.path, &panes);
-    if existing + new > SPAWN_CAP {
-        return Err(format!(
-            "team '{team_name}' expands to {new} agents and the project already has {existing} (cap {SPAWN_CAP}) — stop some first",
-        ));
-    }
+    check_team_cap(team_name, new, managed_window_count(&project.path, &panes))?;
     // Final names first, so every member's prompt can name its teammates.
     let mut taken: std::collections::HashSet<String> = panes.iter().map(|p| p.window_name.clone()).collect();
     taken.extend(homes.values().cloned());
@@ -3899,7 +3888,7 @@ hooks = [ { type = "command", command = "/opt/guard.sh" } ]
         })).unwrap();
         assert!(check_join(&ws_str, "jnteam").unwrap_err().contains("has no member in this project"), "nobody here yet");
         let team = super::super::team_get("jnteam").unwrap().unwrap();
-        let flat = super::super::teams::expand(&team, &|n| super::super::team_get(n), SPAWN_CAP).unwrap();
+        let flat = super::super::teams::expand(&team, &|n| super::super::team_get(n), None).unwrap();
         let roster: Vec<super::super::teams::RosterEntry> = vec![("lead".into(), "splits the work".into(), "jnteam".into(), "lead".into()), ("dev".into(), "implements".into(), "jnteam".into(), "dev".into())];
         let base = super::super::registry_get("jnbase").unwrap();
         for (f, w) in flat.iter().zip(["lead", "dev"]) {
@@ -3983,7 +3972,7 @@ hooks = [ { type = "command", command = "/opt/guard.sh" } ]
         super::super::registry_save(&json!({ "name": "mvsolo", "backend": "kiro", "system": "Solo persona.", "skills": "[]", "mcp": "[]" })).unwrap();
         crate::projects::tests::resave_team(&json!({ "name": "mvteam", "description": "Moves.", "members": r#"[{"name":"lead","base":"mvbase","role":"leads"}]"#.to_string() })).unwrap();
         let team = super::super::team_get("mvteam").unwrap().unwrap();
-        let flat = super::super::teams::expand(&team, &|n| super::super::team_get(n), SPAWN_CAP).unwrap();
+        let flat = super::super::teams::expand(&team, &|n| super::super::team_get(n), None).unwrap();
         let base = super::super::registry_get("mvbase").unwrap();
         let roster: Vec<super::super::teams::RosterEntry> = vec![("lead".into(), "leads".into(), "mvteam".into(), "lead".into())];
         let d = super::super::teams::effective_def(&flat[0], base.as_ref(), "lead", &roster).unwrap();
@@ -4226,7 +4215,7 @@ hooks = [ { type = "command", command = "/opt/guard.sh" } ]
 
         let spawn_all = || {
             let t = super::super::team_get("mmteam").unwrap().unwrap();
-            let flat = super::super::teams::expand(&t, &|n| super::super::team_get(n), SPAWN_CAP).unwrap();
+            let flat = super::super::teams::expand(&t, &|n| super::super::team_get(n), None).unwrap();
             let base = super::super::registry_get("mmbase").unwrap();
             let roster: Vec<super::super::teams::RosterEntry> = vec![
                 ("st".into(), String::new(), "mmteam".into(), "st".into()),
@@ -4517,7 +4506,7 @@ hooks = [ { type = "command", command = "/opt/guard.sh" } ]
         }))
         .unwrap();
         let team = super::super::team_get("rfteam").unwrap().unwrap();
-        let flat = super::super::teams::expand(&team, &|n| super::super::team_get(n), SPAWN_CAP).unwrap();
+        let flat = super::super::teams::expand(&team, &|n| super::super::team_get(n), None).unwrap();
         let roster: Vec<super::super::teams::RosterEntry> = vec![
             ("dev-2".into(), "implement the change".into(), "rfteam".into(), "dev".into()),
             ("rev".into(), "review the diff".into(), "rfteam".into(), "rev".into()),
@@ -4575,7 +4564,7 @@ hooks = [ { type = "command", command = "/opt/guard.sh" } ]
         let save_team = |members: &str| crate::projects::tests::resave_team(&json!({ "name": "tpteam", "description": "", "members": members })).unwrap();
         save_team(r#"[{"name":"dev","base":"tpbase","role":"implement"},{"name":"old","base":"tpbase","role":"archive"}]"#);
         let team = super::super::team_get("tpteam").unwrap().unwrap();
-        let flat = super::super::teams::expand(&team, &|n| super::super::team_get(n), SPAWN_CAP).unwrap();
+        let flat = super::super::teams::expand(&team, &|n| super::super::team_get(n), None).unwrap();
         let roster: Vec<super::super::teams::RosterEntry> = flat.iter().map(|f| (f.member.name.clone(), f.member.role.clone(), f.path.clone(), f.member.name.clone())).collect();
         let base = super::super::registry_get("tpbase").unwrap();
         for f in &flat {
@@ -4590,6 +4579,10 @@ hooks = [ { type = "command", command = "/opt/guard.sh" } ]
         let plan = team_plan_for(&session, "tpteam").unwrap();
         assert_eq!(plan, TeamPlan { restart: vec!["dev".into()], stop: vec![], spawn: vec![("tpteam".into(), "rev".into())] },
             "no window is live: old is already stopped, so nothing to stop");
+        std::env::set_var("AGENT_CAP", "1"); // process-global: safe because test:rust runs sequentially
+        let capped = (in_current_team("tpteam", "dev"), team_plan_for(&session, "tpteam"), team_mates(&ws_str, "tpteam", "x").len());
+        std::env::remove_var("AGENT_CAP");
+        assert!(capped.0 && capped.1.as_ref() == Ok(&plan) && capped.2 > 0, "#178 reviewer P1: a cap below a saved team is no read error: {capped:?}");
         assert!(refresh_agent(&ws_str, &session, "dev").unwrap());
         let prompt: Value = serde_json::from_str(&std::fs::read_to_string(agent_home(&ws_str, "dev").join("agents").join("dev.json")).unwrap()).unwrap();
         let prompt = prompt["prompt"].as_str().unwrap();
@@ -4626,7 +4619,7 @@ hooks = [ { type = "command", command = "/opt/guard.sh" } ]
         }
         let ws_str = ws.to_string_lossy().to_string();
         assert_eq!(managed_window_count(&ws_str, &panes), 2, "six plain windows are not ours");
-        assert!(managed_window_count(&ws_str, &panes) < SPAWN_CAP, "room to hire remains");
+        assert!(check_cap(&ws_str, &panes).is_ok(), "room to hire remains");
 
         // At the cap in MANAGED agents, the count says so.
         for n in 0..6 {
@@ -4635,7 +4628,13 @@ hooks = [ { type = "command", command = "/opt/guard.sh" } ]
             panes.push(pane(20 + n, &name));
         }
         assert_eq!(managed_window_count(&ws_str, &panes), 8, "eight managed agents");
-        assert!(managed_window_count(&ws_str, &panes) >= SPAWN_CAP, "the cap refuses here");
+        // Board #178: the cap is `agent_cap` (16 unset), read at each check.
+        assert!(check_cap(&ws_str, &panes).is_ok() && check_team_cap("nine", 9, 0).is_ok(), "eight, and a team of nine, fit the default 16");
+        std::env::set_var("AGENT_CAP", "8"); // process-global: safe because test:rust runs sequentially
+        let (refused, nine) = (check_cap(&ws_str, &panes), check_team_cap("nine", 9, 0));
+        std::env::remove_var("AGENT_CAP");
+        assert_eq!(refused.unwrap_err(), "project already has 8 agents (agent_cap 8) — raise agent_cap in config.toml or finish one");
+        assert_eq!(nine.unwrap_err(), "team 'nine' expands to 9 agents and the project already has 0 (agent_cap 8) — raise agent_cap in config.toml or stop some first");
         let _ = std::fs::remove_dir_all(&ws);
     }
 
@@ -4728,7 +4727,7 @@ hooks = [ { type = "command", command = "/opt/guard.sh" } ]
         }))
         .unwrap();
         let team = super::super::team_get("fkteam").unwrap().unwrap();
-        let flat = super::super::teams::expand(&team, &|n| super::super::team_get(n), SPAWN_CAP).unwrap();
+        let flat = super::super::teams::expand(&team, &|n| super::super::team_get(n), None).unwrap();
         let roster: Vec<super::super::teams::RosterEntry> = vec![
             ("dev".into(), "implement the change".into(), "fkteam".into(), "dev".into()),
             ("rev".into(), "review the diff".into(), "fkteam".into(), "rev".into()),
@@ -4822,7 +4821,7 @@ hooks = [ { type = "command", command = "/opt/guard.sh" } ]
         crate::projects::tests::resave_team(&json!({ "name": "fninner", "description": "", "members": r#"[{"name":"rev","base":"fnbase","role":"review the diff"}]"# })).unwrap();
         crate::projects::tests::resave_team(&json!({ "name": "fnouter", "description": "", "members": r#"[{"team":"fninner"}]"# })).unwrap();
         let team = super::super::team_get("fnouter").unwrap().unwrap();
-        let flat = super::super::teams::expand(&team, &|n| super::super::team_get(n), SPAWN_CAP).unwrap();
+        let flat = super::super::teams::expand(&team, &|n| super::super::team_get(n), None).unwrap();
         let f = flat.iter().find(|f| f.member.name.trim() == "rev").unwrap();
         assert_eq!(f.path, "fnouter/fninner");
         let roster: Vec<super::super::teams::RosterEntry> = vec![("rev".into(), "review the diff".into(), f.path.clone(), "rev".into())];
@@ -5131,7 +5130,7 @@ hooks = [ { type = "command", command = "/opt/guard.sh" } ]
         crate::projects::tests::resave_team(&json!({ "name": "fgchild", "description": "Review only: never edit files.", "members": r#"[{"name":"rev","base":"fgbase","role":"review the diff"}]"# })).unwrap();
         crate::projects::tests::resave_team(&json!({ "name": "fgroot", "description": "Ship it quietly.", "members": r#"[{"team":"fgchild","role":"Report to lead."}]"# })).unwrap();
         let team = super::super::team_get("fgroot").unwrap().unwrap();
-        let flat = super::super::teams::expand(&team, &|n| super::super::team_get(n), SPAWN_CAP).unwrap();
+        let flat = super::super::teams::expand(&team, &|n| super::super::team_get(n), None).unwrap();
         let f = flat.iter().find(|f| f.member.name.trim() == "rev").unwrap();
         let roster: Vec<super::super::teams::RosterEntry> = vec![("rev".into(), "review the diff".into(), f.path.clone(), "rev".into())];
         let base = super::super::registry_get("fgbase").unwrap();
@@ -5536,7 +5535,7 @@ hooks = [ { type = "command", command = "/opt/guard.sh" } ]
         }))
         .unwrap();
         let team = super::super::team_get("rpteam").unwrap().unwrap();
-        let flat = super::super::teams::expand(&team, &|n| super::super::team_get(n), SPAWN_CAP).unwrap();
+        let flat = super::super::teams::expand(&team, &|n| super::super::team_get(n), None).unwrap();
         let roster: Vec<super::super::teams::RosterEntry> = vec![("dev-2".into(), "implement the change".into(), "rpteam".into(), "dev".into()), ("rev".into(), "review the diff".into(), "rpteam".into(), "rev".into())];
         let base = super::super::registry_get("rpbase").unwrap();
         for (f, w) in flat.iter().zip(["dev-2", "rev"]) {
@@ -5615,7 +5614,7 @@ hooks = [ { type = "command", command = "/opt/guard.sh" } ]
         fk_save("rbsolo", "Solo persona.", "steer");
         crate::projects::tests::resave_team(&json!({ "name": "rbteam", "description": "Moves.", "members": r#"[{"name":"lead","base":"rbbase","role":"leads"}]"#.to_string() })).unwrap();
         let team = super::super::team_get("rbteam").unwrap().unwrap();
-        let flat = super::super::teams::expand(&team, &|n| super::super::team_get(n), SPAWN_CAP).unwrap();
+        let flat = super::super::teams::expand(&team, &|n| super::super::team_get(n), None).unwrap();
         let base = super::super::registry_get("rbbase").unwrap();
         let roster: Vec<super::super::teams::RosterEntry> = vec![("lead".into(), "leads".into(), "rbteam".into(), "lead".into())];
         let d = super::super::teams::effective_def(&flat[0], base.as_ref(), "lead", &roster).unwrap();

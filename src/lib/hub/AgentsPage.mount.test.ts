@@ -378,6 +378,35 @@ test('a stale team save keeps the edit, rebases it over the newer team and saves
   } finally { await app.close(); }
 });
 
+// Board #178: the cap is the server's `agent_cap` (16 by default), not a number in the editor.
+// A team of eight still offers Add member, the counter is the bare count, and a save the
+// server refuses shows the server's own words where every save error shows.
+test('the team editor has no cap of its own: a ninth member is added and the server judges the save (#178)', async context => {
+  const writes: any[] = [];
+  const refusal = 'a team may have at most 8 members (agent_cap 8 in config.toml), got 9';
+  const team = { name: 'squad', description: 'Rules', members: JSON.stringify(
+    Array.from({ length: 8 }, (_, i) => ({ name: `m${i}`, base: 'alpha', role: 'r' }))) };
+  const app = await (await compiled).mount(context, {
+    props: { visible: true, section: 'teams' },
+    modules: [rpc({ teamsList: async () => ({ teams: [team] }), teamsSave: async (value: any) => { writes.push(value); throw new Error(refusal); } })],
+  });
+  try {
+    await openAgent(app, 'squad');
+    assert.equal(app.document.querySelector('.members-count')?.textContent, '8');
+    command(app, 'Add member').click(); await app.flush();
+    assert.equal(app.document.querySelectorAll('.member').length, 9);
+    assert.equal(app.document.querySelector('.members-count')?.textContent, '9');
+    assert.ok(app.document.querySelector('[aria-label="Add member"]'), 'still offered: the server holds the cap');
+    const name = [...app.document.querySelectorAll<HTMLInputElement>('.member.open input.config-input')].find(i => i.placeholder === 'dev')!;
+    name.value = 'm8'; name.dispatchEvent(new app.window.Event('input', { bubbles: true })); await app.flush();
+    command(app, 'Save').click();
+    for (let i = 0; i < 5; i++) await app.flush();
+    assert.equal(JSON.parse(writes[0].members).length, 9);
+    assert.ok(app.document.querySelector('.editor'), 'the refused form stays open');
+    assert.match(app.document.querySelector('.editor [role=alert]')?.textContent ?? '', /agent_cap 8 in config\.toml/u);
+  } finally { await app.close(); }
+});
+
 test('a team read from a server without revs saves with no base, as before (#155)', async context => {
   const writes: any[] = [];
   const team = { name: 'squad', description: 'Rules', members: JSON.stringify([{ name: 'dev', base: 'alpha', role: 'Implement' }]) };

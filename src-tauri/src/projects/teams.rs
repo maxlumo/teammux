@@ -65,8 +65,8 @@ pub fn parse_members(team: &RegTeam) -> Result<Vec<Member>, String> {
 }
 
 /// Everything `teams_save` refuses. `known` = registry agent names; `cap` =
-/// the project spawn cap, because a team that can never fully start is a
-/// trap, not a configuration.
+/// the project's agent cap (`config::agent_cap`, board #178), because a team
+/// that can never fully start is a trap, not a configuration.
 pub fn validate(team: &RegTeam, known: &[String], known_teams: &[String], cap: usize) -> Result<Vec<Member>, String> {
     // A team name becomes a path segment in the roster and the `team` field
     // of every member's recipe; a member name becomes a window name, a home
@@ -78,7 +78,7 @@ pub fn validate(team: &RegTeam, known: &[String], known_teams: &[String], cap: u
         return Err("a team needs at least one member".into());
     }
     if members.len() > cap {
-        return Err(format!("a team may have at most {cap} members (the project spawn cap), got {}", members.len()));
+        return Err(format!("a team may have at most {cap} members (agent_cap {cap} in config.toml), got {}", members.len()));
     }
     let mut seen = std::collections::HashSet::new();
     for m in &members {
@@ -135,8 +135,11 @@ pub struct Flat {
 
 /// Flatten a team depth-first. `lookup` resolves a sub-team by name; a cycle
 /// (a team reaching itself through any chain) is an error, as is a total
-/// beyond `cap` — a team that can never fully start is a trap.
-pub fn expand(root: &RegTeam, lookup: &dyn Fn(&str) -> Result<Option<RegTeam>, String>, cap: usize) -> Result<Vec<Flat>, String> {
+/// beyond `cap` — a team that can never fully start is a trap. `cap` is
+/// given only at a DOOR (a save, board #178): a read passes `None`, so a
+/// cap lowered below a saved team never misreads that team as gone
+/// (reviewer P1 on 13081896); a spawn has its own check (`check_team_cap`).
+pub fn expand(root: &RegTeam, lookup: &dyn Fn(&str) -> Result<Option<RegTeam>, String>, cap: Option<usize>) -> Result<Vec<Flat>, String> {
     fn walk(team: &RegTeam, path: &str, briefs: &[String], stack: &mut Vec<String>, out: &mut Vec<Flat>, lookup: &dyn Fn(&str) -> Result<Option<RegTeam>, String>) -> Result<(), String> {
         if stack.iter().any(|s| s == &team.name) {
             return Err(format!("team nesting cycle: {} → {}", stack.join(" → "), team.name));
@@ -163,8 +166,8 @@ pub fn expand(root: &RegTeam, lookup: &dyn Fn(&str) -> Result<Option<RegTeam>, S
     if out.is_empty() {
         return Err(format!("team '{}' has no members", root.name));
     }
-    if out.len() > cap {
-        return Err(format!("team '{}' expands to {} agents, more than the project spawn cap {cap}", root.name, out.len()));
+    if let Some(cap) = cap.filter(|&c| out.len() > c) {
+        return Err(format!("team '{}' expands to {} agents, more than agent_cap {cap} in config.toml", root.name, out.len()));
     }
     Ok(out)
 }
@@ -420,14 +423,14 @@ mod tests {
         let base = |n: &str| match n { "builder" => Some("kiro".to_string()), "scout" => Some("grok".to_string()), _ => None };
         let lookup = |n: &str| Ok(match n { "inner" => Some(named("inner", r#"[{"name":"d","agent":{"name":"d","backend":"dsh"}}]"#)), _ => None });
         let ok = team(r#"[{"name":"b","base":"builder"},{"name":"c","agent":{"name":"c","backend":"claude"}}]"#);
-        assert_eq!(unavailable_member(&expand(&ok, &lookup, 8).unwrap(), &base, &grey), None);
+        assert_eq!(unavailable_member(&expand(&ok, &lookup, Some(8)).unwrap(), &base, &grey), None);
         let by_base = team(r#"[{"name":"b","base":"builder"},{"name":"s","base":"scout"},{"name":"d2","agent":{"name":"d2","backend":"dsh"}}]"#);
-        assert_eq!(unavailable_member(&expand(&by_base, &lookup, 8).unwrap(), &base, &grey),
+        assert_eq!(unavailable_member(&expand(&by_base, &lookup, Some(8)).unwrap(), &base, &grey),
             Some(serde_json::json!({ "member": "s", "backend": "grok", "reason": "not_found", "missing": [] })), "the first, by its base");
         let nested = team(r#"[{"name":"b","base":"builder"},{"team":"inner"}]"#);
-        assert_eq!(unavailable_member(&expand(&nested, &lookup, 8).unwrap(), &base, &grey).unwrap()["member"], "d", "a nested inline member counts");
+        assert_eq!(unavailable_member(&expand(&nested, &lookup, Some(8)).unwrap(), &base, &grey).unwrap()["member"], "d", "a nested inline member counts");
         let unresolved = team(r#"[{"name":"x","base":"gone"}]"#);
-        assert_eq!(unavailable_member(&expand(&unresolved, &lookup, 8).unwrap(), &base, &grey), None, "an unresolved base is spawn's error to name, not availability's");
+        assert_eq!(unavailable_member(&expand(&unresolved, &lookup, Some(8)).unwrap(), &base, &grey), None, "an unresolved base is spawn's error to name, not availability's");
     }
 
     #[test]
@@ -461,18 +464,18 @@ mod tests {
         let dev = named("dev", r#"[{"name":"lead","base":"claude","role":"lead"},{"team":"review","role":"Review what dev moves to review."}]"#);
         let review = named("review", r#"[{"name":"r1","base":"claude","role":"design"},{"name":"r2","base":"claude","role":"security"}]"#);
         let lookup = |n: &str| -> Result<Option<RegTeam>, String> { Ok(match n { "review" => Some(review.clone()), "dev" => Some(dev.clone()), _ => None }) };
-        let flat = expand(&dev, &lookup, 8).unwrap();
+        let flat = expand(&dev, &lookup, Some(8)).unwrap();
         assert_eq!(flat.iter().map(|f| f.member.name.as_str()).collect::<Vec<_>>(), ["lead", "r1", "r2"]);
         assert_eq!(flat[0].path, "dev");
         assert_eq!(flat[1].path, "dev/review", "a nested leaf remembers the path it came in on");
         assert_eq!(flat[1].team.name, "review", "and the team whose block names it");
         assert_eq!(flat[1].briefs, vec!["Review what dev moves to review.".to_string()], "the ref's role becomes a brief for every sub-member");
-        assert!(expand(&dev, &lookup, 2).unwrap_err().contains("expands to 3"), "the cap applies to the EXPANSION");
+        assert!(expand(&dev, &lookup, Some(2)).unwrap_err().contains("expands to 3"), "the cap applies to the EXPANSION");
         // a cycle: review includes dev
         let review_cyc = named("review", r#"[{"team":"dev"}]"#);
         let lookup2 = |n: &str| -> Result<Option<RegTeam>, String> { Ok(match n { "review" => Some(review_cyc.clone()), "dev" => Some(dev.clone()), _ => None }) };
-        assert!(expand(&dev, &lookup2, 8).unwrap_err().contains("cycle"));
-        assert!(expand(&named("x", r#"[{"team":"ghost"}]"#), &lookup, 8).unwrap_err().contains("does not exist"));
+        assert!(expand(&dev, &lookup2, Some(8)).unwrap_err().contains("cycle"));
+        assert!(expand(&named("x", r#"[{"team":"ghost"}]"#), &lookup, Some(8)).unwrap_err().contains("does not exist"));
     }
 
     #[test]
@@ -555,7 +558,7 @@ mod tests {
         dev.description = "Ships the app.".into();
         let review = named("review", r#"[{"name":"r1","base":"claude","role":"design"}]"#);
         let lookup = |n: &str| -> Result<Option<RegTeam>, String> { Ok(match n { "review" => Some(review.clone()), "dev" => Some(dev.clone()), _ => None }) };
-        let flat = expand(&dev, &lookup, 8).unwrap();
+        let flat = expand(&dev, &lookup, Some(8)).unwrap();
         let mates = vec![
             ("helper".to_string(), "dev".to_string(), String::new()),
             ("r1".to_string(), "dev/review".to_string(), "r1".to_string()),
@@ -585,7 +588,7 @@ mod tests {
             {"name":"validator","agent":{"name":"","backend":"claude"},"role":"Verify; defects go back to @builder, SHIP goes to @orchestrator."}
         ]"#);
         t.description = "Flow: @orchestrator assigns, @builder builds, @validator says SHIP; ask @human. Address one with `tmm send \"@builder …\"`.".into();
-        let flat = expand(&t, &|_| Ok(None), 8).unwrap();
+        let flat = expand(&t, &|_| Ok(None), Some(8)).unwrap();
         let first = final_roster(&flat, Default::default(), &|_| None).unwrap();
         assert_eq!(first.iter().map(|e| e.0.as_str()).collect::<Vec<_>>(), ["orchestrator", "builder", "validator"]);
         let taken = first.iter().map(|e| e.0.clone()).collect();

@@ -141,3 +141,33 @@ fn a_save_without_a_description_keeps_the_stored_one() {
     assert_eq!(stored(name).0, "", "an explicit empty one clears");
     teams_delete(name).ok();
 }
+
+/// Board #178: the save-time check reads the same cap as a spawn (`config::agent_cap`, read
+/// per call): a team of nine saves under the default 16 and is refused, by the key's name, at 8.
+#[test]
+fn a_team_of_nine_saves_under_the_default_cap_and_is_refused_at_8() {
+    crate::projects::tests::use_test_store();
+    let one = |i: usize| json!({ "name": format!("m{i}"), "role": "r", "agent": { "name": "", "backend": "kiro", "model": "", "effort": "", "system": "x", "skills": "[]", "mcp": "[]" } });
+    let nine = json!({ "name": "lu178", "description": "", "members": json!((0..9).map(one).collect::<Vec<_>>()).to_string() });
+    teams_delete("lu178").ok();
+    std::env::set_var("AGENT_CAP", "8");
+    let refused = teams_save(&nine);
+    std::env::remove_var("AGENT_CAP");
+    assert_eq!(refused.unwrap_err(), "a team may have at most 8 members (agent_cap 8 in config.toml), got 9");
+    teams_save(&nine).unwrap();
+    // Reviewer P1: the cap guards the doors (a save, a spawn), never a READ. Lowered below
+    // a saved team, the team is still the team, not 'left the definition' (#287).
+    // AGENT_CAP is process-global: safe because the Rust suite runs sequentially (test:rust).
+    std::env::set_var("AGENT_CAP", "8");
+    let (read, kept) = (spawn::in_current_team("lu178", "m8"), teams::expand(&team_get("lu178").unwrap().unwrap(), &|n| team_get(n), None).map(|f| f.len()));
+    std::env::remove_var("AGENT_CAP");
+    assert_eq!((read, kept), (true, Ok(9)), "a saved team of nine reads whole under agent_cap 8");
+    // Validator, #178 note 20: an invalid cap is said ONCE per save (the door reads it once).
+    std::env::set_var("AGENT_CAP", "not-a-number");
+    crate::config::AGENT_CAP_NOTES.with(|n| n.set(0));
+    teams_delete("lu178").ok();
+    let saved = teams_save(&nine);
+    std::env::remove_var("AGENT_CAP");
+    assert_eq!((saved.is_ok(), crate::config::AGENT_CAP_NOTES.with(|n| n.get())), (true, 1), "one note, and the save goes at 16");
+    teams_delete("lu178").ok();
+}

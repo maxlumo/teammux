@@ -184,7 +184,7 @@ already holds a shell (it can run tmux or edit files directly), so first-class
 commands only replace ad-hoc power with a documented, observable interface.
 The former `can_hire` spawn gate followed that logic out on 2026-09-26 (owner:
 "本身就是 agent 自己能够通过命令行获得的能力，不应该加到里边"): every agent may
-spawn; the per-project cap alone bounds fan-out. `project up/down/archive` accept the SESSION NAME (resolved to the
+spawn; the per-project cap (`agent_cap` in config.toml, default 16, board #178) alone bounds fan-out. `project up/down/archive` accept the SESSION NAME (resolved to the
 project id via project_list), because the session is what agents and humans
 actually see.
 
