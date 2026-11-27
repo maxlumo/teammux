@@ -1061,11 +1061,17 @@ flaky wall-clock assertions in the test.
   and asserts the exact trace at retirement (the boundary was reached,
   nothing past it started) and after the answer, for a success and an error
   answer. The invariant is no SUBSEQUENT own request: a request already in
-  flight completes (the check is made before a request starts) and a
-  transfer already begun is cancelled by its own mechanism (#158), so the
+  flight completes (the check is made before a request starts); a file's
+  transfer already begun is cancelled by its own mechanism (#158), and the
+  uploads folder's own `.gitignore` transfer, once begun, is never cancelled
+  and runs to its end; so the
   table does not prove cancellation. Each request site has a row, a source
   pin binds every awaited request to the one liveness writer, and each
-  site's guard, removed in turn, reddens its rows. Reason: #148 round 3
+  site's guard, removed in turn, reddens its rows. The one exception is the
+  guard before the stage's `mkdir`: no retirement can precede it (the job is
+  born live in the same task, with no await before it), so removing it
+  reddens nothing, and the pin's allow-list names it with that reason.
+  Reason: #148 round 3
   passed a table that checked only that no final image upload began, while
   a retired job still sent a recovery `fs_stat`. Model:
   `src/lib/hub/Board.drafts-retire.mount.test.ts`.
