@@ -103,6 +103,15 @@ export async function uploadFile(o: UploadOptions): Promise<void> {
       throw new UploadCancelled();
     }
   }
+  // Held, however it was got (at once, or by the line's grant): the signal is asked again before the first
+  // request (board #185, validator-2: a cancel landing between the grant and this continuation began a
+  // session), as save-file.ts does after its slot (#447). The slot goes back first, so the next in line
+  // starts; a Retry's known session is aborted, as a waiting Cancel does (#134 R1); a fresh one sends nothing.
+  if (o.signal?.aborted) {
+    release();
+    if (o.resumeId) await o.api.abort(o.resumeId).catch(() => {});
+    throw new UploadCancelled();
+  }
   try { await sendFile(o); } finally { release(); }
 }
 

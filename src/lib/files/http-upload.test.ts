@@ -321,3 +321,43 @@ test('#184 (validator-2 note 19): a cancel in the microtask after the wait retur
   assert.equal(g.aborted, false, 'no abort');
   assert.equal(slots.running, 0);
 });
+
+// Board #185 (validator-2, 2026-11-27 11:46, measured on 0df8fce8 and ffe4ef84): the real FIFO limiter GRANTS the
+// slot to a waiting upload when the holder releases; a cancel that lands before the waiter's continuation runs
+// must still start nothing. The granted slot is given back first; a Retry aborts its known session (#134 R1).
+test('#185: a cancel between the slot grant and the waiter\u2019s continuation begins nothing, and the slot goes to the next', async () => {
+  const g = gateway(10), slots = createTransferSlots(1), control = new AbortController();
+  const held = await slots.acquire();
+  const run = uploadFile({ dest: '/d/a.bin', size: 10, source: sourceOf(file(10)), api: g.api, fetch: g.fetch, sleep: noSleep, slots, signal: control.signal });
+  assert.equal(slots.waiting, 1, 'control: it waits in line');
+  const next = slots.acquire();  // a third transfer, behind it
+  held();                        // the grant: the slot is the waiter's now
+  control.abort();               // ...and its job retires before its continuation runs
+  await assert.rejects(run, UploadCancelled);
+  assert.equal(g.begins, 0, 'no session begun');
+  assert.equal(g.aborted, false, 'and none to abort');
+  const release = await next;    // the slot went on to the next in line
+  assert.equal(slots.running, 1); release(); assert.equal(slots.running, 0);
+});
+test('#185: the same handoff for a Retry aborts its known session once and never resumes it', async () => {
+  const slots = createTransferSlots(1), control = new AbortController(), calls: string[] = [];
+  const api: UploadApi = {
+    begin: async () => { calls.push('begin'); throw new Error('unexpected'); },
+    resume: async (id) => { calls.push(`resume ${id}`); return { url: 'http://g/up/x', received: 3 }; },
+    abort: async (id) => { calls.push(`abort ${id}`); return {}; },
+  };
+  const held = await slots.acquire();
+  const run = uploadFile({ dest: '/d/a.txt', size: 10, source: async () => new Blob(['abc']), api, resumeId: 'kept-session', slots, signal: control.signal });
+  held(); control.abort();
+  await assert.rejects(run, UploadCancelled);
+  assert.deepEqual(calls, ['abort kept-session']);
+  assert.equal(slots.running, 0, 'the granted slot was given back');
+});
+test('#185: an upload already cancelled when it is called, with a slot free, begins nothing', async () => {
+  const g = gateway(10), slots = createTransferSlots(1), control = new AbortController();
+  control.abort();
+  await assert.rejects(uploadFile({ dest: '/d/a.bin', size: 10, source: sourceOf(file(10)), api: g.api, fetch: g.fetch, sleep: noSleep, slots, signal: control.signal }), UploadCancelled);
+  assert.equal(g.begins, 0);
+  assert.equal(g.aborted, false);
+  assert.equal(slots.running, 0);
+});
