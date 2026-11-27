@@ -1534,10 +1534,10 @@ flight closes Send through `attaching`, which reads the whole record through `al
 chip, as before), and its send DETACHES the settled set without revoking thumbs or cancelling a job,
 putting it back after a failed post (#25 round 2, `swap`). `clear()` resets the record: every job of
 it is retired and its upload cancelled through the record's one departure (unchanged since #158).
-What the merge changed, none of it visible to a person: the token number is derived from the set
-(the highest plus one), so after removing the highest chip while others stay, the next is that
-number again (the counter went on); two overlapping pastes keep their chips in stage order; and the
-one change in REQUESTS: a cleared chat job no longer sends the `.gitignore` recovery stat (the #148
+What the merge changed, in two edge cases a person can see: the token number is derived from the
+set (the highest plus one), so after removing the highest chip while others stay, the next is that
+number again (the counter went on); two overlapping pastes keep their chips in stage order. And the
+one change in REQUESTS, which a person does not see: a cleared chat job no longer sends the `.gitignore` recovery stat (the #148
 round 3 defect class; the chat never had the fix). A cleared job also no longer encodes its next
 image before stopping (local work). Pins: the chat retirement table in `attachments.mount.test.ts`
 (the boundaries of #160's table, retired by `clear()`, plus a live control), and #160's AST pin,
