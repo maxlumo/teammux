@@ -1054,7 +1054,14 @@ flaky wall-clock assertions in the test.
   to the new file's row, the sum unchanged. What the pin is: a syntactic count ratchet inside
   that grammar. What it is not (reviewer, #142 note 31): proof that a marker's reason is true,
   or that the calls a row counts are the same ones it counted before; a reviewer still reads
-  each new marker. A wait for a negative (something must not happen) first
+  each new marker. Nor does it see a change that edits the source AND its row (that is how #142
+  round 1 raised the pin's own row 2 -> 3): `node scripts/baseline-contract.mjs <base> [<tip>]`
+  (board #159) compares the two versions' tables, and every change that touches `BASELINE` runs
+  it against `main` before its handoff. An existing row that rises breaks it whatever the total;
+  a lowered, unchanged or removed row is kept; a new row (a move) is accepted only while the
+  total does not rise. It also reports the `cfg(test)` statics in production files at both
+  versions. Exit codes: 0 the contract holds, 1 it is broken, 2 cannot tell (no git, an
+  unreadable ref, a missing, empty or malformed table, a duplicate row), which is never a pass. A wait for a negative (something must not happen) first
   waits for the positive fact that makes it mean something (the worker has started, reached its
   door, finished), through a `cfg(test)` seam where none exists. A phased test's witness covers
   its next OPERATION, not only its next assertion (reviewer, #142 notes 31 and 40): where "no new

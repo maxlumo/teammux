@@ -15,6 +15,10 @@
 //! whose count rises fails; a file whose count falls fails until its row is lowered, so the
 //! baseline only shrinks (the follow-up batches replace or mark the rest). A comment that merely
 //! names a sleep is counted too: a mistake of this scan is a visible red, never a hidden sleep.
+//! Also outside its grammar (reviewer's confirming review, #142 note 44): a timed primitive not
+//! spelled with the word (`sleep_until`, `park_timeout`). The pin compares the source with THIS
+//! table, so a change that edits both passes it; `node scripts/baseline-contract.mjs <base>`
+//! compares the table across two versions (board #159).
 //! The one bounded wait is `crate::test_wait::until`. What the pin IS: a syntactic count ratchet
 //! inside the grammar above. What it is NOT (reviewer, #142 note 31): proof that a marker's reason
 //! is true, or that the calls a row counts are the same ones it counted before.
