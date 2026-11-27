@@ -10,6 +10,7 @@ import { marked } from 'marked';
 import katex from 'katex';
 import './markedSafeUrl.ts';
 import { LruCache } from './lru.ts';
+import { findPaths } from './path-grammar.ts';
 
 // Strikethrough requires DOUBLE tildes here, unlike GFM, which also accepts
 // `~x~`. A single tilde is a range separator in everyday Chinese text — the
@@ -204,6 +205,25 @@ function replaceT(t: Traced, re: RegExp, fn: (m: RegExpMatchArray) => string | T
   return joinT(parts);
 }
 
+/** Board #187 (ruling 187-3): replace each placeholder `sticky` matches at a position where every unit of the
+ * match is generated; a mixed match (generated delimiters around source text) is not one, and the scan moves on
+ * by ONE unit, so it never swallows the next real placeholder's opening NUL. */
+function restoreHoles(t: Traced, sticky: RegExp, fn: (m: RegExpExecArray) => Traced, pad: (m: RegExpExecArray) => number = () => 0): Traced {
+  const parts: Traced[] = [];
+  let pos = 0;
+  for (let i = t.s.indexOf('\x00'); i >= 0; i = t.s.indexOf('\x00', i + 1)) {
+    if (i < pos) continue;
+    sticky.lastIndex = i;
+    const m = sticky.exec(t.s);
+    if (!m || !t.g.slice(i, i + m[0].length).every(Boolean)) continue;
+    parts.push(sliceT(t, pos, i), fn(m));
+    pos = i + m[0].length + pad(m); // a span-mode code hole's generated padding newlines go with it
+    i = pos - 1;
+  }
+  parts.push(sliceT(t, pos, t.s.length));
+  return joinT(parts);
+}
+
 /** Everything before marked, ONCE, for both modes: the transparent ```md
  * wrapper removed, code holed out, math rendered into placeholders, the CJK
  * flanking marks, code restored, `&` and `<` escaped. In span mode the
@@ -211,7 +231,10 @@ function replaceT(t: Traced, re: RegExp, fn: (m: RegExpMatchArray) => string | T
  * lone CR (marked's break, the LINE model's character) refuses spans. */
 function prepare(source: string, spans: boolean): { escaped: Traced; mathHoles: string[]; lone: boolean; src: string } {
   const lone = spans && /\r(?!\n)/.test(source);
-  const src = spans ? source.replace(/\r\n/g, '\n') : source;
+  // The door (ruling 187-3): a source U+0000 becomes U+FFFD, one character for one (origins unchanged; the HTML
+  // parser shows a literal NUL as U+FFFD anyway). Every \x00 after this line is a hole's own, so the MATH restore,
+  // which runs on the HTML where no origin is known, can only meet placeholders it generated.
+  const src = (spans ? source.replace(/\r\n/g, '\n') : source).replace(/\x00/g, '\uFFFD');
   // The wrapper: kept lines with their own origins, each joined by the
   // newline that ended it in the source.
   const unwrapped = unwrapMarkdownFences(src);
@@ -242,6 +265,23 @@ function prepare(source: string, spans: boolean): { escaped: Traced; mathHoles: 
     t = replaceT(t, re, (m) => fn(m[0], m[1]!));
     return t.s;
   });
+  // A bare path is ONE token (board #187, validator on #186: '…/id1-报告_终稿_.md' linked as '…/id1-', because
+  // the flanking pass below marked '稿_.' inside it and the path autolinker stopped at the mark). Each span the
+  // one grammar reports (findPaths) is holed out for that pass only, its first and last characters kept
+  // outside the hole, so the pass reads at the edge exactly the class marked reads there at lexing.
+  const pathHoles: Traced[] = [];
+  {
+    const parts: Traced[] = [];
+    let pos = 0;
+    for (const p of findPaths(t.s)) {
+      if (p.end - p.start < 3) continue; // nothing inside to protect
+      parts.push(sliceT(t, pos, p.start + 1));
+      pathHoles.push(sliceT(t, p.start + 1, p.end - 1));
+      parts.push(genT(`\x00PATH${pathHoles.length - 1}\x00`, t.o[p.start + 1] ?? 0, t.o[p.end - 2] ?? 0));
+      pos = p.end - 1;
+    }
+    if (pathHoles.length) { parts.push(sliceT(t, pos, t.s.length)); t = joinT(parts); }
+  }
   // The CJK flanking marks (cjk-friendly emphasis, above): an invisible
   // punctuation neighbour on the CJK side of a `*`/`_` run.
   const mark = (before: boolean) => (m: RegExpMatchArray): Traced => {
@@ -252,11 +292,12 @@ function prepare(source: string, spans: boolean): { escaped: Traced; mathHoles: 
   };
   t = replaceT(t, CLOSE_BEFORE_CJK, mark(false));
   t = replaceT(t, OPEN_AFTER_CJK, mark(true));
-  t = replaceT(t, /\x00CODE(\d+)\x00(\n*)/g, (m) => {
-    const i = Number(m[1]);
-    const at = m.index!, end = at + m[0].length;
-    return joinT([codeHoles[i]!, sliceT(t, end - (m[2]!.length - pads[i]!), end)]);
-  });
+  // A hole goes back only where its placeholder was generated WHOLE (ruling 187-3, validator notes 13 and 15):
+  // the door above leaves no source NUL, but two holes' NULs around printable source ('`x`PATH0`y`', '$a$CODE5`y`')
+  // still spell a placeholder, so every unit of a match must be generated, and a match that is not leaves its
+  // characters to the next try (restoreHoles), never consuming a real placeholder's delimiter.
+  t = restoreHoles(t, /\x00PATH(\d+)\x00/y, (m) => pathHoles[Number(m[1])]!);
+  t = restoreHoles(t, /\x00CODE(\d+)\x00/y, (m) => codeHoles[Number(m[1])]!, (m) => pads[Number(m[1])]!);
   // Escape `&` and `<` — and deliberately NOT `>`. Those two are all that raw
   // HTML needs to be inert: a tag cannot start without `<`, so `&lt;script>`
   // renders as text either way. Escaping `>` as well (which this did) also ate

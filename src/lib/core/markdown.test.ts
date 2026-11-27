@@ -355,3 +355,57 @@ test('a copied connection link pasted into chat is ONE link, whole, for a Unicod
     assert.deepEqual(hrefs, [link], address);
   }
 });
+
+// Board #187 (validator on #186, note 17): the CJK flanking pre-pass put its U+FFFC mark INSIDE a bare path
+// ('稿_.' is CJK + '_' + punctuation), so the path autolinker stopped at the mark: '…/id1-报告_终稿_.md' linked as
+// '…/id1-'. The path spans findPaths reports are now holed out before that pass (edge characters kept outside).
+const anchorsOf = (html: string) => [...html.matchAll(/<a href="([^"]*)">([^<]*)<\/a>/gu)].map((m) => ({ href: decodeURI(m[1]!), text: m[2]! }));
+test('#187: a bare path with CJK + "_" + punctuation inside renders as ONE whole link', () => {
+  for (const path of ['/w/.tmm/uploads/id1-报告_终稿_.md', '/w/脚本_v2_终稿.md', '/w/.tmm/uploads/id-不止显卡_一镜到底_3D_与_TTS_精修完整脚本.md', '/w/报告_.md']) {
+    assert.deepEqual(anchorsOf(renderMarkdown(`see ${path}`)), [{ href: path, text: path }], path);
+  }
+  assert.deepEqual(anchorsOf(renderMarkdown('看 /w/报告_.md。')), [{ href: '/w/报告_.md', text: '/w/报告_.md' }], 'a sentence full stop after it stays prose');
+});
+test('#187: emphasis around or near a path keeps the verdict a bare path gets (values measured on main b9f18ec3)', () => {
+  assert.equal(renderMarkdown('**/w/a.md**完成'), '<p><strong><a href="/w/a.md">/w/a.md</a></strong>完成</p>\n');
+  assert.equal(renderMarkdown('**src/x.md**完成'), '<p><strong><a href="src/x.md">src/x.md</a></strong>完成</p>\n');
+  assert.equal(renderMarkdown('src/x.md'), '<p><a href="src/x.md">src/x.md</a></p>\n');
+  // Prose is untouched by the holes: the underscore's intraword rule and board 311's rows as before.
+  assert.equal(renderMarkdown('前_强调_。'), '<p>前_强调_。</p>\n');
+  assert.equal(renderMarkdown('前__粗体。__后'), '<p>前__粗体。__后</p>\n');
+  assert.equal(renderMarkdown('**粗体。**后面'), '<p><strong>粗体。</strong>后面</p>\n');
+  // A path in a code span is the code hole's, unchanged.
+  assert.equal(renderMarkdown('`/w/报告_终稿_.md`'), '<p><a href="/w/%E6%8A%A5%E5%91%8A_%E7%BB%88%E7%A8%BF_.md"><code>/w/报告_终稿_.md</code></a></p>\n');
+});
+// Ruling 187-3 (amended, validator notes 8, 13, 15; #188 folded in): a placeholder's text in the body is text. Two
+// rules, each where its information is: the DOOR maps every source U+0000 to U+FFFD (so no literal placeholder
+// survives, and the MATH restore on the HTML meets only its own), and a PATH or CODE hole goes back only where its
+// placeholder was generated WHOLE (two holes' NULs around printable source spell one too).
+test('#187: a literal or an assembled placeholder is text: no throw, no "undefined", NUL shown as U+FFFD', async () => {
+  const { markdownSourceMap } = await import('./markdown.ts');
+  const plain = (b: string) => renderMarkdown(b).replace(/<span class="katex[\s\S]*<\/span>(?=CODE|\s)/u, '[math]');
+  const cases: [string, string][] = [
+    ['a \x00PATH0\x00 b', '<p>a \uFFFDPATH0\uFFFD b</p>\n'],
+    ['a \x00CODE0\x00 b', '<p>a \uFFFDCODE0\uFFFD b</p>\n'],
+    ['a \x00MATH0\x00 b', '<p>a \uFFFDMATH0\uFFFD b</p>\n'],
+    ['`x` \x00CODE0\x00', '<p><code>x</code> \uFFFDCODE0\uFFFD</p>\n'],
+    ['`x`PATH0`y`', '<p><code>x</code>PATH0<code>y</code></p>\n'],
+    ['`a`PATH0`b`', '<p><code>a</code>PATH0<code>b</code></p>\n'],
+    ['`x`MATH5$b$', '<p><code>x</code>MATH5$b$</p>\n'],
+  ];
+  for (const [body, html] of cases) {
+    for (const spans of [false, true]) assert.doesNotThrow(() => renderMarkdown(body, { spans }), `${JSON.stringify(body)} spans=${spans}`);
+    assert.doesNotThrow(() => markdownSourceMap(body));
+    assert.equal(renderMarkdown(body), html, JSON.stringify(body));
+  }
+  // A formula's placeholder NUL beside printable 'CODE<i>' and a real code span: the code goes back to its own place.
+  for (const body of ['$a$CODE5`y`', '$a$CODE0`y`', '$a$ \x00MATH0\x00']) {
+    for (const spans of [false, true]) assert.doesNotThrow(() => renderMarkdown(body, { spans }), body);
+    const html = renderMarkdown(body);
+    assert.ok(!html.includes('\x00') && !html.includes('undefined'), `${JSON.stringify(body)}: ${html}`);
+    assert.match(html, /class="katex/u, 'the formula renders');
+  }
+  assert.match(plain('$a$CODE0`y`'), /CODE0<code>y<\/code>/u);
+  // And a path beside a literal marker still links whole.
+  assert.match(renderMarkdown('see /w/报告_终稿_.md \x00PATH0\x00'), /<a href="\/w\/%E6%8A%A5%E5%91%8A_%E7%BB%88%E7%A8%BF_\.md">\/w\/报告_终稿_\.md<\/a> \uFFFDPATH0\uFFFD/u);
+});
