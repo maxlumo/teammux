@@ -188,17 +188,17 @@ fn retire_own(path: &std::path::Path, id: &str) -> bool {
     }
 }
 
-/// Replace a window's CLI (round 3, P1-R1 late send): the hold is written
-/// and the old CLI killed under the window's delivery lock, the same lock a
+#[cfg(test)]
+pub(crate) static REPLACE_AT_LOCK: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0); // a restart reached its window lock (board #159 B4b)
+/// Replace a window's CLI (round 3, P1-R1 late send): the hold is written and the old CLI killed under the window's delivery lock, the same lock a
 /// delivery holds from its check through its write. So a send that passed
 /// its check finishes (into the OLD CLI) before the hold exists, and every
-/// later one sees it. A hold that cannot be written refuses the kill
-/// (P1-R5). A kill that fails retires this start's hold: the old CLI runs on.
+/// later one sees it. A hold that cannot be written refuses the kill (P1-R5). A kill that fails retires this start's hold: the old CLI runs on.
 pub(crate) fn replace_cli(session: &str, window: &str, backend: Option<crate::backends::Backend>, kill: impl FnOnce() -> Result<(), String>) -> Result<Option<String>, String> {
-    // Board #41: echoes the old CLI already wrote settle their rows before the kill, so a line
-    // it did take is not reported.
+    // Board #41: echoes the old CLI already wrote settle their rows before the kill, so a line it did take is not reported.
     crate::agent_notifications::drain_inbox();
     let lock = window_lock(session, window);
+    #[cfg(test)] REPLACE_AT_LOCK.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let _guard = lock.lock().unwrap();
     let id = begin_start(session, window, backend)?;
     let retire_hold = || {

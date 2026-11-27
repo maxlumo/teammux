@@ -7499,7 +7499,7 @@ while True:
 import os, sys, time, tty
 tty.setraw(0)
 started = time.time()
-time.sleep(1.0)
+time.sleep(1.0)  # // grace: nothing may be typed before the ready marker; the fake boots 1 s, as codex was measured (+0 s sat unsent, +1 s submitted)
 # A RESUMED codex (round 1, validator P1-a): no banner, only the empty
 # composer's placeholder.
 sys.stdout.write('\\u203a Ask Codex to do anything\\r\\n'); sys.stdout.flush()
@@ -7531,7 +7531,6 @@ while True:
         let target = format!("{session}:dev");
         let screen = || crate::tmux::capture_pane_plain(&target, Some(200)).unwrap_or_default();
         let submits = || screen().lines().filter(|l| l.starts_with("SUBMIT:")).map(str::to_string).collect::<Vec<_>>();
-        let wait = |ok: &dyn Fn() -> bool, ms: u64| (0..ms / 50).any(|_| ok() || { std::thread::sleep(std::time::Duration::from_millis(50)); false });
         let state = || crate::projects::telemetry::derive(&session, "dev", 0).state;
 
         // A turn is open (its prompt, no Stop), and a line is held behind it.
@@ -7549,13 +7548,13 @@ while True:
             let (stop, session) = (stop_poll.clone(), session.clone());
             std::thread::spawn(move || while !stop.load(std::sync::atomic::Ordering::Relaxed) {
                 crate::projects::delivery::flush_idle(&session);
-                std::thread::sleep(std::time::Duration::from_millis(100));
+                std::thread::sleep(std::time::Duration::from_millis(100)); // wait: the next simulated Hub feed read (a flush trigger), every 100 ms until the test stops the poller
             })
         };
         let r = call("hub_agent_restart", serde_json::json!({ "session": session, "agent": "dev" }));
         assert!(r.error.is_none(), "{:?}", r.error.map(|e| e.message));
         assert_ne!(state(), "running", "the killed CLI's turn is over");
-        assert!(wait(&|| submits().iter().any(|l| l.contains("BETAWORD")), 15000), "the held line reaches the new CLI: {:?}", screen());
+        crate::test_wait::until_saying("the held line reaches the new CLI", std::time::Duration::from_millis(15000), || submits().iter().any(|l| l.contains("BETAWORD")), || format!("{:?}", screen()));
         let typed = submits();
         assert_eq!(typed.iter().filter(|l| l.contains("BETAWORD")).count(), 1, "once: {typed:?}");
         // A real codex echoes what it submitted (its UserPromptSubmit); the fake has no hook,
@@ -7568,7 +7567,7 @@ while True:
         stop_poll.store(true, std::sync::atomic::Ordering::Relaxed);
         poller.join().unwrap();
         assert!(crate::projects::telemetry::held_rows(&session, "dev").is_empty(), "nothing held any more");
-        std::thread::sleep(std::time::Duration::from_millis(1500));
+        std::thread::sleep(std::time::Duration::from_millis(1500)); // grace: no trigger may type the line twice; nothing is held and the poller is joined (above); 1500 ms spans three start-watch polls (unmeasured; first in this file at 5efaea94, 2026-11-06)
         assert_eq!(submits().len(), 1, "nothing typed twice: {:?}", screen());
 
         // "Stop never arrived", then restarted again: nothing is open now, so
@@ -7582,7 +7581,7 @@ while True:
     
         // Orchestrator's condition (3): a STOP mid-turn ends the turn too, and
         // KEEPS what was held; the next Start types it on the same ready edge.
-        std::thread::sleep(std::time::Duration::from_millis(1500));
+        crate::test_wait::until("the idle restart's start is released", std::time::Duration::from_secs(15), || !crate::projects::delivery::is_starting(&session, "dev"));
         crate::projects::telemetry::record_prompt(&session, "dev", "[tmm chat 2026-11-06 02:00] human: @dev another long task");
         let r = call("hub_post", serde_json::json!({ "session": session, "from": "lead", "body": "@dev reply only GAMMAWORD" }));
         assert!(r.error.is_none(), "{:?}", r.error.map(|e| e.message));
@@ -7593,7 +7592,7 @@ while True:
         assert_eq!(crate::projects::telemetry::held_rows(&session, "dev").len(), 1, "a stop keeps the held line");
         let r = call("hub_agent_restart", serde_json::json!({ "session": session, "agent": "dev" }));
         assert!(r.error.is_none(), "{:?}", r.error.map(|e| e.message));
-        assert!(wait(&|| submits().iter().any(|l| l.contains("GAMMAWORD")), 15000), "the next start types it: {:?}", screen());
+        crate::test_wait::until_saying("the next start types it", std::time::Duration::from_millis(15000), || submits().iter().any(|l| l.contains("GAMMAWORD")), || format!("{:?}", screen()));
         assert_eq!(submits().iter().filter(|l| l.contains("GAMMAWORD")).count(), 1);
         assert!(crate::projects::telemetry::held_rows(&session, "dev").is_empty());
     }
@@ -7623,7 +7622,7 @@ while True:
         std::fs::write(&fake, format!("\
 import os, sys, time, tty
 tty.setraw(0)
-time.sleep(1.0)
+time.sleep(1.0)  # // grace: nothing may be typed before the ready line; the fake boots 1 s, as the rig doc says
 sys.stdout.write({ready:?} + '\\r\\n'); sys.stdout.flush()
 buf = b''
 while True:
@@ -7651,20 +7650,19 @@ while True:
         crate::projects::adopt(&session, Some("inflight-test")).expect("adopt project");
         let target = format!("{session}:dev");
         let screen = move || crate::tmux::capture_pane_plain(&target, Some(200)).unwrap_or_default();
-        let wait = |ok: &dyn Fn() -> bool, ms: u64| (0..ms / 50).any(|_| ok() || { std::thread::sleep(std::time::Duration::from_millis(50)); false });
-        assert!(wait(&|| screen().contains(ready), 10000), "the first CLI is up: {:?}", screen());
+        crate::test_wait::until_saying("the first CLI is up", std::time::Duration::from_millis(10000), || screen().contains(ready), || format!("{:?}", screen()));
         // A turn is open, and a line is typed into it (claude: a row; kiro
         // steer: a steered event, no row).
         crate::projects::telemetry::record_prompt(&session, "dev", "[tmm chat 2026-11-06 07:20] human: @dev a long task");
         assert_eq!(crate::projects::telemetry::derive(&session, "dev", 0).state, "running");
         // Start of a second, so a case that restarts at once does so within the same second.
         while std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().subsec_millis() > 100 {
-            std::thread::sleep(std::time::Duration::from_millis(10));
+            std::thread::sleep(std::time::Duration::from_millis(10)); // wait: the wall clock enters the first 100 ms of a second, so a case that restarts at once stays in it
         }
         let r = handle_hub_request(&req("hub_post", serde_json::json!({ "session": session, "from": "lead", "body": format!("@dev reply only {word}") })), None);
         assert!(r.error.is_none(), "{:?}", r.error.map(|e| e.message));
         let s2 = screen.clone();
-        assert!(wait(&|| s2().lines().any(|l| l.starts_with("SUBMIT:") && l.contains(word)), 5000), "typed into the OLD CLI: {:?}", s2());
+        crate::test_wait::until_saying("typed into the OLD CLI", std::time::Duration::from_millis(5000), || s2().lines().any(|l| l.starts_with("SUBMIT:") && l.contains(word)), || format!("{:?}", s2()));
         assert!(crate::projects::telemetry::held_rows(&session, "dev").is_empty(), "typed, not held");
         let submits: Box<dyn Fn() -> Vec<String>> = Box::new(move || screen().lines().filter(|l| l.starts_with("SUBMIT:")).map(str::to_string).collect());
         crate::agent_notifications::AgentNotificationHub::load_at(ws.join("notifications")).register();
@@ -7679,7 +7677,6 @@ while True:
     fn a_busy_line_that_never_echoed_is_reported_once_and_never_retyped() {
         let Some((session, ws, submits, _hub)) = restart_inflight_case("claude", "", "bypass permissions on", "CLAUDEWORD") else { return };
         let _cleanup = KillOnDrop(session.clone(), ws);
-        let wait = |ok: &dyn Fn() -> bool, ms: u64| (0..ms / 50).any(|_| ok() || { std::thread::sleep(std::time::Duration::from_millis(50)); false });
         let target = format!("{session}:dev");
         let ready = || crate::tmux::capture_pane_plain(&target, Some(200)).unwrap_or_default().contains("bypass permissions on");
         let lost = || rooms::history_page(&project_room(&session).unwrap(), None, 50)["messages"].as_array().unwrap().iter()
@@ -7687,12 +7684,12 @@ while True:
         assert_eq!(crate::projects::telemetry::pending_receipts(&session, "dev").len(), 1, "claude owes an echo: a row");
         let r = handle_hub_request(&req("hub_agent_restart", serde_json::json!({ "session": session, "agent": "dev" })), None);
         assert!(r.error.is_none(), "{:?}", r.error.map(|e| e.message));
-        assert!(wait(&ready, 15000));
-        std::thread::sleep(std::time::Duration::from_millis(1500));
-        assert!(!submits().iter().any(|l| l.contains("CLAUDEWORD")), "never typed again: {:?}", submits());
+        crate::test_wait::until_saying("the restarted CLI shows ready", std::time::Duration::from_millis(15000), || ready(), String::new);
         assert!(crate::projects::telemetry::pending_receipts(&session, "dev").is_empty() && crate::projects::telemetry::held_rows(&session, "dev").is_empty(), "retired, not held");
         assert_eq!(lost().len(), 1, "{:?}", lost());
         assert!(lost()[0].contains("lead's message"), "names the sender: {:?}", lost());
+        std::thread::sleep(std::time::Duration::from_millis(1500)); // grace: the released start's flush must not retype the retired line, whose record is asserted above; 1500 ms spans three of the start watch's 500 ms polls after ready (unmeasured; first in this file at 438a5946, 2026-11-06)
+        assert!(!submits().iter().any(|l| l.contains("CLAUDEWORD")), "never typed again: {:?}", submits());
         crate::projects::telemetry::backdate_deliveries_for_test(&session, 600);
         assert!(crate::projects::delivery::report_unconfirmed(&session).is_empty(), "the sweep has nothing to say twice");
 
@@ -7700,17 +7697,17 @@ while True:
         crate::projects::telemetry::record_prompt(&session, "dev", "[tmm chat 2026-11-06 10:50] human: @dev another task");
         let r = handle_hub_request(&req("hub_post", serde_json::json!({ "session": session, "from": "lead", "body": "@dev reply only STOPWORD" })), None);
         assert!(r.error.is_none(), "{:?}", r.error.map(|e| e.message));
-        assert!(wait(&|| submits().iter().any(|l| l.contains("STOPWORD")), 5000), "typed into the busy CLI: {:?}", submits());
+        crate::test_wait::until_saying("typed into the busy CLI", std::time::Duration::from_millis(5000), || submits().iter().any(|l| l.contains("STOPWORD")), || format!("{:?}", submits()));
         let r = handle_hub_request(&req("hub_agent_stop", serde_json::json!({ "session": session, "agent": "dev" })), None);
         assert!(r.error.is_none(), "{:?}", r.error.map(|e| e.message));
         assert_eq!(lost().len(), 2, "the stop reports it: {:?}", lost());
         assert!(crate::projects::telemetry::held_rows(&session, "dev").is_empty(), "nothing held for the next start");
         let r = handle_hub_request(&req("hub_agent_restart", serde_json::json!({ "session": session, "agent": "dev" })), None);
         assert!(r.error.is_none(), "{:?}", r.error.map(|e| e.message));
-        assert!(wait(&ready, 15000));
-        std::thread::sleep(std::time::Duration::from_millis(1500));
-        assert_eq!(submits().iter().filter(|l| l.contains("STOPWORD")).count(), 0, "the start types nothing of it: {:?}", submits());
+        crate::test_wait::until_saying("the restarted CLI shows ready", std::time::Duration::from_millis(15000), || ready(), String::new);
         assert_eq!(lost().len(), 2, "said once: {:?}", lost());
+        std::thread::sleep(std::time::Duration::from_millis(1500)); // grace: the released start's flush must not retype the retired line, whose record is asserted above; 1500 ms spans three of the start watch's 500 ms polls after ready (unmeasured; first in this file at 438a5946, 2026-11-06)
+        assert_eq!(submits().iter().filter(|l| l.contains("STOPWORD")).count(), 0, "the start types nothing of it: {:?}", submits());
     }
 
     /// Board #41, option A (orchestrator 08:01), measured live on claude 2.1.319: a line typed
@@ -7728,15 +7725,14 @@ while True:
         let r = handle_hub_request(&req("hub_agent_restart", serde_json::json!({ "session": session, "agent": "dev" })), None);
         assert!(r.error.is_none(), "{:?}", r.error.map(|e| e.message));
         let target = format!("{session}:dev");
-        let wait = |ok: &dyn Fn() -> bool, ms: u64| (0..ms / 50).any(|_| ok() || { std::thread::sleep(std::time::Duration::from_millis(50)); false });
-        assert!(wait(&|| crate::tmux::capture_pane_plain(&target, Some(200)).unwrap_or_default().contains("bypass permissions on"), 15000));
-        std::thread::sleep(std::time::Duration::from_millis(1500));
-        assert!(!submits().iter().any(|l| l.contains("QUEUEWORD")), "never typed again: {:?}", submits());
+        crate::test_wait::until_saying("the restarted CLI shows ready", std::time::Duration::from_millis(15000), || crate::tmux::capture_pane_plain(&target, Some(200)).unwrap_or_default().contains("bypass permissions on"), String::new);
         let lost = || rooms::history_page(&project_room(&session).unwrap(), None, 50)["messages"].as_array().unwrap().iter()
             .filter_map(|m| m["body"].as_str()).filter(|b| b.contains("may be lost")).map(str::to_string).collect::<Vec<_>>();
         assert_eq!(lost().len(), 1, "{:?}", lost());
         assert!(lost()[0].contains("lead's message"), "names the sender, not the turn's own first prompt: {:?}", lost());
         assert!(!lost()[0].contains("human's"), "{:?}", lost());
+        std::thread::sleep(std::time::Duration::from_millis(1500)); // grace: the released start's flush must not retype the retired line, whose record is asserted above; 1500 ms spans three of the start watch's 500 ms polls after ready (unmeasured; first in this file at 438a5946, 2026-11-06)
+        assert!(!submits().iter().any(|l| l.contains("QUEUEWORD")), "never typed again: {:?}", submits());
         let r = handle_hub_request(&req("hub_agent_restart", serde_json::json!({ "session": session, "agent": "dev" })), None);
         assert!(r.error.is_none(), "{:?}", r.error.map(|e| e.message));
         assert_eq!(lost().len(), 1, "once: {:?}", lost());
@@ -7773,13 +7769,12 @@ while True:
         let r = handle_hub_request(&req("hub_agent_restart", serde_json::json!({ "session": session, "agent": "dev" })), None);
         assert!(r.error.is_none(), "{:?}", r.error.map(|e| e.message));
         let target = format!("{session}:dev");
-        let wait = |ok: &dyn Fn() -> bool, ms: u64| (0..ms / 50).any(|_| ok() || { std::thread::sleep(std::time::Duration::from_millis(50)); false });
-        assert!(wait(&|| crate::tmux::capture_pane_plain(&target, Some(200)).unwrap_or_default().contains("bypass permissions on"), 15000));
-        std::thread::sleep(std::time::Duration::from_millis(1500));
-        assert!(!submits().iter().any(|l| l.contains("RETAINWORD")), "never typed twice: {:?}", submits());
+        crate::test_wait::until_saying("the restarted CLI shows ready", std::time::Duration::from_millis(15000), || crate::tmux::capture_pane_plain(&target, Some(200)).unwrap_or_default().contains("bypass permissions on"), String::new);
         let lost = rooms::history_page(&project_room(&session).unwrap(), None, 50)["messages"].as_array().unwrap().iter()
             .filter_map(|m| m["body"].as_str()).filter(|b| b.contains("may be lost")).count();
         assert_eq!(lost, 1, "reported once");
+        std::thread::sleep(std::time::Duration::from_millis(1500)); // grace: the released start's flush must not retype the retired line, whose record is asserted above; 1500 ms spans three of the start watch's 500 ms polls after ready (unmeasured; first in this file at 438a5946, 2026-11-06)
+        assert!(!submits().iter().any(|l| l.contains("RETAINWORD")), "never typed twice: {:?}", submits());
     }
 
     /// Board #41 rounds 3 and final: the old CLI's receipt for the line exists but the drain
@@ -7834,13 +7829,12 @@ while True:
             let _ = std::fs::set_permissions(&inbox, std::os::unix::fs::PermissionsExt::from_mode(0o755));
             assert!(r.error.is_none(), "{case}: {:?}", r.error.map(|e| e.message));
             let target = format!("{session}:dev");
-            let wait = |ok: &dyn Fn() -> bool, ms: u64| (0..ms / 50).any(|_| ok() || { std::thread::sleep(std::time::Duration::from_millis(50)); false });
-            assert!(wait(&|| crate::tmux::capture_pane_plain(&target, Some(200)).unwrap_or_default().contains("bypass permissions on"), 15000));
-            std::thread::sleep(std::time::Duration::from_millis(1500));
-            assert!(!submits().iter().any(|l| l.contains(&word)), "{case}: never typed again: {:?}", submits());
+            crate::test_wait::until_saying("the restarted CLI shows ready", std::time::Duration::from_millis(15000), || crate::tmux::capture_pane_plain(&target, Some(200)).unwrap_or_default().contains("bypass permissions on"), String::new);
             let lost = rooms::history_page(&project_room(&session).unwrap(), None, 50)["messages"].as_array().unwrap().iter()
                 .filter_map(|m| m["body"].as_str()).filter(|b| b.contains("may be lost")).count();
             assert_eq!(lost, 1, "{case}: reported once");
+            std::thread::sleep(std::time::Duration::from_millis(1500)); // grace: the released start's flush must not retype the retired line, whose record is asserted above; 1500 ms spans three of the start watch's 500 ms polls after ready (unmeasured; first in this file at 438a5946, 2026-11-06)
+            assert!(!submits().iter().any(|l| l.contains(&word)), "{case}: never typed again: {:?}", submits());
         }
     }
 
@@ -7875,13 +7869,12 @@ while True:
             let r = handle_hub_request(&req("hub_agent_restart", serde_json::json!({ "session": session, "agent": "dev" })), None);
             assert!(r.error.is_none(), "{backend}: {:?}", r.error.map(|e| e.message));
             let target = format!("{session}:dev");
-            let wait = |ok: &dyn Fn() -> bool, ms: u64| (0..ms / 50).any(|_| ok() || { std::thread::sleep(std::time::Duration::from_millis(50)); false });
-            assert!(wait(&|| crate::tmux::capture_pane_plain(&target, Some(200)).unwrap_or_default().contains(ready), 15000));
-            std::thread::sleep(std::time::Duration::from_millis(1000));
-            assert!(!submits().iter().any(|l| l.contains(word)), "{backend}: {:?}", submits());
+            crate::test_wait::until_saying("the restarted CLI shows ready", std::time::Duration::from_millis(15000), || crate::tmux::capture_pane_plain(&target, Some(200)).unwrap_or_default().contains(ready), String::new);
             let lost = rooms::history_page(&project_room(&session).unwrap(), None, 50)["messages"].as_array().unwrap().iter()
                 .filter_map(|m| m["body"].as_str()).filter(|b| b.contains("may be lost")).count();
             assert_eq!(lost, 1, "{backend}: exactly one saved record");
+            std::thread::sleep(std::time::Duration::from_millis(1000)); // grace: the released start's flush must not retype the retired line, whose record is asserted above; 1000 ms spans two of the start watch's 500 ms polls after ready (unmeasured; first in this file at 438a5946, 2026-11-06)
+            assert!(!submits().iter().any(|l| l.contains(word)), "{backend}: {:?}", submits());
             crate::projects::telemetry::backdate_deliveries_for_test(&session, 600);
             assert!(crate::projects::delivery::report_unconfirmed(&session).is_empty(), "{backend}: and nothing left for the sweep to say twice");
         }
@@ -7921,10 +7914,7 @@ while True:
         let r = handle_hub_request(&req("hub_agent_restart", serde_json::json!({ "session": session, "agent": "dev" })), None);
         assert!(r.error.is_none(), "{:?}", r.error.map(|e| e.message));
         let target = format!("{session}:dev");
-        let wait = |ok: &dyn Fn() -> bool, ms: u64| (0..ms / 50).any(|_| ok() || { std::thread::sleep(std::time::Duration::from_millis(50)); false });
-        assert!(wait(&|| crate::tmux::capture_pane_plain(&target, Some(200)).unwrap_or_default().contains("bypass permissions on"), 15000));
-        std::thread::sleep(std::time::Duration::from_millis(1500));
-        assert!(!submits().iter().any(|l| l.contains("DRAINWORD")), "settled by its echo, never typed twice: {:?}", submits());
+        crate::test_wait::until_saying("the restarted CLI shows ready", std::time::Duration::from_millis(15000), || crate::tmux::capture_pane_plain(&target, Some(200)).unwrap_or_default().contains("bypass permissions on"), String::new);
         let lost = rooms::history_page(&project_room(&session).unwrap(), None, 50)["messages"].as_array().unwrap().iter()
             .filter_map(|m| m["body"].as_str()).filter(|b| b.contains("may be lost")).count();
         // Its echo came while the killed turn was open, which on claude 2.1.319 means QUEUED
@@ -7932,6 +7922,8 @@ while True:
         assert_eq!(lost, 1, "an in-turn echo is reported, as option A says");
         assert!(!root.join("inbox").join("1-prompt.json").exists(), "the restart drained the inbox");
         assert!(crate::projects::telemetry::held_rows(&session, "dev").is_empty() && crate::projects::telemetry::pending_receipts(&session, "dev").is_empty());
+        std::thread::sleep(std::time::Duration::from_millis(1500)); // grace: the released start's flush must not retype the retired line, whose record is asserted above; 1500 ms spans three of the start watch's 500 ms polls after ready (unmeasured; first in this file at 438a5946, 2026-11-06)
+        assert!(!submits().iter().any(|l| l.contains("DRAINWORD")), "settled by its echo, never typed twice: {:?}", submits());
     }
 
     #[test]
@@ -7948,7 +7940,6 @@ while True:
         crate::tmux::send_command(&format!("{session}:lead"), "stty -echo; exec cat").unwrap();
         let lead_screen = || crate::tmux::capture_pane_plain(&format!("{session}:lead"), Some(200)).unwrap_or_default();
         let notices = || lead_screen().matches("may be lost").count();
-        let wait = |ok: &dyn Fn() -> bool, ms: u64| (0..ms / 50).any(|_| ok() || { std::thread::sleep(std::time::Duration::from_millis(50)); false });
         assert!(crate::projects::telemetry::pending_receipts(&session, "dev").is_empty(), "a steered line has no row (#276)");
         let lost = || -> Vec<String> {
             rooms::history_page(&project_room(&session).unwrap(), None, 50)["messages"].as_array().unwrap().iter()
@@ -7957,18 +7948,18 @@ while True:
         let r = handle_hub_request(&req("hub_agent_restart", serde_json::json!({ "session": session, "agent": "dev" })), None);
         assert!(r.error.is_none(), "{:?}", r.error.map(|e| e.message));
         let target = format!("{session}:dev");
-        assert!(wait(&|| crate::tmux::capture_pane_plain(&target, Some(200)).unwrap_or_default().contains("ask a question"), 15000));
-        std::thread::sleep(std::time::Duration::from_millis(1500));
-        assert!(!submits().iter().any(|l| l.contains("KAPPAWORD")), "never re-typed: {:?}", submits());
+        crate::test_wait::until_saying("the restarted CLI shows ready", std::time::Duration::from_millis(15000), || crate::tmux::capture_pane_plain(&target, Some(200)).unwrap_or_default().contains("ask a question"), String::new);
         let said = lost();
         assert_eq!(said.len(), 1, "one notice: {said:?}");
         assert!(said[0].contains("lead") && said[0].starts_with("[tmm] "), "names the sender: {said:?}");
-        assert!(wait(&|| notices() >= 1, 5000), "the agent sender is told: {:?}", lead_screen());
+        std::thread::sleep(std::time::Duration::from_millis(1500)); // grace: the released start's flush must not retype the retired line, whose record is asserted above; 1500 ms spans three of the start watch's 500 ms polls after ready (unmeasured; first in this file at 438a5946, 2026-11-06)
+        assert!(!submits().iter().any(|l| l.contains("KAPPAWORD")), "never re-typed: {:?}", submits());
+        crate::test_wait::until_saying("the agent sender is told", std::time::Duration::from_millis(5000), || notices() >= 1, || format!("{:?}", lead_screen()));
         // A second restart: the same steered line is not reported again.
         let r = handle_hub_request(&req("hub_agent_restart", serde_json::json!({ "session": session, "agent": "dev" })), None);
         assert!(r.error.is_none(), "{:?}", r.error.map(|e| e.message));
         assert_eq!(lost().len(), 1, "once per restart, not once per kill of the same line: {:?}", lost());
-        std::thread::sleep(std::time::Duration::from_millis(1000));
+        crate::test_wait::fenced_showing(&format!("{session}:lead"), 1); // echo off: cat shows each line once; the restart typed its notices before it returned
         assert_eq!(notices(), 1, "told once: {:?}", lead_screen());
     }
 
@@ -7988,7 +7979,7 @@ while True:
 import os, sys, tty
 tty.setraw(0)
 while not os.path.exists({gate:?}):
-    import time; time.sleep(0.1)
+    import time; time.sleep(0.1)  # // wait: the test writes the gate file, read again every 0.1 s
 sys.stdout.write('\\u203a Ask Codex to do anything\\r\\n'); sys.stdout.flush()
 buf = b''
 while True:
@@ -8020,7 +8011,7 @@ while True:
         let call = |m: &str, params: serde_json::Value| handle_hub_request(&req(m, params), None);
         // The first window's fake waits for the gate too; open it so that CLI is up.
         std::fs::write(&gate, "").unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(500));
+        crate::test_wait::until_saying("the first CLI shows ready", std::time::Duration::from_secs(10), || screen().contains("Ask Codex"), || format!("{:?}", screen()));
         std::fs::remove_file(&gate).unwrap();
         crate::projects::telemetry::record_prompt(&session, "dev", "[tmm chat 2026-11-06 03:00] human: @dev a long task");
         let r = call("hub_post", serde_json::json!({ "session": session, "from": "lead", "body": "@dev reply only ZETAWORD" }));
@@ -8031,7 +8022,7 @@ while True:
         for _ in 0..20 {
             crate::projects::delivery::flush_idle(&session);
             crate::projects::delivery::flush(&session, "dev");
-            std::thread::sleep(std::time::Duration::from_millis(100));
+            std::thread::sleep(std::time::Duration::from_millis(100)); // grace: twenty triggers 100 ms apart, four start-watch polls; the screen and the held count below are the witness (unmeasured; first in this file at 5ca5dc9b, 2026-11-06)
         }
         let r = call("hub_post", serde_json::json!({ "session": session, "from": "lead", "body": "@dev reply only ETAWORD" }));
         assert!(r.error.is_none(), "{:?}", r.error.map(|e| e.message));
@@ -8040,7 +8031,7 @@ while True:
         // Proven ready: the next trigger types both, once, in order.
         std::fs::write(&gate, "").unwrap();
         let typed = |w: &str| screen().lines().filter(|l| l.starts_with("SUBMIT:") && l.trim_end().ends_with(&format!("only {w}"))).count();
-        assert!((0..100).any(|_| { crate::projects::delivery::flush_idle(&session); typed("ETAWORD") >= 1 || { std::thread::sleep(std::time::Duration::from_millis(100)); false } }), "{:?}", screen());
+        crate::test_wait::until_saying("ETAWORD typed after the gate opened", std::time::Duration::from_secs(10), || { crate::projects::delivery::flush_idle(&session); typed("ETAWORD") >= 1 }, || format!("{:?}", screen()));
         assert_eq!((typed("ZETAWORD"), typed("ETAWORD")), (1, 1), "{:?}", screen());
         let order = screen();
         assert!(order.find("only ZETAWORD").unwrap() < order.find("only ETAWORD").unwrap(), "in order: {order:?}");
@@ -8068,7 +8059,7 @@ while True:
 import os, sys, time, tty
 tty.setraw(0)
 while not os.path.exists({g:?}):
-    time.sleep(0.05)
+    time.sleep(0.05)  # // wait: the test writes the gate file, read again every 0.05 s
 sys.stdout.write('\\u203a Ask Codex to do anything\\r\\n'); sys.stdout.flush()
 buf = b''
 while True:
@@ -8104,6 +8095,8 @@ while True:
         }
         fn ready(&self, on: bool) { if on { std::fs::write(&self.gate, "").unwrap() } else { let _ = std::fs::remove_file(&self.gate); } }
         fn screen(&self) -> String { crate::tmux::capture_pane_plain(&format!("{}:dev", self.session), Some(200)).unwrap_or_default() }
+        /// The fake in the current window shows ready (its gate is open).
+        fn up(&self) { crate::test_wait::until_saying("the fake CLI shows ready", std::time::Duration::from_secs(10), || self.screen().contains("Ask Codex"), || self.screen()) }
         fn submitted(&self, w: &str) -> usize { self.screen().lines().filter(|l| l.starts_with("SUBMIT:") && l.trim_end().ends_with(&format!("only {w}"))).count() }
         fn hold(&self, word: &str) {
             crate::projects::telemetry::record_prompt(&self.session, "dev", "[tmm chat 2026-11-06 03:40] human: @dev a long task");
@@ -8112,7 +8105,6 @@ while True:
             crate::projects::telemetry::record_interrupt(&self.session, "dev"); // the kill's end
         }
         fn held(&self) -> usize { crate::projects::telemetry::held_rows(&self.session, "dev").len() }
-        fn wait(&self, ok: &dyn Fn() -> bool) -> bool { (0..100).any(|_| ok() || { std::thread::sleep(std::time::Duration::from_millis(50)); false }) }
     }
 
     /// Board #46 round 2 (validator-2 F2, F3 on 5fa2c61e): a start's hold is decided on the
@@ -8124,7 +8116,7 @@ while True:
         let Some(b) = Booting::new("to-omp") else { return };
         b.ready(true);
         b.window();
-        assert!(b.wait(&|| b.screen().contains("Ask Codex")));
+        b.up();
         // An earlier start on codex left its hold (the F2 state on disk).
         crate::projects::delivery::begin_start(&b.session, "dev", Some(Backend::Codex)).unwrap();
         assert!(crate::projects::delivery::is_starting(&b.session, "dev"));
@@ -8133,7 +8125,7 @@ while True:
         assert!(!crate::projects::delivery::is_starting(&b.session, "dev"), "omp has no screen that would ever clear a hold");
         b.hold("OMPWORD");
         crate::projects::delivery::flush(&b.session, "dev");
-        assert!(b.wait(&|| b.submitted("OMPWORD") == 1), "the line is typed: {}", b.screen());
+        crate::test_wait::until_saying("the line is typed", std::time::Duration::from_millis(5000), || b.submitted("OMPWORD") == 1, || format!("{:?}", b.screen()));
     }
 
     /// Board #88 (orchestrator's ruling B): pi's hold is released by its own SessionStart and
@@ -8167,14 +8159,15 @@ while True:
         crate::projects::delivery::session_start_ready(&b.session, "dev", &new, Some(Produced::Nanos(before)));
         crate::projects::delivery::session_start_ready(&b.session, "dev", &new, Some(Produced::Seconds(secs(before))));
         crate::projects::delivery::session_start_ready(&b.session, "dev", &new, None);
-        std::thread::sleep(std::time::Duration::from_millis(500));
         assert!(crate::projects::delivery::is_starting(&b.session, "dev"), "an old pane, an earlier event at either precision, or an unstamped one releases nothing");
+        std::thread::sleep(std::time::Duration::from_millis(500)); // grace: no released line may reach the reading fake; the hold is kept (above) (unmeasured; first in this file at d1c757aa, 2026-11-08)
         assert_eq!((b.held(), b.submitted("PIWORD")), (1, 0), "nothing typed: {}", b.screen());
         // The same second as the mark, at whole-second precision (validator note 30): released.
         crate::projects::delivery::session_start_ready(&b.session, "dev", &new, Some(Produced::Seconds(secs(marked))));
         assert!(!crate::projects::delivery::is_starting(&b.session, "dev"), "this start's SessionStart releases it, whole seconds included");
-        assert!(b.wait(&|| b.submitted("PIWORD") == 1), "the held line is typed: {}", b.screen());
-        std::thread::sleep(std::time::Duration::from_millis(500));
+        crate::test_wait::until_saying("the held line is typed", std::time::Duration::from_millis(5000), || b.submitted("PIWORD") == 1, || format!("{:?}", b.screen()));
+        assert_eq!(b.held(), 0, "nothing is left to type");
+        std::thread::sleep(std::time::Duration::from_millis(500)); // grace: the released line must not be typed a second time; nothing is held (above) (unmeasured; first in this file at d1c757aa, 2026-11-08)
         assert_eq!(b.submitted("PIWORD"), 1, "once");
         // And a nanosecond stamp after the mark releases a second start.
         assert!(crate::projects::delivery::begin_start(&b.session, "dev", Some(Backend::Pi)).unwrap().is_some());
@@ -8214,9 +8207,9 @@ while True:
             f.store(true, std::sync::atomic::Ordering::SeqCst);
         }));
         crate::projects::delivery::watch_start(&b.session, "dev", Some(Backend::Pi));
-        assert!((0..80).any(|_| fired.load(std::sync::atomic::Ordering::SeqCst) || { std::thread::sleep(std::time::Duration::from_millis(50)); false }), "the boundary was reached");
-        std::thread::sleep(std::time::Duration::from_millis(500));
+        crate::test_wait::until("the boundary was reached", std::time::Duration::from_secs(4), || fired.load(std::sync::atomic::Ordering::SeqCst));
         assert!(!crate::projects::delivery::is_starting(&b.session, "dev"), "A was released at the boundary");
+        std::thread::sleep(std::time::Duration::from_millis(500)); // grace: A's watch must not post after the boundary; A is released (above) and 500 ms spans one of its polls (unmeasured; first in this file at d1c757aa, 2026-11-08)
         assert_eq!(lines(), 0, "and its watch posts nothing");
     }
 
@@ -8246,7 +8239,7 @@ while True:
         let restart: std::sync::Arc<std::sync::Mutex<Option<std::thread::JoinHandle<Option<String>>>>> = Default::default();
         let (session, ws, slot) = (b.session.clone(), b.ws.clone(), restart.clone());
         *crate::projects::delivery::AFTER_PANE_OBSERVED.lock().unwrap() = Some(Box::new(move || {
-            let (session, ws) = (session.clone(), ws.clone());
+            let (session, ws, at_lock) = (session.clone(), ws.clone(), crate::projects::delivery::REPLACE_AT_LOCK.load(std::sync::atomic::Ordering::SeqCst));
             *slot.lock().unwrap() = Some(std::thread::spawn(move || {
                 crate::projects::delivery::replace_cli(&session, "dev", Some(Backend::Pi), || {
                     let _ = std::process::Command::new("tmux").args(["kill-window", "-t", &format!("{session}:dev")]).status();
@@ -8255,7 +8248,7 @@ while True:
                         .status().map(|_| ()).map_err(|e| e.to_string())
                 }).unwrap()
             }));
-            std::thread::sleep(std::time::Duration::from_millis(300)); // B is now waiting on the window boundary
+            crate::test_wait::until("B is at the window lock", std::time::Duration::from_secs(10), || crate::projects::delivery::REPLACE_AT_LOCK.load(std::sync::atomic::Ordering::SeqCst) > at_lock);
         }));
         crate::projects::delivery::session_start_ready(&b.session, "dev", &a_pane, Some(Produced::Seconds(secs())));
         *crate::projects::delivery::AFTER_PANE_OBSERVED.lock().unwrap() = None;
@@ -8268,11 +8261,13 @@ while True:
         crate::projects::delivery::flush(&b.session, "dev");
         // A's event again, same second, after B: still not B's.
         crate::projects::delivery::session_start_ready(&b.session, "dev", &a_pane, Some(Produced::Seconds(secs())));
-        std::thread::sleep(std::time::Duration::from_millis(500));
+        assert_eq!(b.held(), 1, "still held: A's event released nothing");
+        std::thread::sleep(std::time::Duration::from_millis(500)); // grace: the held line must not reach the reading fake; it is still held (above) (unmeasured; first in this file at d1c757aa, 2026-11-08)
         assert_eq!((b.held(), b.submitted("BWORD")), (1, 0), "nothing typed until B's own edge: {}", b.screen());
         crate::projects::delivery::session_start_ready(&b.session, "dev", &b_pane, Some(Produced::Seconds(secs())));
-        assert!(b.wait(&|| b.submitted("BWORD") == 1), "B's own SessionStart types it: {}", b.screen());
-        std::thread::sleep(std::time::Duration::from_millis(500));
+        crate::test_wait::until_saying("B's own SessionStart types it", std::time::Duration::from_millis(5000), || b.submitted("BWORD") == 1, || format!("{:?}", b.screen()));
+        assert_eq!(b.held(), 0, "nothing is left to type");
+        std::thread::sleep(std::time::Duration::from_millis(500)); // grace: B's line must not be typed a second time; nothing is held (above) and 500 ms spans one start-watch poll (unmeasured; first in this file at d1c757aa, 2026-11-08)
         assert_eq!(b.submitted("BWORD"), 1, "once");
     }
 
@@ -8333,13 +8328,13 @@ while True:
         crate::projects::delivery::session_start_ready(&b.session, "dev", &a, Some(crate::projects::delivery::Produced::Nanos(now())));
         // B starts at once, inside A's 0.5 s poll, and its watch starts later.
         crate::projects::delivery::begin_start(&b.session, "dev", Some(Backend::Pi)).unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(1000));
+        std::thread::sleep(std::time::Duration::from_millis(1000)); // grace: B's watch starts 1 s after B, so A's deadline (2 s after A) falls before B's (2 s after B's watch): the order the test reads (chosen by hand, first in this file at d1c757aa, 2026-11-08)
         crate::projects::delivery::watch_start(&b.session, "dev", Some(Backend::Pi));
         // A's deadline (2 s after A) passes before B's (2 s after B's watch).
-        std::thread::sleep(std::time::Duration::from_millis(1500));
+        std::thread::sleep(std::time::Duration::from_millis(1500)); // grace: A's watch must not speak when its 2 s deadline passes; read at 2.5 s after A, before B's deadline at 3 s (the test's window, by the clock it tests; chosen by hand, first in this file at d1c757aa, 2026-11-08)
         assert_eq!(lines(), 0, "A's watch says nothing about B");
-        assert!((0..80).any(|_| lines() == 1 || { std::thread::sleep(std::time::Duration::from_millis(50)); false }), "B's own watch reports B");
-        std::thread::sleep(std::time::Duration::from_millis(1500));
+        crate::test_wait::until("B's own watch reports B", std::time::Duration::from_secs(4), || lines() == 1);
+        std::thread::sleep(std::time::Duration::from_millis(1500)); // grace: neither watch may post a second line; B's line came (above) and 1500 ms spans three 500 ms polls (unmeasured; first in this file at d1c757aa, 2026-11-08)
         assert_eq!(lines(), 1, "exactly once");
     }
 
@@ -8358,7 +8353,6 @@ while True:
         assert!(crate::projects::delivery::begin_start(&b.session, "dev", Some(Backend::Codex)).unwrap().is_some(), "held for the launched backend");
         b.hold("SHELLWORD");
         crate::projects::delivery::flush(&b.session, "dev");
-        std::thread::sleep(std::time::Duration::from_millis(500));
         assert_eq!((b.held(), b.submitted("SHELLWORD")), (1, 0), "held, nothing typed: {}", b.screen());
     }
 
@@ -8425,8 +8419,8 @@ while True:
         b.hold("NEVERWORD");
         let lines = || rooms::history_page(&project_room(&b.session).unwrap(), None, 100)["messages"].as_array().unwrap().iter()
             .filter(|m| m["body"].as_str().is_some_and(|t| t == "[tmm] dev has not become ready after 2 s")).count();
-        assert!((0..120).any(|_| lines() == 1 || { std::thread::sleep(std::time::Duration::from_millis(50)); false }), "one line at the timeout");
-        std::thread::sleep(std::time::Duration::from_millis(1500));
+        crate::test_wait::until("one line at the timeout", std::time::Duration::from_secs(6), || lines() == 1);
+        std::thread::sleep(std::time::Duration::from_millis(1500)); // grace: the watch must not post a second line; one line came at the timeout (above) and 1500 ms spans three of its 500 ms polls (unmeasured; first in this file at f3e24b78, 2026-11-06)
         assert_eq!(lines(), 1, "exactly one");
         assert_eq!((b.held(), b.submitted("NEVERWORD")), (1, 0), "nothing typed: {}", b.screen());
     }
@@ -8438,7 +8432,7 @@ while True:
         let Some(b) = Booting::new("stale-ready") else { return };
         b.ready(true);
         b.window(); // the OLD CLI's pane, showing ready furniture
-        std::thread::sleep(std::time::Duration::from_millis(300));
+        b.up();
         b.hold("THETAWORD");
         // (a) the old pane captured as ready: rejected outright.
         crate::projects::delivery::begin_start(&b.session, "dev", crate::projects::delivery::recipe_backend(&b.session, "dev")).unwrap();
@@ -8463,11 +8457,11 @@ while True:
         late.join().unwrap();
         *crate::projects::delivery::CAPTURE_HOOK.lock().unwrap() = None;
         assert!(crate::projects::delivery::is_starting(&b.session, "dev"), "the newer start's hold is kept");
-        std::thread::sleep(std::time::Duration::from_millis(300));
+        std::thread::sleep(std::time::Duration::from_millis(300)); // grace: the stale answer must not type into the reading fake; the kept hold above is the witness (unmeasured; first in this file at ffa4609e, 2026-11-06)
         assert_eq!((b.held(), b.submitted("THETAWORD")), (1, 0), "and the stale answer typed nothing: {:?}", b.screen());
         // THIS start's own proof: its new pane, ready.
         b.window();
-        assert!(b.wait(&|| { crate::projects::delivery::flush(&b.session, "dev"); b.submitted("THETAWORD") == 1 }), "{:?}", b.screen());
+        crate::test_wait::until_saying("THETAWORD is typed once", std::time::Duration::from_millis(5000), || { crate::projects::delivery::flush(&b.session, "dev"); b.submitted("THETAWORD") == 1 }, || format!("{:?}", b.screen()));
         assert!(!crate::projects::delivery::is_starting(&b.session, "dev"));
     }
 
@@ -8479,7 +8473,7 @@ while True:
         let Some(b) = Booting::new("boot-recover") else { return };
         b.ready(true);
         b.window();
-        std::thread::sleep(std::time::Duration::from_millis(300));
+        b.up();
         b.hold("IOTAWORD");
         crate::projects::delivery::begin_start(&b.session, "dev", crate::projects::delivery::recipe_backend(&b.session, "dev")).unwrap(); // written before the kill
         b.ready(false);
@@ -8488,11 +8482,11 @@ while True:
         crate::projects::delivery::flush_on_start();
         for _ in 0..10 {
             crate::projects::delivery::flush_idle(&b.session);
-            std::thread::sleep(std::time::Duration::from_millis(100));
+            std::thread::sleep(std::time::Duration::from_millis(100)); // grace: ten triggers 100 ms apart, two polls of the re-armed watch; the held count below is the witness (the fake reads nothing while gated; unmeasured, first in this file at ffa4609e, 2026-11-06)
         }
         assert_eq!((b.held(), b.submitted("IOTAWORD")), (1, 0), "{:?}", b.screen());
         b.ready(true);
-        assert!(b.wait(&|| b.submitted("IOTAWORD") == 1), "typed once on ready, with no further trigger: {:?}", b.screen());
+        crate::test_wait::until_saying("typed once on ready, with no further trigger", std::time::Duration::from_millis(5000), || b.submitted("IOTAWORD") == 1, || format!("{:?}", b.screen()));
         // An unreadable hold file is a hold (orchestrator, #29's rule).
         let mark = b.ws.join(".tmm/agents/dev/starting");
         std::fs::write(&mark, "{not json").unwrap();
@@ -8510,7 +8504,7 @@ while True:
         let Some(b) = Booting::new("failed-launch") else { return };
         b.ready(true);
         b.window();
-        std::thread::sleep(std::time::Duration::from_millis(300));
+        b.up();
         b.hold("LAMBDAWORD");
         let id = crate::projects::delivery::begin_start(&b.session, "dev", crate::projects::delivery::recipe_backend(&b.session, "dev")).unwrap();
         b.ready(false);
@@ -8521,7 +8515,7 @@ while True:
         assert!(r.error.is_none());
         for _ in 0..10 {
             crate::projects::delivery::flush_idle(&b.session);
-            std::thread::sleep(std::time::Duration::from_millis(100));
+            std::thread::sleep(std::time::Duration::from_millis(100)); // grace: ten triggers 100 ms apart, two start-watch polls; the held count below is the witness (the fake reads nothing while gated; unmeasured, first in this file at ffa4609e, 2026-11-06)
         }
         assert_eq!((b.held(), b.submitted("LAMBDAWORD"), b.submitted("MUWORD")), (2, 0, 0), "{:?}", b.screen());
         let warned = crate::projects::telemetry::recent_events(&b.session, 0).into_iter().any(|e| e.kind == "warn" && e.text.contains("start failed"));
@@ -8531,7 +8525,7 @@ while True:
         b.ready(true);
         b.window();
         crate::projects::delivery::watch_start(&b.session, "dev", crate::projects::delivery::recipe_backend(&b.session, "dev"));
-        assert!(b.wait(&|| b.submitted("MUWORD") == 1), "{:?}", b.screen());
+        crate::test_wait::until_saying("MUWORD is typed once", std::time::Duration::from_millis(5000), || b.submitted("MUWORD") == 1, || format!("{:?}", b.screen()));
         assert_eq!(b.submitted("LAMBDAWORD"), 1);
         // A failed start with NO window retires ITS OWN hold...
         let old = crate::projects::delivery::begin_start(&b.session, "dev", crate::projects::delivery::recipe_backend(&b.session, "dev")).unwrap();
@@ -8557,26 +8551,24 @@ while True:
         let Some(b) = Booting::new("lockfree-writer") else { return };
         b.ready(true);
         b.window();
-        std::thread::sleep(std::time::Duration::from_millis(300));
+        b.up();
         crate::projects::delivery::begin_start(&b.session, "dev", crate::projects::delivery::recipe_backend(&b.session, "dev")).unwrap();
         b.ready(false);
         b.window(); // the replacement, booting
-        std::thread::sleep(std::time::Duration::from_millis(300));
         let r = handle_hub_request(&req("hub_command", serde_json::json!({ "session": b.session, "from": "lead", "agent": "dev", "text": "/status" })), None);
         let refused = r.error.map(|e| e.message).or_else(|| r.result.map(|v| v.to_string())).unwrap_or_default();
         assert!(refused.contains("restarting"), "the command is refused: {refused}");
         let target = format!("{}:dev", b.session);
         let e = crate::projects::delivery::send_into(&b.session, "dev", &target, "continue").unwrap_err();
         assert!(e.starts_with(crate::projects::delivery::RESTARTING), "{e}");
-        std::thread::sleep(std::time::Duration::from_millis(300));
         assert!(!b.screen().contains("SUBMIT:"), "nothing typed into the replacement: {:?}", b.screen());
         assert!(crate::projects::delivery::is_starting(&b.session, "dev"), "and its hold is untouched");
         // Proven ready: the same command goes in.
         b.ready(true);
-        assert!(b.wait(&|| { crate::projects::delivery::start_ready(&b.session, "dev"); !crate::projects::delivery::is_starting(&b.session, "dev") }), "the start's own ready check clears it");
+        crate::test_wait::until_saying("the start's own ready check clears it", std::time::Duration::from_millis(5000), || { crate::projects::delivery::start_ready(&b.session, "dev"); !crate::projects::delivery::is_starting(&b.session, "dev") }, || format!("{:?}", b.screen()));
         let r = handle_hub_request(&req("hub_command", serde_json::json!({ "session": b.session, "from": "lead", "agent": "dev", "text": "/status" })), None);
         assert!(r.error.is_none(), "{:?}", r.error.map(|e| e.message));
-        assert!(b.wait(&|| b.screen().lines().any(|l| l.starts_with("SUBMIT:/status"))), "{:?}", b.screen());
+        crate::test_wait::until_saying("/status is submitted", std::time::Duration::from_millis(5000), || b.screen().lines().any(|l| l.starts_with("SUBMIT:/status")), || format!("{:?}", b.screen()));
     }
 
     /// Round 4 (@human approved, 05:28): validator's ordering at the text-send
@@ -8593,7 +8585,7 @@ while True:
             let Some(b) = Booting::new(&format!("lockfree-{entry}")) else { return };
             b.ready(true);
             b.window();
-            std::thread::sleep(std::time::Duration::from_millis(300));
+            b.up();
             let old_pane = crate::tmux::find_window_by_name(&b.session, "dev").unwrap();
             let (at_tx, at_rx) = std::sync::mpsc::channel::<()>();
             let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
@@ -8613,8 +8605,8 @@ while True:
             at_rx.recv().unwrap(); // it read no hold and waits before resolving its pane
             b.ready(false);
             let s = b.session.clone();
-            let restart = std::thread::spawn(move || handle_hub_request(&req("hub_agent_restart", serde_json::json!({ "session": s, "agent": "dev" })), None));
-            std::thread::sleep(std::time::Duration::from_millis(400));
+            let at_lock = crate::projects::delivery::REPLACE_AT_LOCK.load(std::sync::atomic::Ordering::SeqCst); let restart = std::thread::spawn(move || handle_hub_request(&req("hub_agent_restart", serde_json::json!({ "session": s, "agent": "dev" })), None));
+            crate::test_wait::until("the restart is at the window lock", std::time::Duration::from_secs(10), || crate::projects::delivery::REPLACE_AT_LOCK.load(std::sync::atomic::Ordering::SeqCst) > at_lock);
             assert_eq!(crate::tmux::find_window_by_name(&b.session, "dev").as_deref(), Some(old_pane.as_str()), "{entry}: the restart waits for the write");
             go_tx.send(()).unwrap();
             let wrote = writer.join().unwrap();
@@ -8623,7 +8615,6 @@ while True:
             assert!(wrote.is_none(), "{entry}: written into the old CLI: {wrote:?}");
             assert!(r.error.is_none(), "{:?}", r.error.map(|e| e.message));
             assert_ne!(crate::tmux::find_window_by_name(&b.session, "dev").as_deref(), Some(old_pane.as_str()), "replaced");
-            std::thread::sleep(std::time::Duration::from_millis(400));
             assert!(!b.screen().contains("SUBMIT:"), "{entry}: zero input to the replacement: {:?}", b.screen());
             assert!(crate::projects::delivery::is_starting(&b.session, "dev"), "its hold is set");
         }
@@ -8636,7 +8627,7 @@ while True:
         let Some(b) = Booting::new("unidentified") else { return };
         b.ready(true);
         b.window();
-        std::thread::sleep(std::time::Duration::from_millis(300));
+        b.up();
         // A target that resolves to no pane.
         // (tmux may resolve an unknown window name to another pane; either way
         // it is not THIS window's pane, and nothing is written.)
@@ -8646,7 +8637,7 @@ while True:
         let e = crate::projects::delivery::send_into(&b.session, "ghost", &format!("{}:dev", b.session), "y").unwrap_err();
         assert!(e.starts_with(crate::projects::delivery::UNIDENTIFIED), "{e}");
         assert!(crate::projects::delivery::barred(&e), "recovery takes its attempt back: nothing was written");
-        std::thread::sleep(std::time::Duration::from_millis(300));
+        std::thread::sleep(std::time::Duration::from_millis(300)); // grace: no refused write may show in the reading fake; the two refusals above are the witness (unmeasured; first in this file at 420026ea, 2026-11-06)
         assert!(!b.screen().contains("SUBMIT:"), "{:?}", b.screen());
     }
 
@@ -8657,7 +8648,7 @@ while True:
         let Some(b) = Booting::new("hold-write-fails") else { return };
         b.ready(true);
         b.window();
-        std::thread::sleep(std::time::Duration::from_millis(300));
+        b.up();
         crate::projects::telemetry::record_prompt(&b.session, "dev", "[tmm chat 2026-11-06 04:30] human: @dev a long task");
         let r = handle_hub_request(&req("hub_post", serde_json::json!({ "session": b.session, "from": "lead", "body": "@dev reply only NUWORD" })), None);
         assert!(r.error.is_none());
@@ -8683,7 +8674,7 @@ while True:
         let Some(b) = Booting::new("late-send") else { return };
         b.ready(true);
         b.window();
-        std::thread::sleep(std::time::Duration::from_millis(300));
+        b.up();
         b.hold("XIWORD"); // held, then the old turn ended: the flush may type it
         let old_pane = crate::tmux::find_window_by_name(&b.session, "dev").unwrap();
         let (at_tx, at_rx) = std::sync::mpsc::channel::<()>();
@@ -8701,8 +8692,8 @@ while True:
         at_rx.recv().unwrap(); // the send passed its check and waits at the final write
         b.ready(false); // the replacement will boot slowly
         let s = b.session.clone();
-        let restart = std::thread::spawn(move || handle_hub_request(&req("hub_agent_restart", serde_json::json!({ "session": s, "agent": "dev" })), None));
-        std::thread::sleep(std::time::Duration::from_millis(400));
+        let at_lock = crate::projects::delivery::REPLACE_AT_LOCK.load(std::sync::atomic::Ordering::SeqCst); let restart = std::thread::spawn(move || handle_hub_request(&req("hub_agent_restart", serde_json::json!({ "session": s, "agent": "dev" })), None));
+        crate::test_wait::until("the restart is at the window lock", std::time::Duration::from_secs(10), || crate::projects::delivery::REPLACE_AT_LOCK.load(std::sync::atomic::Ordering::SeqCst) > at_lock);
         assert_eq!(crate::tmux::find_window_by_name(&b.session, "dev").as_deref(), Some(old_pane.as_str()), "the restart waits for the send");
         go_tx.send(()).unwrap();
         send.join().unwrap();
@@ -8714,12 +8705,13 @@ while True:
         // A line for the replacement is held, and nothing reaches it yet.
         let r = handle_hub_request(&req("hub_post", serde_json::json!({ "session": b.session, "from": "lead", "body": "@dev reply only OMICRONWORD" })), None);
         assert!(r.error.is_none());
-        for _ in 0..5 { crate::projects::delivery::flush_idle(&b.session); std::thread::sleep(std::time::Duration::from_millis(100)); }
+        for _ in 0..5 { crate::projects::delivery::flush_idle(&b.session); std::thread::sleep(std::time::Duration::from_millis(100)); } // grace: five triggers 100 ms apart, the held count below is the witness (the fake reads nothing while gated; unmeasured, first in this file at 2970b21d, 2026-11-06)
         assert_eq!((b.submitted("XIWORD"), b.submitted("OMICRONWORD")), (0, 0), "zero input to the replacement: {:?}", b.screen());
         assert_eq!(b.held(), 1);
         b.ready(true);
-        assert!(b.wait(&|| b.submitted("OMICRONWORD") == 1), "{:?}", b.screen());
-        std::thread::sleep(std::time::Duration::from_millis(500));
+        crate::test_wait::until_saying("OMICRONWORD is typed once", std::time::Duration::from_millis(5000), || b.submitted("OMICRONWORD") == 1, || format!("{:?}", b.screen()));
+        assert_eq!(b.held(), 0, "nothing is left to type");
+        std::thread::sleep(std::time::Duration::from_millis(500)); // grace: the released line must not be typed a second time; nothing is held (above) and 500 ms spans one start-watch poll (unmeasured; first in this file at 2970b21d, 2026-11-06)
         assert_eq!((b.submitted("XIWORD"), b.submitted("OMICRONWORD")), (0, 1), "exactly once, after ready: {:?}", b.screen());
     }
 
@@ -9403,7 +9395,7 @@ while True:
         // stays and the room says the window never became ready.
         let said = || rooms::history_page(&project_room(&session).unwrap(), None, 100)["messages"].as_array().unwrap().iter()
             .any(|m| m["body"].as_str().is_some_and(|t| t == "[tmm] hpi has not become ready after 2 s"));
-        assert!((0..300).any(|_| said() || { std::thread::sleep(std::time::Duration::from_millis(50)); false }), "the stuck start is reported as a restart's is");
+        crate::test_wait::until("the stuck start is reported as a restart's is", std::time::Duration::from_secs(15), said);
         assert!(crate::projects::delivery::is_starting(&session, "hpi"), "and its lines stay held");
         for name in ["hpi", "homp"] {
             crate::projects::registry_delete(name).ok();

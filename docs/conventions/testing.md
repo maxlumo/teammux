@@ -1070,8 +1070,10 @@ flaky wall-clock assertions in the test.
   door, finished), through a `cfg(test)` seam where none exists. On a `cat` pane, the absence of
   a SYNCHRONOUS write that has returned needs no grace: `crate::test_wait::fenced(target)` types a
   unique fence line and waits for its echo and its copy, and the pane shows its input in write
-  order, so every earlier write is on the screen by then (#159 B4; a writer that may still type
-  later, a watcher or a thread, is not covered). A phased test's witness covers
+  order, so every earlier write has been shown by then (#159 B4; a writer that may still type
+  later, a watcher or a thread, is not covered; an echo-off pane uses `fenced_showing(target, 1)`).
+  It proves ORDER, not RETENTION (ruling B4-2): the absence is complete only while the capture
+  still holds every line written since the witness. A phased test's witness covers
   its next OPERATION, not only its next assertion (reviewer, #142 notes 31 and 40): where "no new
   work" is followed by a restart, wait for the owned lifecycle to END (readiness: the flight's
   slot is empty); a preparation counter plus a grace cannot prove that it ended. A shell-prompt

@@ -46,17 +46,26 @@ pub(crate) fn shown(target: &str, text: &str) {
 /// Every write made into `target` BEFORE this call has been echoed AND copied (board #159 B4): a
 /// unique `fence-<uuid>` line is typed and waited for twice, the tty's echo and `cat`'s copy. The
 /// tty echoes in write order and `cat` copies its lines in read order, so once the fence's copy
-/// shows, so has every earlier line's. Only for a `cat` pane with echo on, and only for a write
-/// that is SYNCHRONOUS and has returned: after it, the absence (or the count) of that write is a
-/// complete observation, not a grace. A writer that may still type later (a watcher, a thread) is
-/// not covered. The fence stays on the screen: a later read of that pane must tolerate two more
-/// lines (unique per call, so no fence answers for another).
+/// shows, so has every earlier line's. Only for a `cat` pane with echo on (an echo-off `cat` shows
+/// each line once: `fenced_showing(target, 1)`), and only for a write that is SYNCHRONOUS and has
+/// returned: a writer that may still type later (a watcher, a thread) is not covered. It proves
+/// ORDER, not RETENTION (ruling B4-2): the absence read after it is complete only while the
+/// capture that reads it still holds every line written since the witness (a small fixture, or
+/// a capture with history); and the fence itself is counted on the VISIBLE screen, so a fence
+/// scrolled off before its copies show is never counted and the wait fails at its bound, naming
+/// it. The fence stays on the screen: a later read of that pane must tolerate those lines
+/// (unique per call, so no fence answers for another).
 pub(crate) fn fenced(target: &str) {
+    fenced_showing(target, 2);
+}
+
+/// `fenced` for a pane that shows each typed line `copies` times.
+pub(crate) fn fenced_showing(target: &str, copies: usize) {
     let fence = format!("fence-{}", uuid::Uuid::new_v4().simple());
     crate::tmux::run_tmux(&["send-keys", "-t", target, "-l", &fence]).unwrap();
     crate::tmux::run_tmux(&["send-keys", "-t", target, "Enter"]).unwrap();
     let screen = || crate::tmux::capture_pane_plain(target, Some(0)).unwrap_or_default();
-    until_saying(&format!("{target} shows {fence} echoed and copied"), Duration::from_secs(10), || screen().matches(&fence).count() >= 2, screen);
+    until_saying(&format!("{target} shows {fence} {copies} times"), Duration::from_secs(10), || screen().matches(&fence).count() >= copies, screen);
 }
 
 #[cfg(test)]
