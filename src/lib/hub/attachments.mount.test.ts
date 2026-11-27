@@ -2,9 +2,11 @@
 // is TRUTHFUL: while an attachment waits for a slot the stager says waiting (the composer names its attach
 // button 'Waiting for a transfer slot'), no upload session is begun, and Send stays gated (attaching).
 import test from 'node:test';
+import type { TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { compileMount } from '../test/mount.ts';
+import { uploadChannel } from '../test/upload-channel.ts';
 
 const compiled = compileMount(new URL('./AttachStager.test.svelte', import.meta.url), []);
 
@@ -80,18 +82,17 @@ test('a stage job whose .gitignore stat answers after clear() books its wait to 
   await app.close();
 });
 
-test('put takes the stage job\'s generation and has no default: a missing one is a type error, not the live value (#134)', async () => {
+// #161 replaces #134's 'put takes the stage job's generation' pin: the generation is gone whole. A job's
+// wait is its ENTRY's (`watch` marks it), and `waiting` reads the record on screen, so a job of a cleared
+// set (another epoch's record) cannot make the new composer say waiting.
+test('put has no generation: a job\'s wait is its entry\'s, read from the record on screen (#134, #161)', async () => {
   const src = await readFile(new URL('./attachments.svelte.ts', import.meta.url), 'utf8');
-  // #148: an optional watch reports the job's own slot wait to its entry; the generation stays required.
-  // #158: and the job's cancel signal, required too (undefined only where no job's retirement may cancel).
-  assert.match(src, /const put = async \(dest: string, blob: Blob, gen: number, signal: AbortSignal \| undefined, watch\?: JobWatch\) =>/u);
-  assert.doesNotMatch(src, /gen: number = attachGen/u, 'no live-generation default');
-  assert.match(src, /await ignoreSelf\(`\$\{ws\}\/\.tmm\/uploads\/\.gitignore`, gen\);/u, 'the gen goes through ignoreSelf');
-  // #160: a store-owned job's put (and the .gitignore's) is the request of a step(): `() => put(`.
+  assert.match(src, /const put = async \(dest: string, blob: Blob, signal: AbortSignal \| undefined, watch\?: JobWatch\) =>/u);
+  assert.doesNotMatch(src, /attachGen|jobGens|waitingGens|genNow/u, 'no generation family');
+  assert.match(src, /get waiting\(\) \{ return whole\(\)\.some\(\(a\) => a\.waiting\); \},/u);
   const calls = src.split('\n').filter((line) => /(?:await |=> )put\(/u.test(line));
-  assert.equal(calls.length, 5, 'the three uploads: .gitignore, an image, a file; and the store-owned set\'s image and file (#148)');
-  for (const line of calls) assert.match(line, /, gen, [^,]+(?:, watch)?\)/u, `every put names its job's generation: ${line.trim()}`);
-  for (const line of calls) assert.match(line, /, gen, [^,]+(?:, watch)?\)(?:\) === RETIRED\) (?:return|continue))?;\s*$/u, `every put passes its gen: ${line.trim()}`);
+  assert.equal(calls.length, 3, 'the .gitignore, an image, a file: one pipeline');
+  for (const line of calls) assert.match(line, /put\(path, [^,]+, (?:undefined|cancels\.get\(j\.key\)!\.signal), watch\)/u, `every put names its signal and its watch: ${line.trim()}`);
 });
 
 test('every upload a stager starts carries its job\'s cancel (#158 ruling 1, R1)', async () => {
@@ -102,10 +103,12 @@ test('every upload a stager starts carries its job\'s cancel (#158 ruling 1, R1)
   assert.match(uploads[0]!, /uploadFile\(\{[^}]*\bsignal,/u, 'it carries the signal');
   // Each stager's file uploads pass their job's own signal; only the uploads dir's .gitignore passes none.
   const calls = src.split('\n').filter((line) => /(?:await |=> )put\(/u.test(line));
-  assert.deepEqual(calls.map((l) => /, gen, (undefined|job\.signal|cancels\.get\(j\.key\)!\.signal)\b/u.exec(l)?.[1]), ['undefined', 'job.signal', 'job.signal', 'cancels.get(j.key)!.signal', 'cancels.get(j.key)!.signal']);
+  assert.deepEqual(calls.map((l) => /put\(path, [^,]+, (undefined|cancels\.get\(j\.key\)!\.signal)\b/u.exec(l)?.[1]), ['undefined', 'cancels.get(j.key)!.signal', 'cancels.get(j.key)!.signal']);
   assert.match(calls[0]!, /new Blob\(\['\*\\n'\]\)/u, 'the one without a cancel is the .gitignore');
   // Where each job is retired: the chat's clear() aborts its in-flight jobs; the board store's drop() runs the cancel.
-  assert.match(src, /clear\(\) \{\s*attachGen\+\+;[^\n]*\n\s*for \(const job of inFlight\) job\.abort\(\);/u);
+  // #161: the chat's clear() resets its record, whose one departure runs each job's cancel, as the store's drop does.
+  assert.match(src, /clear\(\) \{ own\.reset\?\.\(\); \},/u);
+  assert.match(src, /const drop = \(lost: Attachment\[\]\) => \{ for \(const a of lost\) \{ if \(a\.thumb\) URL\.revokeObjectURL\(a\.thumb\); cancels\.get\(a\.key\)\?\.\(\); cancels\.delete\(a\.key\); \} \};/u);
   const drafts = await readFile(new URL('./board-drafts.svelte.ts', import.meta.url), 'utf8');
   assert.match(drafts, /const drop = \(lost: Attachment\[\]\) => \{ for \(const a of lost\) \{ if \(a\.thumb\) revoke\(a\.thumb\); cancels\.get\(a\.key\)\?\.\(\); cancels\.delete\(a\.key\); \} \};/u);
   assert.equal([...drafts.matchAll(/cancels\.get\(/gu)].length, 1, 'one place runs a cancel');
@@ -178,4 +181,86 @@ test('clear() leaves an upload that already finished alone: nothing to abort (#1
   assert.equal(att.log.length, 1);
   assert.match(att.log[0], /^begin .*done\.txt$/u, 'one begin, no abort');
   await app.close();
+});
+
+// Board #161: the chat composer's retirement table, on the one pipeline (#160's table, the chat host). The
+// chat's one retirement is clear() (a project switch). Same trace vocabulary as Board.drafts-retire: every
+// request the job starts and its local steps, in order; `at` the exact trace when clear() runs, `after`
+// the exact trace once the held answer is in: no SUBSEQUENT own request. D4 (ruling 1): the recovery stat
+// is now gated for the chat too ('the .gitignore begin refuses'), red on main; a running PUT is aborted
+// (unchanged since #158).
+type ChatHold = { mkdir?: Promise<void>; stat?: (n: number) => Promise<void> | void; ignore?: Promise<void>; raced?: boolean; bitmap?: Promise<void>; encode?: Promise<void>; commit?: (path: string) => Promise<void> | void };
+const gate = () => { let release = () => {}; const p = new Promise<void>((r) => { release = r; }); return { p, release }; };
+async function chat(context: TestContext, hold: ChatHold) {
+  const trace: string[] = [];
+  const names = new Map<string, string>();
+  const role = (path: string) => { if (path.endsWith('/.gitignore')) return 'gitignore'; if (!names.has(path)) names.set(path, `image${names.size + 1}`); return names.get(path)!; };
+  const ch = uploadChannel((path) => (path.endsWith('/.gitignore') ? (hold.raced ? Promise.resolve(hold.ignore).catch((e) => { land({ path, data: Buffer.from('*\n').toString('base64') }); throw e; }) : hold.ignore) : undefined), (path) => hold.commit?.(path));
+  const land = ch.committed.push.bind(ch.committed);
+  ch.committed.push = (...c) => { for (const x of c) trace.push(`commit:${role(x.path)}`); return land(...c); };
+  let stats = 0;
+  const app = await (await compiled).mount(context, { modules: [], setup(w: any) {
+    w.__attApi = {
+      fsMkdir: async () => { trace.push('mkdir'); await hold.mkdir; return {}; },
+      fsStat: async (p: string) => { trace.push(`stat:${role(p)}`); const n = ++stats; await hold.stat?.(n); return ch.rpc.fsStat(p); },
+      fsUploadBegin: (p: string, size: number) => { trace.push(`begin:${role(p)}`); return ch.rpc.fsUploadBegin(p, size); },
+      fsUploadResume: (id: string) => { trace.push(`resume:${id}`); return ch.rpc.fsUploadResume(id); },
+      fsUploadAbort: (id: string) => { trace.push(`abort:${role(ch.destOf(id))}`); return ch.rpc.fsUploadAbort(id); },
+    };
+    w.fetch = (url: string, init: RequestInit) => { trace.push(`put:${role(ch.destOf(url))}`); return ch.fetch(url, init); };
+    w.createImageBitmap = async () => { trace.push('bitmap'); await hold.bitmap; return { width: 10, height: 10, close() {} }; };
+    w.HTMLCanvasElement.prototype.getContext = () => ({ drawImage() {} });
+    w.HTMLCanvasElement.prototype.toBlob = function (cb: (b: Blob | null) => void) { trace.push('encode'); Promise.resolve(hold.encode).then(() => cb(new w.Blob(['img'], { type: 'image/webp' })), () => cb(null)); };
+    w.URL.createObjectURL = () => 'blob:thumb';
+    w.URL.revokeObjectURL = () => {};
+  } });
+  const att = (app.window as any).__att;
+  const image = (name: string) => new app.window.File(['raw'], name, { type: 'image/png' });
+  return { app, att, trace, image, flush: async () => { for (let i = 0; i < 12; i++) await app.flush(); } };
+}
+const head = ['mkdir', 'stat:gitignore', 'begin:gitignore', 'put:gitignore', 'commit:gitignore'];
+const refused = () => { const r = Promise.reject(new Error('Permission denied: upload destination')); r.catch(() => {}); return r; };
+const chatRows: { name: string; second?: true; hold: () => { hold: ChatHold; release: () => void }; at: string[]; after: string[] }[] = [
+  { name: 'mkdir answers', hold: () => { const g = gate(); return { hold: { mkdir: g.p }, release: g.release }; }, at: ['mkdir'], after: ['mkdir'] },
+  { name: 'mkdir refuses', hold: () => { const g = gate(), p = g.p.then(() => { throw new Error('Permission denied: mkdir'); }); p.catch(() => {}); return { hold: { mkdir: p }, release: g.release }; }, at: ['mkdir'], after: ['mkdir'] },
+  { name: 'the .gitignore stat answers missing', hold: () => { const g = gate(); return { hold: { stat: (n) => (n === 1 ? g.p : undefined) }, release: g.release }; }, at: ['mkdir', 'stat:gitignore'], after: ['mkdir', 'stat:gitignore'] },
+  { name: 'the .gitignore begin answers', hold: () => { const g = gate(); return { hold: { ignore: g.p }, release: g.release }; }, at: ['mkdir', 'stat:gitignore', 'begin:gitignore'], after: head },
+  { name: 'the .gitignore begin refuses (no recovery stat: D4)', hold: () => { const g = gate(), p = g.p.then(() => { throw new Error('Permission denied: upload destination'); }); p.catch(() => {}); return { hold: { ignore: p }, release: g.release }; },
+    at: ['mkdir', 'stat:gitignore', 'begin:gitignore'], after: ['mkdir', 'stat:gitignore', 'begin:gitignore'] },
+  { name: 'the recovery stat answers present', hold: () => { const g = gate(); return { hold: { ignore: refused(), raced: true, stat: (n) => (n === 2 ? g.p : undefined) }, release: g.release }; },
+    at: ['mkdir', 'stat:gitignore', 'begin:gitignore', 'stat:gitignore'], after: ['mkdir', 'stat:gitignore', 'begin:gitignore', 'stat:gitignore'] },
+  { name: 'the .gitignore commit answers', hold: () => { const g = gate(); return { hold: { commit: (p) => (p.endsWith('/.gitignore') ? g.p : undefined) }, release: g.release }; }, at: head.slice(0, 4), after: head },
+  { name: 'the bitmap decodes', hold: () => { const g = gate(); return { hold: { bitmap: g.p }, release: g.release }; }, at: [...head, 'bitmap'], after: [...head, 'bitmap', 'encode'] },
+  { name: 'the encoder answers', hold: () => { const g = gate(); return { hold: { encode: g.p }, release: g.release }; }, at: [...head, 'bitmap', 'encode'], after: [...head, 'bitmap', 'encode'] },
+  // The reviewer's row (note 5), the pin of an existing behaviour (#158, ruling 1 second amendment): a running PUT is aborted, nothing lands.
+  { name: 'the image PUT is running', hold: () => { const g = gate(); return { hold: { commit: (p) => (p.endsWith('/.gitignore') ? undefined : g.p) }, release: g.release }; },
+    at: [...head, 'bitmap', 'encode', 'begin:image1', 'put:image1'], after: [...head, 'bitmap', 'encode', 'begin:image1', 'put:image1', 'abort:image1'] },
+  { name: 'the second image\u2019s turn comes', second: true, hold: () => { const g = gate(); return { hold: { commit: (p) => (p.endsWith('/.gitignore') ? undefined : g.p) }, release: g.release }; },
+    at: [...head, 'bitmap', 'encode', 'begin:image1', 'put:image1'], after: [...head, 'bitmap', 'encode', 'begin:image1', 'put:image1', 'abort:image1'] },
+];
+for (const row of chatRows) test(`#161 chat: cleared when ${row.name}: no subsequent own request`, async (context) => {
+  const { hold, release } = row.hold();
+  const { app, att, trace, image, flush } = await chat(context, hold);
+  try {
+    const staged = att.stager.stage(row.second ? [image('a.png'), image('b.png')] : [image('a.png')]);
+    await flush();
+    assert.equal(att.stager.attaching, true, 'the job is actually in flight');
+    assert.equal(att.stager.pending.length, 0, 'the chat shows no chip while a file is up in the air (D1 a)');
+    assert.deepEqual([...trace], row.at, 'at clear(): the boundary was reached, nothing past it started');
+    att.stager.clear(); await flush();
+    assert.equal(att.stager.attaching, false, 'cleared: nothing in flight on screen');
+    release(); await staged; await flush();
+    assert.deepEqual([...trace], row.after, 'after the answer: no subsequent own request');
+    assert.equal(att.text, '', 'no token was written');
+    assert.equal(att.stager.pending.length, 0, 'and no chip');
+  } finally { release(); await app.close(); }
+});
+test('#161 chat live control: two images run the whole sequence and land as two chips, numbered in order', async (context) => {
+  const { app, att, trace, image, flush } = await chat(context, {});
+  try {
+    await att.stager.stage([image('a.png'), image('b.png')]); await flush();
+    assert.deepEqual([...trace], [...head, 'bitmap', 'encode', 'begin:image1', 'put:image1', 'commit:image1', 'bitmap', 'encode', 'begin:image2', 'put:image2', 'commit:image2']);
+    assert.deepEqual([...att.stager.pending].map((a: { n: number }) => a.n), [1, 2]);
+    assert.equal(att.text, '[img:1] [img:2]');
+  } finally { await app.close(); }
 });

@@ -1323,7 +1323,7 @@
     // Room snapshot: everything after the await below must answer to the
     // room this message BELONGS to, never to whichever room is on screen
     // when the RPC returns (lead review, board #25, round 2 — the success
-    // path reset attachSeq into a room that had meanwhile staged its own
+    // path reset the token counter into a room that had meanwhile staged its own
     // attachments, colliding token numbers, and refreshed the wrong feed).
     const room = selected;
     const re = replyTo?.id;
@@ -1337,8 +1337,7 @@
       await hubPost(room, text, 'human', re);
       // The thumbs belong to the delivered attachments — dead either way.
       for (const a of atts) if (a.thumb) URL.revokeObjectURL(a.thumb);
-      if (selected !== room) return; // the new room's numbering/feed are not ours
-      stager.resetSeq();
+      if (selected !== room) return; // the new room's feed is not ours (its numbering is its own set's, #161)
       await loadFeed();
       scrollFeed(true);
     } catch (e) {

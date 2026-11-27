@@ -1514,12 +1514,34 @@ Delivery itself needed no change for any CLI. One launch fix came out of it: a f
 
 ### One attachment pipeline for every editor (board #329, 2026-10-09)
 
-The staging that lived in `Hub.svelte` — the generation and per-job guard, the failed chip, the 1568px webp/jpeg encode, the 32 MiB file cap (a chat-size policy since board #25, below), the `.tmm/uploads/` layout with its self-gitignore, the `[img:n]`/`[file:n]` token at the caret — is `hub/attachments.svelte.ts` (`createStager(host)`, one per editor; `attachPaste(e, stage)` is the paste rule, Office text first). Its chips are `hub/AttachStrip.svelte`; the composer's reply chip renders through its `lead` snippet. Hub owns a stager for the room and keeps its send transaction: snapshot the set, DETACH it (`stager.pending = []`, never `clear()`, which revokes the thumbs and bumps the generation), revoke on success, restore on failure. The Board's three editors use the same stager (board.md § Images). Moved verbatim with one fix: `remove()` escapes the token as `/[[\]]/g`; the old `/[[\\]]/g` was a character class plus a literal `]`, so it never escaped `[img:1]` and the remove regex deleted ONE character of the text instead of the token (validator reproduced: `look [img:1] here` → `look [mg:1] here`). `Composer.source.test.ts` pins that upload, encode, the 1568 ceiling and the paste rule exist only in that module.
+The staging that lived in `Hub.svelte` — the generation and per-job guard (a record's epoch and the job's entry since #161, below), the failed chip, the 1568px webp/jpeg encode, the 32 MiB file cap (a chat-size policy since board #25, below), the `.tmm/uploads/` layout with its self-gitignore, the `[img:n]`/`[file:n]` token at the caret — is `hub/attachments.svelte.ts` (`createStager(host)`, one per editor; `attachPaste(e, stage)` is the paste rule, Office text first). Its chips are `hub/AttachStrip.svelte`; the composer's reply chip renders through its `lead` snippet. Hub owns a stager for the room and keeps its send transaction: snapshot the set, DETACH it (`stager.pending = []`, never `clear()`, which revokes the thumbs and bumps the generation), revoke on success, restore on failure. The Board's three editors use the same stager (board.md § Images). Moved verbatim with one fix: `remove()` escapes the token as `/[[\]]/g`; the old `/[[\\]]/g` was a character class plus a literal `]`, so it never escaped `[img:1]` and the remove regex deleted ONE character of the text instead of the token (validator reproduced: `look [img:1] here` → `look [mg:1] here`). `Composer.source.test.ts` pins that upload, encode, the 1568 ceiling and the paste rule exist only in that module.
 
 ### Attachments upload over HTTP; the 32 MiB cap is a chat-size policy (board #25, 2026-11-05)
 
 The stager uploads through Files' one core, `uploadFile` (#23's HTTP channel, file-handling.md § One upload mechanism), so the transport no longer limits an attachment. The cap was "base64 over one RPC"; it is kept, at 32 MiB, as a CHAT-SIZE policy (orchestrator, 18:37): an attachment is a copy into `<ws>/.tmm/uploads`, which nothing prunes, and on 2026-11-05 this host's disk filled to 0 MB and killed builds and test runs. A larger file belongs in Files, in its own place, or the agent is pointed at its path, which the failed chip says (`hubAttachTooLarge`). Images are unaffected: they are downscaled to ≤1568px before upload.
 
+
+### One stage pipeline: the chat stages over a record of its own (board #161, 2026-11-27)
+
+Until #161 `attachments.svelte.ts` held two stage loops that did the same steps: the chat's
+(component-owned, a generation counter bumped by `clear()`) and the Board's `targetStager` (a job
+per file in a store record, #148). Now `createStager(host)` without a `target` builds a LOCAL record
+for the message being written (`localRecord`: its staged set and an epoch, text through the host)
+and runs `targetStager` over it. The chat loop, the generation family (`attachGen`, `jobGens`,
+`waitingGens`, `put`'s gen) and the sequence counter (`resetSeq`) are gone. Two differences are the
+chat's on purpose (leader ruling 1): its record SHOWS only settled entries (`entries()`; a file in
+flight closes Send through `attaching`, which reads the whole record through `all()`, and shows no
+chip, as before), and its send DETACHES the settled set without revoking thumbs or cancelling a job,
+putting it back after a failed post (#25 round 2, `swap`). `clear()` resets the record: every job of
+it is retired and its upload cancelled through the record's one departure (unchanged since #158).
+What the merge changed, none of it visible to a person: the token number is derived from the set
+(the highest plus one), so after removing the highest chip while others stay, the next is that
+number again (the counter went on); two overlapping pastes keep their chips in stage order; and the
+one change in REQUESTS: a cleared chat job no longer sends the `.gitignore` recovery stat (the #148
+round 3 defect class; the chat never had the fix). A cleared job also no longer encodes its next
+image before stopping (local work). Pins: the chat retirement table in `attachments.mount.test.ts`
+(the boundaries of #160's table, retired by `clear()`, plus a live control), and #160's AST pin,
+whose allow-list stays exactly `ignoreSelf(`.
 
 ### A retired attachment's upload is cancelled (board #158, 2026-11-25)
 

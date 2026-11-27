@@ -202,7 +202,8 @@ test('Hub keeps Composer transport and capture listeners at the coordinator boun
   assert.doesNotMatch(source, /onfocus=/u, 'focusing the composer must not drag a reader to the tail (#303)');
   assert.match(source, /caret: \(\) => composer\?\.caret\(\),/u, 'tokens land at the composer caret');
   assert.match(source, /focus: \(\) => composer\?\.focus\(\),/u);
-  assert.match(pipeline, /let at = host\.caret\?\.\(\) \?\? host\.getText\(\)\.length;/u);
+  assert.match(pipeline, /let at = host\.caret\?\.\(\) \?\? home\.text\(\)\.length;/u);
+  assert.match(pipeline, /text: host\.getText,\n\s*setText: host\.setText,/u, 'the chat record\u2019s text is the composer\u2019s (#161)');
   assert.match(pipeline, /host\.focus\?\.\(\);/u);
   assert.doesNotMatch(source, /recipientChanged|closeRecipient/u);
   assert.match(source, /hubPrefs\.setDraft\(selected, composerText\)/u);
@@ -658,19 +659,14 @@ test('a stage job dies with its room, and nothing sends while one is in flight (
   // after EVERY await; the commit (pending, token, sequence) sits after the
   // last check with no await in between.
   assert.match(source, /const clearAttachments = \(\) => stager\.clear\(\);/u, 'the switch clears through the stager');
-  assert.match(pipeline, /clear\(\) \{\n\s*attachGen\+\+;/u,
-    'clear/switch invalidates every in-flight stage job');
-  const stage = /async stage\(files: File\[\]\) \{([\s\S]*?)\n    \},/u.exec(pipeline)?.[1] ?? '';
-  assert.ok(stage, 'stageFiles found');
-  assert.match(stage, /const gen = attachGen;/u, 'the job snapshots its generation at entry');
-  const code = stage.replace(/\/\/[^\n]*/g, ''); // comments SAY "await" too
-  const awaits = [...code.matchAll(/await /g)].length;
-  const checks = [...code.matchAll(/if \(stale\(\)\) return;/g)].length;
-  // 5 since board #25: a plain file is sliced by the upload, no longer read whole (its arrayBuffer await and check went together).
-  assert.ok(awaits >= 5, `stageFiles has its awaits (saw ${awaits})`);
-  assert.equal(checks, awaits, 'one staleness check per await — a new await without one is the race back');
-  assert.ok(stage.lastIndexOf('if (stale()) return;') < stage.indexOf('pending = [...pending, item]'),
-    'the commit mutates only after the final check');
+  // #161: the chat stages through the one pipeline over a record of its own; clear() resets it (a new
+  // epoch), every job's home is bound to the epoch it was staged in, and every request a job starts asks
+  // that home through step() (#160's AST pin in Board.drafts-retire.mount.test.ts covers the chat now).
+  assert.match(pipeline, /clear\(\) \{ own\.reset\?\.\(\); \},/u, 'clear/switch retires every in-flight stage job');
+  assert.match(pipeline, /reset: \(\) => \{ epoch\+\+; const lost = list; list = \[\]; drop\(lost\); \},/u, 'through the record\u2019s one departure');
+  assert.match(pipeline, /const e = epoch, live = \(\) => epoch === e;/u, 'a job\u2019s home is the epoch it was staged in');
+  assert.match(pipeline, /if \(!live\(\) \|\| !list\.some\(\(a\) => a\.key === key\)\) \{ if \(next\.thumb\) URL\.revokeObjectURL\(next\.thumb\); return false; \}/u,
+    'a retired job settles nothing: the commit is atomic with that verdict');
   // Race (2): with text already typed, sendable stayed true while a job was
   // in flight — the message could leave without its attachment, which then
   // landed in an emptied composer as an orphaned token. Both gates, so the
@@ -682,18 +678,13 @@ test('a stage job dies with its room, and nothing sends while one is in flight (
   assert.match(sendFn, /if \(attaching\) return;/u, 'send() refuses while a stage job is in flight');
   assert.match(source, /\{pending\} \{attaching\} \{attachWaiting\} \{failed\} \{sendable\}/u,
     'the view receives the same gate verdicts; its button contract lives in Composer.source');
-  // The gate answers PER GENERATION, and every job books/releases only its
-  // OWN entry: a stale job neither holds the new room's send closed nor —
-  // via its finally — unlocks a job the new room started. A count or a flag
-  // fails one side or the other (a blanket reset in clearAttachments would
-  // let the old finally push it negative and free a running new job).
-  assert.match(pipeline, /get attaching\(\) \{ return jobGens\.includes\(attachGen\); \}/u,
-    'attaching asks whether the CURRENT generation has jobs');
+  // The gate answers for the set on screen (#161: the chat record's WHOLE list, jobs in flight included,
+  // while its strip shows only settled entries); a job of a retired record is gone with it, so it neither
+  // holds the new room's send closed nor unlocks a job the new room started.
+  assert.match(pipeline, /get attaching\(\) \{ return whole\(\)\.some\(\(a\) => a\.uploading\); \},/u,
+    'attaching asks whether the CURRENT record has a job in flight');
+  assert.match(pipeline, /entries: \(\) => list\.filter\(\(a\) => !a\.uploading\),\n\s*all: \(\) => list,/u, 'the chat shows settled entries; the gate reads all');
   assert.match(source, /const attaching = \$derived\(stager\.attaching\);/u);
-  assert.match(stage, /jobGens = \[\.\.\.jobGens, gen\];/u, 'a job books itself under its own generation');
-  const fin = /finally \{([\s\S]*?)\n      \}/u.exec(stage)?.[1] ?? '';
-  assert.match(fin, /jobGens\.indexOf\(gen\)/u, 'finally releases exactly its own entry');
-  assert.ok(!/jobGens = \[\]/u.test(pipeline), 'nothing blanket-resets the job list');
   // Same genre on the way out (round 2): the SUCCESS path after `await
   // hubPost` used to reset attachSeq and refresh the feed unconditionally —
   // a room switched to mid-post that had staged its own attachments got its
@@ -706,9 +697,11 @@ test('a stage job dies with its room, and nothing sends while one is in flight (
     'BOTH branches (command, message) stop their success path at the room boundary');
   const postIdx = sendFn.indexOf("await hubPost(room, text, 'human', re);");
   const guardIdx = sendFn.indexOf('if (selected !== room) return;', postIdx);
-  const seqIdx = sendFn.indexOf('stager.resetSeq();');
-  assert.ok(guardIdx > postIdx && seqIdx > guardIdx,
-    'the message-path guard sits BETWEEN the post and the per-room mutations (attachSeq/loadFeed/scroll)');
+  // #161: the numbering is derived from the set (max + 1), so there is no counter to reset after a post.
+  assert.doesNotMatch(`${source}${pipeline}`, /resetSeq|attachSeq/u, 'no sequence counter');
+  const feedIdx = sendFn.indexOf('await loadFeed();', postIdx);
+  assert.ok(guardIdx > postIdx && feedIdx > guardIdx,
+    'the message-path guard sits BETWEEN the post and the per-room mutations (loadFeed/scroll)');
   assert.match(sendFn, /if \(selected === room\) \{ stager\.pending = atts; composerText = raw; if \(re && !replyTo\) replyTo = quoteBack; \}/u,
     'a failed post restores only into its own room');
   // The slash-command branch is the same function, same race, same rule.
@@ -723,12 +716,14 @@ test('a failed attachment is a chip that blocks send, never a console line', () 
   const stage = /async stage\(files: File\[\]\) \{([\s\S]*?)\n    \},/u.exec(pipeline)?.[1] ?? '';
   assert.ok(stage, 'stage found');
   assert.ok(!/console\.warn/u.test(stage), 'staging reports to the user, not to the console');
-  assert.ok([...stage.matchAll(/failedAttachment\(/g)].length >= 3, 'too large, a per-file throw and a dir failure each become a chip');
-  assert.match(stage, /try \{[\s\S]*?\} catch \(err\) \{[\s\S]*?if \(!stale\(\)\) pending = \[\.\.\.pending, failedAttachment/u,
-    'the per-file catch guards staleness before it touches the room');
+  // #161: one pipeline: a failure settles the job's own entry as a failed chip (`fail`), which a retired
+  // job's home refuses (settle answers false), so it never touches another room.
+  assert.match(stage, /const fail = \(key: string, f: File, error: string\) => home\.settle\(key, \{ \.\.\.failedAttachment\(f, error\), key \}\);/u);
+  assert.ok([...stage.matchAll(/\bfail\(/g)].length >= 3, 'too large, a per-file throw and a dir failure each become a chip');
+  assert.match(stage, /\} catch \(err\) \{\n\s*fail\(j\.key, j\.f, t\('hubAttachFailed'\)/u, 'the per-file catch settles its own entry');
   const sendFn = /async function send\(\) \{([\s\S]*?)\n  \}/u.exec(source)?.[1] ?? '';
   assert.match(sendFn, /if \(failed\) return;/u, 'send() refuses while a failed chip stands');
-  assert.match(pipeline, /sendable\(text: string\) \{ return !!text\.trim\(\) \|\| pending\.some\(\(a\) => !a\.error\); \}/u,
+  assert.match(pipeline, /sendable\(text: string\) \{ return !!text\.trim\(\) \|\| entries\(\)\.some\(\(a\) => !a\.error && !a\.uploading\); \}/u,
     'a failed chip alone is not content');
   assert.match(source, /const sendable = \$derived\(stager\.sendable\(composerText\) && !sendBlocked\);/u);
 });
@@ -747,7 +742,7 @@ test('composer calculations use the pure helpers without moving send or its gate
   assert.match(send, /if \(team && !members\.length\) \{\s*setRecipient\(''\);\s*if \(!cmd\?\.to && !mentionedAgents\(raw, targetMembers\(ALL_TARGET, agents\), names\)\.length\) return;/u,
     'a vanished team stops implicit delivery but an explicit @name still wins');
   assert.match(pipeline, /const tok = attachToken\(a\);/u, 'removal uses the shared spelling');
-  assert.match(pipeline, /const tok = attachToken\(item\);/u, 'staging uses that same spelling');
+  assert.match(pipeline, /const tok = attachToken\(item\), text = home\.text\(\);/u, 'staging uses that same spelling');
 });
 
 test('command failures use the shared anchored feedback surface (#239 review)', () => {
@@ -973,7 +968,8 @@ test('compact layouts keep their pages: no drawer where it does not fit, the but
 });
 
 // Board #148 (condition 3): the chat composer's stager keeps its OWN staged set; only the Board's
-// editors stage into a store-owned record (the stager's target mode).
+// editors stage into a store-owned record. Since #161 both run the one pipeline: the chat's set is a
+// LOCAL record the stager builds when no target is given.
 test('the chat composer stages into its own list, never a store target (#148)', async () => {
   const block = /const stager = createStager\(\{[\s\S]*?\}\);/u.exec(source)?.[0] ?? '';
   assert.ok(block, 'the composer creates its stager');

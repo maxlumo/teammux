@@ -21,7 +21,8 @@
     fsUploadResume: async () => ({ url: 'http://gw/up/u', received: 0 }),
     fsUploadAbort: async (id) => { log.push(`abort ${id}`); return {}; },
   };
-  const stager = createStager({ api, ws: () => '/ws', getText: () => text, setText: (v) => { text = v; } });
+  // #161: a test may hand its own api (the retirement table's tracing channel) before the mount.
+  const stager = createStager({ api: globalThis.__attApi ?? api, ws: () => '/ws', getText: () => text, setText: (v) => { text = v; } });
   globalThis.__att = {
     stager, log, slots: transferSlots,
     holdGitignore() { gitignore = 'held'; },

@@ -238,6 +238,8 @@ test('#160: every awaited request of a store-owned job is a step(), and every st
   const allowed: Record<string, string> = {
     'ignoreSelf(': 'a composite of steps: its own awaits are held to this same rule (the ignoreSelf body)',
   };
+  // #161 (leader ruling 1): the chat runs this same pipeline now, and the allow-list did not grow.
+  assert.deepEqual(Object.keys(allowed), ['ignoreSelf('], 'the allow-list is exactly the one composite');
   for (const a of awaits) assert.ok(a.awaited === 'step(' || allowed[a.awaited], `${a.body}: a bare await is not a step(): ${a.line}`);
   for (const r of requests) assert.ok(r.inStep, `${r.body}: a request outside step(): ${r.line}`);
   // The sites, in source order, each named by its request.

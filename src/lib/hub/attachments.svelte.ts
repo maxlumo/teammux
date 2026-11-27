@@ -45,7 +45,12 @@ export type JobWatch = { waiting(on: boolean): void };
 
 /** Board #148: a staged set and its text OWNED BY A STORE (the board's working copy), not by the
  * stager. `id` names the record and field it edits (stable across calls while that record lives). */
-export type StagedTarget = { id: string; entries(): Attachment[]; update(fn: (entries: Attachment[]) => Attachment[]): void; text(): string; setText(text: string): void; home(): JobHome | null };
+export type StagedTarget = { id: string;
+  /** The entries the host SHOWS (and indexes for remove). */
+  entries(): Attachment[];
+  /** Board #161: the WHOLE record, jobs in flight included; attaching and waiting read it. The chat shows
+   * only settled entries, the board all of them (there all() is entries()). */
+  all(): Attachment[]; update(fn: (entries: Attachment[]) => Attachment[]): void; text(): string; setText(text: string): void; home(): JobHome | null };
 /** An upload job's home: the ONE record it was staged into. It writes only while that record is still
  * the one under its key; `settle` answers false (and writes nothing) once the job's entry is gone. */
 export type JobHome = { id: string; add(entries: Attachment[]): void; settle(key: string, next: Attachment): boolean; text(): string; setText(text: string): void; entries(): Attachment[];
@@ -114,28 +119,19 @@ export function attachPaste(e: ClipboardEvent, stage: (files: File[]) => unknown
 }
 
 export function createStager(host: StagerHost) {
-  const { fsMkdir, fsStat, fsUploadBegin, fsUploadResume, fsUploadAbort } = host.api;
+  const { fsStat, fsUploadBegin, fsUploadResume, fsUploadAbort } = host.api;
   // One file, sliced chunk by chunk, never read whole or base64'd.
   const api = { begin: fsUploadBegin, resume: fsUploadResume, abort: fsUploadAbort };
-  // Uploads waiting for a transfer slot (board #134, leader note 2): the composer says Waiting, not
-  // uploading, while one is. Booked PER GENERATION like the stage jobs (validator #134): a stale job's
-  // upload still waits, but it is not the composer on screen, so it says nothing there.
-  let waitingGens = $state<number[]>([]);
   // Board #158: `signal` is the job's own: aborted where the job is retired, it cancels the upload in either
   // state (waiting: it leaves the line and never begins; running: the request and its session are aborted, so
   // the gateway removes the part). A retired job's UploadCancelled lands in its catch, which writes nothing.
-  const put = async (dest: string, blob: Blob, gen: number, signal: AbortSignal | undefined, watch?: JobWatch) => {
+  // `watch` tells the job's entry while the upload waits for a transfer slot (#134, #148).
+  const put = async (dest: string, blob: Blob, signal: AbortSignal | undefined, watch?: JobWatch) => {
     let waits = false;
-    const done = () => {
-      if (!waits) return;
-      waits = false;
-      watch?.waiting(false);
-      const at = waitingGens.indexOf(gen);
-      if (at >= 0) waitingGens = waitingGens.filter((_, i) => i !== at);
-    };
+    const done = () => { if (waits) { waits = false; watch?.waiting(false); } };
     try {
       await uploadFile({ dest, size: blob.size, source: async (start, end) => blob.slice(start, end), api, signal,
-        onWaiting: () => { waits = true; waitingGens = [...waitingGens, gen]; watch?.waiting(true); },
+        onWaiting: () => { waits = true; watch?.waiting(true); },
         onProgress: done });
     } finally { done(); }
   };
@@ -144,168 +140,80 @@ export function createStager(host: StagerHost) {
   // ("upload in progress", upload.rs `begin`), so writing it on every stage
   // failed every file of a second, overlapping job. A lost race on this one
   // file is fine: another writer is writing the same two bytes, and if that
-  // one fails, the next stage finds it missing and writes it.
-  // `gen` is the stage job's (validator #134): the stat may answer after a clear(), and the wait it then
-  // books must be that job's, never the live set's.
-  // `live` is a store-owned stage's (board #148); the chat's jobs pass none, so their stats are unconditional.
-  const ignoreSelf = async (path: string, gen: number, live: () => boolean = () => true, watch?: JobWatch) => {
+  // one fails, the next stage finds it missing and writes it. `live` is the
+  // stage's: some job of it is still live (board #148; the chat's too since #161).
+  const ignoreSelf = async (path: string, live: () => boolean, watch?: JobWatch) => {
     const present = () => fsStat(path).then(() => true, () => false);
     const found = await step(live, present);
     // Retired before its first request: the caller's stage ends here (as the board's guard after mkdir did).
     if (found === RETIRED) return RETIRED;
     if (found) return;
-    // The stat answered after a clear(): this job is stale, and its completion is a no-op (leader #134
-    // note 15). The next stage writes the file if it is still missing. A store-owned job also stops once
-    // none of its own entries is live (board #148).
     try {
       // The uploads dir's own file serves every later job and is 2 bytes: no job's retirement cancels it.
-      if (await step(() => gen === attachGen && live(), () => put(path, new Blob(['*\n']), gen, undefined, watch)) === RETIRED) return;
+      if (await step(live, () => put(path, new Blob(['*\n']), undefined, watch)) === RETIRED) return;
     } catch (err) {
       if (/upload in progress/.test(errText(err))) return;
-      // The recovery stat is a request too: a retired store-owned job starts none (board #148 round 3).
+      // The recovery stat is a request too: a retired job starts none (board #148 round 3; the chat's since #161).
       const recovered = await step(live, present);
       if (recovered === RETIRED || recovered) return;
       throw err;
     }
   };
-  // The staged set's generation: bumped whenever it is invalidated (project
-  // switch, explicit clear). An async stage job snapshots it at entry and
-  // refuses to touch the staged set or the text once stale — without this,
-  // an upload finishing AFTER a project switch refilled the NEW room's
-  // composer with the OLD room's attachment (lead review, board #25).
-  let attachGen = $state(0);
-  // In-flight stage jobs, each remembering the GENERATION it belongs to. A
-  // list and not a flag (paste + picker overlap; a flag dropped the gate when
-  // the first job finished), and per-generation so `attaching` answers for
-  // the set on screen: a stale job neither holds the new set closed nor —
-  // via its finally — unlocks a job the new set started, because every job
-  // adds and removes only its OWN entry (lead review, board #25).
-  let jobGens = $state<number[]>([]);
-  // Board #158: the in-flight jobs' cancels. clear() is the chat's one retirement of a job (its chips exist
-  // only once their files are up), and it aborts them all; each job removes its own when it ends.
-  const inFlight = new Set<AbortController>();
-  let pending = $state<Attachment[]>([]);
-  let attachSeq = 1;
   const failedAttachment = (f: File, error: string): Attachment => ({
     key: `err-${imageId()}`, path: '', kind: f.type?.startsWith('image/') ? 'image' : 'file',
     name: f.name, n: 0, thumb: '', error,
   });
 
-  // A store-owned set's jobs take the generation at their stage (clear() never bumps it in that mode).
-  if (host.target) return targetStager(host, host.target, () => attachGen, put, ignoreSelf, failedAttachment);
+  if (host.target) return targetStager(host, host.target, put, ignoreSelf, failedAttachment, {});
+  // Board #161: the chat composer stages through the SAME pipeline, over a record of its own: the message
+  // being written. Two differences are the chat's on purpose (ruling 1 on #161): its strip shows only
+  // SETTLED entries (a file in flight closes Send through `attaching` and shows no chip, as before #148),
+  // and its send DETACHES the set without revoking thumbs or cancelling anything (#25 round 2: the thumbs
+  // live until the post settles, and a failed post puts the set back).
+  const local = localRecord(host);
+  return targetStager(host, local.target, put, ignoreSelf, failedAttachment, { reset: local.reset, swap: local.swap });
+}
+
+/** Board #161: the chat composer's record: its staged set ($state) and an epoch, bumped by reset(); a job
+ * home is bound to the epoch it was staged in. Text is the host's (the composer's). Entries leave through
+ * ONE departure (`drop`), which revokes a thumb and runs a job's cancel (#158), as the board store's does. */
+function localRecord(host: StagerHost) {
+  let list = $state<Attachment[]>([]);
+  let epoch = 0;
+  const cancels = new Map<string, () => void>();
+  const drop = (lost: Attachment[]) => { for (const a of lost) { if (a.thumb) URL.revokeObjectURL(a.thumb); cancels.get(a.key)?.(); cancels.delete(a.key); } };
+  const target = (): StagedTarget => ({
+    id: `chat|${epoch}`,
+    // The chat shows only settled entries (ruling 1 on #161, D1 a): a file in flight shows no chip, as before.
+    entries: () => list.filter((a) => !a.uploading),
+    all: () => list,
+    update: (fn) => { const before = list, next = fn(before); drop(before.filter((a) => !next.includes(a))); list = next; },
+    text: host.getText,
+    setText: host.setText,
+    home: (): JobHome => {
+      const e = epoch, live = () => epoch === e;
+      return {
+        id: `chat|${e}`,
+        add: (entries) => { if (live()) list = [...list, ...entries]; },
+        settle: (key, next) => {
+          if (!live() || !list.some((a) => a.key === key)) { if (next.thumb) URL.revokeObjectURL(next.thumb); return false; }
+          list = list.map((a) => (a.key === key ? next : a));
+          cancels.delete(key);
+          return true;
+        },
+        text: host.getText,
+        setText: (t) => { if (live()) host.setText(t); },
+        entries: () => (live() ? list : []),
+        live: (key) => live() && list.some((a) => a.key === key),
+        mark: (key, patch) => { if (live()) list = list.map((a) => (a.key === key ? { ...a, ...patch } : a)); },
+        onRetire: (key, cancel) => { if (live() && list.some((a) => a.key === key)) cancels.set(key, cancel); else cancel(); },
+      };
+    },
+  });
   return {
-    get pending() { return pending; },
-    set pending(v: Attachment[]) { pending = v; },
-    get attaching() { return jobGens.includes(attachGen); },
-    /** An attachment of this composer waits for a transfer slot (board #134): nothing of it is sent yet. */
-    get waiting() { return waitingGens.includes(attachGen); },
-    /** A failed chip is not content, and while one is staged nothing saves. */
-    get failed() { return pending.some((a) => a.error); },
-    /** Text or at least one good attachment. */
-    sendable(text: string) { return !!text.trim() || pending.some((a) => !a.error); },
-    /** `raw` with every token swapped for its ref, in place. */
-    body(raw: string) { return attachmentBody(raw, pending); },
-    /** The numbering restarts once a set has been delivered. */
-    resetSeq() { attachSeq = 1; },
-
-    remove(i: number) {
-      const a = pending[i];
-      if (!a) return;
-      if (a.n) {
-        const tok = attachToken(a);
-        // Strip the token (and one adjacent space) wherever the user left it.
-        host.setText(host.getText().replace(new RegExp(`\\s?${tok.replace(/[[\]]/g, '\\$&')}`), ''));
-      }
-      if (a.thumb) URL.revokeObjectURL(a.thumb);
-      pending = pending.filter((_, j) => j !== i);
-      if (!pending.length) attachSeq = 1;
-    },
-
-    clear() {
-      attachGen++; // any in-flight stage job is now stale — it must not refill
-      for (const job of inFlight) job.abort(); // ...and its upload is cancelled (#158)
-      inFlight.clear();
-      for (const a of pending) if (a.thumb) URL.revokeObjectURL(a.thumb);
-      pending = [];
-      attachSeq = 1;
-    },
-
-    async stage(files: File[]) {
-      const ws = host.ws();
-      if (!ws || !files.length) return;
-      // The file dialog blurs the box but the selection survives; a paste's
-      // caret is live.
-      let at = host.caret?.() ?? host.getText().length;
-      // Generation snapshot: every await below is a chance for the user to
-      // switch context (clear() bumps the gen and cancels this job's upload,
-      // #158). A stale job must never touch the staged set, the text or the
-      // sequence counter again.
-      const gen = attachGen;
-      const stale = () => gen !== attachGen;
-      const job = new AbortController();
-      inFlight.add(job);
-      jobGens = [...jobGens, gen];
-      try {
-        await fsMkdir(`${ws}/.tmm/uploads`); // create_dir_all — idempotent
-        if (stale()) return;
-        // Self-gitignored like the other .tmm runtime dirs — an attachment
-        // must never show up in the project's `git status`.
-        await ignoreSelf(`${ws}/.tmm/uploads/.gitignore`, gen);
-        if (stale()) return;
-        for (const f of files) {
-          let item: Attachment;
-          // Per FILE: one bad file must not take the others down with it, and
-          // its failure must land as a chip the user can see and remove.
-          try {
-            if (f.type.startsWith('image/')) {
-              // Images are re-encoded (webp, capped long edge).
-              const { blob, ext } = await encodeImage(f);
-              if (stale()) return;
-              const path = uploadImagePath(ws, imageId(), ext);
-              await put(path, blob, gen, job.signal);
-              if (stale()) return;
-              item = { key: path, path, kind: 'image', name: f.name, n: attachSeq++, thumb: URL.createObjectURL(f) };
-            } else {
-              // Everything else lands BYTE-IDENTICAL under its own name.
-              if (f.size > FILE_CAP) {
-                // No await since the last check, so the verdict still holds.
-                pending = [...pending, failedAttachment(f, t('hubAttachTooLarge').replace('{mb}', String(FILE_CAP / 1024 / 1024)))];
-                continue;
-              }
-              const path = uploadFilePath(ws, imageId(), f.name);
-              await put(path, f, gen, job.signal);
-              if (stale()) return;
-              item = { key: path, path, kind: 'file', name: f.name, n: attachSeq++, thumb: '' };
-            }
-          } catch (err) {
-            // The throw came out of an await, so the context may have changed
-            // under it: a guard, not a return — the loop goes on.
-            if (!stale()) pending = [...pending, failedAttachment(f, t('hubAttachFailed').replace('{err}', errText(err)))];
-            continue;
-          }
-          // No await between the last check and these mutations — the commit
-          // is atomic with the verdict that this job's set is still on screen.
-          pending = [...pending, item];
-          // The visible position marker, at the caret.
-          const tok = attachToken(item);
-          const text = host.getText();
-          const pre = text.slice(0, at), post = text.slice(at);
-          const sep = pre && !/\s$/.test(pre) ? ' ' : '';
-          host.setText(`${pre}${sep}${tok}${post}`);
-          at += sep.length + tok.length;
-        }
-        if (!stale()) host.focus?.(); // never the editor of a context that replaced this one
-      } catch (err) {
-        // The uploads dir itself could not be prepared: every file of this job
-        // failed, and each says so as a chip (same staleness guard as above).
-        if (!stale()) pending = [...pending, ...files.map((f) => failedAttachment(f, t('hubAttachFailed').replace('{err}', errText(err))))];
-      } finally {
-        // Remove exactly THIS job's entry — never a blanket reset.
-        inFlight.delete(job);
-        const i = jobGens.indexOf(gen);
-        if (i >= 0) jobGens = [...jobGens.slice(0, i), ...jobGens.slice(i + 1)];
-      }
-    },
+    target,
+    swap: (settled: Attachment[]) => { list = [...settled, ...list.filter((a) => a.uploading)]; },
+    reset: () => { epoch++; const lost = list; list = []; drop(lost); },
   };
 }
 
@@ -315,28 +223,35 @@ export type Stager = ReturnType<typeof createStager>;
  * entry enters the target as uploading at the stage, and the same entry becomes done (its token
  * written into the target's text) or failed. Nothing goes stale with the host: the target was
  * captured before the first await, and the job lands there. */
-function targetStager(host: StagerHost, of: () => StagedTarget | null, genNow: () => number, put: (dest: string, blob: Blob, gen: number, signal: AbortSignal | undefined, watch?: JobWatch) => Promise<void>,
-  ignoreSelf: (path: string, gen: number, live?: () => boolean, watch?: JobWatch) => Promise<typeof RETIRED | undefined>, failedAttachment: (f: File, error: string) => Attachment) {
+function targetStager(host: StagerHost, of: () => StagedTarget | null, put: (dest: string, blob: Blob, signal: AbortSignal | undefined, watch?: JobWatch) => Promise<void>,
+  ignoreSelf: (path: string, live: () => boolean, watch?: JobWatch) => Promise<typeof RETIRED | undefined>, failedAttachment: (f: File, error: string) => Attachment,
+  /** The chat's own record (#161): `reset` is its clear(), `swap` its send's detach and a failed post's restore. */
+  own: { reset?: () => void; swap?: (settled: Attachment[]) => void }) {
   const entries = () => of()?.entries() ?? [];
+  const whole = () => of()?.all() ?? [];
   return {
     get pending() { return entries(); },
-    get attaching() { return entries().some((a) => a.uploading); },
+    /** The chat's send detaches the settled set without revoking a thumb or cancelling a job (#25 round 2), and
+     * a failed post puts it back; the jobs in flight stay. A store-owned set is never assigned. */
+    set pending(v: Attachment[]) { own.swap?.(v); },
+    get attaching() { return whole().some((a) => a.uploading); },
     /** #134: a job of the record this host shows waits for a transfer slot: its entry says so, for every host. */
-    get waiting() { return entries().some((a) => a.waiting); },
+    get waiting() { return whole().some((a) => a.waiting); },
     get failed() { return entries().some((a) => a.error); },
     sendable(text: string) { return !!text.trim() || entries().some((a) => !a.error && !a.uploading); },
     body(raw: string) { return attachmentBody(raw, entries()); },
-    resetSeq() {},
     remove(i: number) {
       const into = of(), a = into?.entries()[i];
       if (!into || !a) return;
       if (a.n) { const tok = attachToken(a); into.setText(into.text().replace(new RegExp(`\\s?${tok.replace(/[[\]]/g, '\\$&')}`), '')); }
       into.update((l) => l.filter((x) => x !== a));
     },
-    /** The set is the store's: an editor going away clears nothing. */
-    clear() {},
+    /** The chat's one retirement (a project switch) resets its record: every job of it is retired and its
+     * upload cancelled (#158) through the record's one departure. A store's set: an editor going away
+     * clears nothing. */
+    clear() { own.reset?.(); },
     async stage(files: File[]) {
-      const ws = host.ws(), gen = genNow();
+      const ws = host.ws();
       // The job's home and the paste-time insertion point, taken BEFORE the first await: the
       // answer belongs to that record (ruling 29), and lands at that caret while the editor that
       // started it is still the live one (judged by its record and field), else at the end.
@@ -357,7 +272,7 @@ function targetStager(host: StagerHost, of: () => StagedTarget | null, genNow: (
         // The uploads dir's own file waits for a slot on behalf of the stage's jobs: they say so. Its first
         // step asks anyLive right after mkdir's answer (no await between): the guard that stood here, and
         // its RETIRED ends the stage as that guard's return did.
-        if (await ignoreSelf(`${ws}/.tmm/uploads/.gitignore`, gen, anyLive, { waiting: (on) => { for (const j of jobs) home.mark(j.key, { waiting: on }); } }) === RETIRED) return;
+        if (await ignoreSelf(`${ws}/.tmm/uploads/.gitignore`, anyLive, { waiting: (on) => { for (const j of jobs) home.mark(j.key, { waiting: on }); } }) === RETIRED) return;
       } catch (err) {
         for (const j of jobs) fail(j.key, j.f, t('hubAttachFailed').replace('{err}', errText(err)));
         return;
@@ -371,12 +286,12 @@ function targetStager(host: StagerHost, of: () => StagedTarget | null, genNow: (
             const encoded = await step(live, () => encodeImage(j.f));
             if (encoded === RETIRED) continue;
             const path = uploadImagePath(ws, imageId(), encoded.ext);
-            if (await step(live, () => put(path, encoded.blob, gen, cancels.get(j.key)!.signal, watch)) === RETIRED) continue;
+            if (await step(live, () => put(path, encoded.blob, cancels.get(j.key)!.signal, watch)) === RETIRED) continue;
             item = { key: j.key, path, kind: 'image', name: j.f.name, n: 0, thumb: URL.createObjectURL(j.f) };
           } else {
             if (j.f.size > FILE_CAP) { fail(j.key, j.f, t('hubAttachTooLarge').replace('{mb}', String(FILE_CAP / 1024 / 1024))); continue; }
             const path = uploadFilePath(ws, imageId(), j.f.name);
-            if (await step(live, () => put(path, j.f, gen, cancels.get(j.key)!.signal, watch)) === RETIRED) continue;
+            if (await step(live, () => put(path, j.f, cancels.get(j.key)!.signal, watch)) === RETIRED) continue;
             item = { key: j.key, path, kind: 'file', name: j.f.name, n: 0, thumb: '' };
           }
         } catch (err) {

@@ -33,7 +33,7 @@
           </button>
         </span>
       {:else if a.uploading}
-        <!-- Board #148: a job still uploading, in a store-owned set (the chat's own set never has one). -->
+        <!-- Board #148: a job still uploading, in a store-owned set (the chat's record shows only settled entries, #161). -->
         <span class="pend-chip uploading appear-pop" title={a.name}>
           <Icon name={a.kind === 'image' ? 'image' : 'file'} size={12} />
           <span class="pend-name">{a.name}</span>

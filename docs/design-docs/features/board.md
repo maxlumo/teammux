@@ -60,7 +60,7 @@ own (ruling 36 as amended, note 45). The question has ONE writer since #160: `st
 must handle; the stage's steps (the uploads folder, the `.gitignore`'s stats and upload) ask whether any
 job of the stage is live, a file's (its encoding, its upload) whether that job is. A source pin
 (`Board.drafts-retire.mount.test.ts`) fails on any awaited request in `targetStager` or `ignoreSelf`
-that does not go through `await step(`, and on a step() site with no row in the retirement table. **A retired job's upload is cancelled (#158):** the job owns one
+that does not go through `await step(`, and on a step() site with no row in the retirement table. Since #161 the chat composer runs the same `targetStager` over a local record (hub-composer.md § One stage pipeline). **A retired job's upload is cancelled (#158):** the job owns one
 `AbortController`, passed as `uploadFile`'s signal, and the store runs its cancel at the ONE place an entry
 leaves a record (`drop`: a removed chip, a Discard, a reset, a created or deleted record), so an upload
 waiting for a transfer slot leaves the line and never begins, and a running one aborts its request and its
