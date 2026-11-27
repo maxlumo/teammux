@@ -23,7 +23,11 @@ export function uploadChannel(
   const aborted: string[] = [];
   const signals = new Map<string, AbortSignal | undefined>();
   let n = 0;
+  /** Every session's destination by id, kept after it ends (a trace names an abort or a PUT by it). */
+  const dests = new Map<string, string>();
   return {
+    /** The destination of an upload id or its PUT url. */
+    destOf: (idOrUrl: string) => dests.get(idOrUrl.split('/').pop()!) ?? idOrUrl,
     /** Destinations in the order begin was called. */
     begun,
     /** Destinations whose last byte landed, with the bytes as base64. */
@@ -36,7 +40,7 @@ export function uploadChannel(
         await hold(path);
         if ([...live.values()].some((u) => u.path === path)) throw new Error(`upload in progress: ${path}`);
         const id = `u${++n}`;
-        live.set(id, { path, size, bytes: [] });
+        live.set(id, { path, size, bytes: [] }); dests.set(id, path);
         return { id, url: `http://gw/up/${id}`, chunk: 4 * 1024 * 1024, received: 0 };
       },
       fsUploadResume: async (id: string) => { throw new Error(`no such upload: ${id}`); },

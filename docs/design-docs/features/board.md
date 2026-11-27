@@ -55,7 +55,12 @@ showing another record does not (ruling 36). Before each request of its own (the
 the `.gitignore`'s two stats, the image's encoding) and before each call into the transfer layer
 (the `.gitignore` and each file's upload) a job asks one liveness question, its record is the one
 it was staged into and its own entry is still there, and a retired job starts nothing more of its
-own (ruling 36 as amended, note 45). **A retired job's upload is cancelled (#158):** the job owns one
+own (ruling 36 as amended, note 45). The question has ONE writer since #160: `step(live, request)` in
+`hub/attachments.svelte.ts` asks it and then starts the request, or answers `RETIRED`, which the caller
+must handle; the stage's steps (the uploads folder, the `.gitignore`'s stats and upload) ask whether any
+job of the stage is live, a file's (its encoding, its upload) whether that job is. A source pin
+(`Board.drafts-retire.mount.test.ts`) fails on any awaited request in `targetStager` or `ignoreSelf`
+that does not go through `await step(`, and on a step() site with no row in the retirement table. **A retired job's upload is cancelled (#158):** the job owns one
 `AbortController`, passed as `uploadFile`'s signal, and the store runs its cancel at the ONE place an entry
 leaves a record (`drop`: a removed chip, a Discard, a reset, a created or deleted record), so an upload
 waiting for a transfer slot leaves the line and never begins, and a running one aborts its request and its

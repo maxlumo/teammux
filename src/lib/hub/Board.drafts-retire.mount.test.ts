@@ -8,6 +8,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { TestContext } from 'node:test';
+import { readFile } from 'node:fs/promises';
+import ts from 'typescript';
 import { compileMount } from '../test/mount.ts';
 import { uploadChannel } from '../test/upload-channel.ts';
 
@@ -15,24 +17,46 @@ const pair = compileMount(new URL('./BoardPair.test.svelte', import.meta.url), [
 type Issue = { id: number; title: string; body: string; status: string; assignee: string; editable: boolean; created_at: number; updated_at: number; notes: unknown[] };
 const fresh = (): Issue[] => [{ id: 1, title: 'Keep this issue', body: 'Body', status: 'todo', assignee: '', editable: true, created_at: 100, updated_at: 100, notes: [] }];
 
-async function mount(context: TestContext, props: Record<string, unknown> = {}, hold?: { ignore?: Promise<void>; save?: Promise<void>; note?: Promise<void>; create?: Promise<void>; mkdir?: Promise<void>; stat?: Promise<void>; bitmap?: Promise<void>; encode?: Promise<void>; upload?: Promise<void> | ((path: string) => Promise<void> | void); commit?: (path: string) => Promise<void> | void; limit?: number }) {
+type Hold = { ignore?: Promise<void>; save?: Promise<void>; note?: Promise<void>; create?: Promise<void>; mkdir?: Promise<void>; stat?: Promise<void> | ((n: number) => Promise<void> | void); bitmap?: Promise<void>; encode?: Promise<void>; upload?: Promise<void> | ((path: string) => Promise<void> | void); commit?: (path: string) => Promise<void> | void; limit?: number; ignored?: boolean; raced?: boolean };
+async function mount(context: TestContext, props: Record<string, unknown> = {}, hold?: Hold) {
   const issues = fresh();
-  const calls = { saves: [] as any[], notes: [] as any[], revoked: [] as string[], entered: [] as string[] };
+  // #160: `trace` is the job's whole sequence, in call order: every request it starts (mkdir, stat,
+  // begin, each PUT, the commit that lands, an abort) and its two local steps (bitmap, encode) as
+  // reached-witnesses. A destination is named by its role: `gitignore`, or `image1`, `image2`… in the
+  // order they were first begun.
+  const calls = { saves: [] as any[], notes: [] as any[], revoked: [] as string[], entered: [] as string[], trace: [] as string[] };
+  const names = new Map<string, string>();
+  const role = (path: string) => {
+    if (path.endsWith('/.gitignore')) return 'gitignore';
+    if (!names.has(path)) names.set(path, `image${names.size + 1}`);
+    return names.get(path)!;
+  };
   let guard: { ask: (action: () => void) => void; dirty: () => boolean } | null = null;
-  const ch = uploadChannel((path) => (path.endsWith('/.gitignore') ? hold?.ignore : typeof hold?.upload === 'function' ? hold.upload(path) : hold?.upload), (path) => hold?.commit?.(path));
-  let thumbs = 0;
+  // `raced`: another writer (not this job, so untraced) lands the .gitignore while this job's begin is refused.
+  const ch = uploadChannel((path) => (path.endsWith('/.gitignore') ? (hold?.raced ? Promise.resolve(hold.ignore).catch((e) => { land({ path, data: Buffer.from('*\n').toString('base64') }); throw e; }) : hold?.ignore) : typeof hold?.upload === 'function' ? hold.upload(path) : hold?.upload),
+    (path) => hold?.commit?.(path));
+  // A commit is traced where it LANDS (an aborted PUT never reaches it).
+  const land = ch.committed.push.bind(ch.committed);
+  ch.committed.push = (...c) => { for (const x of c) calls.trace.push(`commit:${role(x.path)}`); return land(...c); };
+  if (hold?.ignored) land({ path: '/work/fixture/.tmm/uploads/.gitignore', data: Buffer.from('*\n').toString('base64') });
+  let stats = 0;
+  let thumbs = 0, pasted = false;
   const app = await (await pair).mount(context, {
     props: { tab: false, drawer: true, tabVisible: true, drawerVisible: true, createRequest: null, onCloseGuard: (g: typeof guard) => { guard = g; }, ...props },
     setup(window) {
       window.Element.prototype.getAnimations = () => [];
       if (hold?.limit) window.localStorage.setItem('tmux_transfer_limit', String(hold.limit));
       const w = window as any;
-      w.createImageBitmap = async () => { calls.entered.push('bitmap'); await hold?.bitmap; return { width: 10, height: 10, close() {} }; };
+      w.createImageBitmap = async () => { calls.entered.push('bitmap'); calls.trace.push('bitmap'); await hold?.bitmap; return { width: 10, height: 10, close() {} }; };
       w.HTMLCanvasElement.prototype.getContext = () => ({ drawImage() {} });
-      w.HTMLCanvasElement.prototype.toBlob = function (cb: (b: Blob) => void) { calls.entered.push('encode'); Promise.resolve(hold?.encode).then(() => cb(new w.Blob(['img'], { type: 'image/webp' }))); };
+      // A rejected `encode` hold is the encoder's failure: toBlob answers null, which encodeImage throws on.
+      w.HTMLCanvasElement.prototype.toBlob = function (cb: (b: Blob | null) => void) { calls.entered.push('encode'); calls.trace.push('encode'); Promise.resolve(hold?.encode).then(() => cb(new w.Blob(['img'], { type: 'image/webp' })), () => cb(null)); };
+      // The stage's last act, host.focus() (#160 review P2): a witness too, once a paste has started a job.
+      const focus = w.HTMLTextAreaElement.prototype.focus;
+      w.HTMLTextAreaElement.prototype.focus = function (this: HTMLTextAreaElement, ...a: unknown[]) { if (pasted) calls.trace.push('focus'); return focus.apply(this, a); };
       w.URL.createObjectURL = () => `blob:thumb-${++thumbs}`;
       w.URL.revokeObjectURL = (u: string) => { calls.revoked.push(u); };
-      w.fetch = ch.fetch;
+      w.fetch = (url: string, init: RequestInit) => { calls.trace.push(`put:${role(ch.destOf(url))}`); return ch.fetch(url, init); };
     },
     modules: [{
       getCaps: () => ['board_dispatch', 'board_agreement'], onCaps: () => undefined,
@@ -45,9 +69,15 @@ async function mount(context: TestContext, props: Record<string, unknown> = {}, 
       boardSave: async (_s: string, patch: any) => { calls.saves.push(patch); await (patch.id == null ? hold?.create : hold?.save); const i = issues.find((x) => x.id === patch.id); if (i) Object.assign(i, patch); return { id: patch.id ?? 9 }; },
       boardNote: async (_s: string, id: number, body: string) => { calls.notes.push({ id, body }); await hold?.note; return {}; },
       boardDelete: async () => ({}),
-      fsMkdir: async () => { calls.entered.push('mkdir'); await hold?.mkdir; return {}; },
+      fsMkdir: async () => { calls.entered.push('mkdir'); calls.trace.push('mkdir'); await hold?.mkdir; return {}; },
       ...ch.rpc,
-      fsStat: async (p: string) => { calls.entered.push('stat'); await hold?.stat; return ch.rpc.fsStat(p); },
+      fsUploadBegin: (p: string, size: number) => { calls.trace.push(`begin:${role(p)}`); return ch.rpc.fsUploadBegin(p, size); },
+      fsUploadResume: (id: string) => { calls.trace.push(`resume:${id}`); return ch.rpc.fsUploadResume(id); },
+      fsUploadAbort: (id: string) => { calls.trace.push(`abort:${role(ch.destOf(id))}`); return ch.rpc.fsUploadAbort(id); },
+      fsStat: async (p: string) => {
+        calls.entered.push('stat'); calls.trace.push(`stat:${role(p)}`);
+        const n = ++stats; await (typeof hold?.stat === 'function' ? hold.stat(n) : hold?.stat); return ch.rpc.fsStat(p);
+      },
     }],
   });
   const flush = async () => { for (let i = 0; i < 12; i++) await app.flush(); };
@@ -57,12 +87,13 @@ async function mount(context: TestContext, props: Record<string, unknown> = {}, 
     assert.ok(el, 'the field is on screen');
     el.value = v; el.dispatchEvent(new app.window.Event('input', { bubbles: true })); await flush();
   };
-  const paste = async (target: HTMLElement, many = false) => {
+  const paste = async (target: HTMLElement, many: boolean | 'file' = false) => {
     const file = new app.window.File(['raw'], 'shot.png', { type: 'image/png' });
     const event = new app.window.Event('paste', { bubbles: true, cancelable: true }) as any;
-    const list = many ? [file, new app.window.File(['raw'], 'second.png', { type: 'image/png' })] : [file];
+    const next = many === 'file' ? new app.window.File(['notes'], 'notes.txt', { type: 'text/plain' }) : new app.window.File(['raw'], 'second.png', { type: 'image/png' });
+    const list = many ? [file, next] : [file];
     event.clipboardData = { items: list.map(f => ({ kind: 'file', getAsFile: () => f })), files: list, getData: () => '' };
-    target.dispatchEvent(event); await flush();
+    pasted = true; target.dispatchEvent(event); await flush();
   };
   const set = async (p: Record<string, unknown>) => { await app.setProps(p); await flush(); };
   /** The drawer stops being drawn (the window narrowed past its fit, a fold) and comes back. */
@@ -79,41 +110,177 @@ const confirmBtn = (app: { document: Document }, last: boolean) => app.document.
 const gate = () => { let release = () => {}; const p = new Promise<void>((r) => { release = r; }); return { p, release }; };
 
 
-for (const door of ['mkdir','stat','bitmap','encode'])for(const kind of ['new','body','note'])for(const action of ['remove','discard'])test('retired upload at '+door+' answer starts no later upload: '+kind+'/'+action,async context=>{
- const g=gate(),app=await mount(context,{}, {[door]:g.p});try{
-  if(kind==='new'){await app.openNew();await app.type(app.q('drawer','textarea.n-title'),'Early retirement');}else await app.openCard('drawer');
-  const field=kind==='new'?'.d-body-edit.fill':kind==='body'?'.d-body-edit':'textarea.note-input';await app.paste(app.q<HTMLTextAreaElement>('drawer',field)!);
-  assert.equal(app.document.querySelectorAll('.drawer-host .pend-chip.uploading').length,1,'job is actually pending');
-  assert.ok(app.calls.entered.includes(door),'the deferred boundary was REACHED before retirement');
-  assert.equal(app.channel.begun.filter(p=>!p.endsWith('/.gitignore')).length,0,'control: no image upload begun');
-  if(action==='remove'){app.q<HTMLButtonElement>('drawer','.pend-x')!.click();await app.flush();}else{app.q<HTMLButtonElement>('drawer','[aria-label="'+(kind==='new'?'Cancel':'Back')+'"]')!.click();await app.flush();confirmBtn(app,true).click();await app.flush();}
-  g.release();await app.flush();
-  assert.equal(app.channel.begun.filter(p=>!p.endsWith('/.gitignore')).length,0,'ruling33: retired job starts no later upload after current answer');
- }finally{g.release();await app.close();}
+// Board #160 (reviewer's retrospective of #148, notes 35-49): the WHOLE job-owned sequence, not only the
+// last upload. Each row holds one answer the job awaits, retires the job while it is out (its chip
+// removed, or its draft discarded), then releases it. `at` is the exact trace when the job is retired (the
+// boundary was REACHED, nothing past it started); `after` is the exact trace once the answer is in. The
+// rule it pins (testing.md § The retirement table): no SUBSEQUENT own request. A request already in
+// flight completes (step() is check-then-act); a transfer already begun runs as #158 cancels it
+// (ruling 45). This table does not prove cancellation.
+// Each row names the step() site in attachments.svelte.ts whose guard decides it (`site`); the source pin
+// below lists every site, and the negative controls (board #160 evidence) removed each in turn.
+const head = ['mkdir', 'stat:gitignore', 'begin:gitignore', 'put:gitignore', 'commit:gitignore'];
+// `site`: the step() whose guard decides the row; null where the answer is a failure that writes nothing
+// and starts nothing (the job settles a retired entry), so no guard is involved.
+// `ends`: the stage ENDS at this answer (it returns before its file loop), so it never reaches its last act,
+// host.focus(); every other row's stage runs to its end and focuses the field it was staged from, which a
+// removed chip leaves on screen and a Discard does not (#160 review P2).
+type Row = { name: string; site: string | null; ends?: true; hold: () => { hold: Hold; release: () => void; second?: boolean | 'file' }; at: string[]; after: string[] };
+const held = (key: keyof Hold, error?: string) => () => {
+  const g = gate();
+  const p = error ? g.p.then(() => { throw new Error(error); }) : g.p;
+  p.catch(() => {});
+  return { hold: { [key]: p } as Hold, release: g.release };
+};
+const rows: Row[] = [
+  // SUCCESS answers.
+  { name: 'mkdir answers (the guard between mkdir and the first stat)', site: 'ignoreSelf: first stat', ends: true, hold: held('mkdir'), at: ['mkdir'], after: ['mkdir'] },
+  { name: 'the .gitignore stat answers missing', site: 'ignoreSelf: put', hold: () => { const g = gate(); return { hold: { stat: (n) => (n === 1 ? g.p : undefined) }, release: g.release }; }, at: ['mkdir', 'stat:gitignore'], after: ['mkdir', 'stat:gitignore'] },
+  { name: 'the .gitignore stat answers present', site: 'targetStager: encode', hold: () => { const g = gate(); return { hold: { ignored: true, stat: (n) => (n === 1 ? g.p : undefined) }, release: g.release }; }, at: ['mkdir', 'stat:gitignore'], after: ['mkdir', 'stat:gitignore'] },
+  { name: 'the .gitignore begin answers', site: 'targetStager: encode', hold: held('ignore'), at: ['mkdir', 'stat:gitignore', 'begin:gitignore'], after: head },
+  { name: 'the .gitignore commit answers', site: 'targetStager: encode', hold: () => { const g = gate(); return { hold: { commit: (path) => (path.endsWith('/.gitignore') ? g.p : undefined) }, release: g.release }; }, at: head.slice(0, 4), after: head },
+  // bitmap → encode is ONE local step (encodeImage): its second half runs, no request follows.
+  { name: 'the bitmap decodes', site: 'targetStager: put', hold: held('bitmap'), at: [...head, 'bitmap'], after: [...head, 'bitmap', 'encode'] },
+  { name: 'the encoder answers', site: 'targetStager: put', hold: held('encode'), at: [...head, 'bitmap', 'encode'], after: [...head, 'bitmap', 'encode'] },
+  { name: 'the second file\u2019s turn comes (the loop-top guard)', site: 'targetStager: encode', hold: () => { const g = gate(); return { second: true, hold: { commit: (path) => (path.endsWith('/.gitignore') ? undefined : g.p) }, release: g.release }; },
+    at: [...head, 'bitmap', 'encode', 'begin:image1', 'put:image1'], after: [...head, 'bitmap', 'encode', 'begin:image1', 'put:image1', 'commit:image1'] },
+  { name: 'the second file’s turn comes (a non-image)', site: 'targetStager: file put', hold: () => { const g = gate(); return { second: 'file', hold: { commit: (path) => (path.endsWith('/.gitignore') ? undefined : g.p) }, release: g.release }; },
+    at: [...head, 'bitmap', 'encode', 'begin:image1', 'put:image1'], after: [...head, 'bitmap', 'encode', 'begin:image1', 'put:image1', 'commit:image1'] },
+  // ERROR answers.
+  { name: 'mkdir refuses', site: 'ignoreSelf: first stat', ends: true, hold: held('mkdir', 'Permission denied: mkdir'), at: ['mkdir'], after: ['mkdir'] },
+  { name: 'the .gitignore begin refuses (no recovery stat)', site: 'ignoreSelf: recovery stat', hold: held('ignore', 'Permission denied: upload destination'), at: ['mkdir', 'stat:gitignore', 'begin:gitignore'], after: ['mkdir', 'stat:gitignore', 'begin:gitignore'] },
+  // A refusal while another writer lands the file: the recovery stat finds it, and the job goes on.
+  { name: 'the recovery stat answers present', site: 'targetStager: encode', hold: () => {
+    const g = gate(), refusal = Promise.reject(new Error('Permission denied: upload destination')); refusal.catch(() => {});
+    return { hold: { ignore: refusal, raced: true, stat: (n) => (n === 2 ? g.p : undefined) }, release: g.release };
+  }, at: ['mkdir', 'stat:gitignore', 'begin:gitignore', 'stat:gitignore'], after: ['mkdir', 'stat:gitignore', 'begin:gitignore', 'stat:gitignore'] },
+  { name: 'the recovery stat answers missing', site: null, ends: true, hold: () => {
+    const g = gate(), refusal = Promise.reject(new Error('Permission denied: upload destination')); refusal.catch(() => {});
+    return { hold: { ignore: refusal, stat: (n) => (n === 2 ? g.p : undefined) }, release: g.release };
+  }, at: ['mkdir', 'stat:gitignore', 'begin:gitignore', 'stat:gitignore'], after: ['mkdir', 'stat:gitignore', 'begin:gitignore', 'stat:gitignore'] },
+  // A webp failure falls back to jpeg inside the same local step (encodeImage): a second encode, no request.
+  { name: 'the encoder fails', site: null, hold: held('encode', 'encode'), at: [...head, 'bitmap', 'encode'], after: [...head, 'bitmap', 'encode', 'encode'] },
+];
+const fieldOf = (kind: string) => (kind === 'new' ? '.d-body-edit.fill' : kind === 'body' ? '.d-body-edit' : 'textarea.note-input');
+for (const row of rows) for (const kind of ['new', 'body', 'note']) for (const action of ['remove', 'discard']) test(`#160 retired when ${row.name}: ${kind}/${action}: no subsequent own request`, async (context) => {
+  const { hold, release, second } = row.hold();
+  const app = await mount(context, {}, hold);
+  try {
+    if (kind === 'new') { await app.openNew(); await app.type(app.q('drawer', 'textarea.n-title'), 'Retirement trace'); } else await app.openCard('drawer');
+    await app.paste(app.q<HTMLTextAreaElement>('drawer', fieldOf(kind))!, second);
+    const chips = app.document.querySelectorAll<HTMLButtonElement>('.drawer-host .pend-x');
+    assert.equal(app.document.querySelectorAll('.drawer-host .pend-chip.uploading').length, second ? 2 : 1, 'the job is actually pending');
+    assert.deepEqual([...app.calls.trace], row.at, 'at retirement: the boundary was reached, nothing past it started');
+    // A second file's row retires THAT job by its chip; Discard retires both (the first's PUT is then #158's cancel).
+    if (action === 'remove') { chips[second ? 1 : 0]!.click(); await app.flush(); }
+    else { app.q<HTMLButtonElement>('drawer', '[aria-label="' + (kind === 'new' ? 'Cancel' : 'Back') + '"]')!.click(); await app.flush(); confirmBtn(app, true).click(); await app.flush(); }
+    assert.equal(app.document.querySelectorAll('.drawer-host .pend-chip.uploading').length, second && action === 'remove' ? 1 : 0, 'the entry left before its answer');
+    release(); for (let i = 0; i < 4; i++) await app.flush();
+    const after = [...(second && action === 'discard' ? [...row.at, 'abort:image1'] : row.after), ...(action === 'remove' && !row.ends ? ['focus'] : [])];
+    assert.deepEqual([...app.calls.trace], after, 'after the answer: no subsequent own request');
+  } finally { release(); await app.close(); }
 });
 
-// validator-2's retired-error rows (#148 round 3, note 41; leader's bounded fix past the cap).
-// A server's legal begin refusal (permissions, a destination replaced by a directory,
-// or a failed RPC) reaches ignoreSelf's recovery stat. Retirement must gate it too.
-for (const kind of ['new','body','note']) for (const action of ['remove','discard']) test('retired gitignore begin ERROR starts no recovery stat: '+kind+'/'+action, async context => {
- const g=gate();
- const refusal=g.p.then(()=>{throw new Error('Permission denied: upload destination');});
- const app=await mount(context,{}, {ignore:refusal});
- try {
-  if(kind==='new'){await app.openNew();await app.type(app.q('drawer','textarea.n-title'),'Error boundary');}else await app.openCard('drawer');
-  const field=kind==='new'?'.d-body-edit.fill':kind==='body'?'.d-body-edit':'textarea.note-input';
-  await app.paste(app.q<HTMLTextAreaElement>('drawer',field)!);
-  assert.equal(app.channel.begun.length,1,'begin request positively reached');
-  assert.ok(app.channel.begun[0]?.endsWith('/.gitignore'),'the existing request is the ignore file');
-  assert.equal(app.calls.entered.filter(x=>x==='stat').length,1,'only the first stat was requested');
-  assert.equal(app.document.querySelectorAll('.drawer-host .pend-chip.uploading').length,1);
-  if(action==='remove'){app.q<HTMLButtonElement>('drawer','.pend-x')!.click();await app.flush();}
-  else {app.q<HTMLButtonElement>('drawer','[aria-label="'+(kind==='new'?'Cancel':'Back')+'"]')!.click();await app.flush();confirmBtn(app,true).click();await app.flush();}
-  assert.equal(app.document.querySelectorAll('.drawer-host .pend-chip.uploading').length,0,'entry actually retired before answer');
-  g.release();await app.flush();
-  assert.equal(app.calls.entered.filter(x=>x==='stat').length,1,'retired job must not request fallback stat after error answer');
-  assert.equal(app.channel.begun.length,1,'no later upload request');
- } finally {g.release();await app.close();}
+// The table's source side (#160, leader ruling 1): every request a store-owned job awaits goes through
+// `await step(`, and every step() site has a row above. A bare request added later fails HERE, not only
+// in a row the next author may forget to write.
+/** The awaits and request calls of ignoreSelf and targetStager, read by the TypeScript parser (#160 round
+ * 1, validator-2 note 12: a regex missed `await host.api.fsList(…)` and `await host.api.fsStat?.(…)`). */
+function stagerAwaits(src: string) {
+  const file = ts.createSourceFile('attachments.svelte.ts', src, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  let ignore: ts.Node | undefined, target: ts.Node | undefined;
+  const find = (n: ts.Node) => {
+    if (ts.isVariableDeclaration(n) && n.name.getText() === 'ignoreSelf' && n.initializer) ignore = n.initializer;
+    if (ts.isFunctionDeclaration(n) && n.name?.text === 'targetStager') target = n;
+    ts.forEachChild(n, find);
+  };
+  find(file);
+  // The callee of a call, without `?.`, `!` or parentheses: `step`, `ignoreSelf`, `host.api.fsMkdir`…
+  const callee = (e: ts.Expression): string => {
+    while (ts.isParenthesizedExpression(e) || ts.isNonNullExpression(e) || ts.isAwaitExpression(e)) e = e.expression;
+    return e.getText().replace(/\?\./gu, '.').replace(/!/gu, '');
+  };
+  const awaits: { body: string; awaited: string; line: string }[] = [];
+  const requests: { body: string; call: string; inStep: boolean; line: string }[] = [];
+  const isStepArg = (n: ts.Node) => {
+    for (let p: ts.Node | undefined = n.parent; p; p = p.parent) {
+      if (ts.isCallExpression(p) && callee(p.expression) === 'step' && p.arguments.some((a) => a.pos <= n.pos && n.end <= a.end)) return true;
+      if (ts.isVariableDeclaration(p) && p.name.getText() === 'present') return true;
+    }
+    return false;
+  };
+  const lineOf = (n: ts.Node) => n.getText().split('\n')[0]!.trim();
+  const walk = (body: string) => (n: ts.Node): void => {
+    if (ts.isAwaitExpression(n)) {
+      let e: ts.Expression = n.expression;
+      while (ts.isParenthesizedExpression(e) || ts.isNonNullExpression(e)) e = e.expression;
+      awaits.push({ body, awaited: ts.isCallExpression(e) ? `${callee(e.expression)}(` : e.getText(), line: lineOf(n) });
+    }
+    // A request: a server RPC (any `host.api.` member, or an fs*/upload callee) or a job step of its own.
+    if (ts.isCallExpression(n)) {
+      const c = callee(n.expression);
+      if (/^host\.api\.|^(?:fs\w+|put|encodeImage|uploadFile|present)$/u.test(c)) requests.push({ body, call: c, inStep: isStepArg(n), line: lineOf(n) });
+    }
+    ts.forEachChild(n, walk(body));
+  };
+  if (ignore) walk('ignoreSelf')(ignore);
+  if (target) walk('targetStager')(target);
+  return { found: !!ignore && !!target, awaits, requests };
+}
+
+// The table's source side (#160, leader ruling 1): every await of a store-owned job is `await step(` (or on
+// the allow-list with its reason), every request call is a step()'s argument, and every step() site has a
+// row above. A bare request added later fails HERE, not only in a row the next author may forget to write.
+test('#160: every awaited request of a store-owned job is a step(), and every step() site has a row', async () => {
+  const src = await readFile(new URL('./attachments.svelte.ts', import.meta.url), 'utf8');
+  const { found, awaits, requests } = stagerAwaits(src);
+  assert.ok(found, 'both bodies found');
+  const allowed: Record<string, string> = {
+    'ignoreSelf(': 'a composite of steps: its own awaits are held to this same rule (the ignoreSelf body)',
+  };
+  for (const a of awaits) assert.ok(a.awaited === 'step(' || allowed[a.awaited], `${a.body}: a bare await is not a step(): ${a.line}`);
+  for (const r of requests) assert.ok(r.inStep, `${r.body}: a request outside step(): ${r.line}`);
+  // The sites, in source order, each named by its request.
+  const steps = awaits.filter((a) => a.awaited === 'step(');
+  const label = (line: string) => /fsMkdir/u.test(line) ? 'targetStager: mkdir' : /encodeImage/u.test(line) ? 'targetStager: encode'
+    : /put\(path, encoded/u.test(line) ? 'targetStager: put' : /put\(path, j\.f/u.test(line) ? 'targetStager: file put' : /put\(path, new Blob/u.test(line) ? 'ignoreSelf: put' : /present/u.test(line) ? 'present' : `unknown: ${line}`;
+  assert.deepEqual(steps.map((a) => `${a.body}/${label(a.line)}`), ['ignoreSelf/present', 'ignoreSelf/ignoreSelf: put', 'ignoreSelf/present', 'targetStager/targetStager: mkdir', 'targetStager/targetStager: encode', 'targetStager/targetStager: put', 'targetStager/targetStager: file put']);
+  const all = ['ignoreSelf: first stat', 'ignoreSelf: put', 'ignoreSelf: recovery stat', 'targetStager: mkdir', 'targetStager: encode', 'targetStager: put', 'targetStager: file put'];
+  // Every site but one decides a row. The exception: nothing can retire a job before its mkdir step, as the
+  // entries are added in the same task, with no await before it.
+  const noRow: Record<string, string> = { 'targetStager: mkdir': 'no await precedes it: the job is born live in the same task' };
+  for (const site of all) assert.ok(noRow[site] || rows.some((r) => r.site === site), `the step() site '${site}' has a row`);
+  for (const r of rows) assert.ok(r.site === null || all.includes(r.site), `row '${r.name}' names a real site`);
+});
+
+// The pin's own negative controls (validator-2 note 12): each bare form, added after mkdir, is caught.
+test('#160: the pin catches a bare await of a member RPC, an optional-call RPC and a step closure', async () => {
+  const src = await readFile(new URL('./attachments.svelte.ts', import.meta.url), 'utf8');
+  const at = "if (await step(anyLive, () => host.api.fsMkdir(`${ws}/.tmm/uploads`)) === RETIRED) return;";
+  assert.ok(src.includes(at), 'the mkdir step is where the mutants go');
+  const bad = (src2: string) => { const { awaits, requests } = stagerAwaits(src2); return awaits.some((a) => a.awaited !== 'step(' && a.awaited !== 'ignoreSelf(') || requests.some((r) => !r.inStep); };
+  assert.equal(bad(src), false, 'control: the source as committed passes');
+  for (const mutant of ['await host.api.fsList(`${ws}/.tmm/uploads`);', 'await host.api.fsStat?.(`${ws}/.tmm/uploads`);', 'await present();', 'void host.api.fsStat(`${ws}`);']) {
+    assert.equal(bad(src.replace(at, `${at}\n        ${mutant}`)), true, `caught: ${mutant}`);
+  }
+  const ignoreAt = 'const found = await step(live, present);';
+  assert.equal(bad(src.replace(ignoreAt, 'const found = await present();')), true, 'caught in ignoreSelf: a bare first stat');
+});
+
+// The live controls: the same fixture with nothing retired runs the whole sequence, so each row's
+// silence above is the guard's, not the fixture's.
+test('#160 live control: two pasted images run the whole sequence, .gitignore missing and present', async (context) => {
+  for (const ignored of [false, true]) {
+    const app = await mount(context, {}, { ignored });
+    try {
+      await app.openNew(); await app.type(app.q('drawer', 'textarea.n-title'), 'Live');
+      await app.paste(app.q<HTMLTextAreaElement>('drawer', '.d-body-edit.fill')!, true);
+      await app.flush();
+      const images = ['bitmap', 'encode', 'begin:image1', 'put:image1', 'commit:image1', 'bitmap', 'encode', 'begin:image2', 'put:image2', 'commit:image2'];
+      assert.deepEqual(app.calls.trace, [...(ignored ? ['mkdir', 'stat:gitignore'] : head), ...images, 'focus']);
+      assert.equal(app.document.querySelectorAll('.drawer-host .pend-x').length, 2, 'both landed');
+    } finally { await app.close(); }
+  }
 });
 
 test('live job still makes recovery stat after gitignore begin error', async context => {

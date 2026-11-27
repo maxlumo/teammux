@@ -87,10 +87,11 @@ test('put takes the stage job\'s generation and has no default: a missing one is
   assert.match(src, /const put = async \(dest: string, blob: Blob, gen: number, signal: AbortSignal \| undefined, watch\?: JobWatch\) =>/u);
   assert.doesNotMatch(src, /gen: number = attachGen/u, 'no live-generation default');
   assert.match(src, /await ignoreSelf\(`\$\{ws\}\/\.tmm\/uploads\/\.gitignore`, gen\);/u, 'the gen goes through ignoreSelf');
-  const calls = src.split('\n').filter((line) => /await put\(/u.test(line));
+  // #160: a store-owned job's put (and the .gitignore's) is the request of a step(): `() => put(`.
+  const calls = src.split('\n').filter((line) => /(?:await |=> )put\(/u.test(line));
   assert.equal(calls.length, 5, 'the three uploads: .gitignore, an image, a file; and the store-owned set\'s image and file (#148)');
   for (const line of calls) assert.match(line, /, gen, [^,]+(?:, watch)?\)/u, `every put names its job's generation: ${line.trim()}`);
-  for (const line of calls) assert.match(line, /, gen, [^,]+(?:, watch)?\);\s*$/u, `every put passes its gen: ${line.trim()}`);
+  for (const line of calls) assert.match(line, /, gen, [^,]+(?:, watch)?\)(?:\) === RETIRED\) (?:return|continue))?;\s*$/u, `every put passes its gen: ${line.trim()}`);
 });
 
 test('every upload a stager starts carries its job\'s cancel (#158 ruling 1, R1)', async () => {
@@ -100,7 +101,7 @@ test('every upload a stager starts carries its job\'s cancel (#158 ruling 1, R1)
   assert.equal(uploads.length, 1, 'one call into the transfer layer');
   assert.match(uploads[0]!, /uploadFile\(\{[^}]*\bsignal,/u, 'it carries the signal');
   // Each stager's file uploads pass their job's own signal; only the uploads dir's .gitignore passes none.
-  const calls = src.split('\n').filter((line) => /await put\(/u.test(line));
+  const calls = src.split('\n').filter((line) => /(?:await |=> )put\(/u.test(line));
   assert.deepEqual(calls.map((l) => /, gen, (undefined|job\.signal|cancels\.get\(j\.key\)!\.signal)\b/u.exec(l)?.[1]), ['undefined', 'job.signal', 'job.signal', 'cancels.get(j.key)!.signal', 'cancels.get(j.key)!.signal']);
   assert.match(calls[0]!, /new Blob\(\['\*\\n'\]\)/u, 'the one without a cancel is the .gitignore');
   // Where each job is retired: the chat's clear() aborts its in-flight jobs; the board store's drop() runs the cancel.

@@ -93,6 +93,16 @@ async function encodeImage(file: File): Promise<{ blob: Blob; ext: string }> {
 
 const errText = (err: unknown) => String((err as Error)?.message ?? err ?? '');
 
+/** The job retired before this step: the caller returns (or skips the file) and writes nothing. */
+const RETIRED = Symbol('retired');
+/** THE one owner of a store-owned job's liveness question (board #160, code-quality.md § 1.6): every
+ * request the job starts goes through here, asked right before it starts (check-then-act, ruling 36): a
+ * request already out completes, and only #158's signal cancels a transfer. The predicate is the STAGE's
+ * (some job of it still live: mkdir, the .gitignore steps) or one job's (its encode, its put). */
+async function step<T>(live: () => boolean, request: () => Promise<T>): Promise<T | typeof RETIRED> {
+  return live() ? request() : RETIRED;
+}
+
 /** Paste and picker share one route into a stager. Office image renderings
  * beside real text remain native text pastes, not duplicate attachments. */
 export function attachPaste(e: ClipboardEvent, stage: (files: File[]) => unknown): void {
@@ -137,20 +147,24 @@ export function createStager(host: StagerHost) {
   // one fails, the next stage finds it missing and writes it.
   // `gen` is the stage job's (validator #134): the stat may answer after a clear(), and the wait it then
   // books must be that job's, never the live set's.
+  // `live` is a store-owned stage's (board #148); the chat's jobs pass none, so their stats are unconditional.
   const ignoreSelf = async (path: string, gen: number, live: () => boolean = () => true, watch?: JobWatch) => {
-    if (await fsStat(path).then(() => true, () => false)) return;
+    const present = () => fsStat(path).then(() => true, () => false);
+    const found = await step(live, present);
+    // Retired before its first request: the caller's stage ends here (as the board's guard after mkdir did).
+    if (found === RETIRED) return RETIRED;
+    if (found) return;
     // The stat answered after a clear(): this job is stale, and its completion is a no-op (leader #134
     // note 15). The next stage writes the file if it is still missing. A store-owned job also stops once
     // none of its own entries is live (board #148).
-    if (gen !== attachGen || !live()) return;
     try {
       // The uploads dir's own file serves every later job and is 2 bytes: no job's retirement cancels it.
-      await put(path, new Blob(['*\n']), gen, undefined, watch);
+      if (await step(() => gen === attachGen && live(), () => put(path, new Blob(['*\n']), gen, undefined, watch)) === RETIRED) return;
     } catch (err) {
       if (/upload in progress/.test(errText(err))) return;
       // The recovery stat is a request too: a retired store-owned job starts none (board #148 round 3).
-      if (!live()) return;
-      if (await fsStat(path).then(() => true, () => false)) return;
+      const recovered = await step(live, present);
+      if (recovered === RETIRED || recovered) return;
       throw err;
     }
   };
@@ -302,7 +316,7 @@ export type Stager = ReturnType<typeof createStager>;
  * written into the target's text) or failed. Nothing goes stale with the host: the target was
  * captured before the first await, and the job lands there. */
 function targetStager(host: StagerHost, of: () => StagedTarget | null, genNow: () => number, put: (dest: string, blob: Blob, gen: number, signal: AbortSignal | undefined, watch?: JobWatch) => Promise<void>,
-  ignoreSelf: (path: string, gen: number, live?: () => boolean, watch?: JobWatch) => Promise<void>, failedAttachment: (f: File, error: string) => Attachment) {
+  ignoreSelf: (path: string, gen: number, live?: () => boolean, watch?: JobWatch) => Promise<typeof RETIRED | undefined>, failedAttachment: (f: File, error: string) => Attachment) {
   const entries = () => of()?.entries() ?? [];
   return {
     get pending() { return entries(); },
@@ -339,11 +353,11 @@ function targetStager(host: StagerHost, of: () => StagedTarget | null, genNow: (
       // is cancelled when its entry leaves the record (#158); nothing starts after it.
       const anyLive = () => jobs.some((j) => home.live(j.key));
       try {
-        if (!anyLive()) return;
-        await host.api.fsMkdir(`${ws}/.tmm/uploads`);
-        if (!anyLive()) return;
-        // The uploads dir's own file waits for a slot on behalf of the stage's jobs: they say so.
-        await ignoreSelf(`${ws}/.tmm/uploads/.gitignore`, gen, anyLive, { waiting: (on) => { for (const j of jobs) home.mark(j.key, { waiting: on }); } });
+        if (await step(anyLive, () => host.api.fsMkdir(`${ws}/.tmm/uploads`)) === RETIRED) return;
+        // The uploads dir's own file waits for a slot on behalf of the stage's jobs: they say so. Its first
+        // step asks anyLive right after mkdir's answer (no await between): the guard that stood here, and
+        // its RETIRED ends the stage as that guard's return did.
+        if (await ignoreSelf(`${ws}/.tmm/uploads/.gitignore`, gen, anyLive, { waiting: (on) => { for (const j of jobs) home.mark(j.key, { waiting: on }); } }) === RETIRED) return;
       } catch (err) {
         for (const j of jobs) fail(j.key, j.f, t('hubAttachFailed').replace('{err}', errText(err)));
         return;
@@ -351,18 +365,18 @@ function targetStager(host: StagerHost, of: () => StagedTarget | null, genNow: (
       for (const j of jobs) {
         let item: Attachment;
         const watch: JobWatch = { waiting: (on) => home.mark(j.key, { waiting: on }) };
+        const live = () => home.live(j.key);
         try {
-          if (!home.live(j.key)) continue;
           if (j.image) {
-            const { blob, ext } = await encodeImage(j.f);
-            if (!home.live(j.key)) continue;
-            const path = uploadImagePath(ws, imageId(), ext);
-            await put(path, blob, gen, cancels.get(j.key)!.signal, watch);
+            const encoded = await step(live, () => encodeImage(j.f));
+            if (encoded === RETIRED) continue;
+            const path = uploadImagePath(ws, imageId(), encoded.ext);
+            if (await step(live, () => put(path, encoded.blob, gen, cancels.get(j.key)!.signal, watch)) === RETIRED) continue;
             item = { key: j.key, path, kind: 'image', name: j.f.name, n: 0, thumb: URL.createObjectURL(j.f) };
           } else {
             if (j.f.size > FILE_CAP) { fail(j.key, j.f, t('hubAttachTooLarge').replace('{mb}', String(FILE_CAP / 1024 / 1024))); continue; }
             const path = uploadFilePath(ws, imageId(), j.f.name);
-            await put(path, j.f, gen, cancels.get(j.key)!.signal, watch);
+            if (await step(live, () => put(path, j.f, gen, cancels.get(j.key)!.signal, watch)) === RETIRED) continue;
             item = { key: j.key, path, kind: 'file', name: j.f.name, n: 0, thumb: '' };
           }
         } catch (err) {

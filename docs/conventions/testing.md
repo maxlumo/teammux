@@ -1054,6 +1054,21 @@ flaky wall-clock assertions in the test.
   synchronous beat, before any await' or 'does not change the pane'. The
   table is built from that list, and the verifier reads the list against
   the source (#151 note 40 is the model).
+- A job that starts several requests (a Board attachment's stage, #160) is
+  tested by its WHOLE ordered trace, not by its last request: the fixture
+  records every request the job starts and its local steps as witnesses,
+  and each row holds one awaited answer, retires the job while it is out,
+  and asserts the exact trace at retirement (the boundary was reached,
+  nothing past it started) and after the answer, for a success and an error
+  answer. The invariant is no SUBSEQUENT own request: a request already in
+  flight completes (the check is made before a request starts) and a
+  transfer already begun is cancelled by its own mechanism (#158), so the
+  table does not prove cancellation. Each request site has a row, a source
+  pin binds every awaited request to the one liveness writer, and each
+  site's guard, removed in turn, reddens its rows. Reason: #148 round 3
+  passed a table that checked only that no final image upload began, while
+  a retired job still sent a recovery `fs_stat`. Model:
+  `src/lib/hub/Board.drafts-retire.mount.test.ts`.
 - A test that feeds a child's stdin writes only what that child reads. Where
   the child rightly exits before reading (the hook helper with no pane, or an
   inbox `mktemp` cannot write into), the test lets it exit, tolerates the
