@@ -50,14 +50,15 @@ tmm log --grep <text> [--grep …] [--global]  # search the FULL history (any-ma
                                 #   terms; --global = across every project)
 ```
 
-Normal final responses are recorded by hooks and automatically returned to
-everyone who wrote to you during this turn (never typed into the human's pane,
-never to yourself), so do not repeat them to those people with `tmm send`. A
-result meant for someone who did not write to you during this turn, the human
-included, goes to them with `tmm send`, and your final response then stays one
-line. Otherwise use addressed `tmm send` only to start a new
-question, decision or handoff. A send without a recipient is rejected unless
-it carries `--status`.
+Normal final responses are recorded by hooks in the room, where the person
+reads them, and returned once to every agent who wrote to you during this turn
+(never to yourself). So a reply to anyone who wrote to you, the person
+included, is your final response ALONE: never send the same result again with
+`tmm send`. A result for someone who did not write to you this turn (a handoff,
+a question, a notice to the operator) goes with `tmm send`, and your final
+response then stays one line pointing to it; a result you already sent mid-turn
+is not restated at the end. A send without a recipient is rejected unless it
+carries `--status`.
 
 ## Wake later — instead of sleeping
 

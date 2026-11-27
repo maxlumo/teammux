@@ -70,10 +70,11 @@ the project hub (`hub_*` RPCs, `src-tauri/src/server/hub_rpc.rs`, room `proj:<se
 **The prompt teaches the communication flow, not the full CLI.** Inbound
 messages are stamped and queued. The final response is captured by hooks,
 recorded in the room and returned once to each agent whose request the turn carried,
-so the agent does not repeat it to them with `tmm send`; a result for someone who did
-not write during the turn, the person included, goes to them with `tmm send`, and the
-final response then stays one line (board #170, agent-status.md § A final answer is
-for whoever wrote during the turn).
+so a reply to anyone who wrote, the person included, is the final response alone and
+is never sent again with `tmm send`; a result for someone who did not write during the
+turn goes with `tmm send`, and the final response then stays one line pointing to it
+(board #170 and the owner's 2026-11-27 rule, agent-status.md § A final answer is for
+whoever wrote during the turn).
 `[reply]` inputs create no reverse edge, preventing ping-pong. `tmm send
 "@name …"` starts a new question or handoff; a recipient-less send is rejected,
 except `--status` ambient progress. `tmm log` supplies room history, backlog
