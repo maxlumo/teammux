@@ -1589,6 +1589,76 @@ test('composer uploads land under the project .tmm with a random id', () => {
   assert.notEqual(imageId(), imageId(), 'random half differs');
 });
 
+// Board #186 (owner, 2026-11-27 16:54: '我上传的文件 比如md文档 好像文件名后缀都没保留呀'): the file on disk kept its
+// name, but the chat path grammar (#100) stops a path at CJK/fullwidth punctuation, so the link and the copy
+// ended at '…/uploads/<id>-'. The door maps every non-ASCII character a path cannot carry to '_'.
+test('#186: an upload name keeps only what the chat path grammar carries, so its link and copy are whole', async () => {
+  const { findPaths } = await import('../core/path-grammar.ts');
+  const { attachmentBody } = await import('./hub-composer.ts');
+  for (const [name, want] of [
+    ['不止显卡：一镜到底.md', 'id1-不止显卡_一镜到底.md'],
+    // A '_' never touches punctuation or the name's ends (the renderer's emphasis step reads CJK + '_' + punctuation).
+    ['报告（终稿）.md', 'id1-报告_终稿.md'],
+    ['（报告）.md', 'id1-报告.md'],
+    ['报告，终稿.md', 'id1-报告_终稿.md'],
+    ['資料「第2版」.pdf', 'id1-資料_第2版.pdf'],
+    ['notes 🎉 final.txt', 'id1-notes_final.txt'],
+    // Ruling 186-1: the ASCII stops too, one rule: what the grammar carries stays, the rest is one '_' per run.
+    ['report (1).pdf', 'id1-report_1.pdf'],
+    ['a[b]#c!.txt', 'id1-a_b_c.txt'],
+    // Ruling 186-3 B: the budget is 200 UTF-8 bytes for '<id>-<name>', trimmed from the front by whole code
+    // points, so the extension survives and an astral letter is never split (validator, note 17 and 21).
+    [`${'𠀀'.repeat(100)}.md`, `id1-${'𠀀'.repeat(48)}.md`],
+  ] as const) {
+    const path = uploadFilePath('/w/s', 'id1', name);
+    assert.equal(path, `/w/s/.tmm/uploads/${want}`, name);
+    const body = attachmentBody('see [file:1]', [{ kind: 'file', n: 1, path }]);
+    assert.deepEqual(findPaths(body).map((m) => m.path), [path], `${name}: the chat links the whole path, extension included`);
+    // And through the Feed's own renderer (validator, #186 note 17): its CJK-friendly emphasis step marks a '_'
+    // between a CJK character and punctuation, which cut the link at that mark. The anchor's text is the whole path.
+    const anchors = [...renderMarkdown(body).matchAll(/<a [^>]*>([^<]*)<\/a>/gu)].map((m) => m[1]);
+    assert.deepEqual(anchors, [path], `${name}: the rendered link (what opens and what copies) is the whole path`);
+  }
+  // Unchanged: ASCII names and plain CJK names (letters and digits of any script stay).
+  assert.equal(uploadFilePath('/w/s', 'id1', 'report v1.pdf'), '/w/s/.tmm/uploads/id1-report_v1.pdf');
+  assert.equal(uploadFilePath('/w/s', 'id1', '报告v1.pdf'), '/w/s/.tmm/uploads/id1-报告v1.pdf');
+  assert.equal(uploadFilePath('/w/s', 'id1', '不止显卡_一镜到底.md'), '/w/s/.tmm/uploads/id1-不止显卡_一镜到底.md');
+  assert.equal(uploadFilePath('/w/s', 'id1', '〇号文件.txt'), '/w/s/.tmm/uploads/id1-〇号文件.txt', '〇 is a number: the grammar carries it');
+  // Ruling 186-4: the door keeps no '@', so an uploaded name carries no address, whatever surrounds it.
+  const { mentionedAgents } = await import('./hub.ts');
+  const reaches = (name: string) => mentionedAgents(attachmentBody('[file:1]', [{ kind: 'file', n: 1, path: uploadFilePath('/w/s', 'id1', name) }]), ['alice', 'bob']);
+  for (const [name, stored] of [
+    ['notes+@alice+draft.txt', 'id1-notes+alice+draft.txt'], ['notes+_@alice+draft.txt', 'id1-notes+alice+draft.txt'],
+    ['@all.txt', 'id1-all.txt'], ['notes (@alice).txt', 'id1-notes_alice.txt'], ['（@alice）.md', 'id1-alice.md'],
+    ['me@home.vcf', 'id1-me_home.vcf'],
+  ] as const) {
+    assert.equal(uploadFilePath('/w/s', 'id1', name), `/w/s/.tmm/uploads/${stored}`, name);
+    assert.deepEqual(reaches(name), [], `${name}: no address`);
+  }
+});
+
+test('#186 (ruling 186-3 B): a long name fits the filesystem: the upload and its part file are written', async () => {
+  const { mkdtempSync, writeFileSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join, basename } = await import('node:path');
+  const dir = mkdtempSync(join(tmpdir(), 'b186-'));
+  try {
+    const id = 'mwz7y5le-1f703f7f'; // the real id's shape (imageId), 17 bytes
+    const astral = `${'𠀀'.repeat(62)}.pdf`, bmp = `${'报'.repeat(80)}.md`;
+    for (const name of [astral, bmp]) {
+      const base = basename(uploadFilePath('/w/s', id, name));
+      const part = `.${base}.${'0'.repeat(32)}.tmm-part`;
+      assert.ok(Buffer.byteLength(base) <= 200, `${name.slice(0, 4)}…: ${Buffer.byteLength(base)} bytes`);
+      assert.ok(Buffer.byteLength(part) <= 255);
+      assert.ok(base.endsWith(name.slice(-4)), 'the extension survives');
+      assert.doesNotMatch(base, /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u, 'no lone surrogate');
+      writeFileSync(join(dir, base), 'x'); writeFileSync(join(dir, part), 'x'); // ENAMETOOLONG would throw here
+    }
+    // An ASCII name under the budget is unchanged.
+    assert.equal(uploadFilePath('/w/s', id, 'quarterly-report-2026.pdf'), `/w/s/.tmm/uploads/${id}-quarterly-report-2026.pdf`);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('textIsThePaste: words beside an image-only file set are the paste; a screenshot, a file copy or a copied image are not (2026-09-08)', () => {
   const png = { name: 'image.png', type: 'image/png' };
   const pdf = { name: 'report.pdf', type: 'application/pdf' };

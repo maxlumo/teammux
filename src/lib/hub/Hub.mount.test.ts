@@ -6079,8 +6079,11 @@ test('a send whose text reaches anyone but the shown agent is refused, the draft
       assert.equal(app.input.value, draft, 'the draft stays as typed');
       assert.match(f.feedback(), /Showing only bob\. To send to @(alice|all|carl|ghost), leave that view first\./u);
     }
-    // An address only the attachment brings: the draft names nobody, the
-    // uploaded file's name does, and the server would read it once expanded.
+    // An address only the attachment would bring: the draft names nobody, the uploaded file's name has
+    // '@alice'. Since #186 (ruling 186-4) the upload door keeps no '@' ('notes+@alice+draft.txt' is stored as
+    // '<id>-notes+alice+draft.txt'), so a picked file's NAME never addresses an agent: the send goes to bob
+    // alone, the path whole. The guard against an attachment-borne address stays in code as defence in depth;
+    // the typed cases above cover its logic.
     for (let i = 0; i < 12 && !app.document.querySelector('.msg:not(.me) .bubble'); i++) await app.flush();
     app.document.querySelector<HTMLElement>('.msg:not(.me) .bubble')!.click();
     await app.flush();
@@ -6088,19 +6091,14 @@ test('a send whose text reaches anyone but the shown agent is refused, the draft
     await app.flush();
     assert.ok(app.document.querySelector('.pend-chip.reply'), 'replying to bob');
     await app.text('see this');
-    await app.paste([new app.window.File(['x'], 'notes (@alice).txt', { type: 'text/plain' })]);
+    await app.paste([new app.window.File(['x'], 'notes+@alice+draft.txt', { type: 'text/plain' })]);
     await app.wait(() => app.input.value.includes('[file:1]'));
-    const draft = app.input.value;
     await app.key('Enter');
-    for (let i = 0; i < 4; i++) await app.flush();
-    assert.deepEqual(f.posts, [], 'the expanded payload reaches alice: nothing posted');
-    assert.equal(app.input.value, draft, 'the draft stays');
-    assert.ok(app.document.querySelector('.pend-chip:not(.reply):not(.err)'), 'the attachment stays');
-    assert.ok(app.document.querySelector('.pend-chip.reply'), 'the reply stays');
-    assert.match(f.feedback(), /To send to @alice, leave that view first/u);
-    app.document.querySelector<HTMLElement>('.pend-chip:not(.reply) .pend-x')!.click();
-    await app.flush();
+    for (let i = 0; i < 8 && !f.posts.length; i++) await app.flush();
+    assert.equal(f.posts.length, 1, 'posted to the shown agent');
+    assert.match(f.posts[0]!, /^@bob see this \/fixture\/\.tmm\/uploads\/\S+-notes\+alice\+draft\.txt$/u, 'to bob alone, the path whole');
     assert.ok(app.document.querySelector('.cards.filtering'), 'the filter is not cleared for the person');
+    f.posts.length = 0;
     // bob itself, by name or by command, goes.
     await app.text('@bob /compact');
     await app.key('Enter');

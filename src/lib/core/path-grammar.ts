@@ -72,12 +72,13 @@ export interface FoundPath extends PathMatch {
 }
 
 const RUN = /^[A-Za-z0-9._@+%~/-]+/u;
-const RUN_CHAR = /[A-Za-z0-9._@+%~/-]/u;
+/** One character of an ASCII path run; also the upload door's set (hub.ts uploadFilePath, #186). */
+export const RUN_CHAR = /[A-Za-z0-9._@+%~/-]/u;
 /** Letters or digits of another script that may sit INSIDE a path (#100):
  * not ASCII, a letter or a number by Unicode property (Alphabetic, \p{N}:
  * `〇` is a number), never punctuation and never a fullwidth form. The Rust
  * twin's `is_word` is the same set. */
-const WORD_CHAR = /(?![\x00-\x7F\uFF00-\uFFEF])[\p{Alphabetic}\p{N}]/u;
+export const WORD_CHAR = /(?![\x00-\x7F\uFF00-\uFFEF])[\p{Alphabetic}\p{N}]/u;
 const WORD_RUN = new RegExp(`^(?:${WORD_CHAR.source})+`, 'u');
 
 

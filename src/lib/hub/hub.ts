@@ -4,6 +4,7 @@ import type { HubAgent, HubActivityEvent } from '../core/ws.ts';
 import type { BackendCatalog } from '../core/agents.ts';
 import { ALL_TARGET, busyTargetsFor, targetMembers, targetTeam, teamRoot } from './hub-composer.ts';
 import { NO_LABELS, type Names } from './names.ts';
+import { RUN_CHAR, WORD_CHAR } from '../core/path-grammar.ts';
 
 /**
  * THE status colour language — one progression, read at a glance (owner,
@@ -500,16 +501,38 @@ export function uploadImagePath(ws: string, id: string, ext: string): string {
   return `${ws.replace(/\/+$/, '')}/.tmm/uploads/${id}.${ext}`;
 }
 
+/** The most UTF-8 bytes an upload's basename `<id>-<name>` may have (board #186, validator note 21, ruling
+ * 186-3 B): a filesystem name is at most 255 bytes, and the upload's part file is `.<name>.<32 hex>.tmm-part`
+ * (server/upload.rs part_name), 43 bytes more, so the basename must stay at or under 212; 200 leaves room. The
+ * old cut, 80 UTF-16 units, let 80 CJK letters (240 bytes) plus the id overflow it: ENAMETOOLONG. */
+const UPLOAD_NAME_BYTES = 200;
+const utf8 = new TextEncoder();
+
 /** A non-image attachment keeps its own name (an agent told about
  * `report.pdf` should see `report.pdf`), uniqued by the same id and stripped
- * of separators and whitespace — a space would break the bare-ref grammar
- * and read ambiguously when typed into a pane. */
+ * of separators and reserved characters. Every other character the chat path
+ * grammar cannot carry (whitespace, CJK and fullwidth punctuation, ASCII
+ * punctuation such as `( ) [ ] # !`, symbols, emoji) becomes `_`, one `_` per
+ * run: what stays is the path grammar's own two sets, imported (board #186, owner 2026-11-27: '不止显卡：一镜到底.md' linked as
+ * '…/uploads/<id>-', without its name or extension). */
 export function uploadFilePath(ws: string, id: string, name: string): string {
   const safe = (name.split(/[\\/]/).pop() || '').trim()
-    .replace(/\s+/g, '_')
     .replace(/[<>:"'|?*\x00-\x1f]/g, '')
-    .slice(-80) || 'file';
-  return `${ws.replace(/\/+$/, '')}/.tmm/uploads/${id}-${safe}`;
+    // Kept: the grammar's RUN_CHAR minus '@', or WORD_CHAR. '@' is not kept (ruling 186-4): an address is a
+    // routing fact, never a side effect of a name ('notes+_@alice+draft.txt' became an address to alice once
+    // the '_' rule tidied it; validator, #186 note 29), so an uploaded name carries no address at all.
+    .replace(/./gsu, (c) => (c !== '@' && RUN_CHAR.test(c)) || WORD_CHAR.test(c) ? c : '_')
+    .replace(/_+/g, '_')
+    // A '_' never touches punctuation or the name's ends: the Feed's CJK-friendly emphasis step (markdown.ts
+    // OPEN_AFTER_CJK / CLOSE_BEFORE_CJK) marks a '_' between a CJK character and punctuation, and that mark cut
+    // the rendered link (validator, #186 note 17: '报告_终稿_.md' linked as '…/<id>-').
+    .replace(/_*([.+%~-])_*/g, '$1').replace(/^_+|_+$/g, '');
+  // The name's budget is BYTES (ruling 186-3 B): trimmed from the FRONT by whole code points (the extension is at
+  // the tail; never a lone surrogate) until '<id>-<name>' fits UPLOAD_NAME_BYTES.
+  const cps = [...safe], bytes = (t: string) => utf8.encode(`${id}-${t}`).length;
+  while (cps.length && bytes(cps.join('')) > UPLOAD_NAME_BYTES) cps.shift();
+  const tail = cps.join('').replace(/^_+/, '') || 'file';
+  return `${ws.replace(/\/+$/, '')}/.tmm/uploads/${id}-${tail}`;
 }
 
 /** The files a paste carries, or [] when it is a plain text paste (board #25:

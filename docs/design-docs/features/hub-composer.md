@@ -1543,6 +1543,39 @@ image before stopping (local work). Pins: the chat retirement table in `attachme
 (the boundaries of #160's table, retired by `clear()`, plus a live control), and #160's AST pin,
 whose allow-list stays exactly `ignoreSelf(`.
 
+### An uploaded file's name is one the chat path carries (board #186, 2026-11-27)
+
+Owner, 2026-11-27 16:54: "我上传的文件 比如md文档 好像文件名后缀都没保留呀". The file on disk kept its name
+(`…/.tmm/uploads/<id>-不止显卡：一镜到底_3D_与_TTS_精修完整脚本.md`), but the message carries that path and the chat
+path grammar (`core/path-grammar.ts`, #100) stops a path at CJK and fullwidth punctuation by design, so the
+link and the one-click copy ended at `…/uploads/<id>-`, without the name or the extension. The fix is at the
+DOOR, not in the grammar (#100's rule that glued prose stops at such punctuation stays): `uploadFilePath`
+(`hub.ts`, the one name mapping for every chat and board attachment; an image is `<id>.<ext>` and has none)
+maps every character the grammar cannot carry to `_`, one `_` per run (whitespace included, as before; leader
+ruling 186-1 added the ASCII stops such as `( ) [ ] # !`, the same defect: `report (1).pdf` linked as
+`…/<id>-report_`): what stays is the grammar's own two sets, `RUN_CHAR` (its ASCII run) and `WORD_CHAR`
+(letters and digits of any script), exported by `path-grammar.ts` and imported by the door: one definition, so
+the door cannot drift from the grammar (reviewer, ruling 186-1 amended); the reserved characters and separators
+are still dropped first. A `_` never touches punctuation or the name's ends: the Feed's CJK-friendly emphasis
+step (`markdown.ts` `OPEN_AFTER_CJK` / `CLOSE_BEFORE_CJK`, board 311) marks a `_` between a CJK character and
+punctuation, and that mark cut the RENDERED link even where `findPaths` saw the path whole (validator, #186 note
+17: `报告_终稿_.md` linked as `…/<id>-`). The name's budget is BYTES (ruling 186-3 B, validator notes 17 and 21):
+`<id>-<name>` is at most `UPLOAD_NAME_BYTES` = 200 UTF-8 bytes, because a filesystem name is at most 255 bytes and
+the upload's part file adds 43 (`.<name>.<32 hex>.tmm-part`); the name is trimmed from the FRONT by whole code
+points, so the extension survives and an astral letter is never split. The old cut, 80 UTF-16 units, let a long
+CJK name overflow (80 letters = 240 bytes plus the id: ENAMETOOLONG) and could leave a lone surrogate. `报告（终稿）.md` is stored as `<id>-报告_终稿.md`, `report (1).pdf` as
+`<id>-report_1.pdf`; plain CJK names and names already in the grammar's set are unchanged. An uploaded file's name carries no address: the door keeps no `@` (ruling
+186-4: the kept set is the grammar's `RUN_CHAR` minus `@`, or `WORD_CHAR`), because routing must not depend on
+a name-tidying rule (validator, #186 note 29: `notes+_@alice+draft.txt` became an address to alice once the `_`
+rule tidied it) and nobody names a file to address an agent. `@` becomes `_` like any other character the door
+does not keep: `me@home.vcf` is stored as `<id>-me_home.vcf`, `notes+@alice+draft.txt` as
+`<id>-notes+alice+draft.txt`; images are `<id>.<ext>` and unaffected. #482's guard against an attachment-borne
+address stays in code as defence in depth. The chip keeps showing the original name; files already uploaded are not
+renamed. Pins: `hub.test.ts` #186 rows (the names, `findPaths(attachmentBody(…))` and
+`renderMarkdown(attachmentBody(…))`'s anchor whole for the door's names, no address from any uploaded name, the
+byte budget with the upload and its part file written), `Hub.mount.test.ts` #482. The renderer cut for a TYPED path
+of the same shape is #187.
+
 ### An attachment picked while the socket is down waits for the connection (board #184, 2026-11-27)
 
 The stage's FIRST step is `whenOnline` (websocket-client.md § An RPC during a reconnect fails at once), and every
