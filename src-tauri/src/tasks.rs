@@ -642,7 +642,7 @@ fn need(name: &str) -> Result<Task> {
 fn wait_dead(name: &str, budget_ms: u64) -> Option<Task> {
     let mut waited = 0;
     while waited < budget_ms {
-        std::thread::sleep(std::time::Duration::from_millis(POLL_MS));
+        std::thread::sleep(std::time::Duration::from_millis(POLL_MS));  // wait: the task pane goes dead, polled every POLL_MS within budget_ms
         waited += POLL_MS;
         match find(name) {
             Some(t) if !t.is_running() => return Some(t),

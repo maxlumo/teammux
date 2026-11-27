@@ -1210,10 +1210,10 @@ pub fn check_drift_with(
 /// sessions) and then once a day.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub async fn drift_loop() {
-    tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+    tokio::time::sleep(std::time::Duration::from_secs(60)).await;  // wait: the first capture ticks adopt the live sessions before the first drift check (60 s after start)
     loop {
         let _ = tokio::task::spawn_blocking(check_drift).await;
-        tokio::time::sleep(std::time::Duration::from_secs(24 * 60 * 60)).await;
+        tokio::time::sleep(std::time::Duration::from_secs(24 * 60 * 60)).await;  // wait: the next daily drift check, once every 24 hours
     }
 }
 

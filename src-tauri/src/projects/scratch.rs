@@ -360,7 +360,7 @@ pub fn ensure() -> Result<serde_json::Value, String> {
                 if !raced || owned()? != Ownership::Ours {
                     // A raced create that is not ours yet may be the other
                     // ensure between create and mark: give it one beat.
-                    std::thread::sleep(std::time::Duration::from_millis(150));
+                    std::thread::sleep(std::time::Duration::from_millis(150));  // grace: the other ensure must mark the raced session ours before this one reads it again (150 ms unmeasured, chosen by hand on 2026-10-09)
                     if !raced || owned()? != Ownership::Ours {
                         return Err(e);
                     }

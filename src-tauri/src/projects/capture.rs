@@ -433,7 +433,7 @@ pub async fn capture_loop() {
     // Built-ins materialize once per server start, before the first tick.
     seed_builtin_skills();
     loop {
-        tokio::time::sleep(CAPTURE_INTERVAL).await;
+        tokio::time::sleep(CAPTURE_INTERVAL).await;  // wait: the next capture tick, every CAPTURE_INTERVAL, the checkpoint cadence restore relies on
         // One process-table snapshot for the whole tick (board #145): observe
         // and the recovery scan list the same sessions back to back, and each
         // `list_panes` used to run its own `ps` — 2 × live projects per tick.

@@ -340,7 +340,7 @@ fn watch(session: &str, window: &str, backend: Option<crate::backends::Backend>,
                 if std::time::Instant::now() >= deadline {
                     break;
                 }
-                std::thread::sleep(std::time::Duration::from_millis(500));
+                std::thread::sleep(std::time::Duration::from_millis(500));  // wait: the held start mark changes owner (released or replaced), polled every 500 ms until its deadline
             }
             #[cfg(test)]
             if let Some(hook) = BEFORE_DEADLINE_EFFECT.lock().unwrap().as_ref() {
@@ -658,7 +658,7 @@ fn switch_with(
         press()?;
         let deadline = std::time::Instant::now() + verify;
         loop {
-            std::thread::sleep(std::time::Duration::from_millis(50));
+            std::thread::sleep(std::time::Duration::from_millis(50));  // wait: the composer shows the wanted input mode after the key, polled every 50 ms within the verify budget
             if read() == Some(want) {
                 return Ok(true);
             }
@@ -1601,7 +1601,7 @@ fn write_observed(session: &str, window: &str, observed: &Observed, text: &str) 
         Some(backend) => crate::tmux::send_command_with(target, text, paste, || {
             if backend.picker_open(&crate::tmux::capture_pane_plain(target, Some(8)).unwrap_or_default()) {
                 crate::tmux::send_keys(target, "Escape", false)?;
-                std::thread::sleep(std::time::Duration::from_millis(200));
+                std::thread::sleep(std::time::Duration::from_millis(200));  // grace: the Enter must not reach the picker before its Escape repaints, or it selects a file (200 ms unmeasured, chosen by hand on 2026-09-03)
             }
             Ok(())
         }),

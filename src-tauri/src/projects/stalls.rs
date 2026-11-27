@@ -95,7 +95,7 @@ fn watch(session: &str, window: &str, after: Duration, act: impl Fn(&str, &str, 
                 looked(&next);
             }
             match next {
-                NudgeWait::Wait(secs) => std::thread::sleep(Duration::from_secs(secs)),
+                NudgeWait::Wait(secs) => std::thread::sleep(Duration::from_secs(secs)),  // wait: the nudge time telemetry computed for this stall passes, then the stall is read again
                 NudgeWait::Due(due) => {
                     act(&session, &window, due);
                     answered = due.end_seq;

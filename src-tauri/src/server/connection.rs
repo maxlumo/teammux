@@ -492,7 +492,7 @@ where
         })
     };
 
-    let auth_deadline = tokio::time::sleep(std::time::Duration::from_secs(auth_deadline_secs));
+    let auth_deadline = tokio::time::sleep(std::time::Duration::from_secs(auth_deadline_secs));  // wait: the client logs in within auth_deadline_secs, or the connection is closed
     tokio::pin!(auth_deadline);
     // Why this connection ended, for the disconnect line (board #417). Set
     // where the loop is left; none set = the peer ended the stream.
@@ -844,7 +844,7 @@ where
                     let w = win.clone();
                     let grace = std::time::Duration::from_secs(grace_secs);
                     let handle = tokio::spawn(async move {
-                        tokio::time::sleep(grace).await;
+                        tokio::time::sleep(grace).await;  // grace: the window keeps the client size for disconnect_grace_secs; a successful resize_pane of that window aborts the restore (disconnect-grace.md)
                         // Re-check: a reconnect during the sleep would have
                         // aborted us, but abort is delivered at the next
                         // await point — we may have already passed the

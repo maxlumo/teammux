@@ -3613,7 +3613,7 @@ async fn follow_log(ctx: &Ctx, session: &str, mut since: i64, limit: i64) {
             }
             Err((code, msg)) => fail(code, &msg),
         }
-        tokio::time::sleep(Duration::from_secs(2)).await;
+        tokio::time::sleep(Duration::from_secs(2)).await;  // wait: the next poll of the room for new lines, every 2 s while the person follows
     }
 }
 

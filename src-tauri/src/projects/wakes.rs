@@ -184,11 +184,11 @@ pub async fn run(fire: fn(i64)) {
                     // row pending: back off instead of spinning on it.
                     let stuck = tokio::task::spawn_blocking(move || pending(None).first().is_some_and(|n| n.id == id)).await.unwrap_or(false);
                     if stuck {
-                        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                        tokio::time::sleep(std::time::Duration::from_secs(5)).await;  // grace: a wake whose claim failed must not be fired again in a busy loop; 5 s back-off
                     }
                 } else {
                     tokio::select! {
-                        _ = tokio::time::sleep(std::time::Duration::from_secs(wait as u64)) => {}
+                        _ = tokio::time::sleep(std::time::Duration::from_secs(wait as u64)) => {}  // wait: the next wake comes due, or the wake table changes (the select below)
                         _ = &mut changed => {}
                     }
                 }

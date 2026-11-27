@@ -324,7 +324,7 @@ impl AgentNotificationHub {
             // stall every RPC sharing that worker for the duration.
             let hub = self.clone();
             let _ = tokio::task::spawn_blocking(move || hub.consume_inbox()).await;
-            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;  // wait: the next scan of the hook inbox, 250 ms after the previous scan finished (250 ms unmeasured, chosen by hand on 2026-07-15)
         }
     }
 

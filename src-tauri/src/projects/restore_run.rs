@@ -468,7 +468,7 @@ fn sleep_for(d: std::time::Duration) {
         *ms += d.as_millis() as u64;
         return;
     }
-    std::thread::sleep(d);
+    std::thread::sleep(d);  // wait: the restore schedule reaches its next step time (a virtual clock under cfg(test))
 }
 
 /// How a schedule ended.

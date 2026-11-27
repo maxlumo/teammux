@@ -644,7 +644,7 @@ fn settled(path: &std::path::Path) -> Result<Option<String>, String> {
         if std::time::Instant::now() >= deadline {
             return Err(format!("{} does not hold a machine id (it holds {} bytes that are not a uuid); this machine's identity is unknown, so nothing was started. If no other process is writing it, delete the file and start again: a new id is made.", path.display(), got.len()));
         }
-        std::thread::sleep(std::time::Duration::from_millis(10));
+        std::thread::sleep(std::time::Duration::from_millis(10));  // wait: a concurrent exclusive create finishes writing the uuid, re-read every 10 ms for at most 1 s
     }
 }
 

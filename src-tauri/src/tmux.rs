@@ -1331,7 +1331,7 @@ pub fn send_command_with(target: &str, command: &str, paste: bool, before_enter:
     // (`tui.disable_paste_burst`, codex.rs). The beat stays for what reads
     // the screen before the Enter (kiro's picker guard, `before_enter`);
     // 200 ms is imperceptible next to a model turn.
-    std::thread::sleep(std::time::Duration::from_millis(200));
+    std::thread::sleep(std::time::Duration::from_millis(200));  // grace: the pane gets a repaint before the before_enter read (kiro's picker guard) and the Enter; it does not reliably beat codex's paste burst (see above; 200 ms unmeasured, chosen by hand on 2026-08-22)
     #[cfg(test)]
     if let Some(hook) = BEFORE_ENTER.with(|h| h.borrow_mut().take()) {
         hook();
@@ -1394,7 +1394,7 @@ pub fn paste_text(target: &str, text: &str) -> Result<(), String> {
         ));
     }
     #[cfg(test)]
-    PASTE_GAP.with(|gap| std::thread::sleep(gap.get()));
+    PASTE_GAP.with(|gap| std::thread::sleep(gap.get()));  // grace: tests may hold the paste between load-buffer and paste-buffer so a racing writer shows up
     if let Err(e) = write_pane(&["paste-buffer", "-p", "-d", "-b", &buffer, "-t", target]) {
         // -d deletes only on success; leave no named buffer behind.
         let _ = run_tmux(&["delete-buffer", "-b", &buffer]);
@@ -1713,7 +1713,7 @@ pub(crate) fn wait_for_shell_on(socket: Option<&str>, pane: &str, deadline: std:
         if start.elapsed() >= deadline {
             return false;
         }
-        std::thread::sleep(std::time::Duration::from_millis(50));
+        std::thread::sleep(std::time::Duration::from_millis(50));  // wait: the live pane shows its cursor past column 0 with screen and cursor unchanged across two polls, every 50 ms until the deadline
     }
 }
 

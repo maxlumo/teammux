@@ -312,7 +312,7 @@ fn stop_home_workers(home: &std::path::Path) -> Result<(), String> {
                 if still.is_empty() || std::time::Instant::now() >= until {
                     return still;
                 }
-                std::thread::sleep(std::time::Duration::from_millis(50));
+                std::thread::sleep(std::time::Duration::from_millis(50));  // wait: the signalled workers are gone (that start time no longer seen), polled every 50 ms until the deadline
             }
         };
         signal(&workers, libc::SIGTERM);

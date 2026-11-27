@@ -196,7 +196,7 @@ pub fn sniff_window_soon(session: &str, window: &str) {
     let window = window.to_string();
     // Bound to this server (board #140): the sniff reads the pane that asked for it.
     crate::tmux::spawn_bound(move || {
-        std::thread::sleep(std::time::Duration::from_millis(1200));
+        std::thread::sleep(std::time::Duration::from_millis(1200));  // wait: the CLI repaints the footer the sniff reads after the hook or delivery that asked for it (1200 ms unmeasured, chosen by hand on 2026-08-25)
         sniff_window_now(&session, &window);
     });
 }

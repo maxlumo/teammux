@@ -1078,7 +1078,7 @@ fn turn_fact_held_row(
     // Tests widen the gap between the row and the order, so a lost lock
     // shows up as a reordering instead of a lucky pass.
     #[cfg(test)]
-    std::thread::sleep(std::time::Duration::from_micros(30));
+    std::thread::sleep(std::time::Duration::from_micros(30));  // grace: another writer must not take this row's order slot meanwhile; tests widen the window so a lost lock shows as a reordering
     // The order comes from the one counter, after the insert, under the lock.
     let seq = order_of();
     with_rec(session, window, |r| {

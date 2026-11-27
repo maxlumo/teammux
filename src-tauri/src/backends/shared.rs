@@ -595,7 +595,7 @@ pub(crate) fn confirm_startup_prompt_or(
                         println!("🜂 team: confirming folder trust in new pane {}", pane);
                         for key in &confirmation.accept_keys {
                             let _ = tmux::send_keys(&pane, key, false);
-                            std::thread::sleep(Duration::from_millis(100));
+                            std::thread::sleep(Duration::from_millis(100));  // grace: the next accept key must not land before the trust menu repaints (100 ms unmeasured, chosen by hand on 2026-09-02)
                         }
                         accepted = true;
                         if on_ready.is_none() {
@@ -611,7 +611,7 @@ pub(crate) fn confirm_startup_prompt_or(
                     StartupStep::Wait => {}
                 }
             }
-            std::thread::sleep(Duration::from_millis(500));
+            std::thread::sleep(Duration::from_millis(500));  // wait: the pane shows its ready or trust markers, polled every 500 ms until the confirmation timeout
         }
         if on_ready.is_some() {
             eprintln!("projects: pane {pane} never showed its ready markers — the first prompt was not typed");

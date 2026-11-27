@@ -290,7 +290,7 @@ fn wait_until(deadline: std::time::Instant, mut wait: impl FnMut() -> LeaderWait
         let answer = wait();
         let in_time = std::time::Instant::now() < deadline;
         match answer {
-            LeaderWait::Running if in_time => std::thread::sleep(std::time::Duration::from_millis(20)),
+            LeaderWait::Running if in_time => std::thread::sleep(std::time::Duration::from_millis(20)),  // wait: the probe leader gives a final answer, asked again every 20 ms within the one deadline
             LeaderWait::Interrupted if in_time => {}
             done => return done,
         }
