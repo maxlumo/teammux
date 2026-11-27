@@ -3834,9 +3834,7 @@ hooks = [ { type = "command", command = "/opt/guard.sh" } ]
         assert!(p.contains("return it once to every agent who wrote to you during this turn"), "explains the reply edge (#256): {p}");
         // Board #170: the line used to say only "Do not repeat it with tmm
         // send", which kept a long turn's report from the reader it was for.
-        assert!(p.contains("a reply to anyone who wrote to you, the person included, is your final response ALONE: never send the same result again with `tmm send`"), "a reply to the person is the final response, never a send (owner 2026-11-27): {p}");
-        assert!(p.contains("a result you already sent mid-turn is not restated at the end"), "a mid-turn send is not repeated as the final (owner 2026-11-27): {p}");
-        assert!(p.contains("goes with `tmm send`, and your final response then stays one line"), "a result for a non-requester is the agent's own send (#170): {p}");
+        for said in ["a reply to anyone who wrote to you, the person included, is your final response ALONE: never send the same result again with `tmm send`", "a result you already sent mid-turn is not restated at the end", "goes with `tmm send`, and your final response then stays one line"] { assert!(p.contains(said), "the reply rule (#170; owner 2026-11-27) says {said:?}: {p}"); }
         assert!(!p.contains("Do not repeat it with `tmm send`"), "the old blanket rule is gone (#170): {p}");
         assert!(p.contains("it never cancels your turn"), "a line never interrupts (#279): {p}");
         assert!(p.contains("[tmm team context"), "explains Team catch-up context: {p}");
