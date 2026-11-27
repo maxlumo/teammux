@@ -186,7 +186,10 @@ The former `can_hire` spawn gate followed that logic out on 2026-09-26 (owner:
 "本身就是 agent 自己能够通过命令行获得的能力，不应该加到里边"): every agent may
 spawn; the per-project cap (`agent_cap` in config.toml, default 16, board #178) alone bounds fan-out. `project up/down/archive` accept the SESSION NAME (resolved to the
 project id via project_list), because the session is what agents and humans
-actually see.
+actually see. `tmm spawn <agent>` always starts a NEW agent: beside a stopped
+`claude` it is `claude-2`, and `tmm agent restart claude` is how the stopped one
+comes back (board #181; agents-overview.md § A hire from the registry never
+starts in an existing home).
 
 **dsh models are live on the next turn** (board #411). `tmm registry save --model/--effort` for a dsh definition re-renders the profile of every running window of it at save time, so the change applies to the next turn with no restart; the answer carries `unapplied: [{project, window, definition, team, bases, kind, error}]` for any home it could not update or confirm (scoped by provenance: the definition's own windows and the team members that inherit from it), and `tmm registry save` / `tmm teams save` print each on stderr after the saved line (the definition is saved either way, the exit code stays 0) (the other backends apply a saved model at restart). The composer's `/model`, `/effort` and `/new` for a dsh agent are the same operation, and an agent reaches a teammate the same way with `tmm send "@dsh1 /model deepseek-v4-pro"`; there is no separate command, because the registry save IS the door.
 

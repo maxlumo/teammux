@@ -157,7 +157,7 @@ pub fn spawn(req: &SpawnRequest) -> Result<Value, String> {
     // fallback, and a snapshot taken before another request finished is no
     // licence to take what that request now runs (reviewer round 3).
     let live_now = || window_names_now(req.session);
-    let starting = Starting { agent_def: if req.def.is_none() { def.name.as_str() } else { "" }, team: req.team.as_deref().unwrap_or(""), member: req.member };
+    let starting = Starting { team: req.team.as_deref().unwrap_or(""), member: req.member };
     let _identity;
     let window_name = match (req.claim, req.resume) {
         (Some(claim), _) => {
@@ -1026,32 +1026,26 @@ fn give_back(
 }
 
 /// What an ordinary spawn is starting, which decides whose a home with a given
-/// name is: a registry agent by its definition name, a team member by its team
-/// path and member name (board #383 review). Empty strings mean "not that kind".
+/// name is: a team member by its team path and member name (board #383 review).
+/// Empty strings mean "not a team member" (a hire or a join).
 struct Starting<'a> {
-    agent_def: &'a str,
     team: &'a str,
     member: &'a str,
 }
 
 /// May this request start in the home named `name`? A name with NO home is free.
-/// A home is the request's OWN stopped slot — and so reusable, which is how a hire
-/// or `tmm spawn --team` starts a stopped slot again — only when its recipe names
-/// the very agent or team member being started; anything else (another agent's
-/// home, a fork's, a directory with no recipe yet) is someone else's. A home that
+/// A home is the request's OWN stopped slot — and so reusable, which is how
+/// `tmm spawn --team` starts a stopped member again — only when its recipe names
+/// the very team member being started; a registry hire NEVER starts in a home (owner,
+/// #181: "永远取新名字"; Restart starts a stopped agent). Anything else (another agent's
+/// home, a fork's, a directory with no recipe yet) is someone else's; a home that
 /// cannot be inspected is "cannot tell" and refuses.
 fn may_start_in(workspace: &str, name: &str, who: &Starting) -> Result<bool, String> {
     match std::fs::metadata(agent_home(workspace, name)) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(true),
         Err(e) => Err(format!("cannot tell whether the name '{name}' is free ({e}); nothing was started")),
         Ok(meta) if !meta.is_dir() => Ok(false),
-        Ok(_) => Ok(recipe_provenance(workspace, name).is_some_and(|p| {
-            if !who.member.is_empty() {
-                p.member == who.member && p.team == who.team
-            } else {
-                !who.agent_def.is_empty() && p.agent_def == who.agent_def && p.member.is_empty()
-            }
-        })),
+        Ok(_) => Ok(!who.member.is_empty() && recipe_provenance(workspace, name).is_some_and(|p| p.member == who.member && p.team == who.team)),
     }
 }
 
@@ -1100,7 +1094,8 @@ fn reserve_name(workspace: &str, live_now: &dyn Fn() -> Result<Vec<String>, Stri
         }
         if !may_start_in(workspace, name, who)? {
             if explicit.is_some() {
-                return Err(format!("the name '{name}' is another agent's home — taken by it, not started"));
+                let why = recipe_provenance(workspace, name).map_or("taken by it,".to_string(), |_| format!("{name} is stopped: restart it (tmm agent restart {name}), or pick another name;"));
+                return Err(format!("the name '{name}' is another agent's home — {why} not started"));
             }
             continue;
         }
@@ -1113,7 +1108,10 @@ fn reserve_name(workspace: &str, live_now: &dyn Fn() -> Result<Vec<String>, Stri
         flight.insert(key(name));
         return Ok(Claim { workspace: workspace.to_string(), name: name.clone(), made_home: false, committed: true });
     }
-    Err("too many windows with this agent's name".to_string())
+    // Every candidate is used (board #181): name the stopped ones, which Restart starts.
+    let stopped: Vec<&str> = candidates.iter().filter(|n| !live.contains(n) && !flight.contains(&key(n)) && recipe_provenance(workspace, n).is_some()).map(String::as_str).collect();
+    let what = if stopped.is_empty() { "none is stopped — stop and remove one (tmm agent remove <name>)".to_string() } else { format!("stopped: {} — restart one (tmm agent restart <name>) or remove one (tmm agent remove <name>)", stopped.join(", ")) };
+    Err(format!("every name for '{base}' ({base} … {base}-9) is in use in this project; {what}"))
 }
 
 /// Make a fork's identity: pick the name and create its home as ONE atomic step.
@@ -2469,6 +2467,9 @@ pub(crate) fn tmm_dir() -> Option<PathBuf> {
     std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf))
 }
 
+#[cfg(test)]
+#[path = "spawn_names_tests.rs"]
+mod names_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4908,7 +4909,7 @@ hooks = [ { type = "command", command = "/opt/guard.sh" } ]
         };
         super::super::with_store(|s| s.insert_project(&p)).unwrap();
         let none = || Ok(Vec::new());
-        let who = Starting { agent_def: "bob", team: "", member: "" };
+        let who = Starting { team: "", member: "" };
 
         // Deterministic: the spawn's reservation is HELD.
         let held = reserve_name(&ws_str, &none, &who, Some("bob"), "bob").unwrap();
@@ -4928,7 +4929,7 @@ hooks = [ { type = "command", command = "/opt/guard.sh" } ]
             // until its window exists).
             let spawn = std::thread::spawn(move || {
                 b1.wait();
-                reserve_name(&w1, &|| Ok(Vec::new()), &Starting { agent_def: "", team: "", member: "" }, Some(&n1), &n1)
+                reserve_name(&w1, &|| Ok(Vec::new()), &Starting { team: "", member: "" }, Some(&n1), &n1)
             });
             let rename = std::thread::spawn(move || { barrier.wait(); super::super::names::rename(&i1, "dev", Some(&name)) });
             let (claim, renamed) = (spawn.join().unwrap(), rename.join().unwrap());
@@ -4951,7 +4952,7 @@ hooks = [ { type = "command", command = "/opt/guard.sh" } ]
         super::super::with_store(|s| s.set_agent_label(&id, "dev", Some("bob"), 1)).unwrap();
         super::super::with_store(|s| s.set_agent_label(&id, "dev", Some("robert"), 2)).unwrap();
         let none = || Ok(Vec::new());
-        let who = Starting { agent_def: "bob", team: "", member: "" };
+        let who = Starting { team: "", member: "" };
         for taken in ["bob", "robert"] {
             let e = reserve_name(&ws_str, &none, &who, Some(taken), taken).unwrap_err();
             assert_eq!(e, format!("the name '{taken}' is a name of agent 'dev' in this project — not started"));
@@ -4974,15 +4975,15 @@ hooks = [ { type = "command", command = "/opt/guard.sh" } ]
         // Deterministic: the fork's claim is HELD (its window is not open yet).
         let fork_claim = claim_home(&ws_str, &|| Ok(live.clone()), None, "dev").unwrap();
         assert_eq!(fork_claim.name(), "dev-2");
-        let hire = reserve_name(&ws_str, &|| Ok(live.clone()), &Starting { agent_def: "dev", team: "", member: "" }, None, "dev").unwrap();
+        let hire = reserve_name(&ws_str, &|| Ok(live.clone()), &Starting { team: "", member: "" }, None, "dev").unwrap();
         assert_eq!(hire.name(), "dev-3", "an ordinary hire steps past the name a fork holds");
-        assert!(reserve_name(&ws_str, &|| Ok(live.clone()), &Starting { agent_def: "dev", team: "", member: "" }, Some("dev-2"), "dev").unwrap_err().contains("being created by another request"), "an explicit team-spawn name is refused");
+        assert!(reserve_name(&ws_str, &|| Ok(live.clone()), &Starting { team: "", member: "" }, Some("dev-2"), "dev").unwrap_err().contains("being created by another request"), "an explicit team-spawn name is refused");
         assert!(agent_home(&ws_str, "dev-2").is_dir() && !agent_home(&ws_str, "dev-3").exists(), "the hire made no home of the fork's, and the fork wrote none of the hire's");
         // When the fork's launch fails and its (empty) claim is dropped, the name is free again.
         drop(fork_claim);
         assert!(!agent_home(&ws_str, "dev-2").exists(), "an empty claimed home is given back");
         drop(hire);
-        let again = reserve_name(&ws_str, &|| Ok(live.clone()), &Starting { agent_def: "dev", team: "", member: "" }, Some("dev-2"), "dev").unwrap();
+        let again = reserve_name(&ws_str, &|| Ok(live.clone()), &Starting { team: "", member: "" }, Some("dev-2"), "dev").unwrap();
         assert_eq!(again.name(), "dev-2");
         drop(again);
 
@@ -4994,7 +4995,7 @@ hooks = [ { type = "command", command = "/opt/guard.sh" } ]
             let (b1, w1, l1, n1) = (barrier.clone(), ws_str.clone(), live.clone(), base.clone());
             let (b2, w2, l2, n2) = (barrier, ws_str.clone(), live, base);
             let fork = std::thread::spawn(move || { b1.wait(); claim_home(&w1, &|| Ok(l1.clone()), None, &n1) });
-            let hire = std::thread::spawn(move || { b2.wait(); reserve_name(&w2, &|| Ok(l2.clone()), &Starting { agent_def: "", team: "", member: "" }, None, &n2) });
+            let hire = std::thread::spawn(move || { b2.wait(); reserve_name(&w2, &|| Ok(l2.clone()), &Starting { team: "", member: "" }, None, &n2) });
             let (fork, hire) = (fork.join().unwrap().unwrap(), hire.join().unwrap().unwrap());
             assert_ne!(fork.name(), hire.name(), "round {round}: one name, one request");
         }
@@ -5199,7 +5200,7 @@ hooks = [ { type = "command", command = "/opt/guard.sh" } ]
         let ws_str = ws.to_string_lossy().to_string();
         let live = std::sync::Arc::new(std::sync::Mutex::new(vec!["dev".to_string()]));
         let fresh = { let live = live.clone(); move || Ok(live.lock().unwrap().clone()) };
-        let hire = Starting { agent_def: "dev", team: "", member: "" };
+        let hire = Starting { team: "", member: "" };
 
         let mut fork = claim_home(&ws_str, &fresh, None, "dev").unwrap();
         assert_eq!(fork.name(), "dev-2");
@@ -5215,9 +5216,9 @@ hooks = [ { type = "command", command = "/opt/guard.sh" } ]
         assert_eq!(late.name(), "dev-3", "the late hire skips the running fork");
         assert_eq!(std::fs::read(agent_home(&ws_str, "dev-2").join("launch.json")).unwrap(), before, "the running fork's recipe is untouched");
         assert_eq!(std::fs::read_to_string(agent_home(&ws_str, "dev-2").join("session.log")).unwrap(), "the fork's conversation");
-        // What a snapshot taken before the fork finished would have done:
+        // A snapshot taken before the fork finished reused its home until #181; a hire now enters no home.
         let stale = reserve_name(&ws_str, &|| Ok(vec!["dev".to_string()]), &hire, None, "dev").unwrap();
-        assert_eq!(stale.name(), "dev-2", "the stale read is the bug: it reuses the running fork's home");
+        assert_eq!(stale.name(), "dev-4", "even a stale read skips the fork's home (dev-3 is still held)");
         let _ = std::fs::remove_dir_all(&ws);
     }
 
@@ -5230,7 +5231,7 @@ hooks = [ { type = "command", command = "/opt/guard.sh" } ]
     fn a_team_member_whose_planned_name_a_fork_took_is_refused_but_its_own_stopped_slot_is_started() {
         let ws = crate::config::test_scratch("tmm-fork-team-plan");
         let ws_str = ws.to_string_lossy().to_string();
-        let member = Starting { agent_def: "", team: "squad", member: "dev" };
+        let member = Starting { team: "squad", member: "dev" };
         // The fork of a squad member: a joined agent, team root, no member.
         write_recipe(&ws_str, "dev-2", r#"{"agent_def":"","member":"","team":"squad","from_member":"squad/dev"}"#);
         let fork_recipe = std::fs::read(agent_home(&ws_str, "dev-2").join("launch.json")).unwrap();
@@ -5247,7 +5248,7 @@ hooks = [ { type = "command", command = "/opt/guard.sh" } ]
         assert_eq!(own.name(), "dev", "a stopped slot named by its recipe is the request's own");
         drop(own);
         // Another team's member with the same name is not.
-        let other = Starting { agent_def: "", team: "other", member: "dev" };
+        let other = Starting { team: "other", member: "dev" };
         assert!(reserve_name(&ws_str, &|| Ok(Vec::new()), &other, Some("dev"), "dev").unwrap_err().contains("another agent's home"));
         let _ = std::fs::remove_dir_all(&ws);
     }
@@ -5260,18 +5261,17 @@ hooks = [ { type = "command", command = "/opt/guard.sh" } ]
         use std::os::unix::fs::PermissionsExt;
         let ws = crate::config::test_scratch("tmm-own-slot");
         let ws_str = ws.to_string_lossy().to_string();
-        let lead = Starting { agent_def: "lead", team: "", member: "" };
+        let (lead, hire) = (Starting { team: "squad", member: "lead" }, Starting { team: "", member: "" });
         assert_eq!(may_start_in(&ws_str, "lead", &lead), Ok(true), "no home: free");
-        write_recipe(&ws_str, "lead", r#"{"agent_def":"lead"}"#);
-        assert_eq!(may_start_in(&ws_str, "lead", &lead), Ok(true), "its own stopped slot");
+        write_recipe(&ws_str, "lead", r#"{"agent_def":"","team":"squad","member":"lead"}"#);
+        assert_eq!(may_start_in(&ws_str, "lead", &lead), Ok(true), "a team member's own stopped slot");
+        assert_eq!(may_start_in(&ws_str, "lead", &hire), Ok(false), "#181: a hire never starts in a home, not even a stopped one");
         write_recipe(&ws_str, "other", r#"{"agent_def":"reviewer"}"#);
         assert_eq!(may_start_in(&ws_str, "other", &lead), Ok(false), "another agent's home");
         std::fs::create_dir_all(agent_home(&ws_str, "norecipe")).unwrap();
         assert_eq!(may_start_in(&ws_str, "norecipe", &lead), Ok(false), "a directory with no recipe yet is somebody's in-progress");
         std::fs::write(agent_home(&ws_str, "afile"), "x").unwrap();
         assert_eq!(may_start_in(&ws_str, "afile", &lead), Ok(false), "a plain file");
-        let nobody = Starting { agent_def: "", team: "", member: "" };
-        assert_eq!(may_start_in(&ws_str, "lead", &nobody), Ok(false), "a request that names nothing owns no slot");
         let agents = ws.join(".tmm").join("agents");
         std::fs::set_permissions(&agents, std::fs::Permissions::from_mode(0o000)).unwrap();
         let denied = may_start_in(&ws_str, "lead", &lead);
@@ -5288,7 +5288,7 @@ hooks = [ { type = "command", command = "/opt/guard.sh" } ]
     fn an_old_claims_cleanup_finishes_before_a_new_claim_can_use_the_name() {
         let ws = crate::config::test_scratch("tmm-claim-order");
         let ws_str = ws.to_string_lossy().to_string();
-        let nobody = || Starting { agent_def: "", team: "", member: "" };
+        let nobody = || Starting { team: "", member: "" };
         for round in 0..300 {
             let name = format!("order-{round}");
             let old = claim_first(&ws_str, &|| Ok(Vec::new()), &[name.clone()], true).unwrap(); // uncommitted, empty home
@@ -5300,7 +5300,7 @@ hooks = [ { type = "command", command = "/opt/guard.sh" } ]
                 loop {
                     assert!(std::time::Instant::now() < deadline, "the claimed name never left the in-flight set");
                     // The same name, as an explicit team-spawn would ask for it.
-                    if let Ok(claim) = reserve_name(&w, &|| Ok(Vec::new()), &Starting { agent_def: "", team: "", member: "" }, Some(&n), &n) {
+                    if let Ok(claim) = reserve_name(&w, &|| Ok(Vec::new()), &Starting { team: "", member: "" }, Some(&n), &n) {
                         let home = agent_home(&w, &n);
                         let made = std::fs::create_dir_all(&home);
                         let wrote = made.and_then(|_| std::fs::write(home.join("launch.json"), "{}"));
@@ -5352,7 +5352,7 @@ hooks = [ { type = "command", command = "/opt/guard.sh" } ]
             let fork = std::thread::spawn(move || { b1.wait(); claim_home(&w1, &|| Ok(l1.clone()), None, &b_1) });
             let member = std::thread::spawn(move || {
                 b2.wait();
-                reserve_name(&w2, &|| Ok(l2.clone()), &Starting { agent_def: "", team: "clash", member: "m3" }, Some(&p2), "m3")
+                reserve_name(&w2, &|| Ok(l2.clone()), &Starting { team: "clash", member: "m3" }, Some(&p2), "m3")
             });
             let (fork, member) = (fork.join().unwrap().unwrap(), member.join().unwrap());
             match member {
@@ -5423,7 +5423,7 @@ hooks = [ { type = "command", command = "/opt/guard.sh" } ]
         let unanswered = || -> Result<Vec<String>, String> {
             panes_answer(Err("tmux error: error connecting to /tmp/x/sock (Permission denied)\n".to_string())).map(|_| Vec::new())
         };
-        let hire = Starting { agent_def: "dev", team: "", member: "" };
+        let hire = Starting { team: "", member: "" };
         let refused = |r: Result<Claim, String>, what: &str| {
             let err = r.err().unwrap_or_else(|| format!("{what}: NO ERROR"));
             assert!(err.contains("could not ask tmux which agents are running"), "{what}: {err}");
@@ -5446,7 +5446,7 @@ hooks = [ { type = "command", command = "/opt/guard.sh" } ]
         // tmux answered, with nothing running: the same requests start.
         let none = || -> Result<Vec<String>, String> { Ok(Vec::new()) };
         let own = reserve_name(&ws_str, &none, &hire, None, "dev").unwrap();
-        assert_eq!(own.name(), "dev", "an empty answer is a stopped slot, its own recipe starts again");
+        assert_eq!(own.name(), "dev-2", "an empty answer: dev is stopped, and a hire never starts in its home (#181)");
         drop(own);
         let fork = claim_home(&untouched_str, &none, None, "dev").unwrap();
         assert_eq!(fork.name(), "dev-2", "and a fork claims its next name");

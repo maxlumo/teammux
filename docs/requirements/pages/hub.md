@@ -176,7 +176,9 @@ completion).
   (owner, 2026-09-05); the letter tile remains only for a backend without
   an icon. The `+ agent` card is the strip's sticky last card and renders
   for every selected project — empty roster and closed session included
-  (spawn into a down project opens it).
+  (spawn into a down project opens it). It always adds a NEW agent: beside a
+  stopped `claude` the new one is `claude-2`; the stopped card's Start is the
+  way back to `claude` (board #181).
 - Tapping a card makes that agent the composer's **recipient** (and the
   remembered project lead — `pickLead`).
 - **Agent teams** (board #74): agents started as one configured team wear a
