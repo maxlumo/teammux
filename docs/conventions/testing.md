@@ -1061,7 +1061,11 @@ flaky wall-clock assertions in the test.
   a lowered, unchanged or removed row is kept; a new row (a move) is accepted only while the
   total does not rise. It also reports the `cfg(test)` statics in production files at both
   versions. Exit codes: 0 the contract holds, 1 it is broken, 2 cannot tell (no git, an
-  unreadable ref, a missing, empty or malformed table, a duplicate row), which is never a pass. A wait for a negative (something must not happen) first
+  unreadable ref, a missing, empty or malformed table, a duplicate row), which is never a pass.
+  Before treating a readiness site as a race, MEASURE whether its fixed beat carries the order:
+  delay the worker and see the test go red on the old code. In agent_notifications.rs (#159 B3)
+  none did; the synchronous record and the rig's own settle carried it, and the beats were only
+  waits to classify. A wait for a negative (something must not happen) first
   waits for the positive fact that makes it mean something (the worker has started, reached its
   door, finished), through a `cfg(test)` seam where none exists. A phased test's witness covers
   its next OPERATION, not only its next assertion (reviewer, #142 notes 31 and 40): where "no new
