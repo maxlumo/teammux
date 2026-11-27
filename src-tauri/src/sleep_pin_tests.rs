@@ -56,7 +56,7 @@ const BASELINE: &[(&str, usize, &str)] = &[
     ("src/server/dashboard_tests.rs", 2, "test"),
     ("src/server/dispatch.rs", 1, "test"),
     ("src/server/exited_hold_tests.rs", 7, "test"),
-    ("src/server/hub_rpc.rs", 115, "test"),
+    ("src/server/hub_rpc.rs", 64, "test"),
     ("src/server/picker_hold_tests.rs", 9, "test"),
     ("src/tasks.rs", 15, "test"),
     ("src/tmux.rs", 8, "test"),

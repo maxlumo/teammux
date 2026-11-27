@@ -36,9 +36,32 @@ pub(crate) fn got(target: &str) {
     until(&format!("{target} got the continue key"), Duration::from_secs(10), || crate::tmux::capture_pane_plain(target, Some(0)).unwrap_or_default().contains("\ncontinue"));
 }
 
+/// `target`'s visible screen shows `text` (board #159 B4): the copied pane polls of the hub tests,
+/// one wait; its failure ends with the screen it last read.
+pub(crate) fn shown(target: &str, text: &str) {
+    let screen = || crate::tmux::capture_pane_plain(target, Some(0)).unwrap_or_default();
+    until_saying(&format!("{target} shows {text:?}"), Duration::from_secs(10), || screen().contains(text), screen);
+}
+
+/// Every write made into `target` BEFORE this call has been echoed AND copied (board #159 B4): a
+/// unique `fence-<uuid>` line is typed and waited for twice, the tty's echo and `cat`'s copy. The
+/// tty echoes in write order and `cat` copies its lines in read order, so once the fence's copy
+/// shows, so has every earlier line's. Only for a `cat` pane with echo on, and only for a write
+/// that is SYNCHRONOUS and has returned: after it, the absence (or the count) of that write is a
+/// complete observation, not a grace. A writer that may still type later (a watcher, a thread) is
+/// not covered. The fence stays on the screen: a later read of that pane must tolerate two more
+/// lines (unique per call, so no fence answers for another).
+pub(crate) fn fenced(target: &str) {
+    let fence = format!("fence-{}", uuid::Uuid::new_v4().simple());
+    crate::tmux::run_tmux(&["send-keys", "-t", target, "-l", &fence]).unwrap();
+    crate::tmux::run_tmux(&["send-keys", "-t", target, "Enter"]).unwrap();
+    let screen = || crate::tmux::capture_pane_plain(target, Some(0)).unwrap_or_default();
+    until_saying(&format!("{target} shows {fence} echoed and copied"), Duration::from_secs(10), || screen().matches(&fence).count() >= 2, screen);
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{painted, until};
+    use super::{fenced, painted, until};
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::Arc;
     use std::time::Duration;
@@ -86,5 +109,21 @@ mod tests {
         std::fs::write(&gate, "go\n").unwrap(); // opens when the new process reads: the new paint starts now
         painted(&target, &new);
         assert!(screen().contains("NEW SCREEN") && !screen().contains("OLD SCREEN"), "{:?}", screen());
+    }
+
+    /// Board #159 B4: once fenced() returns, a write made into a `cat` pane before it is on the
+    /// screen echoed and copied, ten times over on one pane (each call types its own fence).
+    #[test]
+    fn a_write_made_before_the_fence_shows_by_the_time_the_fence_does() {
+        let mut scratch = crate::tmux::Scratch::new("tw-fenced");
+        let session = scratch.session("s");
+        let target = format!("{session}:w");
+        assert!(std::process::Command::new("tmux").args(["new-session", "-d", "-x", "120", "-y", "40", "-s", &session, "-n", "w", "cat"]).status().unwrap().success());
+        let screen = || crate::tmux::capture_pane_plain(&target, Some(0)).unwrap_or_default();
+        for i in 0..10 {
+            crate::tmux::run_tmux(&["send-keys", "-t", &target, "-l", &format!("early-{i}")]).unwrap();
+            fenced(&target);
+            assert_eq!(screen().matches(&format!("early-{i}")).count(), 2, "run {i}, echoed and copied: {:?}", screen());
+        }
     }
 }
