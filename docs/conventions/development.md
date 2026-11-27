@@ -793,7 +793,8 @@ inspect`), opens no socket to a gateway and judges nothing; a `smoke` container
 on the rig's own network logs in by service name and gives the verdict. It
 publishes no port (only `--keep` publishes loopback ports, for a person's
 browser), so agents run it like the other Docker entries; its image build is
-one heavy run, cargo with two jobs (testing.md § Host capacity). The isolated
+one heavy run, cargo with two jobs, started through `scripts/heavy-slot`
+(testing.md § Host capacity). The isolated
 runner cannot start it: by rule it has no Docker socket.
 The live checks:
 

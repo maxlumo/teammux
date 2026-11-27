@@ -1,0 +1,225 @@
+#!/usr/bin/env bash
+# scripts/heavy-slot — take one of the team's two heavy-run slots for the lifetime of a command
+# (board #163; docs/conventions/testing.md § Host capacity, which this script keeps).
+#
+#   scripts/heavy-slot [--node] [--build] [--alone] [--name LABEL] -- <command...>
+#   scripts/heavy-slot --status
+#
+#   --alone  the command runs with NO other heavy run beside it (a timing probe, a browser
+#            matrix): it holds both slots.
+#   --node   the command is a FULL node suite (pnpm test): also takes the one node-suite lock.
+#   --build  a build with no assertions: takes a slot, does not wait for the load.
+#   --name   who holds it, shown to the others (default: the worktree's directory name).
+#
+# Why a lock (2026-11-17): announcing a slot in the room was broken five times in one afternoon
+# (two agents preflight in the same second and both start). The kernel gives each flock to one
+# holder and frees it when the holder's processes are gone, however they end.
+#
+# The rule, as tested by scripts/heavy-slot.test.ts:
+#   R1 at most two slot holders at once; an alone window holds both.
+#   R2 a --node run takes the node lock before anything else (an --alone --node caller too), so
+#      it never waits on a slot it holds, and an alone caller never waits on a barred node suite.
+#   R3 a WAITING alone caller holds no slot; it takes both in one decision the first moment
+#      both are free. Every slot decision is made under queue.lock, never a run.
+#   R4 while an alone caller waits and exactly ONE slot is free, one ordinary start may take it;
+#      with both free the alone caller takes them; every later ordinary start waits until the
+#      alone window has run. So an alone window waits at most for the runs already going plus
+#      one, and a free slot is not left idle meanwhile. Ordinary callers are not first-come
+#      among themselves: the first to poll after a slot frees takes it.
+#   R5 alone.lock is taken before any slot: two alone callers run one after the other.
+#   R6 an unobtainable queue.lock stops the wrapper (exit 97) before anything runs.
+#   R7 the command's exit code is the wrapper's; a killed wrapper's command keeps its slot
+#      until it ends (the lock fds are inherited; queue.lock's fd is closed first).
+#   R8 a timed run waits while the 1-minute load is above HEAVY_SLOT_MAX_LOAD (24), at most
+#      15 minutes, then runs and says the load; --build does not wait.
+#
+# Locks live in "$(git rev-parse --git-common-dir)/heavy-slot/": every worktree of this
+# repository reaches the same directory whatever its environment, and it is never committed.
+# HEAVY_SLOT_DIR overrides it (the tests use a private one). Test seams: HEAVY_SLOT_POLL (the
+# poll interval, seconds), HEAVY_SLOT_LOADAVG (the file read for the load),
+# HEAVY_SLOT_LOAD_WAIT_MAX (seconds).
+set -u
+POLL=${HEAVY_SLOT_POLL:-5}
+LOADAVG=${HEAVY_SLOT_LOADAVG:-/proc/loadavg}
+MAX_LOAD=${HEAVY_SLOT_MAX_LOAD:-24}
+LOAD_WAIT_MAX=${HEAVY_SLOT_LOAD_WAIT_MAX:-900}
+LOCKS=${HEAVY_SLOT_DIR:-}
+common=$(git rev-parse --git-common-dir 2>/dev/null) && default="$(cd "$common" && pwd)/heavy-slot" || default=""
+[ -n "$LOCKS" ] || LOCKS=$default
+[ -n "$LOCKS" ] || { echo "heavy-slot: not inside a git checkout, and HEAVY_SLOT_DIR is unset" >&2; exit 97; }
+mkdir -p "$LOCKS" || { echo "heavy-slot: cannot make $LOCKS" >&2; exit 97; }
+LOCKS=$(cd "$LOCKS" && pwd)
+# Locks anywhere but the repository's are said on every line that is evidence (reviewer P2-b):
+# a run on another directory shares no slot with the team.
+where=""; [ "$LOCKS" = "$default" ] || where=" (locks: $LOCKS, HEAVY_SLOT_DIR, not the repository's)"
+command -v flock >/dev/null || { echo "heavy-slot: flock(1) is not installed" >&2; exit 97; }
+
+say() { echo "[heavy-slot] $*" >&2; }
+held() { ( exec 8>"$1" && ! flock -n 8 ) 2>/dev/null; } # some process holds this lock
+holder() { cat "$LOCKS/$1.holder" 2>/dev/null || echo '(holder not recorded)'; }
+load1() { cut -d' ' -f1 "$LOADAVG"; }
+# Every slot decision runs between these two, on fd 3, which never reaches the command. A
+# mutex that cannot be taken is no decision: the wrapper stops and runs nothing (validator-2,
+# #163 note 10: a queue.lock that was a directory let the command run).
+decide() {
+  { exec 3>"$LOCKS/queue.lock"; } 2>/dev/null || { echo "heavy-slot: cannot open $LOCKS/queue.lock: nothing was started" >&2; exit 97; }
+  flock 3 || { echo "heavy-slot: cannot lock $LOCKS/queue.lock: nothing was started" >&2; exit 97; }
+}
+decided() { exec 3>&-; }
+
+holds_slot() { # holds_slot <pid>: 0 = it holds a slot flock, 1 = none, 2 = cannot tell
+  local fd t
+  [ -r "/proc/$1/fd" ] || return 2
+  for fd in /proc/"$1"/fd/*; do
+    t=$(readlink "$fd" 2>/dev/null) || continue
+    case "$t" in "$LOCKS/slot-1.lock"|"$LOCKS/slot-2.lock") ;; *) continue ;; esac
+    # The kernel's lock record on that open file, not the open path: a file merely open holds
+    # nothing (validator-2, #163 note 20). An inherited fd shares the record.
+    [ -r "/proc/$1/fdinfo/${fd##*/}" ] || return 2
+    grep -q '^lock:.*FLOCK' "/proc/$1/fdinfo/${fd##*/}" && return 0
+  done
+  return 1
+}
+
+containers() { # the runner containers no slot covers (testing.md § Host capacity)
+  local names name p q found verdict none=1 unknown=""
+  if ! names=$(docker ps --format '{{.Names}}' 2>/dev/null); then echo "runner containers: docker not readable"; return; fi
+  for name in $names; do
+    case "$name" in iso-*) ;; *) continue ;; esac
+    verdict=none; found=0
+    for p in /proc/[0-9]*; do
+      [ -r "$p/cmdline" ] || continue
+      tr '\0' '\n' < "$p/cmdline" 2>/dev/null | awk -v n="$name" '(prev == "--name" && $0 == n) || $0 == "--name=" n { f = 1 } { prev = $0 } END { exit !f }' || continue
+      found=1; q=${p#/proc/}
+      # Covered when the client or an ancestor holds a slot lock open: what the kernel holds,
+      # so a command whose wrapper was killed still counts (reviewer, #163 note 8).
+      while [ -n "$q" ] && [ "$q" -gt 1 ]; do
+        holds_slot "$q"; case $? in 0) verdict=covered; break ;; 2) verdict=unknown ;; esac
+        q=$(sed -n 's/^[0-9]* (.*) [A-Za-z] \([0-9]*\) .*/\1/p' "/proc/$q/stat" 2>/dev/null)
+      done
+      [ "$verdict" = covered ] && break
+    done
+    [ "$found" = 0 ] && verdict=unknown
+    case "$verdict" in
+      covered) ;;
+      unknown) unknown="$unknown $name" ;;
+      *) [ "$none" = 1 ] && echo "runner containers without a slot:"; echo "  $name"; none=0 ;;
+    esac
+  done
+  [ "$none" = 1 ] && echo "runner containers without a slot: none"
+  for name in $unknown; do echo "runner container $name: attribution unavailable (no readable client process for it here)"; done
+}
+
+status() {
+  for n in slot-1 slot-2 node alone; do
+    if held "$LOCKS/$n.lock"; then echo "$n: HELD  $(holder "$n")"; else echo "$n: free"; fi
+  done
+  containers
+  [ -z "$where" ] || echo "locks: $LOCKS (HEAVY_SLOT_DIR, not the repository's)"
+  echo "load: $(cut -d' ' -f1-3 "$LOADAVG")"
+}
+
+node=0; build=0; alone=0; name=$(basename "$PWD")
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --status) status; exit 0 ;;
+    --node) node=1; shift ;;
+    --build) build=1; shift ;;
+    --alone) alone=1; shift ;;
+    --name) name=${2:?--name needs a label}; shift 2 ;;
+    --) shift; break ;;
+    *) echo "heavy-slot: unknown option $1 (usage: heavy-slot [--node] [--build] [--alone] [--name L] -- cmd...)" >&2; exit 96 ;;
+  esac
+done
+[ $# -gt 0 ] || { echo "heavy-slot: no command after --" >&2; exit 96; }
+what="$name :: $(printf '%s ' "$@" | cut -c1-120) :: since $(date -u +%H:%M:%S)Z :: pid $$"
+waited=0
+tick() { # tick <message>: one poll, saying why about once a minute
+  if awk -v w="$waited" -v p="$POLL" 'BEGIN { exit !(w == 0 || int(w / 60) != int((w - p) / 60)) }'; then say "$1"; fi
+  sleep "$POLL"; waited=$(awk -v w="$waited" -v p="$POLL" 'BEGIN { print w + p }')
+}
+
+# R2 then R5: the node lock, then the alone lock, then the slots. Node first, so an alone
+# caller never holds alone.lock (which bars ordinary starts) while it waits for a node suite
+# that is itself barred: the --alone --node deadlock of validator-2's #163 note 10.
+if [ "$node" = 1 ]; then
+  exec 7>"$LOCKS/node.lock"
+  until flock -n 7; do tick "waiting for the node-suite lock: $(holder node)"; done
+  echo "$what" > "$LOCKS/node.holder"
+fi
+if [ "$alone" = 1 ]; then
+  # Taking alone.lock IS publishing the alone window (an ordinary reads it as "an alone caller
+  # waits"), so it happens under queue.lock with its budget, never between an ordinary's check
+  # and its flock (validator-2, #163 note 27). Never blocking on alone.lock under queue.lock.
+  exec 6>"$LOCKS/alone.lock"; waited=0; got=0
+  until [ "$got" = 1 ]; do
+    decide
+    if flock -n 6; then got=1; echo "$what" > "$LOCKS/alone.holder"; echo 0 > "$LOCKS/alone.overtakes"; fi
+    decided
+    [ "$got" = 1 ] || tick "waiting for the alone lock: $(holder alone)"
+  done
+fi
+
+slot=""; waited=0
+if [ "$alone" = 1 ]; then
+  while [ -z "$slot" ]; do # R3: both in one decision, or neither
+    decide
+    exec 9>"$LOCKS/slot-1.lock" 5>"$LOCKS/slot-2.lock"
+    if flock -n 9 && flock -n 5; then slot="1+2 (alone)"; echo "$what" > "$LOCKS/slot-1.holder"; echo "$what" > "$LOCKS/slot-2.holder"
+    else exec 9>&- 5>&-; fi
+    decided
+    [ -n "$slot" ] || tick "alone: waiting for both slots, holding neither: 1: $(holder slot-1) | 2: $(holder slot-2)"
+  done
+else
+  while [ -z "$slot" ]; do
+    decide
+    budget=1
+    if held "$LOCKS/alone.lock"; then # R4: one overtake per alone wait, and only for a slot that would idle
+      [ "$(cat "$LOCKS/alone.overtakes" 2>/dev/null || echo 1)" -lt 1 ] || budget=0
+      # Both free: the decision is the alone caller's (it takes both at its next poll).
+      if ! held "$LOCKS/slot-1.lock" && ! held "$LOCKS/slot-2.lock"; then budget=0; fi
+    fi
+    if [ "$budget" = 1 ]; then
+      for n in 1 2; do
+        exec 9>"$LOCKS/slot-$n.lock"
+        if flock -n 9; then slot=$n; break; fi
+        exec 9>&-
+      done
+      # Re-checked AFTER the flock (validator-2, #163 note 20): a holder can leave between the
+      # check and the flock without queue.lock, so with an alone caller waiting, holding one slot
+      # while the other is free means both were free: they are the alone caller's.
+      if [ -n "$slot" ] && held "$LOCKS/alone.lock" && ! held "$LOCKS/slot-$((3 - slot)).lock"; then
+        exec 9>&-; slot=""; budget=0
+      fi
+      if [ -n "$slot" ]; then
+        echo "$what" > "$LOCKS/slot-$slot.holder"
+        if held "$LOCKS/alone.lock"; then echo $(( $(cat "$LOCKS/alone.overtakes" 2>/dev/null || echo 0) + 1 )) > "$LOCKS/alone.overtakes"; fi
+      fi
+    fi
+    decided
+    [ -n "$slot" ] && break
+    if [ "$budget" = 0 ]; then tick "an alone window waits and goes first: $(holder alone)"
+    else tick "both slots are taken: 1: $(holder slot-1) | 2: $(holder slot-2)"; fi
+  done
+fi
+cleanup() {
+  if [ "$alone" = 1 ]; then rm -f "$LOCKS/slot-1.holder" "$LOCKS/slot-2.holder" "$LOCKS/alone.holder"
+  elif [ -n "$slot" ]; then rm -f "$LOCKS/slot-$slot.holder"; fi
+  [ "$node" = 1 ] && rm -f "$LOCKS/node.holder"
+}
+trap cleanup EXIT
+
+if [ "$build" = 0 ]; then # R8
+  waited=0
+  while :; do
+    load=$(load1)
+    if awk -v l="$load" -v m="$MAX_LOAD" 'BEGIN { exit !(l <= m) }'; then break; fi
+    if awk -v w="$waited" -v m="$LOAD_WAIT_MAX" 'BEGIN { exit !(w >= m) }'; then say "the load is still $load after ${LOAD_WAIT_MAX}s: running anyway (state this load in the evidence)"; break; fi
+    tick "slot $slot taken; the 1-minute load is $load (> $MAX_LOAD): waiting, at most ${LOAD_WAIT_MAX}s"
+  done
+fi
+say "slot $slot$([ "$node" = 1 ] && echo ' + node') for: $what; load $(cut -d' ' -f1-3 "$LOADAVG")$where"
+"$@"
+rc=$?
+say "released slot $slot (exit $rc) at $(date -u +%H:%M:%S)Z"
+exit $rc

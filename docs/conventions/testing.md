@@ -411,8 +411,9 @@ nothing to do with the code. Since then, and by the owner's word from
   `pnpm test -- --test-concurrency=4`. The Rust suite is sequential by
   design and may run beside one other run. A targeted run of a few files is
   not a heavy run.
-- Before starting one: `docker ps` (is another isolated-runner container a
-  full node suite?) and `/proc/loadavg`.
+- Every heavy run starts through `scripts/heavy-slot` (below); `scripts/heavy-slot
+  --status` shows the slots, the load, and any isolated-runner container that
+  holds no slot.
 - A TIMED suite waits while the 1-minute load is above 24, for at most 15
   minutes; then it runs anyway and its evidence states the load. A BUILD
   with no assertions (a gateway image, `cargo build`, `check:android`,
@@ -422,6 +423,70 @@ nothing to do with the code. Since then, and by the owner's word from
   re-run ALONE before it is read as a finding. A red whose cause is
   deterministic and already diagnosed (the TLS fixture row below) needs no
   re-run.
+
+### The lock keeps the rule (board #163)
+
+Announcing a slot in the room did not keep it: on 2026-11-17 it was broken
+five times between 14:40 and 17:23 (two agents preflight in the same second
+and both start; an auto-named container nobody could attribute; a long
+command during which messages are not read). From 17:25 the team ran every
+heavy run through a local wrapper of flocks, and the rule held for the
+remaining four and a half hours and nine merges (the leader's liveness
+checks). That wrapper is now `scripts/heavy-slot`, tested by
+`scripts/heavy-slot.test.ts`:
+
+```bash
+scripts/heavy-slot [--node] [--build] [--alone] [--name LABEL] -- <command…>
+scripts/heavy-slot --status
+```
+
+`--node` for a full `pnpm test`, `--build` for a build with no assertions (no
+load wait), `--alone` for a run that must have the host to itself (a timing
+probe, a browser matrix). The locks are flocks in `.git/heavy-slot/` of the
+repository (`git rev-parse --git-common-dir`), so every worktree shares them
+whatever its environment; the command inherits them, so a killed wrapper's
+command keeps its slot until it ends, and its exit code is the wrapper's.
+
+The order, each line a test row:
+- At most two slot holders; a third run waits. A node suite takes the node
+  lock before anything else, an `--alone --node` caller too: an alone caller
+  that held the alone lock while it waited for a node suite which the alone
+  lock itself barred was a deadlock (validator-2, #163 note 10).
+- An `--alone` caller then takes the alone lock, so two of them run one after
+  the other. While it WAITS it holds no slot, and it takes both in one
+  decision the first moment both are free. Every slot decision is made under
+  `queue.lock`; a `queue.lock` that cannot be taken stops the wrapper (exit
+  97) before anything runs.
+- While it waits and exactly ONE slot is free, one ordinary start may use it;
+  with both free the alone caller takes them; every later ordinary start
+  waits until the alone window has run. The ordinary re-checks after its
+  flock: if the other slot is free by then (a holder left in between, which
+  needs no `queue.lock`), it gives its slot back and waits. An alone caller
+  registers (takes the alone lock and resets its count) in ONE step under
+  `queue.lock`, so it appears only between two decisions: an ordinary already
+  deciding when it arrives is a run already going, not its overtake. So an alone window waits at most for
+  the runs already going plus one, and a free slot is not left idle. Two
+  faults of the first wrapper are why: its alone caller took slot 1 and
+  waited for slot 2 in order while every ordinary start parked, so the second
+  slot sat free at load 2 with three runs queued; and a verifier's alone
+  window had no place ahead of builders' runs that started after it.
+- A timed run waits while the 1-minute load is above 24, at most 15 minutes,
+  after its slot is taken; a `--build` does not.
+- Ordinary callers are NOT first-come among themselves: each polls, and the
+  one whose poll comes first after a slot frees takes it (reviewer P2-a on
+  #163). Only the alone window has a place in the order.
+- A run on any lock directory but the repository's (`HEAVY_SLOT_DIR`) shares
+  no slot with the team, so its start line and `--status` name that directory.
+
+`--status` lists a container named `iso-…` (the isolated runner's, whose
+suffix is the run id, #119) as "without a slot" when no slot holder's process
+is an ancestor of its `docker run` client: a run someone started outside the
+wrapper. "Covered" is read from what the kernel holds: the client or one of its
+ancestors has a slot lock file open WITH the flock record on it
+(`/proc/<pid>/fdinfo/<fd>` `lock:` line; a file merely open holds nothing), so
+a command whose wrapper was killed still counts (it inherited the lock). A
+container with no readable client process is listed as "attribution
+unavailable", never as without a slot.
 
 ## The known failures on this host (board #12)
 
