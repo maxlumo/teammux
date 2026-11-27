@@ -1071,7 +1071,9 @@ flaky wall-clock assertions in the test.
   a SYNCHRONOUS write that has returned needs no grace: `crate::test_wait::fenced(target)` types a
   unique fence line and waits for its echo and its copy, and the pane shows its input in write
   order, so every earlier write has been shown by then (#159 B4; a writer that may still type
-  later, a watcher or a thread, is not covered; an echo-off pane uses `fenced_showing(target, 1)`).
+  later, a watcher or a thread, is not covered; an echo-off pane uses `fenced_showing(target, 1)`, a test's fake CLI that reads the pane
+  `fenced_submitted`; a shell line that must not RUN needs an execution fence, a `touch` typed
+  after it and waited for, because an echo shows a line without running it, #159 B5a).
   It proves ORDER, not RETENTION (ruling B4-2): the absence is complete only while the capture
   still holds every line written since the witness. A phased test's witness covers
   its next OPERATION, not only its next assertion (reviewer, #142 notes 31 and 40): where "no new

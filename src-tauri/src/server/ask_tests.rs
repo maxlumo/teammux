@@ -18,7 +18,7 @@ impl Drop for Teardown {
 const FAKE_CODEX: &str = "\
 import os, sys, time, tty
 tty.setraw(0)
-time.sleep(0.5)
+time.sleep(0.5)  # // grace: nothing may be typed before the ready line; the fake boots 0.5 s (unmeasured, chosen by hand on 2026-11-11, 1cbe9300)
 sys.stdout.write('Ask Codex to do anything\\r\\n'); sys.stdout.flush()
 buf = b''
 while True:
@@ -65,7 +65,7 @@ impl Rig {
         crate::tmux::new_named_window(&rig.session, "keep", &rig.ws.to_string_lossy()).unwrap();
         crate::projects::adopt(&rig.session, Some(tag)).expect("adopt project");
         crate::tmux::send_command(&rig.target, &rig.cmd).unwrap();
-        assert!(wait(&|| rig.agent() == Some("codex") && rig.screen().contains("Ask Codex"), 10000), "the fake codex runs: {:?}", rig.screen());
+        crate::test_wait::until_saying("the fake codex runs", std::time::Duration::from_millis(10000), || rig.agent() == Some("codex") && rig.screen().contains("Ask Codex"), || format!("{:?}", rig.screen()));
         Some(rig)
     }
     fn make_home(ws: &std::path::Path, cmd: &str) {
@@ -103,10 +103,6 @@ impl Rig {
     }
 }
 
-fn wait(ok: &dyn Fn() -> bool, ms: u64) -> bool {
-    (0..ms / 50).any(|_| ok() || { std::thread::sleep(std::time::Duration::from_millis(50)); false })
-}
-
 /// X1 + I3: a live asker gets the answer typed once, quoting the ask, AFTER
 /// the answer is in the room; a retry writes nothing and types nothing.
 #[test]
@@ -118,14 +114,14 @@ fn a_live_asker_gets_its_answer_once_and_a_retry_types_nothing() {
     assert_eq!((r["applied"].as_bool(), r["ask"]["state"].as_str(), r["ask"]["answer_key"].as_str(), r["ask"]["delivery"].as_str()), (Some(true), Some("answered"), Some("A"), Some("found")), "{r}");
     let closing = r["ask"]["closing"].as_str().unwrap().to_string();
     assert!(closing.starts_with("@dev [re dev ") && closing.ends_with("A · own row — keep 24px on Single"), "{closing}");
-    assert!(wait(&|| rig.submits("A · own row") == 1, 10000), "typed: {:?}", rig.screen());
+    crate::test_wait::until_saying("typed", std::time::Duration::from_millis(10000), || rig.submits("A · own row") == 1, || format!("{:?}", rig.screen()));
     // The retry: the winner's row back, nothing new in the room or the pane.
     let again = rig.call("hub_ask_answer", json!({ "seq": seq, "option": "B" })).unwrap();
     assert_eq!((again["applied"].as_bool(), again["ask"]["answer_key"].as_str()), (Some(false), Some("A")), "{again}");
     assert!(again["refused"].as_str().unwrap().starts_with("already answered at "));
     let dismissed = rig.call("hub_ask_dismiss", json!({ "seq": seq })).unwrap();
     assert_eq!(dismissed["applied"].as_bool(), Some(false));
-    std::thread::sleep(std::time::Duration::from_millis(1500));
+    crate::test_wait::fenced_submitted(&rig.target); // the calls above typed (or refused) before they returned
     assert_eq!(rig.submits("A · own row"), 1, "once: {:?}", rig.screen());
     assert_eq!(rig.submits("disk to the card"), 0);
     assert_eq!(rig.room_bodies().iter().filter(|b| b.contains("keep 24px")).count(), 1);
@@ -141,20 +137,20 @@ fn an_answer_to_an_asker_whose_cli_exited_is_held_and_reaches_it_after_a_restart
     let Some(rig) = Rig::start("ask-exited") else { return };
     let seq = rig.ask("dev").unwrap();
     crate::tmux::run_tmux(&["send-keys", "-t", &rig.target, "C-c"]).unwrap();
-    assert!(wait(&|| rig.agent().is_none(), 10000), "it exited: {:?}", rig.screen());
+    crate::test_wait::until_saying("it exited", std::time::Duration::from_millis(10000), || rig.agent().is_none(), || format!("{:?}", rig.screen()));
     let marker = rig.ws.join("marker");
     let r = rig.call("hub_ask_dismiss", json!({ "seq": seq })).unwrap();
     assert_eq!((r["applied"].as_bool(), r["ask"]["state"].as_str(), r["ask"]["delivery"].as_str()), (Some(true), Some("dismissed"), Some("found")), "{r}");
     let _ = marker;
-    std::thread::sleep(std::time::Duration::from_millis(1500));
     assert_eq!(rig.held(), 1, "held, not typed into the shell: {:?}", rig.screen());
+    crate::test_wait::fenced_showing(&rig.target, 1); // the CLI exited: a shell, which echoes each typed line
     assert!(!rig.screen().contains("dismissed: I will not"), "nothing in the shell: {:?}", rig.screen());
     let r = rig.call("hub_agent_restart", json!({ "agent": "dev" }));
     assert!(r.is_ok(), "{r:?}");
-    assert!(wait(&|| rig.submits("dismissed: I will not answer this") == 1, 20000), "{:?}", rig.screen());
-    std::thread::sleep(std::time::Duration::from_millis(1000));
-    assert_eq!(rig.submits("dismissed: I will not answer this"), 1);
+    crate::test_wait::until_saying("rig.submits('dismissed: I will not answer this') == 1", std::time::Duration::from_millis(20000), || rig.submits("dismissed: I will not answer this") == 1, || format!("{:?}", rig.screen()));
     assert_eq!(rig.held(), 0);
+    crate::test_wait::fenced_submitted(&rig.target);
+    assert_eq!(rig.submits("dismissed: I will not answer this"), 1);
 }
 
 /// X3: a STOPPED asker: nothing typed, nothing queued, the outcome recorded.
@@ -163,7 +159,7 @@ fn an_answer_to_a_stopped_asker_is_recorded_and_neither_typed_nor_queued() {
     let Some(rig) = Rig::start("ask-stopped") else { return };
     let seq = rig.ask("dev").unwrap();
     rig.call("hub_agent_stop", json!({ "agent": "dev" })).unwrap();
-    assert!(wait(&|| !crate::tmux::list_panes(&rig.session).unwrap_or_default().iter().any(|p| p.window_name == "dev"), 10000), "stopped");
+    crate::test_wait::until_saying("stopped", std::time::Duration::from_millis(10000), || !crate::tmux::list_panes(&rig.session).unwrap_or_default().iter().any(|p| p.window_name == "dev"), String::new);
     let r = rig.call("hub_ask_answer", json!({ "seq": seq, "text": "later" })).unwrap();
     assert_eq!((r["applied"].as_bool(), r["ask"]["state"].as_str(), r["ask"]["delivery"].as_str()), (Some(true), Some("answered"), Some("stopped")), "{r}");
     assert_eq!(rig.held(), 0, "no second queue");
@@ -184,7 +180,7 @@ fn a_same_name_replacement_is_not_the_asker() {
     assert!(w.contains("only the asker withdraws") && w.contains("replaced"), "{w}");
     let r = rig.call("hub_ask_answer", json!({ "seq": seq, "option": "B" })).unwrap();
     assert_eq!((r["applied"].as_bool(), r["ask"]["delivery"].as_str()), (Some(true), Some("gone")), "{r}");
-    std::thread::sleep(std::time::Duration::from_millis(1200));
+    crate::test_wait::fenced_submitted(&rig.target); // the calls above typed (or refused) before they returned
     assert_eq!(rig.submits("disk to the card"), 0, "never typed to somebody else: {:?}", rig.screen());
 }
 
@@ -206,9 +202,9 @@ fn a_held_answer_never_reaches_a_same_name_replacement() {
     Rig::make_home(&rig.ws, &rig.cmd);
     crate::projects::telemetry::record_notification(&rig.session, "dev", "completed");
     crate::projects::delivery::flush(&rig.session, "dev");
-    std::thread::sleep(std::time::Duration::from_millis(1200));
-    assert_eq!(rig.submits("disk to the card"), 0, "never typed to another lifetime: {:?}", rig.screen());
     assert_eq!(rig.held(), 0, "retired, not kept for it");
+    crate::test_wait::fenced_submitted(&rig.target); // the calls above typed (or refused) before they returned
+    assert_eq!(rig.submits("disk to the card"), 0, "never typed to another lifetime: {:?}", rig.screen());
 
     // The remove's own call drops a held answer.
     let seq = rig.ask("dev").unwrap();
@@ -226,7 +222,7 @@ impl Rig {
         Self::make_home(&self.ws, &self.cmd);
         crate::tmux::new_named_window(&self.session, "dev", &self.ws.to_string_lossy()).unwrap();
         crate::tmux::send_command(&self.target, &self.cmd).unwrap();
-        assert!(wait(&|| self.agent() == Some("codex") && self.screen().contains("Ask Codex"), 10000), "the new fake codex runs: {:?}", self.screen());
+        crate::test_wait::until_saying("the new fake codex runs", std::time::Duration::from_millis(10000), || self.agent() == Some("codex") && self.screen().contains("Ask Codex"), || format!("{:?}", self.screen()));
     }
     /// Every delivery row of this session, held or typed.
     fn rows(&self) -> usize {
@@ -254,7 +250,7 @@ fn a_composer_line_whose_agent_is_removed_before_the_bind_is_refused() {
     assert!(warns.iter().any(|w| w.starts_with("undelivered (the agent it was meant for was removed or replaced)") && w.contains("REMOVED-BEFORE-BIND")), "{warns:?}");
     rig.recreate();
     crate::projects::delivery::flush(&rig.session, "dev");
-    std::thread::sleep(std::time::Duration::from_millis(1200));
+    crate::test_wait::fenced_submitted(&rig.target); // the calls above typed (or refused) before they returned
     assert_eq!(rig.submits("REMOVED-BEFORE-BIND"), 0, "{:?}", rig.screen());
 }
 
@@ -271,15 +267,15 @@ fn an_answer_whose_asker_is_replaced_at_the_bind_reaches_nobody() {
         Rig::make_home(&ws, &cmd);
         crate::tmux::new_named_window(&s, "dev", &ws.to_string_lossy()).unwrap();
         crate::tmux::send_command(&format!("{s}:dev"), &cmd).unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(1500));
+        crate::test_wait::until("the new agent's fake shows ready", std::time::Duration::from_secs(10), || crate::tmux::capture_pane_plain(&format!("{s}:dev"), Some(200)).unwrap_or_default().contains("Ask Codex"));
     })));
     rig.call("hub_ask_answer", json!({ "seq": seq, "option": "B" })).unwrap();
     crate::projects::delivery::BEFORE_BIND.with(|h| *h.borrow_mut() = None);
     crate::projects::telemetry::record_notification(&rig.session, "dev", "completed");
     crate::projects::delivery::flush(&rig.session, "dev");
-    std::thread::sleep(std::time::Duration::from_millis(1500));
-    assert_eq!(rig.submits("disk to the card"), 0, "never typed to the new agent: {:?}", rig.screen());
     assert_eq!(rig.held(), 0, "and not kept for it");
+    crate::test_wait::fenced_submitted(&rig.target); // the calls above typed (or refused) before they returned
+    assert_eq!(rig.submits("disk to the card"), 0, "never typed to the new agent: {:?}", rig.screen());
 }
 
 /// Round 3 (validator's P2 at the real ask door): the asker removed, or its
@@ -495,8 +491,8 @@ fn an_answer_naming_another_agent_reaches_only_the_asker() {
     let seq = r["ask"]["seq"].as_i64().unwrap();
     let a = rig.call("hub_ask_answer", json!({ "seq": seq, "option": "A", "text": "and tell @all" })).unwrap();
     assert_eq!((a["applied"].as_bool(), a["ask"]["delivery"].as_str()), (Some(true), Some("found")), "{a}");
-    assert!(wait(&|| rig.submits("marker-route") == 1, 10000), "the asker got it: {:?}", rig.screen());
-    std::thread::sleep(std::time::Duration::from_millis(1500));
+    crate::test_wait::until_saying("the asker got it", std::time::Duration::from_millis(10000), || rig.submits("marker-route") == 1, || format!("{:?}", rig.screen()));
+    crate::test_wait::fenced(&format!("{}:other", rig.session)); // the answer was typed before it returned; `other` runs cat
     let theirs = crate::tmux::capture_pane_plain(&format!("{}:other", rig.session), Some(200)).unwrap_or_default();
     assert!(!theirs.contains("marker-route"), "never typed into another agent: {theirs:?}");
     let rows = crate::projects::telemetry::recent_events(&rig.session, 0).into_iter().filter(|e| e.kind == "prompt" && e.text.contains("marker-route")).map(|e| e.window).collect::<Vec<_>>();
@@ -592,7 +588,7 @@ fn a_confirmed_post_is_delivered_to_its_list_never_to_a_second_reading_of_all() 
     let (msg, found) = super::hub_rpc::post_and_deliver_routed(&rig.session, &room, "human", "@dev route-marker @all", false, Some(vec!["dev".into()])).unwrap();
     assert_eq!(found, ["dev"], "found: only the list");
     assert!(msg["seq"].as_i64().is_some(), "{msg}");
-    assert!(wait(&|| rig.submits("route-marker") == 1, 10000), "dev got it: {:?}", rig.screen());
+    crate::test_wait::until_saying("dev got it", std::time::Duration::from_millis(10000), || rig.submits("route-marker") == 1, || format!("{:?}", rig.screen()));
     std::thread::sleep(std::time::Duration::from_millis(1500)); // grace: qa must NOT receive it
     let theirs = crate::tmux::capture_pane_plain(&format!("{}:qa", rig.session), Some(200)).unwrap_or_default();
     assert!(!theirs.contains("route-marker"), "never typed into an agent outside the list: {theirs:?}");

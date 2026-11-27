@@ -966,12 +966,7 @@ mod tests {
         let session = "tmm-test-race";
         let name = format!("tmm-test-race-{}", std::process::id());
         let sh = |c: &str| -> Vec<String> { vec!["sh".into(), "-c".into(), c.into()] };
-        let wait_dead = |n: &str| {
-            for _ in 0..30 {
-                if find(n).is_some_and(|t| !t.is_running()) { return; }
-                std::thread::sleep(std::time::Duration::from_millis(100));
-            }
-        };
+        let wait_dead = |n: &str| crate::test_wait::until(&format!("task {n} is dead"), std::time::Duration::from_secs(10), || find(n).is_some_and(|t| !t.is_running()));
         struct Reset;
         impl Drop for Reset { fn drop(&mut self) { *BEFORE_REAP_MUTATION.lock().unwrap() = None; } }
         let _reset = Reset;
@@ -986,10 +981,7 @@ mod tests {
                 if seen != n || f.swap(true, std::sync::atomic::Ordering::SeqCst) { return; }
                 let sh = |c: &str| -> Vec<String> { vec!["sh".into(), "-c".into(), c.into()] };
                 start(&n, &sh("echo new-run"), Some("tmm-test-race"), true, None, &[]).expect("the name is reused meanwhile");
-                for _ in 0..30 {
-                    if find(&n).is_some_and(|t| !t.is_running()) { break; }
-                    std::thread::sleep(std::time::Duration::from_millis(100));
-                }
+                crate::test_wait::until("the reused run is dead", std::time::Duration::from_secs(10), || find(&n).is_some_and(|t| !t.is_running()));
             }));
             std::env::remove_var(TTL_ENV);
             let reaped = reap_expired(None);
@@ -1017,12 +1009,7 @@ mod tests {
         let session = "tmm-test-midstart";
         let name = format!("tmm-test-midstart-{}", std::process::id());
         let sh = |c: &str| -> Vec<String> { vec!["sh".into(), "-c".into(), c.into()] };
-        let wait_dead = || {
-            for _ in 0..30 {
-                if find(&name).is_some_and(|t| !t.is_running()) { return; }
-                std::thread::sleep(std::time::Duration::from_millis(100));
-            }
-        };
+        let wait_dead = || crate::test_wait::until(&format!("task {name} is dead"), std::time::Duration::from_secs(10), || find(&name).is_some_and(|t| !t.is_running()));
         struct Reset;
         impl Drop for Reset { fn drop(&mut self) { *AFTER_RUN_ID.lock().unwrap() = None; std::env::remove_var(TTL_ENV); } }
         let _reset = Reset;
@@ -1191,7 +1178,7 @@ mod tests {
         set_opt(&lp, OPT_CMD, "sh -c true").unwrap();
         set_opt(&lp, OPT_STARTED, &unix_now().to_string()).unwrap();
         tmux::run_tmux(&["respawn-pane", "-k", "-t", &lp, "true"]).unwrap();
-        for _ in 0..30 { if find(&legacy).is_some_and(|t| !t.is_running()) { break; } std::thread::sleep(std::time::Duration::from_millis(100)); }
+        crate::test_wait::until("the legacy task is dead", std::time::Duration::from_secs(10), || find(&legacy).is_some_and(|t| !t.is_running()));
         let t = find(&legacy).expect("listed");
         assert!(!t.is_starting() && t.run.is_empty(), "a legacy task is not a start: {t:?}");
         std::env::set_var(TTL_ENV, "0");
@@ -1210,7 +1197,7 @@ mod tests {
         let name = format!("tmm-test-transit-{}", std::process::id());
         let sh = |c: &str| -> Vec<String> { vec!["sh".into(), "-c".into(), c.into()] };
         start(&name, &sh("true"), Some(session), true, None, &[]).expect("a run");
-        for _ in 0..30 { if find(&name).is_some_and(|t| !t.is_running()) { break; } std::thread::sleep(std::time::Duration::from_millis(100)); }
+        crate::test_wait::until("the run is dead", std::time::Duration::from_secs(10), || find(&name).is_some_and(|t| !t.is_running()));
         let t = find(&name).unwrap();
         tmux::run_tmux(&["set-option", "-w", "-t", &t.pane, OPT_RUN, &format!("{STARTING}abandoned")]).unwrap();
         tmux::run_tmux(&["set-option", "-w", "-t", &t.pane, OPT_DEAD_AT, "1"]).unwrap();
@@ -1236,12 +1223,7 @@ mod tests {
         let session = "tmm-test-boundary";
         let name = format!("tmm-test-boundary-{}", std::process::id());
         let sh = |c: &str| -> Vec<String> { vec!["sh".into(), "-c".into(), c.into()] };
-        let wait_dead = || {
-            for _ in 0..30 {
-                if find(&name).is_some_and(|t| !t.is_running()) { return; }
-                std::thread::sleep(std::time::Duration::from_millis(100));
-            }
-        };
+        let wait_dead = || crate::test_wait::until(&format!("task {name} is dead"), std::time::Duration::from_secs(10), || find(&name).is_some_and(|t| !t.is_running()));
         struct Reset;
         impl Drop for Reset { fn drop(&mut self) { *AFTER_RUN_ID.lock().unwrap() = None; } }
         let _reset = Reset;
@@ -1280,12 +1262,7 @@ mod tests {
         let session = "tmm-test-reuse";
         let name = format!("tmm-test-reuse-{}", std::process::id());
         let sh = |c: &str| -> Vec<String> { vec!["sh".into(), "-c".into(), c.into()] };
-        let wait_dead = || {
-            for _ in 0..30 {
-                if find(&name).is_some_and(|t| !t.is_running()) { return; }
-                std::thread::sleep(std::time::Duration::from_millis(100));
-            }
-        };
+        let wait_dead = || crate::test_wait::until(&format!("task {name} is dead"), std::time::Duration::from_secs(10), || find(&name).is_some_and(|t| !t.is_running()));
         start(&name, &sh("echo old-run"), Some(session), true, None, &[]).expect("old run starts");
         wait_dead();
         let old = find(&name).expect("the old run's window");
@@ -1386,15 +1363,11 @@ mod tests {
         assert!(task.is_running());
         // Find the sleep: the wrapper's only child. Give bash a moment to fork it.
         let mut child = String::new();
-        for _ in 0..30 {
-            std::thread::sleep(std::time::Duration::from_millis(100));
+        crate::test_wait::until(&format!("the wrapper (pid {}) forked its sleep", task.pid), std::time::Duration::from_secs(10), || {
             let out = std::process::Command::new("pgrep").args(["-P", &task.pid]).output().unwrap();
             child = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            if !child.is_empty() {
-                break;
-            }
-        }
-        assert!(!child.is_empty(), "the wrapper (pid {}) forked its sleep", task.pid);
+            !child.is_empty()
+        });
         let alive = |pid: &str| {
             std::process::Command::new("kill").args(["-0", pid]).output().map(|o| o.status.success()).unwrap_or(false)
         };
@@ -1403,15 +1376,7 @@ mod tests {
         let stopped = stop(&name, true).expect("stop reports the outcome").task;
         assert!(!stopped.is_running(), "the pane went dead: {}", stopped.state_str());
         // The point of the test: the child did not outlive the wrapper.
-        let mut gone = false;
-        for _ in 0..20 {
-            if !alive(&child) {
-                gone = true;
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(100));
-        }
-        assert!(gone, "sleep {child} was orphaned by stop — only the sh wrapper died");
+        crate::test_wait::until(&format!("sleep {child} is gone, not orphaned by stop (only the sh wrapper died)"), std::time::Duration::from_secs(10), || !alive(&child));
 
         let _ = remove(&name);
     }
@@ -1446,12 +1411,7 @@ mod tests {
             .expect("plain window").trim().to_string();
         tmux::run_tmux(&["set-option", "-w", "-t", &plain, "remain-on-exit", "on"]).unwrap();
         tmux::run_tmux(&["respawn-window", "-k", "-t", &plain, "sh -c 'exit 1'"]).unwrap();
-        for _ in 0..30 {
-            std::thread::sleep(std::time::Duration::from_millis(100));
-            let both_dead = !find(&done).map(|t| t.is_running()).unwrap_or(true)
-                && !find(&shielded).map(|t| t.is_running()).unwrap_or(true);
-            if both_dead { break; }
-        }
+        crate::test_wait::until("done and shielded are both dead", std::time::Duration::from_secs(10), || !find(&done).map(|t| t.is_running()).unwrap_or(true) && !find(&shielded).map(|t| t.is_running()).unwrap_or(true));
         let dead = find(&done).expect("done is still registered");
         assert!(!dead.is_running(), "{dead:?}");
         let version = tmux::run_tmux(&["-V"]).unwrap_or_default();
@@ -1516,7 +1476,7 @@ mod tests {
         let sh = |c: &str| -> Vec<String> { vec!["sh".into(), "-c".into(), c.into()] };
         start(&closing, &sh("echo line-one; echo line-two; sleep 300"), Some(session), true, None, &[]).unwrap();
         start(&kept, &sh("echo kept-output; sleep 300"), Some(session), true, None, &[]).unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(400));
+        crate::test_wait::until("the closing task printed both lines", std::time::Duration::from_secs(10), || logs(&closing, 10, None).unwrap_or_default().contains("line-two"));
 
         let out = stop(&closing, false).expect("stop reports");
         assert!(!out.task.is_running());
@@ -1553,9 +1513,9 @@ mod tests {
         start(&stopped, &sh("sleep 300"), Some(session), true, Some(&wake), &[]).unwrap();
         start(&cleared, &sh("sleep 300"), Some(session), true, Some(&wake), &[]).unwrap();
         start(&cleared, &sh("sleep 0.3; exit 3"), Some(session), true, None, &[]).unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(300));
         stop(&stopped, true).unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(1500));
+        crate::test_wait::until("the ended task's wake wrote its line and the cleared run is dead", std::time::Duration::from_secs(10), || std::fs::read_to_string(&log).unwrap_or_default().contains("status=7") && find(&cleared).is_some_and(|t| !t.is_running()));
+        std::thread::sleep(std::time::Duration::from_millis(1500)); // grace: no wake may come for the stopped or the cleared task; both are dead and the ended one's line is in (above); tmux runs the pane-died hook on its own (1500 ms unmeasured, chosen by hand on 2026-09-29, f7b0dab8)
         let lines: Vec<String> = std::fs::read_to_string(&log).unwrap_or_default().lines().map(str::to_string).collect();
         let _ = std::fs::remove_file(&log);
         let _ = tmux::kill_session(session);
@@ -1573,7 +1533,7 @@ mod tests {
         let name = format!("tmm-test-wf-{}", std::process::id());
         let sh = |c: &str| -> Vec<String> { vec!["sh".into(), "-c".into(), c.into()] };
         start(&name, &sh("exit 1"), Some(session), true, Some("true"), &[]).unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(300));
+        crate::test_wait::until("the task is dead", std::time::Duration::from_secs(10), || find(&name).is_some_and(|t| !t.is_running()));
         assert_eq!(find(&name).unwrap().wake_error, "");
         note_wake_failure(&name, "@lead was not woken (connection refused)\nsecond line dropped").unwrap();
         assert_eq!(find(&name).unwrap().wake_error, "@lead was not woken (connection refused)");
@@ -1600,8 +1560,8 @@ mod tests {
         let name = format!("tmm-test-id-{}", std::process::id());
         let sh = |c: &str| -> Vec<String> { vec!["sh".into(), "-c".into(), c.into()] };
         let print = sh("echo \"agent=[$TMM_AGENT] project=[$TMM_PROJECT] server=[$TMM_SERVER] socket=[$TMM_SOCKET]\"; sleep 300");
-        let said = |name: &str| {
-            std::thread::sleep(std::time::Duration::from_millis(300));
+        let said = |name: &str, want: &str| {
+            crate::test_wait::until_saying(&format!("{name}'s last line says {want}"), std::time::Duration::from_secs(10), || logs(name, 5, Some("agent=")).unwrap().lines().last().unwrap_or("").contains(want), || logs(name, 5, Some("agent=")).unwrap());
             logs(name, 5, Some("agent=")).unwrap()
         };
         tmux::ensure_session(session, "/tmp").unwrap();
@@ -1613,11 +1573,11 @@ mod tests {
 
         let dev = starter_env(Some("my proj#x"), Some("dev"), None, Some("ws://h:1"), Some("/cfg/sock/gateway.sock"));
         start(&name, &print, Some(session), true, None, &dev).unwrap();
-        assert!(said(&name).contains("agent=[dev] project=[my proj#x] server=[ws://h:1] socket=[/cfg/sock/gateway.sock]"), "{}", said(&name));
+        said(&name, "agent=[dev] project=[my proj#x] server=[ws://h:1] socket=[/cfg/sock/gateway.sock]");
 
         let human = starter_env(Some("blog"), None, None, None, None);
         start(&name, &print, Some(session), true, None, &human).unwrap();
-        let out = said(&name);
+        let out = said(&name, "agent=[] project=[blog] server=[] socket=[]");
         assert!(out.lines().last().unwrap_or("").contains("agent=[] project=[blog] server=[] socket=[]"), "a reused window, the human: {out}");
         let _ = tmux::kill_session(session);
     }

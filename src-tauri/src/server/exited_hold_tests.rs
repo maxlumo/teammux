@@ -36,7 +36,7 @@ impl Rig {
         std::fs::write(&fake, "\
 import os, sys, time, tty
 tty.setraw(0)
-time.sleep(0.5)
+time.sleep(0.5)  # // grace: nothing may be typed before the ready line; the fake boots 0.5 s (unmeasured, chosen by hand on 2026-11-07, b3185b96)
 sys.stdout.write('Ask Codex to do anything\\r\\n'); sys.stdout.flush()
 buf = b''
 while True:
@@ -65,9 +65,9 @@ while True:
         crate::projects::adopt(&rig.session, Some(tag)).expect("adopt project");
         // The CLI runs, then exits to the shell it was typed into.
         crate::tmux::send_command(&rig.target, &cmd).unwrap();
-        assert!(wait(&|| rig.agent() == Some("codex") && rig.screen().contains("Ask Codex"), 10000), "the fake codex runs: {:?}", rig.screen());
+        crate::test_wait::until_saying("the fake codex runs", std::time::Duration::from_millis(10000), || rig.agent() == Some("codex") && rig.screen().contains("Ask Codex"), || format!("{:?}", rig.screen()));
         crate::tmux::run_tmux(&["send-keys", "-t", &rig.target, "C-c"]).unwrap();
-        assert!(wait(&|| rig.agent().is_none(), 10000), "it exited: {:?}", rig.screen());
+        crate::test_wait::until_saying("it exited", std::time::Duration::from_millis(10000), || rig.agent().is_none(), || format!("{:?}", rig.screen()));
         assert_eq!(rig.state(), crate::projects::exited::STATE, "#65: shown as not running");
         Some(rig)
     }
@@ -95,6 +95,13 @@ while True:
     fn warns(&self, words: &str) -> Vec<String> {
         crate::projects::telemetry::recent_events(&self.session, 0).into_iter().filter(|e| e.window == "dev" && e.kind == "warn" && e.text.contains(words)).map(|e| e.text).collect()
     }
+    /// Every line typed into this pane's SHELL before the call has RUN: a `touch` typed after it,
+    /// waited for (board #159 B5a). An echo shows a line, it does not prove the shell ran it.
+    fn ran_fence(&self) {
+        let fence = self.ws.join(format!("fence-{}", uuid::Uuid::new_v4().simple()));
+        crate::tmux::send_command(&self.target, &format!("touch {}", fence.display())).unwrap();
+        crate::test_wait::until("the shell ran the fence typed after the line", std::time::Duration::from_secs(10), || fence.exists());
+    }
     fn held(&self) -> usize {
         crate::projects::telemetry::held_rows(&self.session, "dev").len()
     }
@@ -102,10 +109,6 @@ while True:
         let r = handle_hub_request(&req("hub_agent_restart", serde_json::json!({ "session": self.session, "agent": "dev" })), None);
         assert!(r.error.is_none(), "{:?}", r.error.map(|e| e.message));
     }
-}
-
-fn wait(ok: &dyn Fn() -> bool, ms: u64) -> bool {
-    (0..ms / 50).any(|_| ok() || { std::thread::sleep(std::time::Duration::from_millis(50)); false })
 }
 
 #[test]
@@ -116,9 +119,9 @@ fn a_line_to_an_agent_whose_cli_exited_is_held_and_reaches_it_after_a_restart() 
     let marker = rig.ws.join("marker");
     let body = format!("@dev please run $(touch {})", marker.display());
     rig.post(&body);
-    std::thread::sleep(std::time::Duration::from_millis(1500));
-    assert!(!marker.exists(), "nothing was typed into the shell: {:?}", rig.screen());
     assert_eq!(rig.held(), 1, "the line is held");
+    rig.ran_fence();
+    assert!(!marker.exists(), "nothing was typed into the shell: {:?}", rig.screen());
     let warns = rig.warns("not running");
     assert_eq!(warns.len(), 1, "the sender is told once: {warns:?}");
     assert!(warns[0].contains("tmm agent restart dev"), "and how to restart it: {}", warns[0]);
@@ -134,8 +137,9 @@ fn a_line_to_an_agent_whose_cli_exited_is_held_and_reaches_it_after_a_restart() 
 
     // Restarted: the new CLI comes up, and the held lines reach it once.
     rig.restart();
-    assert!(wait(&|| rig.submits().iter().any(|l| l.contains("and this too")), 20000), "the held lines arrive: {:?}", rig.screen());
-    std::thread::sleep(std::time::Duration::from_millis(1000));
+    crate::test_wait::until_saying("the held lines arrive", std::time::Duration::from_millis(20000), || rig.submits().iter().any(|l| l.contains("and this too")), || format!("{:?}", rig.screen()));
+    assert_eq!(rig.held(), 0, "nothing is left to type");
+    crate::test_wait::fenced_submitted(&rig.target);
     let got = rig.submits();
     assert_eq!(got.iter().filter(|l| l.contains("please run")).count(), 1, "once: {got:?}");
     assert!(!marker.exists(), "typed into the CLI, never run by a shell");
@@ -165,9 +169,9 @@ fn a_failed_read_of_the_cli_state_holds_the_line_and_never_types_it() {
 
     FAIL.store(true, Relaxed);
     rig.post(&format!("@dev please run $(touch {})", marker.display()));
-    std::thread::sleep(std::time::Duration::from_millis(1500));
-    assert!(!marker.exists(), "a failed read typed nothing into the shell: {:?}", rig.screen());
     assert_eq!(rig.held(), 1, "held");
+    rig.ran_fence();
+    assert!(!marker.exists(), "a failed read typed nothing into the shell: {:?}", rig.screen());
     assert_eq!(rig.warns("could not be read").len(), 1, "told once, and why: {:?}", rig.warns(""));
     let said = rig.command("/status");
     assert!(said.contains("could not be read"), "{said}");
@@ -180,21 +184,21 @@ fn a_failed_read_of_the_cli_state_holds_the_line_and_never_types_it() {
     assert!(!marker.exists());
     // ...until a restart's ready CLI takes it, once.
     rig.restart();
-    assert!(wait(&|| rig.submits().iter().any(|l| l.contains("please run")), 20000), "{:?}", rig.screen());
-    std::thread::sleep(std::time::Duration::from_millis(1000));
-    assert_eq!(rig.submits().iter().filter(|l| l.contains("please run")).count(), 1);
+    crate::test_wait::until_saying("the restarted CLI got the held line", std::time::Duration::from_millis(20000), || rig.submits().iter().any(|l| l.contains("please run")), || format!("{:?}", rig.screen()));
     assert_eq!(rig.held(), 0);
+    crate::test_wait::fenced_submitted(&rig.target);
+    assert_eq!(rig.submits().iter().filter(|l| l.contains("please run")).count(), 1);
 
     // Now live: a failed read holds its next line, and the first flush after
     // the read works again delivers it.
     FAIL.store(true, Relaxed);
     rig.post("@dev while unread");
-    std::thread::sleep(std::time::Duration::from_millis(800));
     assert_eq!(rig.held(), 1, "held while its state cannot be read");
+    crate::test_wait::fenced_submitted(&rig.target);
     assert!(!rig.submits().iter().any(|l| l.contains("while unread")));
     FAIL.store(false, Relaxed);
     crate::projects::delivery::flush_idle(&rig.session);
-    assert!(wait(&|| rig.submits().iter().any(|l| l.contains("while unread")), 5000), "released once the read works: {:?}", rig.screen());
+    crate::test_wait::until_saying("released once the read works", std::time::Duration::from_millis(5000), || rig.submits().iter().any(|l| l.contains("while unread")), || format!("{:?}", rig.screen()));
     assert_eq!(rig.submits().iter().filter(|l| l.contains("while unread")).count(), 1);
     assert!(!marker.exists());
 }

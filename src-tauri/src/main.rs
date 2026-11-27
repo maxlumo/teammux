@@ -73,7 +73,7 @@ mod tests {
                 if out.contains(needle) || std::time::Instant::now() >= deadline {
                     return out;
                 }
-                thread::sleep(Duration::from_millis(50));
+                thread::sleep(Duration::from_millis(50)); // wait: the pane paints the needle, polled within 10 s; the caller asserts on what it returns
             }
         }
 
@@ -91,7 +91,7 @@ mod tests {
                 if stream.contains(needle) || std::time::Instant::now() >= deadline {
                     return (stream, out);
                 }
-                thread::sleep(Duration::from_millis(50));
+                thread::sleep(Duration::from_millis(50)); // wait: the probe has read the needle, polled within 10 s; the caller asserts on what it returns
             }
         }
     }
@@ -198,7 +198,7 @@ mod tests {
     #[test]
     fn t05_send_command_and_capture() {
         let s = TestSession::shell("t05");
-        thread::sleep(Duration::from_millis(200));
+        assert!(tmux::wait_for_shell(s.name(), Duration::from_secs(10)), "the shell shows its prompt");
 
         let marker = "TMUX_MOBILE_TEST_12345";
         tmux::send_command(s.name(), &format!("echo {}", marker)).unwrap();
@@ -212,12 +212,11 @@ mod tests {
     #[test]
     fn t06_send_special_keys() {
         let s = TestSession::shell("t06");
-        thread::sleep(Duration::from_millis(200));
+        assert!(tmux::wait_for_shell(s.name(), Duration::from_secs(10)), "the shell shows its prompt");
 
         tmux::send_keys(s.name(), "echo partial", true).unwrap();
-        thread::sleep(Duration::from_millis(100));
-        tmux::send_keys(s.name(), "C-c", false).unwrap();
-        thread::sleep(Duration::from_millis(200));
+        tmux::send_keys(s.name(), "C-c", false).unwrap(); // tmux delivers the text, then C-c, in order
+        assert!(tmux::wait_for_shell(s.name(), Duration::from_secs(10)), "a new prompt after C-c");
 
         let marker = "AFTER_CTRL_C_OK";
         tmux::send_command(s.name(), &format!("echo {}", marker)).unwrap();
@@ -230,7 +229,7 @@ mod tests {
     #[test]
     fn t07_capture_scrollback() {
         let s = TestSession::shell("t07");
-        thread::sleep(Duration::from_millis(200));
+        assert!(tmux::wait_for_shell(s.name(), Duration::from_secs(10)), "the shell shows its prompt");
 
         tmux::send_command(
             s.name(),
@@ -254,7 +253,6 @@ mod tests {
         let mut s = TestSession::new("t08");
         let probe = "import sys, tty, os, time\n\
                      tty.setraw(0)\n\
-                     time.sleep(0.3)\n\
                      sys.stdout.write('\\x1b[>4;1m'); sys.stdout.flush()\n\
                      sys.stdout.write('PROBE_READY\\r\\n'); sys.stdout.flush()\n\
                      [sys.stdout.write('GOT ' + repr(os.read(0, 64)) + '\\r\\n') or sys.stdout.flush() for _ in iter(int, 1)]";
@@ -298,7 +296,6 @@ mod tests {
         let mut s = TestSession::new("t09");
         let probe = "import sys, tty, os, time\n\
                      tty.setraw(0)\n\
-                     time.sleep(0.3)\n\
                      if os.environ.get('BRACKET'): sys.stdout.write('\\x1b[?2004h'); sys.stdout.flush()\n\
                      sys.stdout.write('PROBE_READY\\r\\n'); sys.stdout.flush()\n\
                      [sys.stdout.write('GOT ' + repr(os.read(0, 256)) + '\\r\\n') or sys.stdout.flush() for _ in iter(int, 1)]";

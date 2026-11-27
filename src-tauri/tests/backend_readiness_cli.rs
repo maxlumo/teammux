@@ -135,7 +135,7 @@ fn a_lingering_child_of_a_cli_does_not_hold_the_answer_open() {
         if pidfile.exists() {
             break;
         }
-        std::thread::sleep(Duration::from_millis(20));
+        std::thread::sleep(Duration::from_millis(20)); // wait: the fake CLI wrote its pid file, polled within 1 s; the pid read below decides
     }
     let pid = std::fs::read_to_string(&pidfile).ok().and_then(|s| s.trim().parse::<i32>().ok());
     if let Some(pid) = pid {
@@ -185,7 +185,7 @@ fn the_outer_deadline_ends_the_helpers_cli_even_when_the_helper_hangs() {
                 break;
             }
         }
-        std::thread::sleep(Duration::from_millis(20));
+        std::thread::sleep(Duration::from_millis(20)); // wait: the CLI wrote its three pids, polled within 4 s; asserted below
     }
     assert_eq!(pids.len(), 3, "the CLI ran and said who it is");
     let (cli, helper, child) = (pids[0], pids[1], pids[2]);
@@ -201,7 +201,7 @@ fn the_outer_deadline_ends_the_helpers_cli_even_when_the_helper_hangs() {
             ended = true;
             break;
         }
-        std::thread::sleep(Duration::from_millis(20));
+        std::thread::sleep(Duration::from_millis(20)); // wait: the CLI, its helper and its child are all gone, polled within 2 s; asserted below
     }
     let alive = outside.try_wait().unwrap().is_none();
     let _ = outside.kill();

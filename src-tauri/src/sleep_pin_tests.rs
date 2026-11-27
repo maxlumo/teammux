@@ -33,7 +33,6 @@ const BASELINE: &[(&str, usize, &str)] = &[
     ("src/backends/readiness.rs", 8, "test"),
     ("src/config.rs", 2, "test"),
     ("src/gateway/probe.rs", 5, "test"),
-    ("src/main.rs", 9, "test"),
     ("src/probe.rs", 2, "test"),
     ("src/projects/capture.rs", 1, "test"),
     ("src/projects/delivery.rs", 5, "test"),
@@ -51,17 +50,7 @@ const BASELINE: &[(&str, usize, &str)] = &[
     ("src/projects/stalls.rs", 4, "test"),
     ("src/projects/telemetry.rs", 2, "test"),
     ("src/projects/wakes.rs", 2, "test"),
-    ("src/server/ask_tests.rs", 11, "test"),
-    ("src/server/connection.rs", 4, "test"),
-    ("src/server/dashboard_tests.rs", 2, "test"),
-    ("src/server/dispatch.rs", 1, "test"),
-    ("src/server/exited_hold_tests.rs", 7, "test"),
-    ("src/server/picker_hold_tests.rs", 9, "test"),
-    ("src/tasks.rs", 15, "test"),
     ("src/tmux.rs", 8, "test"),
-    ("tests/backend_readiness_cli.rs", 3, "test"),
-    ("tests/local_socket_cli.rs", 1, "test"),
-    ("tests/setup_cli.rs", 1, "test"),
 ];
 
 /// The word this scan looks for, built so the scan's own source does not match it.

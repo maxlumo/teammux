@@ -119,7 +119,7 @@ impl Rig {
         (out.status.code().unwrap_or(-1), String::from_utf8_lossy(&out.stderr).to_string())
     }
     fn log(&self) -> Vec<String> {
-        std::thread::sleep(std::time::Duration::from_millis(100));
+        std::thread::sleep(std::time::Duration::from_millis(100)); // grace: the mock's task may log an accepted connection after the client returned (100 ms unmeasured, chosen by hand on 2026-10-20, 992bd653)
         self.log.lock().unwrap().clone()
     }
 }

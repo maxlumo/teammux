@@ -188,13 +188,14 @@ mod tests {
 
     #[tokio::test]
     async fn a_head_split_across_segments_is_read_whole_and_replayed_byte_exact() {
-        let (mut client, server) = tokio::io::duplex(64);
+        // The pipe holds 7 bytes, so no read returns more than 7 and the 49-byte head spans at
+        // least seven reads, whatever the schedule (board #159 B5a: made, not raced).
+        let (mut client, server) = tokio::io::duplex(7);
         let req = b"GET /ws HTTP/1.1\r\nHost: h\r\nUpgrade: websocket\r\n\r\nFIRST-FRAME-BYTES";
         let writer = tokio::spawn(async move {
             use tokio::io::AsyncWriteExt;
             for chunk in req.chunks(7) {
                 client.write_all(chunk).await.unwrap();
-                tokio::time::sleep(Duration::from_millis(5)).await;
             }
             client
         });
@@ -202,9 +203,9 @@ mod tests {
         let (bytes, end) = read_head(&mut server).await.unwrap();
         assert_eq!(classify(&bytes[..end]), Route::WebSocket);
         let mut replay = Prefixed::new(bytes, server);
-        let _client = writer.await.unwrap();
         let mut got = vec![0u8; req.len()];
         replay.read_exact(&mut got).await.unwrap();
+        let _client = writer.await.unwrap();
         assert_eq!(&got, req, "every byte, in order, once");
     }
 

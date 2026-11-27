@@ -953,7 +953,7 @@ mod disconnect_reason_tests {
                 if let Ok(s) = tokio::net::TcpStream::connect(("127.0.0.1", port)).await {
                     return s;
                 }
-                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await; // wait: the server listens on its port; an async poll that panics at its bound (a sync until would block the runtime the server runs on)
             }
             panic!("the server never listened");
         };
@@ -971,7 +971,7 @@ mod disconnect_reason_tests {
                 if let Some((_, why)) = DISCONNECTS.lock().unwrap().iter().find(|(p, _)| *p == local) {
                     return why.clone();
                 }
-                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await; // wait: the server records this peer's disconnect reason; an async poll that panics at its bound
             }
             panic!("no disconnect line for peer port {local}");
         };
@@ -1026,7 +1026,7 @@ mod disconnect_reason_tests {
                 if let Ok(s) = tokio::net::TcpStream::connect(("127.0.0.1", port)).await {
                     return s;
                 }
-                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await; // wait: the server listens on its port; an async poll that panics at its bound (a sync until would block the runtime the server runs on)
             }
             panic!("the server never listened");
         };
@@ -1035,7 +1035,7 @@ mod disconnect_reason_tests {
                 if let Some((_, why)) = DISCONNECTS.lock().unwrap().iter().find(|(p, _)| *p == local) {
                     return why.clone();
                 }
-                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await; // wait: the server records this peer's disconnect reason; an async poll that panics at its bound
             }
             panic!("no disconnect line for peer port {local}");
         };

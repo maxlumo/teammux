@@ -47,8 +47,8 @@ pub(crate) fn shown(target: &str, text: &str) {
 /// unique `fence-<uuid>` line is typed and waited for twice, the tty's echo and `cat`'s copy. The
 /// tty echoes in write order and `cat` copies its lines in read order, so once the fence's copy
 /// shows, so has every earlier line's. Only for a `cat` pane with echo on (an echo-off `cat` shows
-/// each line once: `fenced_showing(target, 1)`), and only for a write that is SYNCHRONOUS and has
-/// returned: a writer that may still type later (a watcher, a thread) is not covered. It proves
+/// each line once: `fenced_showing(target, 1)`; a reading fake CLI: `fenced_submitted`), and only
+/// for a write that is SYNCHRONOUS and has returned: a writer that may still type later (a watcher, a thread) is not covered. It proves
 /// ORDER, not RETENTION (ruling B4-2): the absence read after it is complete only while the
 /// capture that reads it still holds every line written since the witness (a small fixture, or
 /// a capture with history); and the fence itself is counted on the VISIBLE screen, so a fence
@@ -59,13 +59,25 @@ pub(crate) fn fenced(target: &str) {
     fenced_showing(target, 2);
 }
 
-/// `fenced` for a pane that shows each typed line `copies` times.
+/// `fenced` for a pane that shows each typed line `copies` times (an echo-off `cat`, a shell's
+/// echo: 1).
 pub(crate) fn fenced_showing(target: &str, copies: usize) {
+    fence(target, &format!("{copies} times"), |screen, fence| screen.matches(fence).count() >= copies);
+}
+
+/// `fenced` for a test's fake CLI that READS the pane and prints `SUBMIT:<line>` per Enter, in
+/// read order (board #159 B5a): its own SUBMIT line, not a booting pane's tty echo, proves that
+/// every line typed before it has been read.
+pub(crate) fn fenced_submitted(target: &str) {
+    fence(target, "as SUBMIT", |screen, fence| screen.lines().any(|l| l.trim_end().ends_with(&format!("SUBMIT:{fence}"))));
+}
+
+fn fence(target: &str, how: &str, seen: impl Fn(&str, &str) -> bool) {
     let fence = format!("fence-{}", uuid::Uuid::new_v4().simple());
     crate::tmux::run_tmux(&["send-keys", "-t", target, "-l", &fence]).unwrap();
     crate::tmux::run_tmux(&["send-keys", "-t", target, "Enter"]).unwrap();
     let screen = || crate::tmux::capture_pane_plain(target, Some(0)).unwrap_or_default();
-    until_saying(&format!("{target} shows {fence} {copies} times"), Duration::from_secs(10), || screen().matches(&fence).count() >= copies, screen);
+    until_saying(&format!("{target} shows {fence} {how}"), Duration::from_secs(10), || seen(&screen(), &fence), screen);
 }
 
 #[cfg(test)]

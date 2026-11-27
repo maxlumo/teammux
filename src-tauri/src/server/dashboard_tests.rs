@@ -17,7 +17,7 @@ impl Drop for Teardown {
 const FAKE_CODEX: &str = "\
 import os, sys, time, tty
 tty.setraw(0)
-time.sleep(0.5)
+time.sleep(0.5)  # // grace: nothing may be typed before the ready line; the fake boots 0.5 s (unmeasured, chosen by hand on 2026-11-11, 66e64c43)
 sys.stdout.write('Ask Codex to do anything\\r\\n'); sys.stdout.flush()
 buf = b''
 while True:
@@ -64,7 +64,7 @@ impl Rig {
         crate::tmux::new_named_window(&rig.session, "keep", &rig.ws.to_string_lossy()).unwrap();
         crate::projects::adopt(&rig.session, Some(tag)).expect("adopt project");
         crate::tmux::send_command(&rig.target, &rig.cmd).unwrap();
-        assert!(wait(&|| rig.agent() == Some("codex") && rig.screen().contains("Ask Codex"), 10000), "the fake codex runs: {:?}", rig.screen());
+        crate::test_wait::until_saying("the fake codex runs", std::time::Duration::from_millis(10000), || rig.agent() == Some("codex") && rig.screen().contains("Ask Codex"), || format!("{:?}", rig.screen()));
         Some(rig)
     }
     fn make_home(ws: &std::path::Path, cmd: &str) {
@@ -101,10 +101,6 @@ impl Rig {
         let r = self.call("hub_log", json!({ "limit": 50 })).unwrap();
         r["messages"].as_array().cloned().unwrap_or_default().iter().map(|m| m["body"].as_str().unwrap_or("").to_string()).collect()
     }
-}
-
-fn wait(ok: &dyn Fn() -> bool, ms: u64) -> bool {
-    (0..ms / 50).any(|_| ok() || { std::thread::sleep(std::time::Duration::from_millis(50)); false })
 }
 
 
@@ -173,7 +169,7 @@ fn a_hand_started_cli_window_is_not_a_dashboard_agent() {
     // A second fake codex, started by hand: detected as an agent CLI, no home.
     crate::tmux::new_named_window(&rig.session, "manual", &rig.ws.to_string_lossy()).unwrap();
     crate::tmux::send_command(&format!("{}:manual", rig.session), &rig.cmd).unwrap();
-    assert!(wait(&|| crate::tmux::list_panes(&rig.session).unwrap_or_default().iter().any(|p| p.window_name == "manual" && p.agent.is_some()), 10000), "the manual CLI is detected");
+    crate::test_wait::until_saying("the manual CLI is detected", std::time::Duration::from_millis(10000), || crate::tmux::list_panes(&rig.session).unwrap_or_default().iter().any(|p| p.window_name == "manual" && p.agent.is_some()), String::new);
     let roster = rig.call("hub_agents", json!({})).unwrap();
     let manual = roster["agents"].as_array().unwrap().iter().find(|a| a["name"] == "manual").cloned().unwrap();
     assert_eq!((manual["agent"].is_null(), manual["managed"].as_bool()), (false, Some(false)), "{manual}");
@@ -341,7 +337,7 @@ fn a_managed_home_with_an_unreadable_recipe_is_still_counted() {
     use std::os::unix::fs::PermissionsExt;
     let Some(rig) = Rig::start("dash-recipe") else { return };
     crate::tmux::run_tmux(&["send-keys", "-t", &rig.target, "C-c"]).unwrap();
-    assert!(wait(&|| rig.agent().is_none(), 10000), "the CLI exited to the shell");
+    crate::test_wait::until_saying("the CLI exited to the shell", std::time::Duration::from_millis(10000), || rig.agent().is_none(), String::new);
     let recipe = rig.ws.join(".tmm/agents/dev/launch.json");
     std::fs::set_permissions(&recipe, std::fs::Permissions::from_mode(0o000)).unwrap();
     let d = rig.call("hub_dashboard", json!({}));
@@ -367,7 +363,7 @@ fn the_dashboard_reads_each_home_marker_once() {
     std::fs::create_dir_all(&gone).unwrap();
     crate::projects::spawn::LaunchRecipe { backend: "codex", env: &[], cmd: "codex", spawned_by: "", team: None, agent_def: "", member: "", from_member: "", input_mode: "" }.write(&gone).unwrap();
     crate::tmux::run_tmux(&["send-keys", "-t", &rig.target, "C-c"]).unwrap();
-    assert!(wait(&|| rig.agent().is_none(), 10000), "dev's CLI exited to the shell");
+    crate::test_wait::until_saying("dev's CLI exited to the shell", std::time::Duration::from_millis(10000), || rig.agent().is_none(), String::new);
     let reads = std::cell::RefCell::new(std::collections::HashMap::<String, usize>::new());
     let marker = |ws: &str, name: &str| {
         let mut r = reads.borrow_mut();

@@ -151,9 +151,13 @@ fn paths_answered_relative_are_absolute_for_the_service() {
     // The managed start, from `/`: it must load the cert and key it was told.
     let mut srv = w.cmd(tmm).current_dir("/").args(["gateway", "start", "--service"])
         .stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(1500));
+    // Read both streams as they come and stop at the listening line, at most 20 s (board #159 B5a).
+    let (tx, rx) = std::sync::mpsc::channel::<String>();
+    let pipes: Vec<Box<dyn std::io::Read + Send>> = vec![Box::new(srv.stdout.take().unwrap()), Box::new(srv.stderr.take().unwrap())];
+    for pipe in pipes { let tx = tx.clone(); std::thread::spawn(move || { use std::io::BufRead; for line in std::io::BufReader::new(pipe).lines().map_while(Result::ok) { let _ = tx.send(line); } }); }
+    let (want, mut log, until) = (format!("listening on wss://127.0.0.1:{port}"), String::new(), std::time::Instant::now() + std::time::Duration::from_secs(20));
+    while !log.contains(&want) { match rx.recv_timeout(until.saturating_duration_since(std::time::Instant::now())) { Ok(line) => { log.push_str(&line); log.push('\n'); } Err(_) => break } }
     let _ = srv.kill();
-    let out = srv.wait_with_output().unwrap();
-    let log = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let _ = srv.wait();
     assert!(log.contains(&format!("listening on wss://127.0.0.1:{port}")), "the service started from / found its TLS files: {log}");
 }

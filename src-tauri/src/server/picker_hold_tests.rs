@@ -22,7 +22,7 @@ impl Drop for Teardown {
 const FAKE: &str = "\
 import os, sys, time, tty
 tty.setraw(0)
-time.sleep(0.5)
+time.sleep(0.5)  # // grace: nothing may be typed before the ready line; the fake boots 0.5 s (unmeasured, chosen by hand on 2026-11-08, 41c5a568)
 seen = []
 def paint(picker):
     out = '\\x1b[2J\\x1b[H' + ''.join(l + '\\r\\n' for l in seen) + '\\r\\n'
@@ -90,7 +90,7 @@ impl Rig {
         crate::tmux::new_named_window(&rig.session, "keep", &ws.to_string_lossy()).unwrap();
         crate::projects::adopt(&rig.session, Some(tag)).expect("adopt project");
         crate::tmux::send_command(&rig.target, &cmd).unwrap();
-        assert!(wait(&|| rig.screen().contains("Ask Codex"), 10000), "the fake codex runs: {:?}", rig.screen());
+        crate::test_wait::until_saying("the fake codex runs", std::time::Duration::from_millis(10000), || rig.screen().contains("Ask Codex"), || format!("{:?}", rig.screen()));
         Some(rig)
     }
     fn screen(&self) -> String {
@@ -113,13 +113,9 @@ impl Rig {
             if k.starts_with('/') { args.push("-l"); }
             args.push(k);
             crate::tmux::run_tmux(&args).unwrap();
-            std::thread::sleep(std::time::Duration::from_millis(150));
+            std::thread::sleep(std::time::Duration::from_millis(150)); // grace: a person's next key must not land in the same read as this one (150 ms unmeasured, chosen by hand on 2026-11-08, 41c5a568)
         }
     }
-}
-
-fn wait(ok: &dyn Fn() -> bool, ms: u64) -> bool {
-    (0..ms / 50).any(|_| ok() || { std::thread::sleep(std::time::Duration::from_millis(50)); false })
 }
 
 #[test]
@@ -128,27 +124,27 @@ fn a_line_to_a_codex_with_its_picker_open_is_held_and_typed_once_the_composer_is
 
     // A person opens /new's picker in the pane.
     rig.keys(&["/new", "Enter"]);
-    assert!(wait(&|| rig.screen().contains("enter select"), 5000), "the picker is open: {:?}", rig.screen());
+    crate::test_wait::until_saying("the picker is open", std::time::Duration::from_millis(5000), || rig.screen().contains("enter select"), || format!("{:?}", rig.screen()));
 
     // The delivery (its stamp carries digits, like the incident's `2026`) waits.
     rig.post("@dev pick nothing 2");
-    std::thread::sleep(std::time::Duration::from_millis(1500));
+    assert_eq!(rig.held(), 1, "the line is held");
+    std::thread::sleep(std::time::Duration::from_millis(1500)); // grace: no key may reach the open picker; the held row (above) is the witness, and a fence would be picker input (unmeasured, chosen by hand on 2026-11-08, 41c5a568)
     assert!(rig.lines("PICKED:").is_empty(), "nothing answered the picker: {:?}", rig.screen());
     assert!(rig.screen().contains("enter select"), "the picker is still open: {:?}", rig.screen());
-    assert_eq!(rig.held(), 1, "the line is held");
 
     // The capture tick's pass leaves it held while the picker stays open.
     crate::projects::delivery::release_closed_pickers();
-    std::thread::sleep(std::time::Duration::from_millis(500));
     assert_eq!(rig.held(), 1, "still held under an open picker");
+    std::thread::sleep(std::time::Duration::from_millis(500)); // grace: the tick's pass must type nothing into the open picker; the held row (above) is the witness (unmeasured, chosen by hand on 2026-11-08, 41c5a568)
     assert!(rig.lines("PICKED:").is_empty(), "{:?}", rig.screen());
 
     // The person closes it; the next tick types the line, once, into the composer.
     rig.keys(&["Escape"]);
-    assert!(wait(&|| rig.screen().contains("Ask Codex"), 5000), "the composer is back: {:?}", rig.screen());
+    crate::test_wait::until_saying("the composer is back", std::time::Duration::from_millis(5000), || rig.screen().contains("Ask Codex"), || format!("{:?}", rig.screen()));
     crate::projects::delivery::release_closed_pickers();
-    assert!(wait(&|| rig.lines("SUBMIT:").iter().any(|l| l.contains("pick nothing 2")), 10000), "the line is typed: {:?}", rig.screen());
-    std::thread::sleep(std::time::Duration::from_millis(500));
+    crate::test_wait::until_saying("the line is typed", std::time::Duration::from_millis(10000), || rig.lines("SUBMIT:").iter().any(|l| l.contains("pick nothing 2")), || format!("{:?}", rig.screen()));
+    crate::test_wait::fenced_submitted(&rig.target); // the composer is back and the fake reads: a second copy would come before the fence
     let got = rig.lines("SUBMIT:");
     assert_eq!(got.iter().filter(|l| l.contains("pick nothing 2")).count(), 1, "once: {got:?}");
     assert!(rig.lines("PICKED:").is_empty(), "{:?}", rig.screen());
@@ -159,7 +155,7 @@ fn a_line_to_a_codex_with_its_picker_open_is_held_and_typed_once_the_composer_is
 fn a_line_to_a_codex_at_its_composer_is_typed_at_once() {
     let Some(rig) = Rig::start("open-composer") else { return };
     rig.post("@dev straight in");
-    assert!(wait(&|| rig.lines("SUBMIT:").iter().any(|l| l.contains("straight in")), 10000), "typed at once: {:?}", rig.screen());
+    crate::test_wait::until_saying("typed at once", std::time::Duration::from_millis(10000), || rig.lines("SUBMIT:").iter().any(|l| l.contains("straight in")), || format!("{:?}", rig.screen()));
     assert_eq!(rig.held(), 0);
 }
 
@@ -179,28 +175,28 @@ fn a_screen_that_cannot_be_read_holds_until_a_read_shows_the_composer() {
     let Some(rig) = Rig::start("held-unread") else { return };
     let _restore = Restore;
     rig.keys(&["/new", "Enter"]);
-    assert!(wait(&|| rig.screen().contains("enter select"), 5000), "the picker is open: {:?}", rig.screen());
+    crate::test_wait::until_saying("the picker is open", std::time::Duration::from_millis(5000), || rig.screen().contains("enter select"), || format!("{:?}", rig.screen()));
 
     crate::projects::delivery::picker_hold::FAIL_CAPTURE.store(true, SeqCst);
     rig.post("@dev unread 2");
-    std::thread::sleep(std::time::Duration::from_millis(1500));
     assert_eq!(rig.held(), 1, "an unread screen holds the line");
+    std::thread::sleep(std::time::Duration::from_millis(1500)); // grace: no key may reach the open picker; the held row (above) is the witness, and a fence would be picker input (unmeasured, chosen by hand on 2026-11-08, 6c5c291d)
     assert!(rig.lines("PICKED:").is_empty(), "{:?}", rig.screen());
 
     // The menu closes, but the capture still fails: the tick keeps it held.
     rig.keys(&["Escape"]);
-    assert!(wait(&|| rig.screen().contains("Ask Codex"), 5000), "{:?}", rig.screen());
+    crate::test_wait::until_saying("rig.screen().contains('Ask Codex')", std::time::Duration::from_millis(5000), || rig.screen().contains("Ask Codex"), || format!("{:?}", rig.screen()));
     crate::projects::delivery::release_closed_pickers();
-    std::thread::sleep(std::time::Duration::from_millis(500));
     assert_eq!(rig.held(), 1, "no successful read, no release");
+    std::thread::sleep(std::time::Duration::from_millis(500)); // grace: the tick must type nothing; the held row (above) is the witness, and a fence's SUBMIT line would break the empty check below (unmeasured, chosen by hand on 2026-11-08, 6c5c291d)
     assert!(rig.lines("SUBMIT:").is_empty(), "{:?}", rig.screen());
 
     // A capture that reads the composer releases it, once.
     crate::projects::delivery::picker_hold::FAIL_CAPTURE.store(false, SeqCst);
     crate::projects::delivery::release_closed_pickers();
-    assert!(wait(&|| rig.lines("SUBMIT:").iter().any(|l| l.contains("unread 2")), 10000), "typed after a good read: {:?}", rig.screen());
-    std::thread::sleep(std::time::Duration::from_millis(500));
+    crate::test_wait::until_saying("typed after a good read", std::time::Duration::from_millis(10000), || rig.lines("SUBMIT:").iter().any(|l| l.contains("unread 2")), || format!("{:?}", rig.screen()));
+    assert_eq!(rig.held(), 0);
+    crate::test_wait::fenced_submitted(&rig.target);
     assert_eq!(rig.lines("SUBMIT:").iter().filter(|l| l.contains("unread 2")).count(), 1, "once: {:?}", rig.screen());
     assert!(rig.lines("PICKED:").is_empty(), "{:?}", rig.screen());
-    assert_eq!(rig.held(), 0);
 }
