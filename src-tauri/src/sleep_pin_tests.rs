@@ -46,8 +46,6 @@ const BASELINE: &[(&str, usize, &str)] = &[
     ("src/projects/page_tests.rs", 1, "test"),
     ("src/projects/projects.rs", 1, "test"),
     ("src/projects/recipe.rs", 4, "test"),
-    ("src/projects/recovery.rs", 36, "test"),
-    ("src/projects/restore_run.rs", 15, "test"),
     ("src/projects/review.rs", 1, "test"),
     ("src/projects/scratch.rs", 5, "test"),
     ("src/projects/spawn.rs", 3, "test"),

@@ -2289,7 +2289,7 @@ mod tests {
     fn wait_starts(p: &Proj, name: &str, n: u32) -> u32 {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
         while starts(p, name) < n && std::time::Instant::now() < deadline {
-            std::thread::sleep(std::time::Duration::from_millis(50));
+            std::thread::sleep(std::time::Duration::from_millis(50));  // wait: the fake CLI logs its n-th start, polled every 50 ms within the 60 s bound; callers assert on the count it returns
         }
         starts(p, name)
     }
@@ -2445,14 +2445,7 @@ mod tests {
 
     fn replace_server(socket: &str) {
         crate::tmux::test_support::destroy_private_server(socket).unwrap();
-        let gone = (0..200).any(|_| {
-            let absent = tmux::run_tmux_on(Some(socket), &["list-sessions"]).is_err_and(|e| tmux::session_confirmed_absent(&e));
-            if !absent {
-                std::thread::sleep(std::time::Duration::from_millis(10));
-            }
-            absent
-        });
-        assert!(gone, "the old server exited");
+        crate::test_wait::until("the old server exited", std::time::Duration::from_secs(10), || tmux::run_tmux_on(Some(socket), &["list-sessions"]).is_err_and(|e| tmux::session_confirmed_absent(&e)));
     }
 
     // ---- the happy path, its controls, and "once per boot" ---------------
@@ -2759,7 +2752,8 @@ mod tests {
         assert_eq!(super::super::telemetry::held_rows(&p.session, "dev").len(), 1);
         // The server-start flush types nothing either.
         super::super::delivery::flush_on_start();
-        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert_eq!(super::super::telemetry::held_rows(&p.session, "dev").len(), 1, "flush_on_start kept it");
+        std::thread::sleep(std::time::Duration::from_millis(300));  // grace: a line flush_on_start typed must not echo on the pane; held_rows() above is the primary witness
         assert!(!screen_of(&pane).contains("TOKEN-ONE"), "nothing typed");
         // Split, the new pane active: still held.
         server.run(&["split-window", "-t", &wid, "/bin/sh"]).unwrap();
@@ -2789,15 +2783,7 @@ mod tests {
         run(&inputs(&socket)).unwrap();
         assert!(held(&p.session, "dev"));
         let _ = server.run(&["kill-server"]);
-        let mut started = Err(String::new());
-        for _ in 0..50 {
-            started = server.run(&["new-session", "-d", "-s", &p.session, "-n", "dev", "/bin/sh"]).map(|_| ());
-            if started.is_ok() {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(100));
-        }
-        started.expect("a new server on the same socket");
+        crate::test_wait::until("a new server starts on the same socket", std::time::Duration::from_secs(10), || server.run(&["new-session", "-d", "-s", &p.session, "-n", "dev", "/bin/sh"]).is_ok());
         // Reuse the hold's own `%N` on the new server: the instance, not the
         // pane id, is what says it is another object.
         let pane = holds(&socket, &p)[0].pane.clone().unwrap().pane_id;
@@ -3813,18 +3799,11 @@ mod tests {
         assert!(!held(&p.session, "dev"));
         assert_eq!(held_rows(&p.session, "dev").len(), 1, "kept for the turn's end");
         server.run(&["send-keys", "-t", &pane, "C-u", "exec cat", "Enter"]).unwrap(); // #77: the restored CLI stands in as cat; a bare shell is a CLI that is not running
-        assert!((0..100).any(|_| tmux::pane_format(&pane, "#{pane_current_command}").as_deref() == Some("cat") || { std::thread::sleep(std::time::Duration::from_millis(50)); false }));
+        crate::test_wait::until("the restored pane runs cat", std::time::Duration::from_secs(10), || tmux::pane_format(&pane, "#{pane_current_command}").as_deref() == Some("cat"));
         record_notification(&p.session, "dev", "completed");
         super::super::delivery::flush(&p.session, "dev");
         assert!(held_rows(&p.session, "dev").is_empty());
-        let typed_in = (0..100).any(|_| {
-            let seen = screen_of(&pane).contains("TOKEN-PR");
-            if !seen {
-                std::thread::sleep(std::time::Duration::from_millis(30));
-            }
-            seen
-        });
-        assert!(typed_in, "flushed into the merged window");
+        crate::test_wait::until("TOKEN-PR flushed into the merged window", std::time::Duration::from_secs(10), || screen_of(&pane).contains("TOKEN-PR"));
     }
 
     /// 3c, the envelope rule (S1, C1 and the no-uuid cell of revision 4):
@@ -4006,8 +3985,8 @@ mod tests {
         }));
         assert_eq!(release_ready(), vec![launch.clone()], "its own window, in its own session: released");
         assert_eq!(stage(), HoldStage::Released);
-        std::thread::sleep(std::time::Duration::from_millis(300));
         assert_eq!(held_rows(&p.session, "dev").len(), 1, "the target changed between the release and the typing: kept");
+        std::thread::sleep(std::time::Duration::from_millis(300));  // grace: a line typed after the release must not echo on either pane; held_rows() above is the primary witness
         assert!(!screen_of(&impostor2.lock().unwrap()).contains("TOKEN-MV") && !screen_of(&pane).contains("TOKEN-MV"), "typed nowhere");
         // Every later ORDINARY flush goes through the same door, bound to
         // the released generation's pane: still held, typed nowhere.
@@ -4015,8 +3994,8 @@ mod tests {
         super::super::delivery::flush_idle(&p.session);
         super::super::delivery::flush_on_start();
         assert!(held(&p.session, "dev"), "the name leads to another object: typing into the slot is barred");
-        std::thread::sleep(std::time::Duration::from_millis(300));
         assert_eq!(held_rows(&p.session, "dev").len(), 1, "an ordinary flush does not bypass the binding");
+        std::thread::sleep(std::time::Duration::from_millis(300));  // grace: a line an ordinary flush typed must not echo on either pane; held() above and held_rows() above are the primary witness
         assert!(!screen_of(&impostor2.lock().unwrap()).contains("TOKEN-MV") && !screen_of(&pane).contains("TOKEN-MV"), "typed nowhere");
         // Back in its own session, but the name still leads to the same-name
         // window first: still no target.
@@ -4028,14 +4007,7 @@ mod tests {
         server.run(&["kill-pane", "-t", &impostor2.lock().unwrap()]).unwrap();
         assert!(!held(&p.session, "dev"), "its own pane where the name leads");
         super::super::delivery::flush(&p.session, "dev");
-        let typed = (0..100).any(|_| {
-            let seen = screen_of(&pane).contains("TOKEN-MV");
-            if !seen {
-                std::thread::sleep(std::time::Duration::from_millis(30));
-            }
-            seen
-        });
-        assert!(typed, "flushed into the hold's own pane");
+        crate::test_wait::until("TOKEN-MV flushed into the hold's own pane", std::time::Duration::from_secs(10), || screen_of(&pane).contains("TOKEN-MV"));
         let _ = server.run(&["kill-session", "-t", "=elsewhere"]);
     }
 
@@ -4383,7 +4355,7 @@ mod tests {
             let (st, why) = window_state(&socket, &a.id, "dev");
             assert_eq!(st, WindowState::Failed, "{change}: {why:?}");
             assert!(why.unwrap_or_default().contains("nothing was typed"), "{change}");
-            std::thread::sleep(std::time::Duration::from_millis(300));
+            std::thread::sleep(std::time::Duration::from_millis(300));  // grace: a wrong launch must not log a start; the state Failed with nothing typed above is the witness (300 ms unmeasured, chosen by hand on 2026-10-19, shorter than the seconds a correct start can take, wait_starts)
             assert_eq!(starts(&a, "dev"), 0, "{change}: the launch went nowhere");
             assert_eq!(names(&server, &other.session).into_iter().filter(|n| n == "sh1").count(), 1, "{change}: the other session's window is intact");
             drop(server);
@@ -5191,7 +5163,7 @@ mod tests {
         assert_eq!(windows(&server, &p.session).iter().filter(|(n, _)| n.starts_with("tmm-r-")).count(), 1, "the window is left, under its placeholder name");
         let after = windows(&server, &p.session);
         assert!(before.iter().filter(|(n, _)| n.ends_with("-0")).all(|w| after.contains(w)), "same pane pid");
-        std::thread::sleep(std::time::Duration::from_millis(300));
+        std::thread::sleep(std::time::Duration::from_millis(300));  // grace: a retyped launch must not log a second start; LaunchUnknown and the same pane pid above are the witness (300 ms unmeasured, chosen by hand on 2026-10-19, shorter than the seconds a correct start can take, wait_starts)
         assert_eq!(starts(&p, "dev"), 1, "never retyped");
         assert_eq!(std::fs::read_to_string(p.ws.join(".tmm/agents/dev/fake.sh.log")).unwrap(), cli_pids, "the same CLI process");
         // A third pass: the closed batch leaves it as it is.
@@ -5292,7 +5264,7 @@ mod tests {
         run(&inputs(&socket)).unwrap();
         set_hook(None);
         assert_eq!(window_state(&socket, &p.id, "dev").0, WindowState::LaunchUnknown);
-        std::thread::sleep(std::time::Duration::from_millis(500));
+        std::thread::sleep(std::time::Duration::from_millis(500));  // grace: a launch whose Enter never ran must not log a start; LaunchUnknown above is the witness (500 ms unmeasured, chosen by hand on 2026-10-19, shorter than the seconds a correct start can take, wait_starts)
         assert_eq!(starts(&p, "dev"), 0, "the Enter never ran: the CLI never started");
         let before = windows(&server, &p.session);
         run(&inputs(&socket)).unwrap();
@@ -5985,13 +5957,9 @@ mod tests {
             move || continue_schedule(i, Start::Pass(lease, batch))
         });
         // Its first pass halts; while it waits for the next, a person continues.
-        let a = loop {
-            match admit_manual(&socket, Some("boot-after"), false) {
-                Ok(a) => break a,
-                Err(e) if e == BUSY => std::thread::sleep(std::time::Duration::from_millis(50)),
-                Err(e) => panic!("{e}"),
-            }
-        };
+        let mut a = None;
+        crate::test_wait::until("a person's continue is admitted while the halted pass waits", std::time::Duration::from_secs(30), || match admit_manual(&socket, Some("boot-after"), false) { Ok(x) => { a = Some(x); true } Err(e) if e == BUSY => false, Err(e) => panic!("{e}") });
+        let a = a.unwrap();
         set_hook(None);
         assert_eq!((a.mode, a.batch.attempt), ("continue", 1));
         drop(a.lease);
@@ -6040,16 +6008,8 @@ mod tests {
                 let i = inputs(&socket);
                 move || continue_schedule(i, Start::Observe)
             });
-            while !took.load(std::sync::atomic::Ordering::SeqCst) {
-                std::thread::sleep(std::time::Duration::from_millis(20));
-            }
-            let lock = || loop {
-                match OwnerLock::try_acquire().unwrap() {
-                    Some(l) => break l,
-                    None => std::thread::sleep(std::time::Duration::from_millis(20)),
-                }
-            };
-            drop(lock()); // its takeover pass is over
+            crate::test_wait::until("the schedule took the owner lock", std::time::Duration::from_secs(30), || took.load(std::sync::atomic::Ordering::SeqCst));
+            crate::test_wait::until("its takeover pass is over (the owner lock is free again)", std::time::Duration::from_secs(30), || OwnerLock::try_acquire().unwrap().is_some());
             match person {
                 "continue" => {
                     let a = admit_manual(&socket, Some("boot-after"), false).unwrap();

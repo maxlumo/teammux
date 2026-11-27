@@ -1341,10 +1341,10 @@ mod tests {
             std::process::Command::new("tmux").args(["new-window", "-d", "-t", &session, "-n", name, "-c", &ws.to_string_lossy(), &show(file)]).status().unwrap();
         }
         super::super::adopt(&session, Some("rec-claude-test")).expect("adopt");
-        std::thread::sleep(std::time::Duration::from_millis(300));
+        for (w, f) in [("cl", &paint), ("quoted", &quoted), ("ki", &paint)] { crate::test_wait::painted(&format!("{session}:{w}"), f); }
         check_once();
         check_once();
-        std::thread::sleep(std::time::Duration::from_millis(500));
+        crate::test_wait::got(&format!("{session}:cl")); // the absence on quoted and ki is read after this positive witness of the same ticks
         let pane = |w: &str| crate::tmux::capture_pane_plain(&format!("{session}:{w}"), Some(0)).unwrap_or_default();
         let (cl, q, ki) = (pane("cl"), pane("quoted"), pane("ki"));
         let notes: Vec<String> = super::super::telemetry::recent_events(&session, 0).into_iter().map(|e| e.text).filter(|t| t.starts_with("auto-continue")).collect();
@@ -1425,13 +1425,13 @@ mod tests {
         let current = || super::super::restore_hold::with_store_for_test(|s| s.project_holds(&socket, &id)).unwrap().pop().unwrap();
         let screen = || crate::tmux::capture_pane_plain(&pane, Some(0)).unwrap_or_default();
         let notes = || -> Vec<String> { super::super::telemetry::recent_events(&session, 0).into_iter().map(|e| e.text).filter(|t| t.starts_with("auto-continue")).collect() };
-        std::thread::sleep(std::time::Duration::from_millis(300));
+        crate::test_wait::painted(&pane, &paint);
         // ARMED: the door refuses, twice over two ticks.
         check_once();
         check_once();
-        std::thread::sleep(std::time::Duration::from_millis(300));
-        assert!(!screen().contains("\ncontinue"), "a restoring window gets nothing: {:?}", screen());
         assert!(notes().is_empty(), "{:?}", notes());
+        std::thread::sleep(std::time::Duration::from_millis(300));  // grace: a key the two ticks typed must not echo on the painted pane; notes() above is the primary witness
+        assert!(!screen().contains("\ncontinue"), "a restoring window gets nothing: {:?}", screen());
         // RELEASED, respawned between the door's resolve and its write.
         let armed = current();
         assert!(super::super::restore_hold::with_store_for_test(|s| s.install_hold(&armed, &uuid::Uuid::new_v4().to_string(), super::super::store::HoldStage::Released, armed.pane.as_ref().unwrap(), 1)).unwrap());
@@ -1443,18 +1443,18 @@ mod tests {
         });
         check_once();
         assert!(crate::tmux::BEFORE_GUARDED_WRITE.with(|h| h.borrow().is_none()), "the write was guarded");
-        std::thread::sleep(std::time::Duration::from_millis(300));
+        std::thread::sleep(std::time::Duration::from_millis(300));  // grace: the respawned process must not echo a key from the guarded write; the seam ran (asserted above)
         assert!(!screen().contains("\ncontinue"), "the respawned process got neither the text nor the Enter: {:?}", screen());
         // Its identity no longer reads (same %id, another process): refused.
         check_once();
-        std::thread::sleep(std::time::Duration::from_millis(300));
-        assert!(!screen().contains("\ncontinue"), "{:?}", screen());
         assert!(notes().is_empty(), "{:?}", notes());
+        std::thread::sleep(std::time::Duration::from_millis(300));  // grace: a key the refused tick typed must not echo on the pane; notes() above is the primary witness
+        assert!(!screen().contains("\ncontinue"), "{:?}", screen());
         // No hold: the ordinary path, with the whole budget intact.
         let gone = current().launch;
         assert!(super::super::restore_hold::with_store_for_test(|s| s.retire_hold_if(&gone)).unwrap());
         check_once();
-        std::thread::sleep(std::time::Duration::from_millis(500));
+        crate::test_wait::got(&pane);
         assert!(screen().contains("\ncontinue"), "the window is ordinary again: {:?}", screen());
         assert_eq!(notes(), vec!["auto-continue 1/4 — Bedrock 5xx in cl".to_string()], "the refusals spent nothing");
     }
@@ -1523,11 +1523,10 @@ mod tests {
         for (name, _, _) in &screens {
             super::super::telemetry::record_prompt(&session, name, &format!("[tmm chat 2026-10-15 12:32] maker: @{name} go"));
         }
-        std::thread::sleep(std::time::Duration::from_millis(300));
+        for (n, _, _) in &screens { crate::test_wait::painted(&format!("{session}:{n}"), &ws.join(format!("{n}.txt"))); }
         let typed_before: Vec<String> = screens.iter().map(|(n, _, _)| crate::tmux::capture_pane_plain(&format!("{session}:{n}"), Some(0)).unwrap_or_default()).collect();
         check_once();
         check_once();
-        std::thread::sleep(std::time::Duration::from_millis(300));
         let st = |w: &str| { let s = super::super::telemetry::derive(&session, w, 0); (s.state, s.detail) };
         assert_eq!(st("cx"), ("idle".to_string(), "auth_expired".to_string()));
         assert_eq!(st("ki"), ("idle".to_string(), "conversation_blocked".to_string()));
@@ -1535,6 +1534,7 @@ mod tests {
         let ends: Vec<(String, String)> = super::super::telemetry::recent_events(&session, 0).into_iter()
             .filter(|e| e.kind == "notif").map(|e| (e.window, e.tool)).collect();
         assert_eq!(ends, [("cx".to_string(), "auth_expired".to_string()), ("ki".to_string(), "conversation_blocked".to_string())], "one end each over two ticks");
+        std::thread::sleep(std::time::Duration::from_millis(300));  // grace: a key the two ticks typed must not echo on the painted panes; the states and ends above are the primary witness
         for ((name, _, _), before) in screens.iter().zip(&typed_before) {
             let now = crate::tmux::capture_pane_plain(&format!("{session}:{name}"), Some(0)).unwrap_or_default();
             assert_eq!(&now, before, "{name}: nothing typed");
@@ -1620,11 +1620,10 @@ mod tests {
         ].iter().map(|v| format!("\n{v}")).collect::<String>();
         use std::io::Write as _;
         std::fs::OpenOptions::new().append(true).open(&rollout_file).unwrap().write_all(own.as_bytes()).unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(300));
+        crate::test_wait::painted(&format!("{session}:cx"), &ws.join("cx.txt"));
         let typed_before = crate::tmux::capture_pane_plain(&format!("{session}:cx"), Some(0)).unwrap_or_default();
         check_once();
         check_once();
-        std::thread::sleep(std::time::Duration::from_millis(300));
         let text = "unexpected status 413 Payload Too Large: Failed to buffer the request body: length limit exceeded, url: https://gw.example/v1/responses";
         let st = tm::derive(&session, "cx", 0);
         assert_eq!((st.state.as_str(), st.detail.as_str(), st.error.as_str()), ("idle", "provider_failed", text));
@@ -1635,6 +1634,7 @@ mod tests {
             assert_eq!(posts.len(), 1, "one notice: {posts:?}");
             assert_eq!(posts[0], ("cx".to_string(), format!("[tmm] stopped on a provider error a person must clear: {text}"), vec!["maker".to_string(), "human".to_string()]));
         }
+        std::thread::sleep(std::time::Duration::from_millis(300));  // grace: a key the two ticks typed must not echo on the painted pane; the state and ends above are the primary witness
         assert_eq!(crate::tmux::capture_pane_plain(&format!("{session}:cx"), Some(0)).unwrap_or_default(), typed_before, "nothing typed");
         // A newer prompt over the same rollout: the old error never ends it.
         let next = "01a1ac71-0000-7000-8000-000000000002";
@@ -1761,7 +1761,7 @@ mod tests {
         for w in ["kr", "kq"] {
             tm::record_notification_with(&session, w, "completed", crate::backends::EndQuality::Said);
         }
-        std::thread::sleep(std::time::Duration::from_millis(300));
+        for (n, _, _) in &screens { crate::test_wait::painted(&format!("{session}:{n}"), &ws.join(format!("{n}.txt"))); }
         let st = |w: &str| { let s = tm::derive(&session, w, 0); (s.state, s.detail) };
         let ends = |w: &str| tm::recent_events(&session, 0).into_iter().filter(|e| e.window == w && e.kind == "notif" && e.text == "failed").count();
         let paused = |w: &str| tm::recent_events(&session, 0).into_iter().filter(|e| e.window == w && e.text.starts_with("auto-continue paused")).count();
@@ -1805,7 +1805,7 @@ mod tests {
         tm::record_prompt(&session, "ki", "[tmm chat 2026-10-16 02:42] human: @ki C");
         std::fs::write(ws.join("ki2.txt"), HIGH_TRAFFIC_SCREEN.replace("ef8dd12f-668e-4cdb-a8a7-7ecc7baa4146", "0a1b2c3d-4e5f-6071-8293-a4b5c6d7e8f9")).unwrap();
         std::process::Command::new("tmux").args(["respawn-pane", "-k", "-t", &format!("{session}:ki"), &format!("cat {}; cat", ws.join("ki2.txt").display())]).status().unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(300));
+        crate::test_wait::painted(&format!("{session}:ki"), &ws.join("ki2.txt"));
         // The moved version settles over one tick first (board #473,
         // `Tracker::bind`): a new failure is read on the second.
         check_once();
@@ -3246,13 +3246,13 @@ mod tests {
             std::process::Command::new("tmux").args(["new-window", "-d", "-t", &session, "-n", name, "-c", &ws.to_string_lossy(), &show(&f)]).status().unwrap();
         }
         super::super::adopt(&session, Some("rec-473-test")).expect("adopt");
-        std::thread::sleep(std::time::Duration::from_millis(300));
+        for (w, f) in [("conn", idle.clone()), ("flip", busy.clone()), ("live", ws.join("live.txt")), ("wrap", ws.join("wrap.txt")), ("spill", ws.join("spill.txt"))] { crate::test_wait::painted(&format!("{session}:{w}"), &f); }
         let notes = || -> Vec<String> {
             super::super::telemetry::recent_events(&session, 0).into_iter().map(|e| e.text).filter(|t| t.starts_with("auto-continue")).collect()
         };
         check_once();
         check_once();
-        std::thread::sleep(std::time::Duration::from_millis(500));
+        crate::test_wait::got(&format!("{session}:conn")); // flip's absence is read after this positive witness of the same ticks
         let pane = |w: &str| crate::tmux::capture_pane_plain(&format!("{session}:{w}"), Some(0)).unwrap_or_default();
         assert!(pane("conn").contains("\ncontinue"), "the idle pane got the key: {:?}", pane("conn"));
         assert!(!pane("flip").contains("\ncontinue"), "a busy pane gets nothing");
@@ -3264,9 +3264,9 @@ mod tests {
         assert_eq!(got, ["auto-continue 1/4 — connection interrupted in conn", "auto-continue 1/4 — connection interrupted in live", "auto-continue 1/4 — connection interrupted in wrap", "auto-continue 1/4 — network error in spill"], "one send each over two ticks, named");
         // The busy pane's turn ends: the same error is now the newest block.
         std::process::Command::new("tmux").args(["respawn-pane", "-k", "-t", &format!("{session}:flip"), &show(&idle)]).status().unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(300));
+        crate::test_wait::painted(&format!("{session}:flip"), &idle);
         check_once();
-        std::thread::sleep(std::time::Duration::from_millis(500));
+        crate::test_wait::got(&format!("{session}:flip"));
         assert!(pane("flip").contains("\ncontinue"), "now it gets the key: {:?}", pane("flip"));
         assert_eq!(notes().iter().filter(|n| n.ends_with(" in flip")).collect::<Vec<_>>(), ["auto-continue 1/4 — connection interrupted in flip"], "its first attempt, at once: the busy ticks spent nothing");
     }
@@ -3294,7 +3294,7 @@ mod tests {
             return;
         }
         super::super::adopt(&session, Some("rec-473s-test")).expect("adopt");
-        std::thread::sleep(std::time::Duration::from_millis(300));
+        crate::test_wait::painted(&format!("{session}:st"), &idle);
         let notes = || -> Vec<String> {
             super::super::telemetry::recent_events(&session, 0).into_iter().map(|e| e.text).filter(|t| t.starts_with("auto-continue")).collect()
         };
@@ -3305,13 +3305,13 @@ mod tests {
             }))
         });
         check_once();
-        std::thread::sleep(std::time::Duration::from_millis(400));
         assert!(AFTER_DECIDE.with(|f| f.borrow().is_none()), "the seam ran");
-        assert!(!pane().contains("\ncontinue"), "a stale screen types nothing");
         assert!(notes().is_empty(), "nothing recorded");
         assert_eq!(tracker().lock().unwrap().send_mark(&session, "st", "1|"), SendMark::default(), "the send was taken back whole");
+        std::thread::sleep(std::time::Duration::from_millis(400));  // grace: a key the stale tick typed must not echo on the pane; the seam and notes() above are the primary witness
+        assert!(!pane().contains("\ncontinue"), "a stale screen types nothing");
         check_once();
-        std::thread::sleep(std::time::Duration::from_millis(400));
+        crate::test_wait::got(&format!("{session}:st"));
         assert!(pane().contains("\ncontinue"), "the next tick types: {:?}", pane());
         assert_eq!(notes(), ["auto-continue 1/4 — connection interrupted in st"], "the FIRST attempt, at once");
     }
@@ -3392,13 +3392,13 @@ mod tests {
         super::super::adopt(&session, Some("rec-473c-test")).expect("adopt");
         let respawn = |f: &std::path::Path| {
             std::process::Command::new("tmux").args(["respawn-pane", "-k", "-t", &format!("{session}:cf"), &show(f)]).status().unwrap();
-            std::thread::sleep(std::time::Duration::from_millis(300));
+            crate::test_wait::painted(&format!("{session}:cf"), f);
         };
         let notes = || -> Vec<String> {
             super::super::telemetry::recent_events(&session, 0).into_iter().map(|e| e.text).filter(|t| t.starts_with("auto-continue")).collect()
         };
         let attempts = || tracker().lock().unwrap().map.get(&(session.clone(), "cf".to_string())).map(|r| r.attempts);
-        std::thread::sleep(std::time::Duration::from_millis(300));
+        crate::test_wait::painted(&format!("{session}:cf"), &idle);
         check_once();
         assert_eq!(notes(), ["auto-continue 1/4 — connection interrupted in cf"]);
         // No hook followed the keystrokes. The pane goes busy for two ticks.
@@ -3409,9 +3409,9 @@ mod tests {
         // The same idle screen again: the same incident, inside its backoff.
         respawn(&idle);
         check_once();
-        std::thread::sleep(std::time::Duration::from_millis(400));
         assert_eq!(notes().len(), 1, "no second send: attempt 2 waits out its 30 s");
         assert_eq!(attempts(), Some(1));
+        std::thread::sleep(std::time::Duration::from_millis(400));  // grace: a second key must not echo on the respawned pane; notes() and attempts() above are the primary witness
         assert!(!crate::tmux::capture_pane_plain(&format!("{session}:cf"), Some(0)).unwrap_or_default().contains("\ncontinue"), "the respawned idle pane got no key");
         // Real progress after the send, seen from a busy screen: said once.
         super::super::telemetry::record_tool(&session, "cf", "execute_bash", "ls");
@@ -3465,14 +3465,14 @@ mod tests {
                 tm::recent_events(&session, 0).into_iter().map(|e| e.text).filter(|t| t.starts_with("auto-continue")).collect()
             };
             tm::record_prompt(&session, "kr", "[tmm chat 2026-10-27 17:24] human: @kr reply with the word ok");
-            std::thread::sleep(std::time::Duration::from_millis(300));
+            crate::test_wait::painted(&format!("{session}:kr"), &ws.join("s0.txt"));
             check_once();
             assert_eq!(notes().len(), 1, "{rows} rows: the first failure");
             for n in 1..4 {
                 // kiro accepts our continue; the resumed turn fails again.
                 tm::record_prompt(&session, "kr", "continue");
                 std::process::Command::new("tmux").args(["respawn-pane", "-k", "-t", &format!("{session}:kr"), &file(n)]).status().unwrap();
-                std::thread::sleep(std::time::Duration::from_millis(300));
+                crate::test_wait::painted(&format!("{session}:kr"), &ws.join(format!("s{n}.txt")));
                 check_once();
                 assert_eq!(notes().len(), n, "{rows} rows, failure {}: the moved turn settles first", n + 1);
                 check_once();
@@ -3518,13 +3518,13 @@ mod tests {
         }
         super::super::adopt(&session, Some("rec-473r-test")).expect("adopt");
         let notes = || tm::recent_events(&session, 0).into_iter().filter(|e| e.text.starts_with("auto-continue")).count();
-        std::thread::sleep(std::time::Duration::from_millis(300));
+        crate::test_wait::painted(&format!("{session}:kr"), &ws.join("a.txt"));
         check_once();
         assert_eq!(notes(), 1);
         for (name, text, rows) in [("b.txt", ROWA_1, "24"), ("c.txt", ROWA_3, "52"), ("d.txt", ROWA_2, "40")] {
             std::process::Command::new("tmux").args(["resize-window", "-t", &format!("{session}:kr"), "-y", rows]).status().unwrap();
             std::process::Command::new("tmux").args(["respawn-pane", "-k", "-t", &format!("{session}:kr"), &file(name, text)]).status().unwrap();
-            std::thread::sleep(std::time::Duration::from_millis(300));
+            crate::test_wait::painted(&format!("{session}:kr"), &ws.join(name));
             check_once();
             check_once();
             assert_eq!(notes(), 1, "{name}: a repaint is no failure");
@@ -3640,7 +3640,7 @@ mod tests {
         }
         let ends = || tm::recent_events(&session, 0).into_iter().filter(|e| e.kind == "notif" && e.text == "failed").count();
         let notes = || tm::recent_events(&session, 0).into_iter().filter(|e| e.text.starts_with("auto-continue")).map(|e| e.text).collect::<Vec<_>>();
-        std::thread::sleep(std::time::Duration::from_millis(300));
+        crate::test_wait::painted(&format!("{session}:kx"), &idle);
         let before = tm::turn_version(&session, "kx");
         check_once();
         assert_eq!(ends(), 1, "the give-up records its end");
@@ -3685,10 +3685,10 @@ mod tests {
         super::super::adopt(&session, Some("rec-473p-test")).expect("adopt");
         let respawn = |f: &std::path::Path| {
             std::process::Command::new("tmux").args(["respawn-pane", "-k", "-t", &format!("{session}:kp"), &show(f)]).status().unwrap();
-            std::thread::sleep(std::time::Duration::from_millis(300));
+            crate::test_wait::painted(&format!("{session}:kp"), f);
         };
         let notes = || tm::recent_events(&session, 0).into_iter().filter(|e| e.text.starts_with("auto-continue")).map(|e| e.text).collect::<Vec<_>>();
-        std::thread::sleep(std::time::Duration::from_millis(300));
+        crate::test_wait::painted(&format!("{session}:kp"), &idle);
         check_once();
         assert_eq!(notes(), ["auto-continue 1/4 — connection interrupted in kp"]);
         tm::record_prompt(&session, "kp", "continue");
@@ -3700,9 +3700,9 @@ mod tests {
         for _ in 0..3 {
             check_once();
         }
-        std::thread::sleep(std::time::Duration::from_millis(400));
         assert_eq!(notes(), ["auto-continue 1/4 — connection interrupted in kp", "auto-continue took effect — kp is working again"], "nothing more");
         assert_eq!(incident_confirmed_for_test(&session, "kp"), Some(true), "the confirmed record kept");
+        std::thread::sleep(std::time::Duration::from_millis(400));  // grace: a key the three ticks typed must not echo on the pane; notes() above is the primary witness
         assert!(!crate::tmux::capture_pane_plain(&format!("{session}:kp"), Some(0)).unwrap_or_default().contains("\ncontinue"), "nothing typed");
         tracker().lock().unwrap().retain_windows(&session, &[]);
     }
@@ -3782,11 +3782,11 @@ mod tests {
         super::super::adopt(&session, Some("rec-473d-test")).expect("adopt");
         let respawn = |cmd: String| {
             std::process::Command::new("tmux").args(["respawn-pane", "-k", "-t", &format!("{session}:kd"), &cmd]).status().unwrap();
-            std::thread::sleep(std::time::Duration::from_millis(300));
+            crate::test_wait::painted(&format!("{session}:kd"), std::path::Path::new(cmd.trim_start_matches("cat ").trim_end_matches("; cat")));
         };
         let sends = || tm::recent_events(&session, 0).into_iter().filter(|e| e.text.starts_with("auto-continue 1/4")).count();
         let said = || tm::recent_events(&session, 0).into_iter().filter(|e| e.text.contains("took effect")).count();
-        std::thread::sleep(std::time::Duration::from_millis(300));
+        crate::test_wait::painted(&format!("{session}:kd"), &ws.join("idle.txt"));
         tm::record_prompt(&session, "kd", "[tmm chat 2026-10-27 13:00] human: @kd go");
         check_once();
         assert_eq!(sends(), 1);
@@ -3867,7 +3867,7 @@ mod tests {
         let target = format!("{session}:kg");
         let visible = || crate::tmux::capture_pane_plain(&target, Some(0)).unwrap_or_default();
         let sends = || tm::recent_events(&session, 0).into_iter().filter(|e| e.text.starts_with("auto-continue 1/4")).count();
-        std::thread::sleep(std::time::Duration::from_millis(300));
+        crate::test_wait::painted(&target, &f);
         let older = "b9b4f1e3-b712-42d8-8fa7-c85cafbd6085";
         assert!(!visible().contains(older), "at 30 rows the older error is above the screen");
         tm::record_prompt(&session, "kg", "[tmm chat 2026-10-27 13:00] human: @kg go");
@@ -3878,7 +3878,7 @@ mod tests {
         check_once();
         assert_eq!(incident_confirmed_for_test(&session, "kg"), Some(true));
         std::process::Command::new("tmux").args(["resize-window", "-t", &target, "-y", "60"]).status().unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(400));
+        crate::test_wait::until("the 60-row capture shows the older Request ID", std::time::Duration::from_secs(10), || visible().contains(older));
         let grown = visible();
         let reading = reading_within("kiro", &grown, 400).expect("still an error screen");
         assert!(reading.ids.iter().any(|i| i == older), "the taller capture re-exposes the older Request ID: {:?}", reading.ids);
@@ -4054,7 +4054,7 @@ mod tests {
         }
         super::super::adopt(&session, Some("rec-473f-test")).expect("adopt");
         let notes = || tm::recent_events(&session, 0).into_iter().filter(|e| e.text.starts_with("auto-continue")).map(|e| e.text).collect::<Vec<_>>();
-        std::thread::sleep(std::time::Duration::from_millis(300));
+        crate::test_wait::painted(&format!("{session}:kf"), &idle);
         tm::record_prompt(&session, "kf", "[tmm chat 2026-10-28 15:00] human: @kf go");
         tm::record_tool(&session, "kf", "execute_bash", "sleep 15");
         check_once();

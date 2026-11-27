@@ -14,9 +14,25 @@ pub(crate) fn until(what: &str, within: Duration, mut fact: impl FnMut() -> bool
     }
 }
 
+/// The pane `target`, running `cat <screen>; cat`, shows its fixture: its last non-blank line
+/// (board #159 B2, the recovery tests' fact before a tick). The marker must be a line the pane
+/// did not show before this paint: a pane `respawn-pane -k` restarts is cleared first (measured,
+/// tmux 3.2a; pinned below), so a respawned pane cannot answer from its old paint; a pane that
+/// is repainted WITHOUT a respawn needs a last line unique to the new screen.
+pub(crate) fn painted(target: &str, screen: &std::path::Path) {
+    let text = std::fs::read_to_string(screen).unwrap();
+    let last = text.lines().map(str::trim).filter(|l| !l.is_empty()).last().unwrap_or_default().to_string();
+    until(&format!("{target} shows its fixture"), Duration::from_secs(10), || crate::tmux::capture_pane_plain(target, Some(0)).unwrap_or_default().contains(&last));
+}
+
+/// The key an auto-continue typed has echoed on `target` (board #159 B2, the fact after a tick).
+pub(crate) fn got(target: &str) {
+    until(&format!("{target} got the continue key"), Duration::from_secs(10), || crate::tmux::capture_pane_plain(target, Some(0)).unwrap_or_default().contains("\ncontinue"));
+}
+
 #[cfg(test)]
 mod tests {
-    use super::until;
+    use super::{painted, until};
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::Arc;
     use std::time::Duration;
@@ -39,5 +55,30 @@ mod tests {
     #[should_panic(expected = "for: a fact that never holds")]
     fn past_its_deadline_it_fails_saying_what_it_waited_for() {
         until("a fact that never holds", Duration::from_millis(50), || false);
+    }
+
+    /// Board #159 B2 (reviewer note 54; validator-2 note 60): painted() reads a shared last line
+    /// only off the NEW paint, because a respawned pane is cleared first. Two screens with the
+    /// same tail, the new one held behind a FIFO so the order old -> cleared -> new is MADE: the
+    /// old tail shows, the respawn clears it while the new paint waits, then painted() sees new.
+    #[test]
+    fn a_respawned_pane_is_cleared_so_painted_waits_for_the_new_screen() {
+        let mut scratch = crate::tmux::Scratch::new("tw-painted");
+        let session = scratch.session("s");
+        let ws = std::path::PathBuf::from(scratch.path());
+        let (old, new, gate) = (ws.join("old.txt"), ws.join("new.txt"), ws.join("gate"));
+        std::fs::write(&old, "OLD SCREEN\nshared tail line\n").unwrap();
+        std::fs::write(&new, "NEW SCREEN\nshared tail line\n").unwrap();
+        let target = format!("{session}:w");
+        let tmux = |a: &[&str]| assert!(std::process::Command::new("tmux").args(a).status().unwrap().success(), "{a:?}");
+        tmux(&["new-session", "-d", "-x", "60", "-y", "10", "-s", &session, "-n", "w", &format!("cat {}; cat", old.display())]);
+        let screen = || crate::tmux::capture_pane_plain(&target, Some(0)).unwrap_or_default();
+        until("the old screen shows", Duration::from_secs(10), || screen().contains("OLD SCREEN") && screen().contains("shared tail line"));
+        assert!(std::process::Command::new("mkfifo").arg(&gate).status().unwrap().success());
+        tmux(&["respawn-pane", "-k", "-t", &target, &format!("read go < {}; cat {}; cat", gate.display(), new.display())]);
+        assert!(!screen().contains("shared tail line"), "the respawn cleared the old paint: {:?}", screen());
+        std::fs::write(&gate, "go\n").unwrap(); // opens when the new process reads: the new paint starts now
+        painted(&target, &new);
+        assert!(screen().contains("NEW SCREEN") && !screen().contains("OLD SCREEN"), "{:?}", screen());
     }
 }
