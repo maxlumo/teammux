@@ -28,7 +28,6 @@ use std::path::{Path, PathBuf};
 /// file (relative to src-tauri) → (unmarked sleep lines today, where they are). Lower a row when a
 /// sleep is replaced by `test_wait::until` or marked; never raise one.
 const BASELINE: &[(&str, usize, &str)] = &[
-    ("src/agent_notifications.rs", 41, "test"),
     ("src/backends/dsh.rs", 10, "test"),
     ("src/backends/kiro.rs", 1, "test"),
     ("src/backends/readiness.rs", 8, "test"),

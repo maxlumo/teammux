@@ -6,10 +6,16 @@
 use std::time::{Duration, Instant};
 
 /// Re-read `fact` until it holds; past `within`, fail with `what`.
-pub(crate) fn until(what: &str, within: Duration, mut fact: impl FnMut() -> bool) {
+pub(crate) fn until(what: &str, within: Duration, fact: impl FnMut() -> bool) {
+    until_saying(what, within, fact, String::new);
+}
+
+/// `until`, whose failure also says what `why` reads at the deadline (a rig's diagnosis, board
+/// #159 B3): the fact first, then the state that explains it.
+pub(crate) fn until_saying(what: &str, within: Duration, mut fact: impl FnMut() -> bool, why: impl Fn() -> String) {
     let deadline = Instant::now() + within;
     while !fact() {
-        assert!(Instant::now() < deadline, "waited {within:?} for: {what}");
+        assert!(Instant::now() < deadline, "waited {within:?} for: {what}{}", Some(why()).filter(|w| !w.is_empty()).map(|w| format!(": {w}")).unwrap_or_default());
         std::thread::sleep(Duration::from_millis(10)); // wait: the poll step of this one bounded wait
     }
 }

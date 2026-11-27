@@ -2074,17 +2074,9 @@ mod tests {
         stdin
             .write_all(b"{\"hook_event_name\":\"Stop\"}\n")
             .unwrap();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
-        let status = loop {
-            if let Some(status) = child.try_wait().unwrap() {
-                break status;
-            }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "helper waited for stdin EOF"
-            );
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        };
+        let mut status = None;
+        crate::test_wait::until("the helper exits without waiting for stdin EOF", std::time::Duration::from_secs(1), || { status = child.try_wait().unwrap(); status.is_some() });
+        let status = status.unwrap();
         assert!(status.success());
         drop(stdin);
 
@@ -3650,15 +3642,15 @@ mod tests {
     /// decided by the simulation and never by the host's scheduling.
     trait RigClock {
         fn now(&self) -> std::time::Instant;
-        fn sleep(&self, d: std::time::Duration);
+        fn sleep(&self, d: std::time::Duration);  // wait: the rig clock step: real for the drop, simulated in the fixtures
     }
     struct RealClock;
     impl RigClock for RealClock {
         fn now(&self) -> std::time::Instant {
             std::time::Instant::now()
         }
-        fn sleep(&self, d: std::time::Duration) {
-            std::thread::sleep(d)
+        fn sleep(&self, d: std::time::Duration) {  // wait: RealClock spends d on the wall clock
+            std::thread::sleep(d)  // wait: the real clock spends d on the wall clock (the drop)
         }
     }
 
@@ -3670,7 +3662,7 @@ mod tests {
                 if seen == Liveness::Gone || clock.now() >= deadline {
                     return seen;
                 }
-                clock.sleep(std::time::Duration::from_millis(50));
+                clock.sleep(std::time::Duration::from_millis(50));  // wait: the next liveness read through the rig clock, every 50 ms within the settle budget
             }
         };
         match wait(&mut observe) {
@@ -3743,7 +3735,7 @@ mod tests {
                 llm.join("lib/index.js"),
                 format!(
                     "import {{ randomUUID }} from 'node:crypto'\nimport fs from 'node:fs'\nconst dir = {dir}\n\
-                     if (fs.existsSync(`${{dir}}/factory-hold`)) while (!fs.existsSync(`${{dir}}/factory-go`)) await new Promise((r) => setTimeout(r, 30))\n\
+                     if (fs.existsSync(`${{dir}}/factory-hold`)) {{ fs.writeFileSync(`${{dir}}/factory-waiting`, ''); while (!fs.existsSync(`${{dir}}/factory-go`)) await new Promise((r) => setTimeout(r, 30)) }}\n\
                      export function createUserMessage(input) {{ return Object.freeze({{ ...input, id: randomUUID(), role: 'user' }}) }}\n",
                     dir = serde_json::to_string(&ws.to_string_lossy()).unwrap(),
                 ),
@@ -3764,7 +3756,7 @@ mod tests {
                 format!(
                     "p=$(cat)\nkind=other\ncase \"$p\" in *UserPromptSubmit*) kind=prompt ;; *'\"Stop\"'*) kind=stop ;; esac\n\
                      f={ws}/mode-$kind\nm=$(head -n 1 $f 2>/dev/null)\n[ -e $f ] && {{ tail -n +2 $f > $f.n; mv $f.n $f; [ -s $f ] || rm -f $f; }}\n\
-                     case \"$m\" in\n  hold) sleep 1.5 ;;\n  hang) sleep 10 ;;\n  fail) exit 1 ;;\n  late) ( sleep 4; printf '%s\\n' \"$p\" | {helper} ) >/dev/null 2>&1 & exit 1 ;;\nesac\n\
+                     case \"$m\" in\n  hold) sleep 1.5 ;;\n  gate) : > {ws}/held-$kind; i=0; while [ ! -e {ws}/go-$kind ] && [ $i -lt 50 ]; do sleep 0.05; i=$((i+1)); done; [ -e {ws}/go-$kind ] || {{ : > {ws}/gate-expired-$kind; exit 1; }}; : > {ws}/released-$kind ;;\n  hang) sleep 10 ;;\n  fail) exit 1 ;;\n  late) ( sleep 4; printf '%s\\n' \"$p\" | {helper} ) >/dev/null 2>&1 & exit 1 ;;\nesac\n\
                      printf '%s\\n' \"$p\" | {helper}\n",
                     ws = q(&ws),
                 ),
@@ -4095,15 +4087,13 @@ mod tests {
         }
         /// `dsh::tests::wait_for` that says, on a timeout, what the rig
         /// looked like (`diagnose`).
-        fn wait_for(&self, what: &str, secs: u64, mut f: impl FnMut() -> bool) {
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(secs);
-            while std::time::Instant::now() < deadline {
-                if f() {
-                    return;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(50));
-            }
-            panic!("timed out waiting for {what}: {}", self.diagnose());
+        fn wait_for(&self, what: &str, secs: u64, f: impl FnMut() -> bool) {
+            crate::test_wait::until_saying(what, std::time::Duration::from_secs(secs), f, || self.diagnose());
+        }
+        /// The fact, re-read after each consumption of the inbox (board #159 B3: one door for
+        /// what seven tests copied); a timeout names the fact, then what the rig looked like.
+        fn consume_until(&self, what: &str, f: &dyn Fn() -> bool) {
+            crate::test_wait::until_saying(what, std::time::Duration::from_secs(15), || f() || { self.hub.consume_inbox(); false }, || self.diagnose());
         }
         /// What `hub_agent_interrupt` does, in its order: the turn is ended and
         /// its held lines dropped app-side FIRST, then Escape goes in.
@@ -4168,12 +4158,12 @@ mod tests {
             fn now(&self) -> std::time::Instant {
                 self.0 + self.1.get()
             }
-            fn sleep(&self, d: std::time::Duration) {
+            fn sleep(&self, d: std::time::Duration) {  // wait: the simulated clock only adds d to its time; nothing waits
                 self.1.set(self.1.get() + d);
             }
         }
         let clock = SimClock(std::time::Instant::now(), std::cell::Cell::new(std::time::Duration::ZERO));
-        let slow = || std::thread::sleep(std::time::Duration::from_millis(120));
+        let slow = || std::thread::sleep(std::time::Duration::from_millis(120));  // grace: each observation costs 120 ms of real time, near the 150 ms budget, so only the simulated clock can decide the expiry (the test point)
         let budget = std::time::Duration::from_millis(150);
         let kills = std::cell::Cell::new(0);
         let unknown = || Liveness::Unknown("pgrep -s 1 exited Some(2)".into());
@@ -4278,9 +4268,7 @@ mod tests {
         rig.wait_for("the late writer", 10, || ws.join("writer-up").exists());
         let shell = crate::tmux::run_tmux(&["display-message", "-p", "-t", &rig.target, "#{pane_pid}"]).unwrap().trim().to_string();
         drop(rig);
-        std::thread::sleep(std::time::Duration::from_millis(600));
-        let live = std::process::Command::new("pgrep").args(["-s", &shell]).output().unwrap();
-        assert!(!live.status.success(), "the pane's session {shell} is gone: {}", String::from_utf8_lossy(&live.stdout));
+        crate::test_wait::until(&format!("the pane's session {shell} is gone"), std::time::Duration::from_secs(10), || !std::process::Command::new("pgrep").args(["-s", &shell]).output().unwrap().status.success());
         assert!(!ws.exists(), "the workspace is removed, not rewritten after the drop: {:?}", std::fs::read_dir(&home).map(|d| d.flatten().map(|e| e.file_name()).collect::<Vec<_>>()));
         assert!(crate::projects::project_for_session(&session).unwrap().is_none(), "the rig's project row is forgotten");
         let listed = crate::projects::list(true).unwrap().to_string();
@@ -4319,11 +4307,12 @@ mod tests {
         assert!(rig.deliver(l3));
         assert_eq!(rig.held(), 2);
         crate::projects::delivery::flush_idle(&rig.session);
-        std::thread::sleep(std::time::Duration::from_millis(500));
+        assert_eq!(rig.held(), 2, "flush_idle kept both lines");
+        std::thread::sleep(std::time::Duration::from_millis(500));  // grace: flush_idle must not type into the running turn; held() above is the witness; a typed-into-pane event would replace this beat (500 ms unmeasured, chosen by hand on 2026-10-16)
         assert_eq!(rig.tasks(), 1, "nothing was typed into the running turn");
         assert_eq!(rig.task(1), l1);
 
-        rig.mode("prompt", Some("hold"));
+        rig.mode("prompt", Some("gate"));
         rig.release(1);
         wait_for("run 1's Stop", 10, || rig.inbox_has("Stop"));
         rig.hub.consume_inbox();
@@ -4332,14 +4321,17 @@ mod tests {
         wait_for("run 2", 10, || rig.tasks() == 2);
         assert_eq!(rig.task(2), format!("{l2}\n\n{l3}"), "the held lines, whole, in order, as one prompt");
 
-        // The hub interrupt while run 2's prompt envelope is held 1.5 s in its
-        // notifier (Escape is read after it, never inside a publish).
-        std::thread::sleep(std::time::Duration::from_millis(300));
+        // The hub interrupt while run 2's prompt envelope is held in its notifier's
+        // gate (Escape is read after it, never inside a publish).
+        crate::test_wait::until("run 2's prompt envelope is inside its notifier's gate", std::time::Duration::from_secs(10), || rig.ws.join("held-prompt").exists());
         rig.hub_interrupt();
         assert!(!rig.busy(), "the app ended the turn");
         let l4 = "[tmm chat 2026-10-16 12:02] validator: @d1 right after the interrupt";
         assert!(rig.deliver(l4));
         assert_eq!(rig.held(), 1, "the shell is not back yet: held, not typed into the raw TTY");
+        std::fs::write(rig.ws.join("go-prompt"), "").unwrap(); // the gate opens: the envelope publishes
+        crate::test_wait::until("the gate acknowledged its release (not its 2.5 s expiry)", std::time::Duration::from_secs(10), || rig.ws.join("released-prompt").exists() || rig.ws.join("gate-expired-prompt").exists());
+        assert!(!rig.ws.join("gate-expired-prompt").exists(), "the gate expired before the test released it: the interrupt was not inside the hold");
         wait_for("run 2's Stop", 10, || rig.inbox_has("Stop"));
         rig.hub.consume_inbox();
         rig.mode("prompt", None);
@@ -4913,24 +4905,16 @@ mod tests {
             return;
         };
         let session = rig.session.clone();
-        let consume_until = |what: &str, f: &dyn Fn() -> bool| {
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
-            while !f() {
-                assert!(std::time::Instant::now() < deadline, "timed out waiting for {what}: {}", rig.diagnose());
-                rig.hub.consume_inbox();
-                std::thread::sleep(std::time::Duration::from_millis(50));
-            }
-        };
         assert!(rig.deliver("[tmm chat 2026-10-17 05:00] lead: @d1 one"));
-        consume_until("run 1's prompt", &|| rig.busy());
+        rig.consume_until("run 1's prompt", &|| rig.busy());
         rig.wait_for("the steer reader's claim", 10, || rig.steer_ready());
         assert!(rig.deliver("[tmm chat 2026-10-17 05:01] reviewer: @d1 steer two"));
         assert!(rig.deliver("[tmm chat 2026-10-17 05:01] validator: @d1 steer three"));
-        consume_until("both steers", &|| rig.steers(1).len() == 2 && crate::projects::telemetry::pending_receipts(&session, "d1").is_empty() && rig.held() == 0);
+        rig.consume_until("both steers", &|| rig.steers(1).len() == 2 && crate::projects::telemetry::pending_receipts(&session, "d1").is_empty() && rig.held() == 0);
         assert_eq!(rig.steers(1), ["[tmm chat 2026-10-17 05:01] reviewer: @d1 steer two", "[tmm chat 2026-10-17 05:01] validator: @d1 steer three"]);
         assert_eq!(rig.tasks(), 1, "one run: nothing became a new dsh process");
         rig.release(1);
-        consume_until("run 1's reply", &|| !rig.posts().is_empty());
+        rig.consume_until("run 1's reply", &|| !rig.posts().is_empty());
         let (agent, body, to) = rig.posts()[0].clone();
         assert_eq!(agent, "d1");
         assert!(body.starts_with("done 1 +") && body.contains("steer two") && body.contains("steer three"), "{body}");
@@ -4938,7 +4922,7 @@ mod tests {
         let prompts = crate::projects::telemetry::durable_prompts(&session);
         assert_eq!(prompts.len(), 3);
         assert!(prompts.iter().all(|(via, _)| via == "app"), "each echo settled its own receipt: {prompts:?}");
-        consume_until("the shell back", &|| rig.ready() && !rig.busy());
+        rig.consume_until("the shell back", &|| rig.ready() && !rig.busy());
 
         // Run 2: a line during the cold start (the fake waits for
         // `started-2` before its turn opens) is held, then steered.
@@ -4951,10 +4935,10 @@ mod tests {
         rig.hub.consume_inbox();
         assert_eq!(rig.held(), 1);
         std::fs::write(rig.ws.join("started-2"), "").unwrap();
-        consume_until("the held line steered", &|| rig.steers(2).len() == 1);
+        rig.consume_until("the held line steered", &|| rig.steers(2).len() == 1);
         assert_eq!(rig.steers(2), ["[tmm chat 2026-10-17 05:02] reviewer: @d1 a long one\nwith a second line"], "one line, newline kept");
         rig.release(2);
-        consume_until("run 2's reply", &|| rig.posts().len() == 2);
+        rig.consume_until("run 2's reply", &|| rig.posts().len() == 2);
         assert_eq!(rig.posts()[1].2, ["lead", "reviewer"]);
         assert_eq!(rig.tasks(), 2);
         crate::projects::telemetry::PERSIST_IN_TEST.with(|p| p.set(false));
@@ -4982,26 +4966,18 @@ mod tests {
             return;
         };
         let session = rig.session.clone();
-        let consume_until = |what: &str, f: &dyn Fn() -> bool| {
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
-            while !f() {
-                assert!(std::time::Instant::now() < deadline, "timed out waiting for {what}: {}", rig.diagnose());
-                rig.hub.consume_inbox();
-                std::thread::sleep(std::time::Duration::from_millis(50));
-            }
-        };
         let canary = rig.ws.join("canary-410");
         std::fs::write(rig.ws.join("linger"), "").unwrap();
         // Two complete lines and a draft in the gap.
         assert!(rig.deliver("[tmm chat 2026-10-17 05:10] lead: @d1 one"));
-        consume_until("run 1's prompt", &|| rig.busy());
+        rig.consume_until("run 1's prompt", &|| rig.busy());
         rig.release(1);
         rig.wait_for("run 1's turn end", 10, || rig.ws.join("ended-1").is_file());
         assert!(!rig.steer_ready(), "no claim after the root turn ended");
         rig.type_keys(&format!("late $(touch {})", canary.display()), true);
         rig.type_keys("late two", true);
         rig.type_keys("a draft", false);
-        std::thread::sleep(std::time::Duration::from_millis(300));
+        std::thread::sleep(std::time::Duration::from_millis(300));  // grace: the hand-off must not read the TTY before tmux has written the keys typed into the gap; nothing observable says they are there (unread bytes in the tty queue) (300 ms unmeasured, chosen by hand on 2026-10-17)
         std::fs::write(rig.ws.join("exit-1"), "").unwrap();
         rig.wait_for("run 2 from the hand-off", 10, || rig.tasks() == 2);
         assert_eq!(rig.task(2), format!("late $(touch {})", canary.display()), "byte for byte, through the accept-line quoting");
@@ -5009,61 +4985,61 @@ mod tests {
         rig.wait_for("run 2's prompt", 10, || rig.inbox_has("UserPromptSubmit"));
         let kinds: Vec<String> = rig.inbox().iter().map(|p| p["hook_event_name"].as_str().unwrap().to_string()).collect();
         assert_eq!(kinds, ["Stop", "UserPromptSubmit"], "run 1's Stop before the handed-off run's prompt");
-        consume_until("run 1's reply", &|| rig.posts().len() == 1);
+        rig.consume_until("run 1's reply", &|| rig.posts().len() == 1);
         rig.release(2);
         std::fs::write(rig.ws.join("exit-2"), "").unwrap();
         rig.wait_for("run 3 from the hand-off", 10, || rig.tasks() == 3);
         assert_eq!(rig.task(3), "late two");
         rig.release(3);
         std::fs::write(rig.ws.join("exit-3"), "").unwrap();
-        consume_until("the shell back with the draft", &|| rig.ready() && rig.screen().lines().any(|l| l.contains("dsh › a draft")));
+        rig.consume_until("the shell back with the draft", &|| rig.ready() && rig.screen().lines().any(|l| l.contains("dsh › a draft")));
         assert_eq!(rig.tasks(), 3, "the draft is not run");
-        consume_until("runs 2 and 3 answered", &|| rig.posts().len() == 3);
+        rig.consume_until("runs 2 and 3 answered", &|| rig.posts().len() == 3);
         crate::tmux::send_keys(&rig.target, "C-u", false).unwrap();
 
         // A delivery that passed the gate as the turn ended.
         assert!(rig.deliver("[tmm chat 2026-10-17 05:11] lead: @d1 four"));
-        consume_until("run 4's prompt", &|| rig.busy() && rig.tasks() == 4);
+        rig.consume_until("run 4's prompt", &|| rig.busy() && rig.tasks() == 4);
         rig.release(4);
         rig.wait_for("run 4's turn end", 10, || rig.ws.join("ended-4").is_file());
         let raced = "[tmm chat 2026-10-17 05:11] reviewer: @d1 raced the end";
         crate::projects::telemetry::record_delivery(&session, "d1", raced, "");
         crate::tmux::send_command(&rig.target, raced).unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(300));
+        std::thread::sleep(std::time::Duration::from_millis(300));  // grace: the hand-off must not read the TTY before tmux has written the keys typed into the gap; nothing observable says they are there (unread bytes in the tty queue) (300 ms unmeasured, chosen by hand on 2026-10-17)
         std::fs::write(rig.ws.join("exit-4"), "").unwrap();
         rig.wait_for("run 5 from the hand-off", 10, || rig.tasks() == 5);
         assert_eq!(rig.task(5), raced);
-        consume_until("its receipt settled by run 5's prompt", &|| crate::projects::telemetry::pending_receipts(&session, "d1").is_empty() && rig.busy());
+        rig.consume_until("its receipt settled by run 5's prompt", &|| crate::projects::telemetry::pending_receipts(&session, "d1").is_empty() && rig.busy());
         assert_eq!(crate::projects::telemetry::durable_prompts(&session).last().unwrap().0, "app");
         rig.release(5);
         std::fs::write(rig.ws.join("exit-5"), "").unwrap();
-        consume_until("run 5 answered", &|| rig.posts().len() == 5 && rig.ready());
+        rig.consume_until("run 5 answered", &|| rig.posts().len() == 5 && rig.ready());
 
         // Half a paste in the gap: unclean.
         assert!(rig.deliver("[tmm chat 2026-10-17 05:12] lead: @d1 six"));
-        consume_until("run 6's prompt", &|| rig.busy() && rig.tasks() == 6);
+        rig.consume_until("run 6's prompt", &|| rig.busy() && rig.tasks() == 6);
         rig.release(6);
         rig.wait_for("run 6's turn end", 10, || rig.ws.join("ended-6").is_file());
         rig.type_keys("\x1b[200~half a paste", false);
-        std::thread::sleep(std::time::Duration::from_millis(300));
+        std::thread::sleep(std::time::Duration::from_millis(300));  // grace: the hand-off must not read the TTY before tmux has written the keys typed into the gap; nothing observable says they are there (unread bytes in the tty queue) (300 ms unmeasured, chosen by hand on 2026-10-17)
         std::fs::write(rig.ws.join("exit-6"), "").unwrap();
-        consume_until("the shell back", &|| rig.ready() && rig.posts().len() == 6);
+        rig.consume_until("the shell back", &|| rig.ready() && rig.posts().len() == 6);
         assert!(rig.screen().contains("not sent: half a paste"), "{}", rig.screen());
-        std::thread::sleep(std::time::Duration::from_millis(300));
+        std::thread::sleep(std::time::Duration::from_millis(300));  // grace: an unclean hand-off must not start a run; the not-sent screen above is the witness; a run-start event would replace this beat (300 ms unmeasured, chosen by hand on 2026-10-17)
         assert_eq!(rig.tasks(), 6, "nothing of an unclean hand-off runs");
 
         // SIGKILL after a line in the gap: not final.
         assert!(rig.deliver("[tmm chat 2026-10-17 05:13] lead: @d1 seven"));
-        consume_until("run 7's prompt", &|| rig.busy() && rig.tasks() == 7);
+        rig.consume_until("run 7's prompt", &|| rig.busy() && rig.tasks() == 7);
         rig.release(7);
         rig.wait_for("run 7's turn end", 10, || rig.ws.join("ended-7").is_file());
         rig.type_keys("killed with its reader", true);
-        std::thread::sleep(std::time::Duration::from_millis(300));
+        std::thread::sleep(std::time::Duration::from_millis(300));  // grace: the hand-off must not read the TTY before tmux has written the keys typed into the gap; nothing observable says they are there (unread bytes in the tty queue) (300 ms unmeasured, chosen by hand on 2026-10-17)
         let pid: i32 = std::fs::read_to_string(rig.ws.join("ended-7")).unwrap().trim().parse().unwrap();
         assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
-        consume_until("the shell back", &|| rig.ready() && !rig.busy());
+        rig.consume_until("the shell back", &|| rig.ready() && !rig.busy());
         assert!(rig.screen().contains("not sent: killed with its reader"), "{}", rig.screen());
-        std::thread::sleep(std::time::Duration::from_millis(300));
+        std::thread::sleep(std::time::Duration::from_millis(300));  // grace: the killed line must not start a run; the not-sent screen above is the witness; a run-start event would replace this beat (300 ms unmeasured, chosen by hand on 2026-10-17)
         assert_eq!(rig.tasks(), 7);
         crate::projects::telemetry::PERSIST_IN_TEST.with(|p| p.set(false));
     }
@@ -5082,16 +5058,8 @@ mod tests {
             eprintln!("skipped: no zsh, node or tmux server");
             return;
         };
-        let consume_until = |what: &str, f: &dyn Fn() -> bool| {
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
-            while !f() {
-                assert!(std::time::Instant::now() < deadline, "timed out waiting for {what}");
-                rig.hub.consume_inbox();
-                std::thread::sleep(std::time::Duration::from_millis(50));
-            }
-        };
         assert!(rig.deliver("[tmm chat 2026-10-17 05:20] lead: @d1 long task"));
-        consume_until("run 1's prompt", &|| rig.busy());
+        rig.consume_until("run 1's prompt", &|| rig.busy());
         wait_for("the claim", 10, || rig.steer_ready());
         // Bytes the decoder holds without a key (half a character here; a
         // lone ESC that may be the hub's interrupt is the same case) withdraw
@@ -5101,27 +5069,28 @@ mod tests {
         wait_for("the claim withdrawn while a byte is undecoded", 5, || !rig.steer_ready());
         assert!(rig.busy(), "the run goes on");
         crate::tmux::run_tmux(&["send-keys", "-t", &rig.target, "-H", "b8", "ad"]).unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(300));
+        let witness = || std::fs::read_to_string(rig.ws.join(".tmm/agents/d1/dsh/tmm/reader-witness")).unwrap_or_default();
+        wait_for("the reader decoded the character into a draft (the test-only witness)", 5, || witness() == r#"{"line":"中","pending":0}"#);
         assert!(!rig.steer_ready(), "the decoded character is a draft in the line: it admits nothing");
         crate::tmux::send_keys(&rig.target, "BSpace", false).unwrap();
         wait_for("the claim back with the line empty", 5, || rig.steer_ready());
         rig.type_keys("a draft", false);
-        std::thread::sleep(std::time::Duration::from_millis(200));
+        crate::test_wait::until("the draft withdrew the claim", std::time::Duration::from_secs(5), || !rig.steer_ready());
         let at = std::time::Instant::now();
         rig.hub_interrupt();
         assert!(!rig.busy(), "the hub ended the turn app-side first");
         wait_for("the claim gone", 5, || !rig.steer_ready());
-        consume_until("the shell back", &|| rig.ready());
+        rig.consume_until("the shell back", &|| rig.ready());
         assert!(at.elapsed() < std::time::Duration::from_secs(3), "{:?}", at.elapsed());
-        consume_until("the run's Stop consumed", &|| rig.inbox().is_empty());
-        consume_until("the draft back in the buffer", &|| rig.screen().lines().any(|l| l.contains("dsh › a draft")));
+        rig.consume_until("the run's Stop consumed", &|| rig.inbox().is_empty());
+        rig.consume_until("the draft back in the buffer", &|| rig.screen().lines().any(|l| l.contains("dsh › a draft")));
         assert_eq!(rig.tasks(), 1, "nothing ran");
         assert!(rig.posts().is_empty(), "an interrupted turn posts nothing");
         crate::tmux::send_keys(&rig.target, "C-u", false).unwrap();
         // A lone `-`.
         rig.type_keys("-", true);
         wait_for("the refusal", 5, || rig.screen().contains("not sent: a lone '-' is not a message"));
-        std::thread::sleep(std::time::Duration::from_millis(300));
+        std::thread::sleep(std::time::Duration::from_millis(300));  // grace: the refused lone dash must not start a run; the refusal on screen above is the witness; a run-start event would replace this beat (300 ms unmeasured, chosen by hand on 2026-10-17)
         assert_eq!(rig.tasks(), 1, "no run for a lone '-'");
         assert!(rig.ready());
     }
@@ -5140,26 +5109,18 @@ mod tests {
             eprintln!("skipped: no zsh, node or tmux server");
             return;
         };
-        let consume_until = |what: &str, f: &dyn Fn() -> bool| {
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
-            while !f() {
-                assert!(std::time::Instant::now() < deadline, "timed out waiting for {what}");
-                rig.hub.consume_inbox();
-                std::thread::sleep(std::time::Duration::from_millis(50));
-            }
-        };
         let canary = |k: usize| rig.ws.join(format!("canary-{k}"));
         let nul = || crate::tmux::run_tmux(&["send-keys", "-t", &rig.target, "-H", "00"]).unwrap();
         std::fs::write(rig.ws.join("linger"), "").unwrap();
         assert!(rig.deliver("[tmm chat 2026-10-17 08:00] lead: @d1 one"));
-        consume_until("run 1's prompt", &|| rig.busy());
+        rig.consume_until("run 1's prompt", &|| rig.busy());
         wait_for("the claim", 10, || rig.steer_ready());
         // In the turn: `safe<NUL>!touch …` pasted.
         rig.type_keys("\x1b[200~safe", false);
         nul();
         rig.type_keys(&format!("!touch {}\x1b[201~", canary(1).display()), true);
         wait_for("the refusal", 5, || rig.screen().contains("not sent: unsupported control byte"));
-        std::thread::sleep(std::time::Duration::from_millis(300));
+        std::thread::sleep(std::time::Duration::from_millis(300));  // grace: no half of the refused paste may be steered; the refusal on screen above is the witness; a steer event would replace this beat (300 ms unmeasured, chosen by hand on 2026-10-17)
         assert!(rig.steers(1).is_empty(), "no half of it is steered");
         rig.release(1);
         wait_for("run 1's turn end", 10, || rig.ws.join("ended-1").is_file());
@@ -5171,7 +5132,7 @@ mod tests {
         let meta = format!("x; touch {c4} && `touch {c5}` | touch {c5} > {c5}", c4 = canary(4).display(), c5 = canary(5).display());
         rig.type_keys(&meta, true);
         rig.type_keys(&format!("!touch {}", canary(6).display()), false);
-        std::thread::sleep(std::time::Duration::from_millis(300));
+        std::thread::sleep(std::time::Duration::from_millis(300));  // grace: the hand-off must not read the TTY before tmux has written the keys typed into the gap; nothing observable says they are there (unread bytes in the tty queue) (300 ms unmeasured, chosen by hand on 2026-10-17)
         std::fs::write(rig.ws.join("exit-1"), "").unwrap();
         wait_for("run 2 from the hand-off", 10, || rig.tasks() == 2);
         assert_eq!(rig.task(2), format!("!touch {}", canary(3).display()), "a handed-off `!` line is a message");
@@ -5192,10 +5153,10 @@ mod tests {
         rig.type_keys("\x1b[200~d", false);
         nul();
         rig.type_keys(&format!("!touch {}\x1b[201~", canary(7).display()), false);
-        std::thread::sleep(std::time::Duration::from_millis(300));
+        std::thread::sleep(std::time::Duration::from_millis(300));  // grace: the hand-off must not read the TTY before tmux has written the keys typed into the gap; nothing observable says they are there (unread bytes in the tty queue) (300 ms unmeasured, chosen by hand on 2026-10-17)
         std::fs::write(rig.ws.join("exit-4"), "").unwrap();
         wait_for("the shell back", 10, || rig.screen().contains("not sent: d␀!touch"));
-        std::thread::sleep(std::time::Duration::from_millis(300));
+        std::thread::sleep(std::time::Duration::from_millis(300));  // grace: the handed-off draft must not start a run; the not-sent screen above is the witness; a run-start event would replace this beat (300 ms unmeasured, chosen by hand on 2026-10-17)
         assert_eq!(rig.tasks(), 4, "no extra run");
         for k in 1..=7 {
             assert!(!canary(k).exists(), "canary {k} ran as shell code");
@@ -5221,18 +5182,10 @@ mod tests {
             return;
         };
         let session = rig.session.clone();
-        let consume_until = |what: &str, f: &dyn Fn() -> bool| {
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
-            while !f() {
-                assert!(std::time::Instant::now() < deadline, "timed out waiting for {what}");
-                rig.hub.consume_inbox();
-                std::thread::sleep(std::time::Duration::from_millis(50));
-            }
-        };
         let shell_ready = || rig.ws.join(".tmm/agents/d1/dsh/tmm/ready").is_file();
         std::fs::write(rig.ws.join("linger"), "").unwrap();
         assert!(rig.deliver("[tmm chat 2026-10-17 08:10] lead: @d1 one"));
-        consume_until("run 1's prompt", &|| rig.busy());
+        rig.consume_until("run 1's prompt", &|| rig.busy());
         wait_for("the claim", 10, || rig.steer_ready());
         rig.type_keys("\x1b[200~half", false);
         wait_for("the claim withdrawn while the paste is open", 5, || !rig.steer_ready());
@@ -5243,7 +5196,7 @@ mod tests {
         crate::projects::delivery::flush(&session, "d1");
         assert_eq!(rig.held(), 1);
         rig.type_keys(" paste\x1b[201~", true);
-        consume_until("both steered", &|| rig.steers(1).len() == 2 && rig.held() == 0);
+        rig.consume_until("both steered", &|| rig.steers(1).len() == 2 && rig.held() == 0);
         assert_eq!(rig.steers(1), ["half paste", hub], "each line on its own");
         rig.release(1);
         wait_for("run 1's turn end", 10, || rig.ws.join("ended-1").is_file());
@@ -5253,7 +5206,7 @@ mod tests {
         assert!(rig.deliver(two));
         assert_eq!(rig.held(), 1);
         rig.mode("stop", Some("hold"));
-        std::thread::sleep(std::time::Duration::from_millis(300));
+        std::thread::sleep(std::time::Duration::from_millis(300));  // grace: the hand-off must not read the TTY before tmux has written the keys typed into the gap; nothing observable says they are there (unread bytes in the tty queue) (300 ms unmeasured, chosen by hand on 2026-10-17)
         std::fs::write(rig.ws.join("exit-1"), "").unwrap();
         // The shell is inside the Stop's publication once it has closed the
         // run (`open` gone); ZLE paints the buffer only after that handler.
@@ -5261,19 +5214,19 @@ mod tests {
         assert!(!rig.inbox_has("Stop"), "the Stop's publication is still held");
         crate::projects::delivery::flush(&session, "d1");
         assert_eq!(rig.held(), 1, "no release while the Stop is held");
-        consume_until("run 1's reply (the Stop's flush)", &|| rig.posts().len() == 1);
+        rig.consume_until("run 1's reply (the Stop's flush)", &|| rig.posts().len() == 1);
         wait_for("the draft back", 10, || rig.screen().lines().any(|l| l.contains("dsh › my draft")));
         crate::projects::delivery::flush(&session, "d1");
         assert_eq!(rig.held(), 1, "no release while the draft is in the buffer");
         assert!(!shell_ready(), "a buffer with a draft is not ready");
         assert_eq!(rig.tasks(), 1);
         crate::tmux::send_keys(&rig.target, "Enter", false).unwrap();
-        consume_until("the held line steered into the draft's run", &|| rig.steers(2).len() == 1 && rig.held() == 0);
+        rig.consume_until("the held line steered into the draft's run", &|| rig.steers(2).len() == 1 && rig.held() == 0);
         assert_eq!(rig.task(2), "my draft", "the draft alone");
         assert_eq!(rig.steers(2), [two]);
         rig.release(2);
         std::fs::write(rig.ws.join("exit-2"), "").unwrap();
-        consume_until("the shell back and ready", &|| rig.posts().len() == 2 && shell_ready());
+        rig.consume_until("the shell back and ready", &|| rig.posts().len() == 2 && shell_ready());
         assert_eq!(rig.tasks(), 2);
         crate::projects::telemetry::PERSIST_IN_TEST.with(|p| p.set(false));
     }
@@ -5296,7 +5249,7 @@ mod tests {
         assert!(rig.deliver("[tmm chat 2026-10-17 08:20] lead: @d1 one"));
         wait_for("run 1", 10, || rig.tasks() == 1);
         let two = "[tmm chat 2026-10-17 08:20] reviewer: @d1 two";
-        std::thread::sleep(std::time::Duration::from_millis(300));
+        crate::test_wait::until("the factory gate holds the plugin", std::time::Duration::from_secs(10), || rig.ws.join("factory-waiting").exists());
         assert!(rig.deliver(two));
         assert_eq!(rig.held(), 1);
         rig.hub.consume_inbox();
@@ -5306,20 +5259,10 @@ mod tests {
         std::fs::write(rig.ws.join("factory-go"), "").unwrap();
         wait_for("the first prompt", 10, || rig.inbox_has("UserPromptSubmit"));
         assert!(rig.steer_ready(), "the claim is on file before the prompt is consumed");
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while rig.steers(1).is_empty() {
-            assert!(std::time::Instant::now() < deadline, "the held line was not steered by the prompt's own flush");
-            rig.hub.consume_inbox();
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        }
+        rig.consume_until("the held line steered by the prompt's own flush", &|| !rig.steers(1).is_empty());
         assert_eq!(rig.steers(1), [two]);
         rig.release(1);
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while rig.posts().is_empty() {
-            assert!(std::time::Instant::now() < deadline, "no reply");
-            rig.hub.consume_inbox();
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        }
+        rig.consume_until("a reply", &|| !rig.posts().is_empty());
         assert_eq!(rig.posts()[0].2, ["lead", "reviewer"]);
         assert_eq!(rig.tasks(), 1);
     }
@@ -5338,16 +5281,8 @@ mod tests {
             return;
         };
         let session = rig.session.clone();
-        let consume_until = |what: &str, f: &dyn Fn() -> bool| {
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
-            while !f() {
-                assert!(std::time::Instant::now() < deadline, "timed out waiting for {what}");
-                rig.hub.consume_inbox();
-                std::thread::sleep(std::time::Duration::from_millis(50));
-            }
-        };
         assert!(rig.deliver("[tmm chat 2026-10-17 10:00] lead: @d1 one"));
-        consume_until("run 1's prompt", &|| rig.busy());
+        rig.consume_until("run 1's prompt", &|| rig.busy());
         wait_for("the claim", 10, || rig.steer_ready());
         let hubs = ["[tmm chat 2026-10-17 10:01] reviewer: @d1 after a typed draft", "[tmm chat 2026-10-17 10:02] validator: @d1 after a closed paste"];
         for (draft, hub) in [("human draft", hubs[0]), ("\x1b[200~pasted\x1b[201~", hubs[1])] {
@@ -5360,12 +5295,12 @@ mod tests {
             assert_eq!(rig.held(), 1);
             let n = rig.steers(1).len();
             crate::tmux::send_keys(&rig.target, "Enter", false).unwrap();
-            consume_until("the draft, then the hub line, steered", &|| rig.steers(1).len() == n + 2 && rig.held() == 0);
+            rig.consume_until("the draft, then the hub line, steered", &|| rig.steers(1).len() == n + 2 && rig.held() == 0);
         }
         assert_eq!(rig.steers(1), ["human draft", hubs[0], "pasted", hubs[1]], "each line exactly, on its own");
-        consume_until("every receipt settled", &|| crate::projects::telemetry::pending_receipts(&session, "d1").is_empty());
+        rig.consume_until("every receipt settled", &|| crate::projects::telemetry::pending_receipts(&session, "d1").is_empty());
         rig.release(1);
-        consume_until("run 1's reply", &|| !rig.posts().is_empty());
+        rig.consume_until("run 1's reply", &|| !rig.posts().is_empty());
         assert_eq!(rig.posts()[0].2, ["lead", "human", "reviewer", "validator"], "the person's own lines join as the human");
         assert_eq!(rig.tasks(), 1);
         crate::projects::telemetry::PERSIST_IN_TEST.with(|p| p.set(false));
@@ -5383,18 +5318,10 @@ mod tests {
             eprintln!("skipped: no zsh, node or tmux server");
             return;
         };
-        let consume_until = |what: &str, f: &dyn Fn() -> bool| {
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
-            while !f() {
-                assert!(std::time::Instant::now() < deadline, "timed out waiting for {what}");
-                rig.hub.consume_inbox();
-                std::thread::sleep(std::time::Duration::from_millis(50));
-            }
-        };
         let claim = rig.ws.join(".tmm/agents/d1/dsh/tmm/steer-ready");
         for (n, text, hub) in [(1usize, "half by escape", true), (2, "half by ctrl-c", false)] {
             assert!(rig.deliver(&format!("[tmm chat 2026-10-17 10:1{n}] lead: @d1 run {n}")));
-            consume_until("the run's prompt", &|| rig.busy() && rig.tasks() == n);
+            rig.consume_until("the run's prompt", &|| rig.busy() && rig.tasks() == n);
             wait_for("the claim", 10, || rig.steer_ready());
             let pid: i32 = std::fs::read_to_string(&claim).unwrap().split(' ').next().unwrap().parse().unwrap();
             rig.type_keys(&format!("\x1b[200~{text}"), false);
@@ -5406,10 +5333,10 @@ mod tests {
                 crate::tmux::send_keys(&rig.target, "C-c", false).unwrap();
             }
             wait_for("the dsh process gone", 5, || unsafe { libc::kill(pid, 0) } != 0);
-            consume_until("the shell back with the draft not sent", &|| rig.screen().contains(&format!("not sent: {text}")) && rig.inbox().is_empty() && !rig.busy());
+            rig.consume_until("the shell back with the draft not sent", &|| rig.screen().contains(&format!("not sent: {text}")) && rig.inbox().is_empty() && !rig.busy());
             assert!(!rig.steer_ready());
         }
-        std::thread::sleep(std::time::Duration::from_millis(300));
+        std::thread::sleep(std::time::Duration::from_millis(300));  // grace: a draft the abort left must not start a run; the not-sent screen above is the witness; a run-start event would replace this beat (300 ms unmeasured, chosen by hand on 2026-10-17)
         assert_eq!(rig.tasks(), 2, "no draft ran");
         assert!(rig.posts().is_empty(), "an aborted run posts nothing");
         assert!(rig.steers(1).is_empty() && rig.steers(2).is_empty());
@@ -5459,7 +5386,7 @@ mod tests {
                     let _ = child.kill();
                     panic!("seq={seq:?} pane={pane:?}: the helper waited for its payload on a path that exits before reading");
                 }
-                std::thread::sleep(std::time::Duration::from_millis(20));
+                std::thread::sleep(std::time::Duration::from_millis(20));  // wait: the helper exits, polled every 20 ms; at the deadline the child is killed before the panic, which until() cannot do
             };
             match stdin.write_all(payload) {
                 Ok(()) => {}
@@ -5962,13 +5889,7 @@ mod tests {
         std::fs::write(inbox.join("1-old.json"), prompt_envelope("%0", line, Some(&old))).unwrap();
         destroy_private_server(tmux.socket()).expect("the first server is destroyed");
         // The dying server may still be removing its socket: start the new one when the path is free.
-        let mut started = Err("never tried".to_string());
-        for _ in 0..100 {
-            started = tmux.run(&["new-session", "-d", "-s", &session, "sleep 60"]);
-            if started.is_ok() { break; }
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        }
-        started.expect("a new server starts on the same socket");
+        crate::test_wait::until("a new server starts on the same socket", std::time::Duration::from_secs(10), || tmux.run(&["new-session", "-d", "-s", &session, "sleep 60"]).is_ok());
         let new = identity_of_the_server();
         assert_ne!(old, new, "control: another incarnation");
         hub.consume_inbox();
@@ -6219,13 +6140,7 @@ mod tests {
         AFTER_CHECKED.with(|h| *h.borrow_mut() = Some(Box::new(move || {
             // The server is replaced right after the first envelope's check: same socket, the first pane id again.
             destroy_private_server(&socket).expect("the first server is destroyed");
-            let mut started = Err("never tried".to_string());
-            for _ in 0..100 {
-                started = crate::tmux::run_tmux_on(Some(&socket), &["new-session", "-d", "-s", &second, "sleep 60"]);
-                if started.is_ok() { break; }
-                std::thread::sleep(std::time::Duration::from_millis(50));
-            }
-            started.expect("a new server starts on the same socket");
+            crate::test_wait::until("a new server starts on the same socket", std::time::Duration::from_secs(10), || crate::tmux::run_tmux_on(Some(&socket), &["new-session", "-d", "-s", &second, "sleep 60"]).is_ok());
             let i = crate::tmux::server_incarnation().expect("the new server answers");
             write_b(format!("{},{},{}", i.socket, i.pid, i.start));      // the new server's own envelope
         })));
@@ -6298,7 +6213,7 @@ mod tests {
                 let _ = std::fs::remove_dir_all(&root);
                 panic!("the helper was still waiting for the fake tmux after 8 s");
             }
-            std::thread::sleep(std::time::Duration::from_millis(20));
+            std::thread::sleep(std::time::Duration::from_millis(20));  // wait: the helper exits, polled every 20 ms; past 8 s its group is killed before the panic, which until() cannot do
         };
         let took = started.elapsed();
         assert!(status.success());
@@ -6318,7 +6233,7 @@ mod tests {
         // its members' id while any is alive, so a leak is killed through it and nothing else.
         for _ in 0..30 {
             if unsafe { libc::kill(pid, 0) } != 0 { break; }
-            std::thread::sleep(std::time::Duration::from_millis(10));
+            std::thread::sleep(std::time::Duration::from_millis(10));  // wait: the probe is reaped (signal 0 fails), a bounded 300 ms chance before it is killed; not an assertion
         }
         if unsafe { libc::kill(pid, 0) } == 0 {
             unsafe { libc::kill(-group, libc::SIGKILL) };

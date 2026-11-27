@@ -151,23 +151,23 @@ use super::shared;
 ///   (reply + `dsh_reason`) to `$DSH_HOME/tmm/stop.json` — the shell sends it
 ///   when its prompt is back (see `zshrc`), never the plugin: held lines are
 ///   typed on Stop, and typed while dsh still owns the TTY they would be lost;
-/// * the session id goes to `$DSH_HOME/tmm/session`, the id the next turn
-///   resumes;
+/// * the session id goes to `$DSH_HOME/tmm/session`, the id the next turn resumes;
 /// * the vitals row (`VITALS_ANCHOR`, board #409) goes to
 ///   `$DSH_HOME/tmm/vitals` after every `assistant/message`: the model and
 ///   window from the last `request/context`, and the context USED, which is
 ///   the step's `inputTokens + cacheReadTokens + cacheWriteTokens` (what the
 ///   request carried). The shell paints it when its prompt is back and
 ///   `sniff_dsh` reads it there;
-/// * `requireEnv` (the provider's key variable) unset: the prompt is
-///   reported, the Stop is written as an error, ONE plain line goes to
-///   stderr and the process exits before any request is made;
+/// * `requireEnv` (the provider's key variable) unset: the prompt is reported, the Stop is
+///   written as an error, ONE plain line goes to stderr and the process exits before any request;
 /// * the TTY is raw while the run lasts; a lone ESC (what tmux sends for
 ///   `Escape`) or ^C sends SIGINT to the process — dsh's own exit path.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub(crate) fn plugin_js(notify: &str) -> String {
     // A JSON string literal is also a valid JS string literal.
     let cmd = serde_json::to_string(notify).unwrap();
+    // Test builds only (board #159 B3): the reader's state after each claim, the witness a test reads before an absence; never in a shipped plugin.
+    let witness = if cfg!(test) { "\n    try { put('reader-witness', JSON.stringify({ line: reader.state.line, pending: reader.state.pending.length })) } catch {}" } else { "" };
     format!(
         r#"// Teammux telemetry plugin for DeepSeek Harness — generated, rewritten
 // on every start (board #404). Do not edit.
@@ -451,7 +451,7 @@ function steerReader(ctx) {{
     try {{
       if (ok) put('steer-ready', `${{process.pid}} ${{RUN}} steer ${{LAUNCH}}`.trimEnd())
       else unlinkSync(join(STATE, 'steer-ready'))
-    }} catch {{}}
+    }} catch {{}}{witness}
   }}
   const handoff = (final) => {{
     const f = handoffFields(final, reader, late, hold.over)
