@@ -35,7 +35,11 @@
    Four incidents involved an old APK, desktop binary or unrefreshed page.
    A fix must reach the entry point the owner uses.
 7. **Discuss large changes first:** present architecture, design-language
-   and feature-removal plans in the room.
+   and feature-removal plans in the room. A design note that introduces a
+   mutex or shared state names the INVARIANT first ("every state a decision
+   reads is written under the decision's lock") and the table of transitions,
+   then the behaviours; a note that lists behaviours alone closes one window
+   per round (#163).
 8. **Communicate concisely:** lead with conclusions, do not repeat, answer
    addressed messages and consolidate backlogs. Search history or ask
    when context is unclear. Speak Chinese to the owner; use English for

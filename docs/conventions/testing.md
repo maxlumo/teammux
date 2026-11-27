@@ -442,7 +442,16 @@ scripts/heavy-slot --status
 
 `--node` for a full `pnpm test`, `--build` for a build with no assertions (no
 load wait), `--alone` for a run that must have the host to itself (a timing
-probe, a browser matrix). The locks are flocks in `.git/heavy-slot/` of the
+probe, a browser matrix).
+
+Two conventions its test taught (#163's retro, reviewer note 39): a scheduling
+test needs a PAUSE seam (`scripts/heavy-slot.test.ts` gates the real `flock`
+and `sleep` through a fake tool on PATH and a marker file, so a caller can be
+held between its check and its lock); and every row that starts fixture
+processes ends with `finally { release the sentinel; await the children }`,
+because a child still polling keeps the test process's stdio open and `node
+--test` never exits (five runner containers sat 25–55 minutes past their rows
+on 2026-11-27 before anyone looked). The locks are flocks in `.git/heavy-slot/` of the
 repository (`git rev-parse --git-common-dir`), so every worktree shares them
 whatever its environment; the command inherits them, so a killed wrapper's
 command keeps its slot until it ends, and its exit code is the wrapper's.

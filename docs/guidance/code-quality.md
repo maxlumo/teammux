@@ -76,6 +76,11 @@
 - [ ] Are numbers or colors hardcoded?
 - [ ] Are platform checks ordered correctly, with plugin calls awaiting `tauriReady`?
 - [ ] Did type checking, `pnpm test` and `test:rust` pass? Was a negative control run?
+- [ ] For a change with locks or shared state: list EVERY state a decision reads
+  and every transition that writes it, and say for each whether the write
+  happens under the mutex the decision holds. A review of two locks at a time
+  is not a review (#163: three fix rounds, each one transition outside the
+  mutex, found by an adversarial probe after a CLEAR).
 
 ## 4. Lessons
 
