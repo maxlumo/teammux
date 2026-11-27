@@ -17,7 +17,7 @@ const pair = compileMount(new URL('./BoardPair.test.svelte', import.meta.url), [
 type Issue = { id: number; title: string; body: string; status: string; assignee: string; editable: boolean; created_at: number; updated_at: number; notes: unknown[] };
 const fresh = (): Issue[] => [{ id: 1, title: 'Keep this issue', body: 'Body', status: 'todo', assignee: '', editable: true, created_at: 100, updated_at: 100, notes: [] }];
 
-type Hold = { ignore?: Promise<void>; save?: Promise<void>; note?: Promise<void>; create?: Promise<void>; mkdir?: Promise<void>; stat?: Promise<void> | ((n: number) => Promise<void> | void); bitmap?: Promise<void>; encode?: Promise<void>; upload?: Promise<void> | ((path: string) => Promise<void> | void); commit?: (path: string) => Promise<void> | void; limit?: number; ignored?: boolean; raced?: boolean };
+type Hold = { ignore?: Promise<void>; save?: Promise<void>; note?: Promise<void>; create?: Promise<void>; mkdir?: Promise<void>; stat?: Promise<void> | ((n: number) => Promise<void> | void); bitmap?: Promise<void>; encode?: Promise<void>; upload?: Promise<void> | ((path: string) => Promise<void> | void); commit?: (path: string) => Promise<void> | void; limit?: number; ignored?: boolean; raced?: boolean; offline?: true; dropAfterIgnore?: true };
 async function mount(context: TestContext, props: Record<string, unknown> = {}, hold?: Hold) {
   const issues = fresh();
   // #160: `trace` is the job's whole sequence, in call order: every request it starts (mkdir, stat,
@@ -37,10 +37,16 @@ async function mount(context: TestContext, props: Record<string, unknown> = {}, 
     (path) => hold?.commit?.(path));
   // A commit is traced where it LANDS (an aborted PUT never reaches it).
   const land = ch.committed.push.bind(ch.committed);
-  ch.committed.push = (...c) => { for (const x of c) calls.trace.push(`commit:${role(x.path)}`); return land(...c); };
+  ch.committed.push = (...c) => { for (const x of c) { calls.trace.push(`commit:${role(x.path)}`); if (hold?.dropAfterIgnore && x.path.endsWith('/.gitignore')) net.online = false; } return land(...c); };
   if (hold?.ignored) land({ path: '/work/fixture/.tmm/uploads/.gitignore', data: Buffer.from('*\n').toString('base64') });
   let stats = 0;
   let thumbs = 0, pasted = false;
+  // #184: the connection's login, as the board reads it (getCaps / whenCaps). `offline`: the socket is down at
+  // the paste, so every RPC fails at once with call()'s 'not connected' until `back()` logs it in again.
+  const caps = ['board_dispatch', 'board_agreement'];
+  const net = { online: !hold?.offline, waiters: new Set<(c: string[]) => void>() };
+  const back = () => { net.online = true; for (const w of net.waiters) w(caps); net.waiters.clear(); };
+  const down = <A extends unknown[], R>(fn: (...a: A) => Promise<R>) => (...a: A): Promise<R> => (net.online ? fn(...a) : Promise.reject(Object.assign(new Error('not connected'), { code: 'DISCONNECTED' })));
   const app = await (await pair).mount(context, {
     props: { tab: false, drawer: true, tabVisible: true, drawerVisible: true, createRequest: null, onCloseGuard: (g: typeof guard) => { guard = g; }, ...props },
     setup(window) {
@@ -59,7 +65,12 @@ async function mount(context: TestContext, props: Record<string, unknown> = {}, 
       w.fetch = (url: string, init: RequestInit) => { calls.trace.push(`put:${role(ch.destOf(url))}`); return ch.fetch(url, init); };
     },
     modules: [{
-      getCaps: () => ['board_dispatch', 'board_agreement'], onCaps: () => undefined,
+      getCaps: () => (net.online ? caps : undefined), onCaps: () => undefined,
+      whenCaps: (ms = 5000) => (net.online ? Promise.resolve(caps) : new Promise((resolve, reject) => {
+        const done = (c: string[]) => { clearTimeout(timer); resolve(c); };
+        const timer = setTimeout(() => { net.waiters.delete(done); reject(new Error('the server has not answered its login')); }, ms);
+        net.waiters.add(done);
+      })),
       projectList: async () => ({ projects: [{ project: { id: 'fixture', session: 'fixture', name: 'Fixture', path: '/work/fixture' }, live: true }] }),
       hubRooms: async () => ({ rooms: {} }),
       boardCounts: async () => ({ counts: { fixture: { todo: issues.length, doing: 0, review: 0, done: 0, total: issues.length } } }),
@@ -69,15 +80,15 @@ async function mount(context: TestContext, props: Record<string, unknown> = {}, 
       boardSave: async (_s: string, patch: any) => { calls.saves.push(patch); await (patch.id == null ? hold?.create : hold?.save); const i = issues.find((x) => x.id === patch.id); if (i) Object.assign(i, patch); return { id: patch.id ?? 9 }; },
       boardNote: async (_s: string, id: number, body: string) => { calls.notes.push({ id, body }); await hold?.note; return {}; },
       boardDelete: async () => ({}),
-      fsMkdir: async () => { calls.entered.push('mkdir'); calls.trace.push('mkdir'); await hold?.mkdir; return {}; },
+      fsMkdir: down(async () => { calls.entered.push('mkdir'); calls.trace.push('mkdir'); await hold?.mkdir; return {}; }),
       ...ch.rpc,
-      fsUploadBegin: (p: string, size: number) => { calls.trace.push(`begin:${role(p)}`); return ch.rpc.fsUploadBegin(p, size); },
-      fsUploadResume: (id: string) => { calls.trace.push(`resume:${id}`); return ch.rpc.fsUploadResume(id); },
-      fsUploadAbort: (id: string) => { calls.trace.push(`abort:${role(ch.destOf(id))}`); return ch.rpc.fsUploadAbort(id); },
-      fsStat: async (p: string) => {
+      fsUploadBegin: down((p: string, size: number) => { calls.trace.push(`begin:${role(p)}`); return ch.rpc.fsUploadBegin(p, size); }),
+      fsUploadResume: down((id: string) => { calls.trace.push(`resume:${id}`); return ch.rpc.fsUploadResume(id); }),
+      fsUploadAbort: down((id: string) => { calls.trace.push(`abort:${role(ch.destOf(id))}`); return ch.rpc.fsUploadAbort(id); }),
+      fsStat: down(async (p: string) => {
         calls.entered.push('stat'); calls.trace.push(`stat:${role(p)}`);
         const n = ++stats; await (typeof hold?.stat === 'function' ? hold.stat(n) : hold?.stat); return ch.rpc.fsStat(p);
-      },
+      }),
     }],
   });
   const flush = async () => { for (let i = 0; i < 12; i++) await app.flush(); };
@@ -100,7 +111,7 @@ async function mount(context: TestContext, props: Record<string, unknown> = {}, 
   const dropDrawer = async () => { await set({ drawer: false }); await set({ drawer: true }); };
   const openNew = async (n = 1) => set({ createRequest: { n } });
   const openCard = async (host: 'tab' | 'drawer') => { q<HTMLButtonElement>(host, '.card')!.click(); await flush(); };
-  return { ...app, channel: ch, issues, calls, flush, q, type, paste, set, dropDrawer, openNew, openCard, guard: () => guard };
+  return { ...app, channel: ch, issues, calls, flush, q, type, paste, set, dropDrawer, openNew, openCard, guard: () => guard, back };
 }
 const val = (el: Element | null) => (el as HTMLInputElement | HTMLTextAreaElement | null)?.value;
 const dialog = (app: { document: Document }) => app.document.querySelector('[role=alertdialog]');
@@ -133,6 +144,11 @@ const held = (key: keyof Hold, error?: string) => () => {
   return { hold: { [key]: p } as Hold, release: g.release };
 };
 const rows: Row[] = [
+  // #184: the socket was down at the paste; the job waits for the login, and is retired while it waits.
+  // Its mkdir step's guard decides: nothing at all is sent, before or after the login comes back.
+  // Retired during the wait: the stage's own signal ends the wait at once (the chat rows assert the stage ends
+  // before the login), and nothing is sent when the login comes back.
+  { name: 'the connection logs in again', site: 'targetStager: online', ends: true, hold: () => ({ hold: { offline: true }, release: () => {} }), at: [], after: [] },
   // SUCCESS answers.
   { name: 'mkdir answers (the guard between mkdir and the first stat)', site: 'ignoreSelf: first stat', ends: true, hold: held('mkdir'), at: ['mkdir'], after: ['mkdir'] },
   { name: 'the .gitignore stat answers missing', site: 'ignoreSelf: put', hold: () => { const g = gate(); return { hold: { stat: (n) => (n === 1 ? g.p : undefined) }, release: g.release }; }, at: ['mkdir', 'stat:gitignore'], after: ['mkdir', 'stat:gitignore'] },
@@ -175,7 +191,7 @@ for (const row of rows) for (const kind of ['new', 'body', 'note']) for (const a
     if (action === 'remove') { chips[second ? 1 : 0]!.click(); await app.flush(); }
     else { app.q<HTMLButtonElement>('drawer', '[aria-label="' + (kind === 'new' ? 'Cancel' : 'Back') + '"]')!.click(); await app.flush(); confirmBtn(app, true).click(); await app.flush(); }
     assert.equal(app.document.querySelectorAll('.drawer-host .pend-chip.uploading').length, second && action === 'remove' ? 1 : 0, 'the entry left before its answer');
-    release(); for (let i = 0; i < 4; i++) await app.flush();
+    release(); app.back(); for (let i = 0; i < 4; i++) await app.flush();
     const after = [...(second && action === 'discard' ? [...row.at, 'abort:image1'] : row.after), ...(action === 'remove' && !row.ends ? ['focus'] : [])];
     assert.deepEqual([...app.calls.trace], after, 'after the answer: no subsequent own request');
   } finally { release(); await app.close(); }
@@ -244,13 +260,22 @@ test('#160: every awaited request of a store-owned job is a step(), and every st
   for (const r of requests) assert.ok(r.inStep, `${r.body}: a request outside step(): ${r.line}`);
   // The sites, in source order, each named by its request.
   const steps = awaits.filter((a) => a.awaited === 'step(');
-  const label = (line: string) => /fsMkdir/u.test(line) ? 'targetStager: mkdir' : /encodeImage/u.test(line) ? 'targetStager: encode'
+  const label = (line: string) => /online\(stageGone\.signal/u.test(line) ? 'targetStager: online' : /fsMkdir/u.test(line) ? 'targetStager: mkdir' : /encodeImage/u.test(line) ? 'targetStager: encode'
     : /put\(path, encoded/u.test(line) ? 'targetStager: put' : /put\(path, j\.f/u.test(line) ? 'targetStager: file put' : /put\(path, new Blob/u.test(line) ? 'ignoreSelf: put' : /present/u.test(line) ? 'present' : `unknown: ${line}`;
-  assert.deepEqual(steps.map((a) => `${a.body}/${label(a.line)}`), ['ignoreSelf/present', 'ignoreSelf/ignoreSelf: put', 'ignoreSelf/present', 'targetStager/targetStager: mkdir', 'targetStager/targetStager: encode', 'targetStager/targetStager: put', 'targetStager/targetStager: file put']);
-  const all = ['ignoreSelf: first stat', 'ignoreSelf: put', 'ignoreSelf: recovery stat', 'targetStager: mkdir', 'targetStager: encode', 'targetStager: put', 'targetStager: file put'];
-  // Every site but one decides a row. The exception: nothing can retire a job before its mkdir step, as the
-  // entries are added in the same task, with no await before it.
-  const noRow: Record<string, string> = { 'targetStager: mkdir': 'no await precedes it: the job is born live in the same task' };
+  assert.deepEqual(steps.map((a) => `${a.body}/${label(a.line)}`), ['ignoreSelf/present', 'ignoreSelf/ignoreSelf: put', 'ignoreSelf/present', 'targetStager/targetStager: online', 'targetStager/targetStager: mkdir', 'targetStager/targetStager: encode', 'targetStager/targetStager: put', 'targetStager/targetStager: file put']);
+  const all = ['ignoreSelf: first stat', 'ignoreSelf: put', 'ignoreSelf: recovery stat', 'targetStager: online', 'targetStager: mkdir', 'targetStager: encode', 'targetStager: put', 'targetStager: file put'];
+  // Every site but one decides a row. The exception: nothing can retire a job before its FIRST step (since
+  // #184 the wait for the connection; mkdir follows it and has its row), as the entries are added in the
+  // same task, with no await before it.
+  // #184: mkdir's guard joins the list, named (leader ruling on #161: a list does not grow silently). Only
+  // MICROTASKS separate it from the end of the wait: a retirement is a task, so it either lands during the
+  // wait (the stage's signal ends it: the 'connection logs in again' rows, and #184 chat 'clear() during
+  // the wait' reddens without the signal) or after mkdir has started. Its removal reddens nothing, measured.
+  const noRow: Record<string, string> = {
+    'targetStager: online': 'no await precedes it: the job is born live in the same task',
+    'targetStager: mkdir': 'only microtasks after the wait: a retirement ends the wait through the stage signal, or comes after mkdir started',
+  };
+  assert.deepEqual(Object.keys(noRow), ['targetStager: online', 'targetStager: mkdir'], 'the sites without a row, each with its reason');
   for (const site of all) assert.ok(noRow[site] || rows.some((r) => r.site === site), `the step() site '${site}' has a row`);
   for (const r of rows) assert.ok(r.site === null || all.includes(r.site), `row '${r.name}' names a real site`);
 });
@@ -344,4 +369,51 @@ test('#158: a chip whose upload already settled is removed without any cancel, a
     await app.paste(app.q<HTMLTextAreaElement>('drawer', '.d-body-edit.fill')!);
     assert.equal(images(app).length, 2, 'the slot was free for the next job');
   } finally { await app.close(); }
+});
+
+// Board #184 (owner, 2026-11-27 10:34: 'upload failed: not connected' after the picker sat open): a file
+// pasted while the socket is down WAITS for the login (bounded, ONLINE_WAIT_MS) instead of failing at once.
+test('#184 board: a paste while the socket is down waits for the connection, then lands once it logs in again', async (context) => {
+  const app = await mount(context, {}, { offline: true });
+  try {
+    await app.openCard('drawer');
+    await app.paste(app.q<HTMLTextAreaElement>('drawer', '.d-body-edit')!);
+    assert.deepEqual([...app.calls.trace], [], 'nothing is sent while the socket is down');
+    assert.equal(app.q('drawer', '.pend-chip.uploading .pend-why')?.textContent, 'Waiting for the connection', 'the chip says what it waits for');
+    assert.equal(app.document.querySelectorAll('.drawer-host .pend-chip.err').length, 0, 'not failed');
+    await app.advance(2000);
+    app.back(); for (let i = 0; i < 4; i++) await app.flush();
+    assert.deepEqual([...app.calls.trace], [...head, 'bitmap', 'encode', 'begin:image1', 'put:image1', 'commit:image1', 'focus'], 'after the login: the whole sequence');
+    assert.equal(app.document.querySelectorAll('.drawer-host .pend-chip.uploading').length, 0);
+    assert.match(app.q<HTMLTextAreaElement>('drawer', '.d-body-edit')!.value, /\[img:1\]/u, 'it landed');
+  } finally { app.back(); await app.close(); }
+});
+test('#184 board: a socket that does not log in within the bound fails as today, with \u2018not connected\u2019', async (context) => {
+  const app = await mount(context, {}, { offline: true });
+  try {
+    await app.openCard('drawer');
+    await app.paste(app.q<HTMLTextAreaElement>('drawer', '.d-body-edit')!);
+    await app.advance(14900);
+    assert.equal(app.document.querySelectorAll('.drawer-host .pend-chip.err').length, 0, 'still waiting just before the bound');
+    await app.advance(200); for (let i = 0; i < 4; i++) await app.flush();
+    assert.equal(app.document.querySelectorAll('.drawer-host .pend-chip.err').length, 1, 'failed at the bound');
+    assert.match(app.q('drawer', '.pend-chip.err .pend-why')?.textContent ?? '', /not connected/u);
+    assert.deepEqual([...app.calls.trace], [], 'and nothing was sent');
+  } finally { app.back(); await app.close(); }
+});
+
+// The reviewer's tip item (#184 note 3): the stagers' puts wait too, not only Files. The socket drops right
+// after the .gitignore lands: the image's put waits for the login instead of failing, then lands.
+test('#184 board: a socket that drops between the .gitignore and the image waits in the image\u2019s put, then lands', async (context) => {
+  const app = await mount(context, {}, { dropAfterIgnore: true });
+  try {
+    await app.openCard('drawer');
+    await app.paste(app.q<HTMLTextAreaElement>('drawer', '.d-body-edit')!);
+    assert.deepEqual([...app.calls.trace], [...head, 'bitmap', 'encode'], 'the image is ready; its put has not begun');
+    assert.equal(app.q('drawer', '.pend-chip.uploading .pend-why')?.textContent, 'Waiting for the connection');
+    await app.advance(2000);
+    app.back(); for (let i = 0; i < 4; i++) await app.flush();
+    assert.deepEqual([...app.calls.trace], [...head, 'bitmap', 'encode', 'begin:image1', 'put:image1', 'commit:image1', 'focus']);
+    assert.equal(app.document.querySelectorAll('.drawer-host .pend-chip.err').length, 0);
+  } finally { app.back(); await app.close(); }
 });

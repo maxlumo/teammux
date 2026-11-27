@@ -89,7 +89,8 @@ test('put has no generation: a job\'s wait is its entry\'s, read from the record
   const src = await readFile(new URL('./attachments.svelte.ts', import.meta.url), 'utf8');
   assert.match(src, /const put = async \(dest: string, blob: Blob, signal: AbortSignal \| undefined, watch\?: JobWatch\) =>/u);
   assert.doesNotMatch(src, /attachGen|jobGens|waitingGens|genNow/u, 'no generation family');
-  assert.match(src, /get waiting\(\) \{ return whole\(\)\.some\(\(a\) => a\.waiting\); \},/u);
+  // #184: and it says what for: 'connection' while one waits for the login, else true for a slot.
+  assert.match(src, /get waiting\(\) \{ const on = whole\(\)\.filter\(\(a\) => a\.waiting\)\.map\(\(a\) => a\.waiting!\); return on\.includes\('connection'\) \? 'connection' : on\.length > 0; \},/u);
   const calls = src.split('\n').filter((line) => /(?:await |=> )put\(/u.test(line));
   assert.equal(calls.length, 3, 'the .gitignore, an image, a file: one pipeline');
   for (const line of calls) assert.match(line, /put\(path, [^,]+, (?:undefined|cancels\.get\(j\.key\)!\.signal), watch\)/u, `every put names its signal and its watch: ${line.trim()}`);
@@ -189,7 +190,7 @@ test('clear() leaves an upload that already finished alone: nothing to abort (#1
 // the exact trace once the held answer is in: no SUBSEQUENT own request. D4 (ruling 1): the recovery stat
 // is now gated for the chat too ('the .gitignore begin refuses'), red on main; a running PUT is aborted
 // (unchanged since #158).
-type ChatHold = { mkdir?: Promise<void>; stat?: (n: number) => Promise<void> | void; ignore?: Promise<void>; raced?: boolean; bitmap?: Promise<void>; encode?: Promise<void>; commit?: (path: string) => Promise<void> | void };
+type ChatHold = { offline?: true; mkdir?: Promise<void>; stat?: (n: number) => Promise<void> | void; ignore?: Promise<void>; raced?: boolean; bitmap?: Promise<void>; encode?: Promise<void>; commit?: (path: string) => Promise<void> | void };
 const gate = () => { let release = () => {}; const p = new Promise<void>((r) => { release = r; }); return { p, release }; };
 async function chat(context: TestContext, hold: ChatHold) {
   const trace: string[] = [];
@@ -199,13 +200,25 @@ async function chat(context: TestContext, hold: ChatHold) {
   const land = ch.committed.push.bind(ch.committed);
   ch.committed.push = (...c) => { for (const x of c) trace.push(`commit:${role(x.path)}`); return land(...c); };
   let stats = 0;
+  // #184: the connection's login; `offline`: the socket is down, every RPC fails at once as call() does.
+  const net = { online: !hold.offline, waiters: new Set<(c: string[]) => void>() };
+  const back = () => { net.online = true; for (const w of net.waiters) w([]); net.waiters.clear(); };
+  const down = <A extends unknown[], R>(fn: (...a: A) => Promise<R>) => (...a: A): Promise<R> => (net.online ? fn(...a) : Promise.reject(Object.assign(new Error('not connected'), { code: 'DISCONNECTED' })));
   const app = await (await compiled).mount(context, { modules: [], setup(w: any) {
+    w.__attConn = {
+      getCaps: () => (net.online ? [] : undefined),
+      whenCaps: (ms = 5000) => (net.online ? Promise.resolve([]) : new Promise((resolve, reject) => {
+        const done = (c: string[]) => { clearTimeout(timer); resolve(c); };
+        const timer = setTimeout(() => { net.waiters.delete(done); reject(new Error('the server has not answered its login')); }, ms);
+        net.waiters.add(done);
+      })),
+    };
     w.__attApi = {
-      fsMkdir: async () => { trace.push('mkdir'); await hold.mkdir; return {}; },
-      fsStat: async (p: string) => { trace.push(`stat:${role(p)}`); const n = ++stats; await hold.stat?.(n); return ch.rpc.fsStat(p); },
-      fsUploadBegin: (p: string, size: number) => { trace.push(`begin:${role(p)}`); return ch.rpc.fsUploadBegin(p, size); },
-      fsUploadResume: (id: string) => { trace.push(`resume:${id}`); return ch.rpc.fsUploadResume(id); },
-      fsUploadAbort: (id: string) => { trace.push(`abort:${role(ch.destOf(id))}`); return ch.rpc.fsUploadAbort(id); },
+      fsMkdir: down(async () => { trace.push('mkdir'); await hold.mkdir; return {}; }),
+      fsStat: down(async (p: string) => { trace.push(`stat:${role(p)}`); const n = ++stats; await hold.stat?.(n); return ch.rpc.fsStat(p); }),
+      fsUploadBegin: down((p: string, size: number) => { trace.push(`begin:${role(p)}`); return ch.rpc.fsUploadBegin(p, size); }),
+      fsUploadResume: down((id: string) => { trace.push(`resume:${id}`); return ch.rpc.fsUploadResume(id); }),
+      fsUploadAbort: down((id: string) => { trace.push(`abort:${role(ch.destOf(id))}`); return ch.rpc.fsUploadAbort(id); }),
     };
     w.fetch = (url: string, init: RequestInit) => { trace.push(`put:${role(ch.destOf(url))}`); return ch.fetch(url, init); };
     w.createImageBitmap = async () => { trace.push('bitmap'); await hold.bitmap; return { width: 10, height: 10, close() {} }; };
@@ -216,11 +229,13 @@ async function chat(context: TestContext, hold: ChatHold) {
   } });
   const att = (app.window as any).__att;
   const image = (name: string) => new app.window.File(['raw'], name, { type: 'image/png' });
-  return { app, att, trace, image, flush: async () => { for (let i = 0; i < 12; i++) await app.flush(); } };
+  return { app, att, trace, image, back, flush: async () => { for (let i = 0; i < 12; i++) await app.flush(); } };
 }
 const head = ['mkdir', 'stat:gitignore', 'begin:gitignore', 'put:gitignore', 'commit:gitignore'];
 const refused = () => { const r = Promise.reject(new Error('Permission denied: upload destination')); r.catch(() => {}); return r; };
 const chatRows: { name: string; second?: true; hold: () => { hold: ChatHold; release: () => void }; at: string[]; after: string[] }[] = [
+  // #184: the socket was down at the paste: cleared while it waits for the login, nothing is ever sent.
+  { name: 'the connection logs in again', hold: () => ({ hold: { offline: true }, release: () => {} }), at: [], after: [] },
   { name: 'mkdir answers', hold: () => { const g = gate(); return { hold: { mkdir: g.p }, release: g.release }; }, at: ['mkdir'], after: ['mkdir'] },
   { name: 'mkdir refuses', hold: () => { const g = gate(), p = g.p.then(() => { throw new Error('Permission denied: mkdir'); }); p.catch(() => {}); return { hold: { mkdir: p }, release: g.release }; }, at: ['mkdir'], after: ['mkdir'] },
   { name: 'the .gitignore stat answers missing', hold: () => { const g = gate(); return { hold: { stat: (n) => (n === 1 ? g.p : undefined) }, release: g.release }; }, at: ['mkdir', 'stat:gitignore'], after: ['mkdir', 'stat:gitignore'] },
@@ -240,7 +255,7 @@ const chatRows: { name: string; second?: true; hold: () => { hold: ChatHold; rel
 ];
 for (const row of chatRows) test(`#161 chat: cleared when ${row.name}: no subsequent own request`, async (context) => {
   const { hold, release } = row.hold();
-  const { app, att, trace, image, flush } = await chat(context, hold);
+  const { app, att, trace, image, flush, back } = await chat(context, hold);
   try {
     const staged = att.stager.stage(row.second ? [image('a.png'), image('b.png')] : [image('a.png')]);
     await flush();
@@ -249,7 +264,7 @@ for (const row of chatRows) test(`#161 chat: cleared when ${row.name}: no subseq
     assert.deepEqual([...trace], row.at, 'at clear(): the boundary was reached, nothing past it started');
     att.stager.clear(); await flush();
     assert.equal(att.stager.attaching, false, 'cleared: nothing in flight on screen');
-    release(); await staged; await flush();
+    release(); back(); await staged; await flush();
     assert.deepEqual([...trace], row.after, 'after the answer: no subsequent own request');
     assert.equal(att.text, '', 'no token was written');
     assert.equal(att.stager.pending.length, 0, 'and no chip');
@@ -263,4 +278,45 @@ test('#161 chat live control: two images run the whole sequence and land as two 
     assert.deepEqual([...att.stager.pending].map((a: { n: number }) => a.n), [1, 2]);
     assert.equal(att.text, '[img:1] [img:2]');
   } finally { await app.close(); }
+});
+
+// Board #184: the chat host of the same wait.
+test('#184 chat: an image staged while the socket is down waits for the connection, says so, and lands once it logs in', async (context) => {
+  const { app, att, trace, image, flush, back } = await chat(context, { offline: true });
+  try {
+    const staged = att.stager.stage([image('a.png')]); await flush();
+    assert.deepEqual([...trace], [], 'nothing is sent while the socket is down');
+    assert.equal(att.stager.waiting, 'connection', 'the composer says it waits for the connection');
+    assert.equal(att.stager.attaching, true, 'Send stays closed');
+    await app.advance(2000); back(); await staged; await flush();
+    assert.deepEqual([...trace], [...head, 'bitmap', 'encode', 'begin:image1', 'put:image1', 'commit:image1']);
+    assert.equal(att.text, '[img:1]', 'it landed');
+    assert.equal(att.stager.waiting, false);
+  } finally { back(); await app.close(); }
+});
+test('#184 chat: a socket that does not log in within the bound fails as today, with \u2018not connected\u2019', async (context) => {
+  const { app, att, trace, image, flush, back } = await chat(context, { offline: true });
+  try {
+    const staged = att.stager.stage([image('a.png')]); await flush();
+    await app.advance(14900); await flush();
+    assert.equal(att.stager.failed, false, 'still waiting just before the bound');
+    await app.advance(200); await staged; await flush();
+    assert.equal(att.stager.failed, true, 'failed at the bound');
+    assert.match([...att.stager.pending][0]?.error ?? '', /not connected/u);
+    assert.deepEqual([...trace], [], 'and nothing was sent');
+  } finally { back(); await app.close(); }
+});
+
+test('#184 chat: clear() during the wait ends the stage at once, before any login, and nothing is sent after it', async (context) => {
+  const { att, trace, image, flush, back, app } = await chat(context, { offline: true });
+  try {
+    let ended = false;
+    const staged = att.stager.stage([image('a.png')]).then(() => { ended = true; });
+    await flush();
+    assert.equal(ended, false, 'control: the stage waits for the connection');
+    att.stager.clear(); await flush();
+    assert.equal(ended, true, 'the cancel ended the wait: the stage is over without a login');
+    back(); await staged; await flush();
+    assert.deepEqual([...trace], []);
+  } finally { back(); await app.close(); }
 });

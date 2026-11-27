@@ -50,6 +50,8 @@ const rpc = (uploads: Uploads, extra: Record<string, unknown>) => ({
   fsRead: async () => ({ content: '# Rules' }),
   projectList: async () => ({ projects: [] }),
   getBookmarks: async () => ({ bookmarks: [] }), getPrefs: async () => ({}),
+    // The connection's login (board #184): an upload asks it before it sends; this server is logged in.
+    getCaps: () => [], whenCaps: async () => [],
   saveBookmarks: async () => ({}), setPref: async () => ({}),
   gitCmd: async () => ({ code: 0, stdout: '.git' }),
   ...extra,

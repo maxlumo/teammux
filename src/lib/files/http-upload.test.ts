@@ -256,3 +256,68 @@ test('Cancel on a waiting Retry aborts its existing session and never resumes it
   held();
   assert.deepEqual(calls, ['abort kept-session']);
 });
+
+// Board #184: an upload whose connection is down waits for the login (`online`, whenOnline) BEFORE it holds
+// a transfer slot or begins; a cancel during that wait is UploadCancelled; a wait that fails is its error.
+const loginGate = () => {
+  let up!: () => void, down!: (e: Error) => void;
+  const wait = new Promise<void>((resolve, reject) => { up = resolve; down = reject; });
+  return { up, down, online: (signal?: AbortSignal, onWaiting?: () => void) => {
+    onWaiting?.();
+    return new Promise<void>((resolve, reject) => {
+      signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')), { once: true });
+      wait.then(resolve, reject);
+    });
+  } };
+};
+test('#184: an upload waits for the connection before it holds a slot or begins, then runs', async () => {
+  const g = gateway(10), slots = createTransferSlots(1), login = loginGate();
+  let told = 0;
+  const run = uploadFile({ dest: '/d/a.bin', size: 10, source: sourceOf(file(10)), api: g.api, fetch: g.fetch, sleep: noSleep, slots, online: login.online, onWaitingConnection: () => { told += 1; } });
+  await new Promise((r) => setImmediate(r));
+  assert.equal(told, 1, 'told it waits for the connection');
+  assert.equal(slots.running, 0, 'no slot is held while offline');
+  assert.equal(g.begins, 0, 'nothing begun');
+  login.up();
+  await run;
+  assert.equal(g.committed, true);
+  assert.equal(slots.running, 0);
+});
+test('#184: a cancel during the connection wait is UploadCancelled, and nothing is begun', async () => {
+  const g = gateway(10), slots = createTransferSlots(1), login = loginGate(), control = new AbortController();
+  const run = uploadFile({ dest: '/d/a.bin', size: 10, source: sourceOf(file(10)), api: g.api, fetch: g.fetch, sleep: noSleep, slots, signal: control.signal, online: login.online });
+  control.abort();
+  await assert.rejects(run, UploadCancelled);
+  assert.equal(g.begins, 0);
+  assert.equal(slots.running, 0);
+});
+test('#184: a connection that does not come back fails the upload with its error, and nothing is begun', async () => {
+  const g = gateway(10), slots = createTransferSlots(1), login = loginGate();
+  const run = uploadFile({ dest: '/d/a.bin', size: 10, source: sourceOf(file(10)), api: g.api, fetch: g.fetch, sleep: noSleep, slots, online: login.online });
+  login.down(Object.assign(new Error('not connected'), { code: 'DISCONNECTED' }));
+  await assert.rejects(run, /not connected/u);
+  assert.equal(g.begins, 0);
+});
+test('#184 (validator-2 note 13): a login and a cancel in the same turn: UploadCancelled, and no begin or abort is sent', async () => {
+  const { whenOnline } = await import('../core/login-caps.ts');
+  let login!: (c: string[]) => void;
+  const client = { getCaps: () => undefined, whenCaps: () => new Promise<string[]>((r) => { login = r; }) };
+  const g = gateway(10), slots = createTransferSlots(1), control = new AbortController();
+  const run = uploadFile({ dest: '/d/a.bin', size: 10, source: sourceOf(file(10)), api: g.api, fetch: g.fetch, sleep: noSleep, slots, signal: control.signal,
+    online: (signal, onWaiting) => whenOnline(client, signal, onWaiting) });
+  login([]); control.abort();
+  await assert.rejects(run, UploadCancelled);
+  assert.equal(g.begins, 0, 'no begin');
+  assert.equal(g.aborted, false, 'no abort either: nothing was begun');
+  assert.equal(slots.running, 0);
+});
+test('#184 (validator-2 note 19): a cancel in the microtask after the wait returned: UploadCancelled, no begin', async () => {
+  const g = gateway(10), slots = createTransferSlots(1), control = new AbortController();
+  // The wait resolves; the cancel lands one microtask later, after the helper's own check, before uploadFile resumes.
+  const online = () => { const done = Promise.resolve(); void done.then(() => control.abort()); return done; };
+  const run = uploadFile({ dest: '/d/a.bin', size: 10, source: sourceOf(file(10)), api: g.api, fetch: g.fetch, sleep: noSleep, slots, signal: control.signal, online });
+  await assert.rejects(run, UploadCancelled);
+  assert.equal(g.begins, 0, 'no begin');
+  assert.equal(g.aborted, false, 'no abort');
+  assert.equal(slots.running, 0);
+});

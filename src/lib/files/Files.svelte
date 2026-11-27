@@ -61,6 +61,7 @@
   import { handlePathLinkClick, resolvePathRef } from '../core/path-links.ts';
   import { uploadProgress, uploadSummary } from './file-upload.ts';
   import { uploadFile, UploadCancelled, UploadFailed } from './http-upload.ts';
+  import { whenOnline } from '../core/login-caps.ts';
   import { filesList } from './files-list.svelte.ts';
 
   // This server's Files record — memory and download rows together — and its
@@ -240,8 +241,6 @@
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
   });
-
-  // Drag the splitter to adjust the browser/preview width ratio (desktop only).
 
   // Android local files
   let localFiles = $state([]);
@@ -1634,7 +1633,7 @@
   // existing copy/download slot and its context rule: leave the directory
   // and the line stops updating.
   const uploadStrings = () => ({
-    uploading: t('uploading'), uploadWaiting: t('uploadWaiting'), uploadBytes: t('uploadBytes'),
+    uploading: t('uploading'), uploadWaiting: t('uploadWaiting'), uploadWaitingConnection: t('uploadWaitingConnection'), uploadBytes: t('uploadBytes'),
     uploaded: t('uploaded'), uploadedMany: t('uploadedMany'), uploadFailed: t('uploadFailed'), uploadPartial: t('uploadPartial'),
   });
   const uploadApi = { begin: fsUploadBegin, resume: fsUploadResume, abort: fsUploadAbort };
@@ -1663,6 +1662,7 @@
         await uploadFile({
           dest: uploadDest(dir, item.name), size, source: item.source, api: uploadApi, signal: ctl.signal,
           resumeId: item.resumeId,
+          online: (signal, onWaiting) => whenOnline(scope.runtime.connection, signal, onWaiting), onWaitingConnection: () => { step.waiting = 'connection'; show(); }, // #184: down → wait for its login
           onWaiting: () => { step.waiting = true; show(); },
           onProgress: (sent) => { step.waiting = false; step.sent = sent; show(); },
         });

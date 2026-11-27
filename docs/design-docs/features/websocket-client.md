@@ -2294,6 +2294,28 @@ Each entry is a decision with the reason it was made; treat them as normative. T
 
 `connect()` cleans up existing. `onclose` rejects pending. `doDisconnect()` clears timers. Heartbeat ping every 15s; 2 consecutive RPC timeouts → auto-close → reconnect.
 
+### An RPC during a reconnect fails at once; an UPLOAD waits for the login (#184, 2026-11-27)
+
+Owner, 2026-11-27 10:34: "我在手机 app 和浏览器上点上传文件，就出现 upload failed: not connected"; 10:37: the
+picker had been open a while. While the system picker is open the page is hidden, the socket dies or is reset,
+and the picker's change event fires before foreground recovery has logged in again, so the upload's first RPC met
+`call()`'s at-once refusal. `call()` stays as it is: it is every poller's and page's door, and a wait there would
+delay the disconnect notice and queue reads that must fail fast. The UPLOAD is the one operation whose caller can
+wait, so it waits at its own two doors through ONE helper, `whenOnline` (`core/login-caps.ts`, beside
+`holdForLogin`): the stage pipeline's first step (chat and board) and `uploadFile` before it takes a transfer slot
+(Files, every attachment put, Retry). It reads only the connection's login signal (`getCaps()` is defined exactly
+while the current socket is logged in; `whenCaps` resolves when a login answers), never `readyState`, and it never
+dials: foreground recovery reconnects, the wait only learns its outcome. Connected, it returns at once. An
+open-but-unauthed socket (#502) also makes it wait instead of failing with `notYet()`. Bound `ONLINE_WAIT_MS`
+(15 s: the foreground dial plus about five retries of the 0.5 s → 3 s backoff); past it the error is today's
+`not connected` (DISCONNECTED). A cancel during the wait (the board chip removed, the chat's `clear()`, Files'
+Cancel) ends it and sends nothing, also when the login and the cancel land in the same turn: `whenOnline` asks the
+signal again after the login answered (validator-2, #184 note 13: before that, a begin went out for a retired
+upload), and `uploadFile` asks it once more at its own resumption, before the slot and the begin (note 19: a
+cancel can land in the microtask between the helper's return and the caller's; the stage's next step asks
+`anyLive()` under #160's rule, so only the transfer door needs it). Pins: `login-caps.online.test.ts`, `http-upload.test.ts` (#184 rows),
+`Board.drafts-retire.mount.test.ts`, `attachments.mount.test.ts`, `Files.mount.test.ts` (#184 rows).
+
 ### Nothing but the login before the login; a refusal is a credential answer (#502)
 
 A socket carries `_authed`; `sendOnSocket` asks it before the encrypt and before the write, `call()` refuses at once without a timer or a disconnect, and a subscribe before the login moves only its refcount (`resubscribeActive` replays it). An ERR_AUTH from the login is classified once (`authKindOf`, `core/rpc-codes.ts`) and keeps its code; only `token`/`proof` are refusals and stored, `protocol` and `unknown` are login errors — retried within the budget, their own member states (`failed: 'protocol'` / `'login'`), never passively re-armed — and every surface says a login error by its class (`loginErrorKey`), never by the server's text. A successful login clears its pair (`loggedIn` → `refusedAttempts.clear`, sequenced per pair, its failure callbacks too). Reason: the server answers any early frame with ERR_AUTH `auth required`, and reading the code alone stored a correct token as refused, with nothing to clear it (owner 2026-11-02 12:06).

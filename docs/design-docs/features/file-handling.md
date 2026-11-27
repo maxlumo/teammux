@@ -482,6 +482,8 @@ Frontend `fsDownloadHttp` always uses the streaming HTTP path now (both `ws://` 
 
 ### Uploads go over the signed HTTP door, in resumable chunks (board #23, 2026-11-05)
 
+A file picked while this server's socket is down waits for its login before it holds a transfer slot or begins (board #184; `uploadFile`'s `online`, websocket-client.md § An RPC during a reconnect fails at once): the upload line says 'Waiting for the connection: <name> (i/n)' (`UploadStep.waiting` 'connection', the reason value the attachments carry; a slot wait keeps 'Waiting <name>'), and past 15 s the file fails as before.
+
 Owner (2026-11-05): an upload over 59 MB failed on the phone with "too large"; "走 HTTP 的通道上传吧 这个更科学一点…并且也可以分块有进度". Before, one `fs_upload` carried the whole file, base64, in ONE WebSocket message, so the server's 80 MiB message limit capped a file at 59.99 MiB, and the only progress was the local read.
 
 **The channel** is `/dl`'s twin on the same port (`server/upload.rs`, routed by `dispatch::classify` for `PUT`/`OPTIONS` on `…/up/`):

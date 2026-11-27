@@ -11,7 +11,7 @@
   import type { BoardIssue, BoardCountRow, HubAgent } from '../core/ws.ts';
   import { projectAgeLabel, sortRows } from '../projects/projects.ts';
   import { ago, cardInfo, cardText, withImages } from './board-card.ts';
-  import { createStager, attachPaste, type Stager } from './attachments.svelte.ts';
+  import { createStager, attachPaste, waitingLabel, type Stager } from './attachments.svelte.ts';
   import AttachStrip from './AttachStrip.svelte';
   import ChatImage from './ChatImage.svelte';
   import Lightbox from '../ui/Lightbox.svelte';
@@ -39,7 +39,7 @@
   import { feedbackPosition } from '../ui/feedback-position.ts';
   import { copyText } from '../core/clipboard.ts';
   import { scheduleCompletion } from '../ui/feedback-lifetime.ts';
-  import { ASKS, BOARD_AGREEMENT, BOARD_BLOCKS, BOARD_DISPATCH, DASHBOARD, DASHBOARD_PAGE, PAGE_ACTIONS, lacksCap } from '../core/login-caps.ts';
+  import { ASKS, BOARD_AGREEMENT, BOARD_BLOCKS, BOARD_DISPATCH, DASHBOARD, DASHBOARD_PAGE, PAGE_ACTIONS, lacksCap, whenOnline } from '../core/login-caps.ts';
   import { keepBoardDrafts, type IssueRecord, type NewRecord } from './board-drafts.svelte.ts';
   import { draftOf, draftDirty, draftValid, draftPatch, isSubmitChord, issueRef, countsOf, applyCounts, visibleBoards, roomOf, boardTitle, chipCols, assigneeView, rememberBackends, countColor } from './board.ts';
   import { messageActsSet, messageActsCopyLanded, messageActsCopyFailed, messageActsExpired, MESSAGE_ACTS_IDLE, type MessageActsState } from './message-actions.ts';
@@ -63,7 +63,7 @@
   const scope = useServerScope();
   // A board always lives in a server's subtree (the page, the Hub drawer).
   if (!scope) throw new Error('Board needs a server scope');
-  const guardOwner = scope.runtime;
+  const guardOwner = scope.runtime, online = (signal?: AbortSignal, onWaiting?: () => void) => whenOnline(guardOwner.connection, signal, onWaiting); // #184: uploads wait for its login
   const serverId = guardOwner.id;
   const catalog = scope.state.backends;
   // The board's unsaved work is ONE record in the server's state, the editor of every instance (#148).
@@ -534,9 +534,9 @@
   let createEl = $state<HTMLTextAreaElement | null>(null);
   let bodyEl = $state<HTMLTextAreaElement | null>(null);
   let noteEl = $state<HTMLTextAreaElement | null>(null);
-  const createStage = createStager({ api: guardOwner.api, ws: projectPath, target: () => (cur ? drafts.newTarget(cur) : null), getText: () => nBody, setText: () => {}, caret: () => createEl?.selectionStart, focus: () => createEl?.focus() });
-  const bodyStage = createStager({ api: guardOwner.api, ws: projectPath, target: () => (sel && cur ? drafts.issueTarget(cur, sel.id, draftOf(sel), 'body') : null), getText: () => draft.body, setText: () => {}, caret: () => bodyEl?.selectionStart, focus: () => bodyEl?.focus() });
-  const noteStage = createStager({ api: guardOwner.api, ws: projectPath, target: () => (sel && cur ? drafts.issueTarget(cur, sel.id, draftOf(sel), 'note') : null), getText: () => noteText, setText: () => {}, caret: () => noteEl?.selectionStart, focus: () => noteEl?.focus() });
+  const createStage = createStager({ api: guardOwner.api, ws: projectPath, target: () => (cur ? drafts.newTarget(cur) : null), getText: () => nBody, setText: () => {}, caret: () => createEl?.selectionStart, focus: () => createEl?.focus(), online });
+  const bodyStage = createStager({ api: guardOwner.api, ws: projectPath, target: () => (sel && cur ? drafts.issueTarget(cur, sel.id, draftOf(sel), 'body') : null), getText: () => draft.body, setText: () => {}, caret: () => bodyEl?.selectionStart, focus: () => bodyEl?.focus(), online });
+  const noteStage = createStager({ api: guardOwner.api, ws: projectPath, target: () => (sel && cur ? drafts.issueTarget(cur, sel.id, draftOf(sel), 'note') : null), getText: () => noteText, setText: () => {}, caret: () => noteEl?.selectionStart, focus: () => noteEl?.focus(), online });
   /** Staged or still uploading: unsaved work the guard protects. */
   const holds = (st: Stager) => st.pending.length > 0 || st.attaching;
   /** Not submittable while an upload runs or a failed chip stands. */
@@ -1380,7 +1380,7 @@
         <textarea class="d-body-edit" bind:this={bodyEl} bind:value={() => draft.body, (v) => editIssue('edit', (r) => { r.draft.body = v; })} use:autoGrow={draft.body} placeholder={t('boardBodyPh')} rows="3"
           onkeydown={onChord(saveDraft)} onpaste={pasteInto(bodyStage)} readonly={submitting}></textarea>
         <div class="attach-line">
-          <CommandButton variant="icon" icon="plus" label={bodyStage.waiting ? t('hubAttachWaiting') : t('hubAttach')} disabled={submitting || bodyStage.attaching}
+          <CommandButton variant="icon" icon="plus" label={bodyStage.waiting ? waitingLabel(bodyStage.waiting) : t('hubAttach')} disabled={submitting || bodyStage.attaching}
             pending={bodyStage.attaching} onclick={() => pickFor(bodyStage)} />
           <AttachStrip pending={bodyStage.pending} onremove={(i) => { if (!submitting) bodyStage.remove(i); }} onpreview={(u) => showShot(viewerOpen(u))} />
         </div>
@@ -1473,7 +1473,7 @@
         </div>
       {/if}
       <div class="note-add">
-        <CommandButton variant="icon" icon="plus" label={noteStage.waiting ? t('hubAttachWaiting') : t('hubAttach')} disabled={submitting || noteStage.attaching}
+        <CommandButton variant="icon" icon="plus" label={noteStage.waiting ? waitingLabel(noteStage.waiting) : t('hubAttach')} disabled={submitting || noteStage.attaching}
           pending={noteStage.attaching} onclick={() => pickFor(noteStage)} />
         <!-- A textarea, not an input (board #28: "消息过长要自动帮我换行，
              现在是一直在一行里，前边都看不到了"): long text soft-wraps in
@@ -1531,7 +1531,7 @@
         onkeydown={onChord(createIssue)}
         onpaste={pasteInto(createStage)} readonly={submitting}></textarea>
       <div class="attach-line">
-        <CommandButton variant="icon" icon="plus" label={createStage.waiting ? t('hubAttachWaiting') : t('hubAttach')} disabled={submitting || createStage.attaching}
+        <CommandButton variant="icon" icon="plus" label={createStage.waiting ? waitingLabel(createStage.waiting) : t('hubAttach')} disabled={submitting || createStage.attaching}
           pending={createStage.attaching} onclick={() => pickFor(createStage)} />
         <AttachStrip pending={createStage.pending} onremove={(i) => { if (!submitting) createStage.remove(i); }} onpreview={(u) => showShot(viewerOpen(u))} />
       </div>

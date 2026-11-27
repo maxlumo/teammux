@@ -8,7 +8,7 @@
   import type { Snippet } from 'svelte';
   import Icon from '../ui/Icon.svelte';
   import { t } from '../core/i18n.svelte.ts';
-  import type { Attachment } from './attachments.svelte.ts';
+  import { waitingLabel, type Attachment } from './attachments.svelte.ts';
 
   let { pending = [], onremove = () => {}, onpreview = () => {}, lead }: {
     pending?: Attachment[];
@@ -37,7 +37,7 @@
         <span class="pend-chip uploading appear-pop" title={a.name}>
           <Icon name={a.kind === 'image' ? 'image' : 'file'} size={12} />
           <span class="pend-name">{a.name}</span>
-          <span class="pend-why">{a.waiting ? t('hubAttachWaiting') : t('hubAttachUploading')}</span>
+          <span class="pend-why">{a.waiting ? waitingLabel(a.waiting) : t('hubAttachUploading')}</span>
           <button class="pend-x" aria-label={t('hubRemoveAttachment')}
             onclick={() => onremove(i)}>
             <Icon name="x" size={11} />

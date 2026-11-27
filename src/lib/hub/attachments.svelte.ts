@@ -39,9 +39,14 @@ export const FILE_CAP = 32 * 1024 * 1024;
  * failures of the same file are two chips). `n` is the token number the
  * text carries at the INSERTION POINT (owner, 2026-08-26: "要让我能够看到图
  * 片插入的相对位置在哪里"); `thumb` an object URL for a picked image. */
-export type Attachment = { key: string; path: string; kind: 'image' | 'file'; name: string; n: number; thumb: string; error?: string; uploading?: boolean; waiting?: boolean };
+export type Attachment = { key: string; path: string; kind: 'image' | 'file'; name: string; n: number; thumb: string; error?: string; uploading?: boolean;
+  /** What the job waits for, nothing sent yet: a transfer slot (true, #134) or the connection's login (#184). */
+  waiting?: boolean | 'connection' };
 /** Board #148: an upload's own transfer-slot wait, reported to the job's entry. */
-export type JobWatch = { waiting(on: boolean): void };
+export type JobWatch = { waiting(on: boolean | 'connection'): void };
+
+/** The one label of a waiting attachment, by what it waits for (#134 a slot, #184 the connection). */
+export const waitingLabel = (on: boolean | 'connection') => (on === 'connection' ? t('hubAttachWaitingConnection') : t('hubAttachWaiting'));
 
 /** Board #148: a staged set and its text OWNED BY A STORE (the board's working copy), not by the
  * stager. `id` names the record and field it edits (stable across calls while that record lives). */
@@ -75,6 +80,10 @@ export type StagerHost = {
   /** Where the tokens land: the caret's last position, else the end. */
   caret?: () => number | null | undefined;
   focus?: () => void;
+  /** Board #184: the wait for this host's connection to be logged in (`whenOnline` over the host's own
+   * connection): a stage's first step and every upload ask it, so a file picked while the socket was down
+   * waits for the reconnect instead of failing at once. */
+  online?: (signal?: AbortSignal, onWaiting?: () => void) => Promise<void>;
   /** Board #148: when given, the staged set and its text are this target's (the store's record),
    * captured when a stage starts: a job lands into its own target by its own id, whoever is
    * mounted by then, and ends done or failed. Without it the stager keeps its own set (the chat). */
@@ -131,6 +140,7 @@ export function createStager(host: StagerHost) {
     const done = () => { if (waits) { waits = false; watch?.waiting(false); } };
     try {
       await uploadFile({ dest, size: blob.size, source: async (start, end) => blob.slice(start, end), api, signal,
+        online: host.online, onWaitingConnection: () => { waits = true; watch?.waiting('connection'); },
         onWaiting: () => { waits = true; watch?.waiting(true); },
         onProgress: done });
     } finally { done(); }
@@ -235,8 +245,9 @@ function targetStager(host: StagerHost, of: () => StagedTarget | null, put: (des
      * a failed post puts it back; the jobs in flight stay. A store-owned set is never assigned. */
     set pending(v: Attachment[]) { own.swap?.(v); },
     get attaching() { return whole().some((a) => a.uploading); },
-    /** #134: a job of the record this host shows waits for a transfer slot: its entry says so, for every host. */
-    get waiting() { return whole().some((a) => a.waiting); },
+    /** #134: a job of the record this host shows waits for a transfer slot: its entry says so, for every host.
+     * #184: and what for: 'connection' while one waits for the login, else true for a slot. */
+    get waiting() { const on = whole().filter((a) => a.waiting).map((a) => a.waiting!); return on.includes('connection') ? 'connection' : on.length > 0; },
     get failed() { return entries().some((a) => a.error); },
     sendable(text: string) { return !!text.trim() || entries().some((a) => !a.error && !a.uploading); },
     body(raw: string) { return attachmentBody(raw, entries()); },
@@ -262,12 +273,22 @@ function targetStager(host: StagerHost, of: () => StagedTarget | null, put: (des
       home.add(jobs.map((j) => ({ key: j.key, path: '', kind: (j.image ? 'image' : 'file') as Attachment['kind'], name: j.f.name, n: 0, thumb: '', uploading: true })));
       // Board #158: each job owns its cancel, aborted where its entry leaves the record (the store's drop).
       const cancels = new Map(jobs.map((j) => [j.key, new AbortController()]));
-      for (const j of jobs) home.onRetire(j.key, () => cancels.get(j.key)!.abort());
+      // The stage's own wait (#184) ends once every job of it has retired: the check runs after the record's
+      // departure has removed the entry (a microtask later), so the last retirement is the one that ends it.
+      const stageGone = new AbortController();
+      for (const j of jobs) home.onRetire(j.key, () => { cancels.get(j.key)!.abort(); queueMicrotask(() => { if (!anyLive()) stageGone.abort(); }); });
       const fail = (key: string, f: File, error: string) => home.settle(key, { ...failedAttachment(f, error), key });
+      const anyLive = () => jobs.some((j) => home.live(j.key));
       // Before EVERY request it starts, the job asks whether it is still alive (ruling 36), and its upload
       // is cancelled when its entry leaves the record (#158); nothing starts after it.
-      const anyLive = () => jobs.some((j) => home.live(j.key));
       try {
+        // The connection first (#184): a file picked while the socket was down waits for its login (bounded),
+        // marked 'connection' on every job of the stage; a retired stage ends the wait and sends nothing.
+        let waited = false;
+        const marks = (on: false | 'connection') => { waited = !!on; for (const j of jobs) home.mark(j.key, { waiting: on }); };
+        const online = host.online ?? (async () => {});
+        if (await step(anyLive, () => online(stageGone.signal, () => marks('connection')).finally(() => { if (waited) marks(false); })) === RETIRED) return;
+        // No await between the online wait and this call: see the #160 pin's no-row reason for mkdir.
         if (await step(anyLive, () => host.api.fsMkdir(`${ws}/.tmm/uploads`)) === RETIRED) return;
         // The uploads dir's own file waits for a slot on behalf of the stage's jobs: they say so. Its first
         // step asks anyLive right after mkdir's answer (no await between): the guard that stood here, and

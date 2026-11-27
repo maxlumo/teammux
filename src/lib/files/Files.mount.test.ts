@@ -16,6 +16,8 @@ function rpc(extra: Record<string, (...args: any[]) => unknown> = {}) {
     // A text preview asks which project holds it (review comments, #434): none here.
     projectList: async () => ({ projects: [] }),
     getBookmarks: async () => ({ bookmarks: [] }), getPrefs: async () => ({}),
+    // The connection's login (board #184): an upload asks it before it sends; this server is logged in.
+    getCaps: () => [], whenCaps: async () => [],
     saveBookmarks: async () => ({}), setPref: async () => ({}),
     gitCmd: async () => ({ code: 0, stdout: '.git' }),
     ...extra,
@@ -861,6 +863,37 @@ test('an upload shows bytes sent of total as the server takes them, counts a fil
     assert.match(alert.textContent ?? '', /two\.txt: not enough space/, 'with its reason');
     assert.ok(button(app, 'Retry'), 'a failure offers Retry');
   } finally { for (const p of g.pending) p.answer(); await app.close(); }
+});
+
+// Board #184 (owner, 2026-11-27 10:34): a file picked while this server's socket is down waits for its
+// login, the Waiting line on, and uploads once the connection logs in again, instead of failing at once.
+test('#184 Files: an upload picked while the socket is down waits for the connection, then lands', async context => {
+  const g = uploadGateway();
+  let online = false; const waiters: ((c: string[]) => void)[] = [];
+  const app = await (await compiled).mount(context, {
+    props: { visible: true, session: 'fixture' },
+    modules: [rpc({ ...g.rpc,
+      fsUploadBegin: (...a: any[]) => (online ? g.rpc.fsUploadBegin!(...a) : Promise.reject(Object.assign(new Error('not connected'), { code: 'DISCONNECTED' }))),
+      getCaps: () => (online ? [] : undefined),
+      whenCaps: () => (online ? Promise.resolve([]) : new Promise<string[]>((resolve) => { waiters.push(resolve); })),
+    })],
+    setup(window) { pickFiles(window, [['one.txt', 'abc']]); (window as any).fetch = g.fetch; },
+  });
+  try {
+    await settle(app);
+    button(app, 'Upload files').click();
+    // Validator-2, #184 note 13: it says what it waits for, as the attachments do (not the slot's 'Waiting one.txt').
+    await until(app, () => /Waiting for the connection: one\.txt \(1\/1\)/.test(feedbackText(app)), 'the Waiting line says the connection');
+    assert.deepEqual(g.begins, [], 'nothing is begun while the socket is down');
+    assert.equal(app.document.querySelector('.files-feedback [role=alert]'), null, 'no failure');
+    online = true; for (const w of waiters.splice(0)) w([]);
+    await until(app, () => g.pending.length === 1, 'the first chunk is sent after the login');
+    g.pending.shift()!.answer();
+    await until(app, () => g.pending.length === 1, 'the second chunk');
+    g.pending.shift()!.answer();
+    await until(app, () => /Uploaded one\.txt/.test(feedbackText(app)), 'it landed');
+    assert.deepEqual(g.begins, ['/fixture/one.txt']);
+  } finally { online = true; for (const w of waiters.splice(0)) w([]); for (const p of g.pending) p.answer(); await app.close(); }
 });
 
 test('a dropped connection resumes from the bytes the server kept and completes (#23)', async context => {

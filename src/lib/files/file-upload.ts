@@ -14,8 +14,9 @@ export interface UploadStep {
   /** Bytes of THIS file the server holds. */
   sent: number;
   size: number;
-  /** Waiting for a transfer slot (board #134): nothing of this file is sent yet. */
-  waiting?: boolean;
+  /** Waiting, nothing of this file sent yet: for a transfer slot (true, board #134) or for the connection's
+   * login ('connection', board #184), the same reason value the attachments carry (Attachment.waiting). */
+  waiting?: boolean | 'connection';
 }
 
 export interface UploadOutcome {
@@ -26,6 +27,7 @@ export interface UploadOutcome {
 export interface UploadStrings {
   uploading: string;      // 'Uploading {name} ({index}/{total})'
   uploadWaiting: string;  // 'Waiting {name} ({index}/{total})'
+  uploadWaitingConnection: string;  // 'Waiting for the connection: {name} ({index}/{total})' (#184)
   uploadBytes: string;    // '{sent} of {size}'
   uploaded: string;       // 'Uploaded {name}'
   uploadedMany: string;   // 'Uploaded {count} files'
@@ -43,7 +45,8 @@ const fill = (template: string, values: Record<string, string | number>) =>
  * way the page does. */
 export function uploadProgress(step: UploadStep, dir: string, s: UploadStrings, size: (n: number) => string): FeedbackValue {
   // Waiting for a slot (board #134): the same line, still, at 0 %.
-  if (step.waiting) return { kind: 'progress', message: fill(s.uploadWaiting, { name: step.name, index: step.index, total: step.total }), detail: dir, progress: 0 };
+  // Waiting for the connection (board #184): the same line, saying so.
+  if (step.waiting) return { kind: 'progress', message: fill(step.waiting === 'connection' ? s.uploadWaitingConnection : s.uploadWaiting, { name: step.name, index: step.index, total: step.total }), detail: dir, progress: 0 };
   const message = fill(s.uploading, { name: step.name, index: step.index, total: step.total });
   const pct = step.size > 0 ? Math.min(100, (step.sent / step.size) * 100) : 100;
   const bytes = fill(s.uploadBytes, { sent: size(Math.min(step.sent, step.size)), size: size(step.size) });

@@ -129,3 +129,37 @@ export function requireCap(connection: { getCaps(): string[] | undefined }, cap:
   if (caps === undefined) throw new CapError('login_pending', 'The server has not answered its login yet. Try again in a moment.');
   if (!caps.includes(cap)) throw new CapError('server_too_old', TOO_OLD[cap] ?? 'This server is older than the app. Update the server.');
 }
+
+/** How long an upload waits for the connection to log in again before it fails as today (board #184).
+ * Foreground recovery dials at once when the page is shown again, then backs off 0.5, 1, 1.5, 2, 2.5 s
+ * and 3 s gaps (reconnect.ts): 15 s covers that dial and about five retries. */
+export const ONLINE_WAIT_MS = 15000;
+
+/** An upload's one wait for the connection (board #184, owner 2026-11-27 10:34: a file picked after the
+ * picker sat open failed at once with 'not connected'). It reads ONLY the connection's login signal
+ * (`getCaps()` is defined exactly while the current socket is logged in; `whenCaps` resolves when a
+ * login answers): no second notion of connected, and it never dials, foreground recovery does
+ * (websocket-client.md). Resolves at once when online. After `waitMs` it rejects with the error
+ * `call()` gives today ('not connected', DISCONNECTED); on `signal` it rejects with an AbortError.
+ * `onWaiting` is told only when it does wait. Not in `call()`: every poller and page goes through
+ * that door, and an RPC there must still fail fast. */
+export async function whenOnline(
+  connection: { getCaps(): string[] | undefined; whenCaps(timeoutMs?: number): Promise<string[]> },
+  signal?: AbortSignal, onWaiting?: () => void, waitMs = ONLINE_WAIT_MS,
+): Promise<void> {
+  if (connection.getCaps() !== undefined) return;
+  const aborted = () => new DOMException('aborted', 'AbortError');
+  if (signal?.aborted) throw aborted();
+  onWaiting?.();
+  let onAbort = () => {};
+  const stop = new Promise<never>((_, reject) => { onAbort = () => reject(aborted()); signal?.addEventListener('abort', onAbort, { once: true }); });
+  try {
+    await Promise.race([connection.whenCaps(waitMs), stop]);
+    // A login and a cancel can land in one turn (validator-2, #184 note 13): the cancel wins, so the
+    // caller starts nothing for an upload that was retired while it waited.
+    if (signal?.aborted) throw aborted();
+  } catch (e) {
+    if ((e as DOMException)?.name === 'AbortError') throw e;
+    throw Object.assign(new Error('not connected'), { code: 'DISCONNECTED' });
+  } finally { signal?.removeEventListener('abort', onAbort); }
+}

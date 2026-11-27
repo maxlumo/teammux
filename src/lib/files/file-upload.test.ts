@@ -6,7 +6,7 @@ import { uploadProgress, uploadSummary } from './file-upload.ts';
 // Board #23: the file goes over HTTP in chunks, so the line shows the bytes
 // the server holds, of the total, with a percentage.
 const s = {
-  uploading: 'Uploading {name} ({index}/{total})', uploadWaiting: 'Waiting {name} ({index}/{total})', uploadBytes: '{sent} of {size}',
+  uploading: 'Uploading {name} ({index}/{total})', uploadWaiting: 'Waiting {name} ({index}/{total})', uploadWaitingConnection: 'Waiting for the connection: {name} ({index}/{total})', uploadBytes: '{sent} of {size}',
   uploaded: 'Uploaded {name}', uploadedMany: 'Uploaded {count} files',
   uploadFailed: 'Upload failed: {names}', uploadPartial: '{ok} uploaded, {failed} failed: {names}',
 };
@@ -35,4 +35,12 @@ test('the closing line counts a clean batch and NAMES every failed file', () => 
     { kind: 'error', message: '1 uploaded, 2 failed: b, c', detail: 'b: EACCES' });
   assert.deepEqual(uploadSummary({ ok: [], failed: [{ name: 'b', error: 'cannot read: b' }] }, '/w', s),
     { kind: 'error', message: 'Upload failed: b', detail: 'b: cannot read: b' });
+});
+
+test('#184: waiting says what for: a slot keeps "Waiting", the connection says so, same line at 0 %', () => {
+  const step = { name: 'one.txt', index: 1, total: 2, sent: 0, size: 3 };
+  assert.equal(uploadProgress({ ...step, waiting: true }, '/fixture', s, String).message, 'Waiting one.txt (1/2)');
+  const conn = uploadProgress({ ...step, waiting: 'connection' }, '/fixture', s, String);
+  assert.equal(conn.message, 'Waiting for the connection: one.txt (1/2)');
+  assert.equal(conn.kind === 'progress' && conn.progress, 0);
 });

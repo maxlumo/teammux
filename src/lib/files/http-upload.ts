@@ -45,6 +45,11 @@ export interface UploadOptions {
   retryDelayMs?: number;
   /** Told when this upload has to wait for a transfer slot (board #134): nothing is sent yet. */
   onWaiting?: () => void;
+  /** Board #184: the wait for the connection's login before anything is held or sent (`whenOnline`,
+   * login-caps.ts, bound to this upload's connection). Absent: no wait. */
+  online?: (signal?: AbortSignal, onWaiting?: () => void) => Promise<void>;
+  /** Told when this upload waits for the connection (board #184): nothing is held or sent yet. */
+  onWaitingConnection?: () => void;
   /** The transfer limiter (default: the app's one). A seam for tests. */
   slots?: TransferSlots;
 }
@@ -76,6 +81,15 @@ function offsetOf(res: Response): number | null {
 /** One upload, holding one transfer slot (board #134) from before its session is begun or resumed (the
  * session and its signed URL expire, so a waiting upload holds neither) until it ends, whichever way. */
 export async function uploadFile(o: UploadOptions): Promise<void> {
+  // The connection first (board #184): a slot is not held, and nothing begun, while it is down. A cancel
+  // during the wait is the upload's Cancel; a bound that passes is today's 'not connected'.
+  if (o.online) {
+    try { await o.online(o.signal, o.onWaitingConnection); }
+    catch (e) { if ((e as DOMException)?.name === 'AbortError') throw new UploadCancelled(); throw e; }
+    // And at this door's own resumption (validator-2, #184 note 19): a cancel that lands after the wait's own
+    // check, before this line runs, still holds no slot and begins nothing.
+    if (o.signal?.aborted) throw new UploadCancelled();
+  }
   const slots = o.slots ?? transferSlots;
   let release = slots.tryAcquire();
   if (!release) {

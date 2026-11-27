@@ -47,7 +47,7 @@
   import { agentNames, applyRename, keepLabels, RESERVED_LABELS } from './names.ts';
   import { HUMAN, agentHue, quotePreview, stateDotColor, mergeMessages, mergeEvents, backendColor as colorOf, feedBlocks, filterBlocks, mergeStates, pickLead, pickDrawerAgent, addressed, addressedTeam, mentionTokens, mentionedAgents, unreadSenders, stoppedAgents, slashCommand, inputModeSwitch, issueSpans, systemLine, detailWords } from './hub.ts';
   import { issueRef } from './board.ts';
-  import { AGENT_TEAM, ASKS, lacksCap } from '../core/login-caps.ts';
+  import { AGENT_TEAM, ASKS, lacksCap, whenOnline } from '../core/login-caps.ts';
   import { AskBook, isAsk, closingSeq, askerState } from './asks.svelte.ts';
   import { discussFor, landingFor, stepLanding } from './agent-landing.ts';
   import { resolvePathRef } from '../core/path-links.ts';
@@ -1363,7 +1363,7 @@
     getText: () => composerText,
     setText: (v) => { composerText = v; },
     caret: () => composer?.caret(),
-    focus: () => composer?.focus(),
+    focus: () => composer?.focus(), online: (signal, onWaiting) => whenOnline(scope.runtime.connection, signal, onWaiting), // #184: uploads wait for the login
   });
   const pending = $derived(stager.pending);
   const attaching = $derived(stager.attaching);

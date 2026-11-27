@@ -44,7 +44,8 @@ test('one upload mechanism: the base64 fs_upload RPC is gone from the client and
   assert.match(stager, /uploadFile\(\{ dest, size: blob\.size, source: async \(start, end\) => blob\.slice\(start, end\), api,/u,
     'Hub attachments go through #23\'s one core, sliced, never read whole');
   // Uploaded = the last chunk committed: the upload resolves before the count.
-  assert.match(source, /await uploadFile\(\{[\s\S]{0,400}?\}\);\s*outcome\.ok\.push\(item\.name\);/u);
+  // #184: the call carries the connection wait too, so the window is a little wider than #23's.
+  assert.match(source, /await uploadFile\(\{[\s\S]{0,600}?\}\);\s*outcome\.ok\.push\(item\.name\);/u);
   assert.match(source, /uploadLifetime\.clear\(\); \};/u, 'a context exit stops the line, like copy/download');
 });
 

@@ -2,6 +2,7 @@
   // Host for #134's attachment case: one stager over fake upload RPCs, and the app's one transfer limiter,
   // which the test fills so the attachment has to wait.
   import { createStager } from './attachments.svelte.ts';
+  import { whenOnline } from '../core/login-caps.ts';
   import { transferSlots } from '../files/transfers.ts';
   let text = $state('');
   const log = [];
@@ -22,7 +23,10 @@
     fsUploadAbort: async (id) => { log.push(`abort ${id}`); return {}; },
   };
   // #161: a test may hand its own api (the retirement table's tracing channel) before the mount.
-  const stager = createStager({ api: globalThis.__attApi ?? api, ws: () => '/ws', getText: () => text, setText: (v) => { text = v; } });
+  // #184: and its connection's login (getCaps / whenCaps), the one the stager waits for, as Hub's does.
+  const conn = globalThis.__attConn;
+  const stager = createStager({ api: globalThis.__attApi ?? api, ws: () => '/ws', getText: () => text, setText: (v) => { text = v; },
+    online: conn ? (signal, onWaiting) => whenOnline(conn, signal, onWaiting) : undefined });
   globalThis.__att = {
     stager, log, slots: transferSlots,
     holdGitignore() { gitignore = 'held'; },

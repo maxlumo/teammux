@@ -6,7 +6,7 @@
   import { t } from '../core/i18n.svelte.ts';
   import { slashCommand, commandPalette, mentionPalette, issuePalette, issueQuery, readlineEdit,
     acceptedText, acceptChanges, offeredPalette, wantsFetchedArgs } from './hub.ts';
-  import { attachPaste } from './attachments.svelte.ts';
+  import { attachPaste, waitingLabel } from './attachments.svelte.ts';
   import AttachStrip from './AttachStrip.svelte';
   import { ALL_TARGET, paletteBackendFor, signatureLayout, targetTeam } from './hub-composer.ts';
   import { fonts, uiFont } from '../app/fonts.svelte.ts';
@@ -372,7 +372,7 @@
   <div class="composer-actions" class:compact-tools={compact} bind:this={actionsEl}>
     <!-- An attachment waiting for a transfer slot says so (board #134): the same pending button, its name
          'Waiting for a transfer slot'. -->
-    <CommandButton variant="icon" icon="plus" label={attachWaiting ? t('hubAttachWaiting') : t('hubAttach')} disabled={!selected || attaching}
+    <CommandButton variant="icon" icon="plus" label={attachWaiting ? waitingLabel(attachWaiting) : t('hubAttach')} disabled={!selected || attaching}
       pending={attaching} onclick={() => fileEl?.click()} />
     <CommandButton variant="primary" iconOnly round icon="send-up" label={t('hubSend')}
       disabled={!selected || attaching || failed || !sendable} onclick={send} />
