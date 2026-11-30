@@ -76,6 +76,10 @@
 - [ ] Are numbers or colors hardcoded?
 - [ ] Are platform checks ordered correctly, with plugin calls awaiting `tauriReady`?
 - [ ] Did type checking, `pnpm test` and `test:rust` pass? Was a negative control run?
+- [ ] For a test witness, gate or helper: what does it return on its UNCERTAIN branch (an
+  unreadable state, an expired wait)? It must fail by name. Is each witness above its grace by
+  line order, and is it the fact the assertion needs (read it; a nearby `assert!` proves
+  nothing, so this is a review check, not a pin: #159 retro)?
 - [ ] For a change with locks or shared state: list EVERY state a decision reads
   and every transition that writes it, and say for each whether the write
   happens under the mutex the decision holds. A review of two locks at a time

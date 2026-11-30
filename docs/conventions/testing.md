@@ -1064,6 +1064,16 @@ flaky wall-clock assertions in the test.
   unreadable ref, a missing, unterminated or malformed table, a duplicate row), which is never a
   pass. An empty table, its start and end present with zero rows, is every row removed: exit 0
   (ruling B5c-1; the table is empty since #159 B5c, and the pin alone keeps a new unmarked sleep out).
+  The same holds for every test WITNESS, gate and helper, not only this script: one that cannot
+  observe fails by name and never answers success (#159 retro: B0's main guard exited 0 on a path
+  with a space, B3's fixture watchdog expired into the success path, B5c's `exited()` counted an
+  unreadable process as gone; each was found by feeding the helper its uncertain input).
+  A marker, a derivation or a stated purpose is read against the code and history it names, never
+  for its form (B1's six markers; B5c's carried bound, recomputed from main and found wrong); a
+  kept fixture timing states a purpose the test MAKES true, checked by a control before it is
+  marked (#159 B5a `dispatch.rs`, B5b the dsh plugin's inter-chunk timer); and a poll that replaces
+  a sleep keeps every fact the sleep asserted, including the upper bound it set on the thing
+  waited for (B5c `wakes.rs`: the first poll passed a wake fired 5 s late).
   Before treating a readiness site as a race, MEASURE whether its fixed beat carries the order:
   delay the worker and see the test go red on the old code. In agent_notifications.rs (#159 B3)
   none did; the synchronous record and the rig's own settle carried it, and the beats were only
@@ -1088,7 +1098,9 @@ flaky wall-clock assertions in the test.
   14: ten red repeats). Reason: #136 and #140 each shipped a fixed sleep standing for "the
   fork / the thread has happened" that passed on unfixed code; 382 unmarked sleep lines were
   counted when the pin was first written, 374 remained when it merged (their batches: #159).
-  An ORDER the test means is made, never raced: board #140, the same test
+  An ORDER the test means is made, never raced, FIXTURES included (a pipe's capacity, a FIFO, a
+  witness file; never a scheduler assumption: #159 B2's `sleep 1` before a paint, B5a's timed
+  split head, B5c's due one second ahead of a floored clock): board #140, the same test
   failed 1 in 20 isolated runs because the timer's first look could land
   between its prompt and its second empty end, answer Gone and exit (forced
   through the seam, 5 of 5 red). The timer's first look now waits for both
