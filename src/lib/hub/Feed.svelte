@@ -1242,7 +1242,10 @@
 
 <style>
   .message-feedback { position: fixed; z-index: 8; }
-  .door-copy { position: fixed; z-index: 8; display: flex; }
+  /* The menu surface (it floats over the words), but at the CONTROL step, not the menu's 16px list
+     radius, which on this 30px box is a ring around the button (#190): paint radius 7 + paint
+     inset 2 + border 1 = 10 = --control-radius, concentric with the 24px paint. */
+  .door-copy { position: fixed; z-index: 8; display: flex; border-radius: var(--control-radius); }
   /* Bottom padding tight against the composer: the capsule brings its own 8px
      (owner, 2026-08-21: "最后一个消息框，和发送框中间的高度也有点大"). */
   :global(.hub-root.compact) .feed { padding: 14px 10px max(6px, calc(var(--control-height) / 2)); gap: 9px; }

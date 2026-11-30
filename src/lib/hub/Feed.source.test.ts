@@ -645,3 +645,18 @@ test('a folded reply quote is one line of the fold budget (board #496)', () => {
   assert.doesNotMatch(source, /\.m-quote[^{]*\{[^}]*white-space: nowrap/u);
   assert.doesNotMatch(source, /class:folded=\{[^}]*(pinned|held|askHeld)/u, 'the quote never depends on the pin');
 });
+
+// Board #190 (owner 2026-11-30: "这个按钮的形状是圆角矩形，但是好像被圈在了一个圆圈里"): the door's
+// floating Copy wore .menu-surface's 16px LIST radius on a 30px box, a ring around the button's
+// 7px rounded-square paint. Its frame takes the control step, concentric with the paint:
+// paint radius + paint inset + the 1px border = --ui-radius-control (7 + 2 + 1 = 10).
+test('the door copy frame is concentric with its button paint, not the menu ring (#190)', async () => {
+  const feed = await readFile(new URL('./Feed.svelte', import.meta.url), 'utf8');
+  const app = await readFile(new URL('../../app.css', import.meta.url), 'utf8');
+  assert.match(feed, /\.door-copy \{[^}]*border-radius: var\(--control-radius\);/u, 'the frame takes the control step');
+  const px = (token: string) => Number(new RegExp(`${token}: (\\d+)px;`, 'u').exec(app)?.[1]);
+  assert.match(app, /--control-radius: var\(--ui-radius-control\);/u);
+  assert.equal(px('--control-paint-radius') + px('--control-paint-inset') + 1, px('--ui-radius-control'),
+    'paint radius + paint inset + border = the frame radius: change one and this fails, not the eye');
+  assert.match(app, /\.menu-surface \{[^}]*border: 1px solid var\(--border\); border-radius: var\(--control-menu-radius\);/u, 'the menus keep theirs');
+});

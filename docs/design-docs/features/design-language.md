@@ -208,7 +208,11 @@ danger semantics.
   track alike (on a 24px paint square `--ui-radius-control 10` or
   `--control-radius 12` IS a circle, which is what the owner stopped); a
   dense `.compact-tools` group paints 20px squares and scales the corner to
-  5px with them (#219 — 7 on 20 read as circles in the Files toolbar). A theme
+  5px with them (#219 — 7 on 20 read as circles in the Files toolbar). A frame
+  around ONE control is concentric with its paint: its radius is the paint radius +
+  the paint inset + its border (7 + 2 + 1 = `--control-radius` 10), never the
+  menu's `--control-menu-radius` 16, which is a LIST's corner and on a 30px box is a
+  ring around the button (#190, the door's floating Copy in chat, owner 2026-11-30). A theme
   card's miniature (`ui/ThemeOption`, #189) is an 88×56 paint on
   `--control-paint-radius 7`, and the drawing inside it takes the micro step
   `--theme-option-micro 3`; #176's 10px colour swatch in `ui/Segmented` is gone

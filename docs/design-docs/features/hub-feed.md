@@ -711,7 +711,12 @@ path's click OPEN its preview (the owner's own request), so leader ruling 1
   found", a web link, measured in Chromium 148 and WebKit 26.4 on desktop and
   phone, #169 note 1). Under a FINE pointer it also carries ONE floating copy
   control: a clone of the bubble's Copy `CommandButton` in a `.pop-layer`
-  `menu-surface`, placed by `doorCopyPlace` through `menuPlacementIn` beside
+  `menu-surface` at the CONTROL step, `--control-radius` 10 = the paint radius 7 +
+  the paint inset 2 + the 1px border, so the frame is concentric with the button's
+  24px rounded-square paint on its 30px box (#190, owner 2026-11-30: "这个按钮的形状是
+  圆角矩形，但是好像被圈在了一个圆圈里": it wore the menu's 16px list radius, a ring
+  around the button; the surface stays because it parts the control from the words
+  under it), placed by `doorCopyPlace` through `menuPlacementIn` beside
   the door's LAST line box, its left edge ON the door's right edge (no gap the
   pointer crosses; measured 0 px), centred on that line, or under the line
   when there is no room beside it, and never over any line of the door (null
