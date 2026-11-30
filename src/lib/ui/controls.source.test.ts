@@ -132,7 +132,7 @@ function contrast(a: number[], b: number[]): number {
 
 test('command and supporting-text tokens meet the accepted contrast floors in both themes (#155/#161)', () => {
   for (const theme of ['light', 'dark']) {
-    const body = new RegExp(`html\\[data-theme="${theme}"\\] \\{([\\s\\S]*?)\\n\\}`, 'u').exec(css)?.[1];
+    const body = new RegExp(`html\\[data-theme="${theme}"\\](?:, \\.theme-look[^{]*)? \\{([\\s\\S]*?)\\n\\}`, 'u').exec(css)?.[1];
     assert.ok(body);
     const ink = color(body, '--accent-fill-ink');
     for (const name of ['--accent-fill', '--danger-fill']) {
@@ -161,7 +161,7 @@ test('tokenized command overlays preserve the original sRGB composites and contr
   assert.deepEqual(light, [255, 255, 255]);
   assert.deepEqual(dark, [0, 0, 0]);
   for (const theme of ['light', 'dark']) {
-    const body = new RegExp(`html\\[data-theme="${theme}"\\] \\{([\\s\\S]*?)\\n\\}`, 'u').exec(css)?.[1];
+    const body = new RegExp(`html\\[data-theme="${theme}"\\](?:, \\.theme-look[^{]*)? \\{([\\s\\S]*?)\\n\\}`, 'u').exec(css)?.[1];
     assert.ok(body);
     assert.doesNotMatch(body, /--control-overlay-(?:light|dark):/u, 'overlay endpoints do not vary by theme');
     const ink = color(body, '--accent-fill-ink');

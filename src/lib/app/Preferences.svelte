@@ -11,7 +11,8 @@
   import { scrollFade } from '../core/scrollFade.ts';
   import Select from '../ui/Select.svelte';
   import Segmented from '../ui/Segmented.svelte';
-  import { DEFAULT_THEME_CHOICE, type ThemeChoice } from './theme.ts';
+  import ThemeOption from '../ui/ThemeOption.svelte';
+  import { ACCENTS, DARK_STYLES, DEFAULT_THEME_CHOICE, LIGHT_STYLES, type Accent, type DarkStyle, type LightStyle, type ResolvedTheme, type ThemeChoice } from './theme.ts';
   import ConfirmDialog from '../ui/ConfirmDialog.svelte';
   import { hoverInfo, infoPress } from '../ui/hover.ts';
   import { t, i18n, setLocale } from '../core/i18n.svelte.ts';
@@ -37,6 +38,7 @@
   let {
     connected = false,
     themeChoice = DEFAULT_THEME_CHOICE,
+    resolvedTheme = { theme: 'dark', style: 'brand', accent: 'cyan' },
     onThemeChoice = () => {},
     fontSize = 14,
     uiZoom = 1,
@@ -86,6 +88,8 @@
     connected?: boolean;
     /** The mode, the style of each mode and the accent (board #176; lib/app/theme.ts). */
     themeChoice?: ThemeChoice;
+    /** The look in effect (App's one resolution of the choice and the system mode, #189). */
+    resolvedTheme?: ResolvedTheme;
     onThemeChoice?: (patch: Partial<ThemeChoice>) => void;
     fontSize?: number;
     uiZoom?: number;
@@ -194,6 +198,12 @@
     /** The registry is frozen (blocked): the mode cannot change either. */
     connectionModeFrozen?: boolean;
   } = $props();
+  // The looks the theme cards paint (board #189): each card stands for one choice, drawn in
+  // the person's OTHER choices; the accent cards in the look now in effect, App's resolvedTheme.
+  const STYLE_LABEL = { brand: 'themeStyleBrand', black: 'themeStyleBlack', paper: 'themeStylePaper' } as const;
+  const ACCENT_LABEL = { cyan: 'accentCyan', blue: 'accentBlue', violet: 'accentViolet', magenta: 'accentMagenta' } as const satisfies Record<Accent, string>;
+  const lightLook = (style: LightStyle = themeChoice.light) => ({ theme: 'light' as const, style, accent: themeChoice.accent });
+  const darkLook = (style: DarkStyle = themeChoice.dark) => ({ theme: 'dark' as const, style, accent: themeChoice.accent });
   /** One server address's card: its status (the row shows it by its style only). */
   const addressInfo = (address: string, pending: boolean, active: boolean) => ({ title: address, lines: [pending
     ? { label: t('status'), value: t('connecting'), tone: 'warn' as const }
@@ -834,33 +844,36 @@
     <div class="config-form reveal">
       {#if tab === 'appearance'}
         <div class="config-section">
+          <!-- A theme option is SHOWN, not named (board #189): every card paints the app in its look. -->
           <div class="preference-row">
             <div class="pref-label"><strong class="config-field-label">{t('theme')}</strong></div>
             <div class="pref-control">
-            <Segmented value={themeChoice.mode} onchange={(mode) => onThemeChoice({ mode })} ariaLabel={t('theme')}
-              options={[{ value: 'system', label: t('themeAuto') }, { value: 'light', label: t('themeLight') }, { value: 'dark', label: t('themeDark') }]} />
+            <ThemeOption value={themeChoice.mode} onchange={(mode) => onThemeChoice({ mode })} ariaLabel={t('theme')}
+              options={[{ value: 'system', label: t('themeAuto'), looks: [lightLook(), darkLook()] },
+                { value: 'light', label: t('themeLight'), looks: [lightLook()] }, { value: 'dark', label: t('themeDark'), looks: [darkLook()] }]} />
             </div>
           </div>
+          <!-- ONE style group, a row per mode; both stay choosable whatever is in effect (Auto uses both). -->
           <div class="preference-row">
-            <div class="pref-label"><strong class="config-field-label">{t('themeDarkStyle')}</strong></div>
-            <div class="pref-control">
-            <Segmented value={themeChoice.dark} onchange={(dark) => onThemeChoice({ dark })} ariaLabel={t('themeDarkStyle')}
-              options={[{ value: 'brand', label: t('themeStyleBrand') }, { value: 'black', label: t('themeStyleBlack') }]} />
-            </div>
-          </div>
-          <div class="preference-row">
-            <div class="pref-label"><strong class="config-field-label">{t('themeLightStyle')}</strong></div>
-            <div class="pref-control">
-            <Segmented value={themeChoice.light} onchange={(light) => onThemeChoice({ light })} ariaLabel={t('themeLightStyle')}
-              options={[{ value: 'brand', label: t('themeStyleBrand') }, { value: 'paper', label: t('themeStylePaper') }]} />
+            <div class="pref-label"><strong class="config-field-label">{t('themeStyle')}</strong></div>
+            <div class="pref-control theme-styles">
+              <div class="theme-style-row">
+                <span class="config-note">{t('themeLight')}</span>
+                <ThemeOption value={themeChoice.light} onchange={(light) => onThemeChoice({ light })} ariaLabel={t('themeLightStyle')}
+                  options={LIGHT_STYLES.map((light) => ({ value: light, label: t(STYLE_LABEL[light]), looks: [lightLook(light)] }))} />
+              </div>
+              <div class="theme-style-row">
+                <span class="config-note">{t('themeDark')}</span>
+                <ThemeOption value={themeChoice.dark} onchange={(dark) => onThemeChoice({ dark })} ariaLabel={t('themeDarkStyle')}
+                  options={DARK_STYLES.map((dark) => ({ value: dark, label: t(STYLE_LABEL[dark]), looks: [darkLook(dark)] }))} />
+              </div>
             </div>
           </div>
           <div class="preference-row">
             <div class="pref-label"><strong class="config-field-label">{t('themeAccent')}</strong></div>
             <div class="pref-control">
-            <Segmented value={themeChoice.accent} onchange={(accent) => onThemeChoice({ accent })} ariaLabel={t('themeAccent')}
-              options={[{ value: 'cyan', label: t('accentCyan'), swatch: '--palette-cyan' }, { value: 'blue', label: t('accentBlue'), swatch: '--palette-blue' },
-                { value: 'violet', label: t('accentViolet'), swatch: '--palette-violet' }, { value: 'magenta', label: t('accentMagenta'), swatch: '--palette-magenta' }]} />
+            <ThemeOption value={themeChoice.accent} onchange={(accent) => onThemeChoice({ accent })} ariaLabel={t('themeAccent')}
+              options={ACCENTS.map((accent) => ({ value: accent, label: t(ACCENT_LABEL[accent]), looks: [{ ...resolvedTheme, accent }] }))} />
             </div>
           </div>
           <div class="preference-row">
@@ -1269,6 +1282,13 @@
   .guest { display: contents; }
   .guest.off, .agents-embed.off { display: none; }
   .pref-label { display: flex; flex-direction: column; gap: var(--config-label-gap); }
+  /* The theme style group (board #189): its Light and Dark rows line up in two columns;
+     on a phone the sub-label sits above its cards. The row itself is app.css's. */
+  .theme-styles { display: grid; grid-template-columns: max-content minmax(0, max-content); align-items: center; gap: var(--theme-option-gap) var(--config-pref-gap); }
+  .theme-style-row { display: contents; }
+  @media (max-width: 760px) {
+    .theme-styles { grid-template-columns: minmax(0, 1fr); }
+  }
   /* A recorder and its reset: the Slider's field + undo pair (board 316). */
   .shortcut-control { display: flex; align-items: center; gap: 6px; min-width: 0; }
   .shortcut-control .shortcut-key { flex: 1; min-width: 0; }

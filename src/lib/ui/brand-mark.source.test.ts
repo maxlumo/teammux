@@ -43,12 +43,12 @@ test('every --bg and --accent of the theme blocks is an opaque hex or a palette 
 
 test('each accent is stated once: the accent blocks read the palette, and the palette cyan is the brand accent', () => {
   for (const mode of ['dark', 'light']) {
-    const brand = css.match(new RegExp(`^html\\[data-theme="${mode}"\\] \\{[^}]*?--accent: (#[0-9a-f]{6});`, 'mu'))?.[1];
-    const cyan = css.match(new RegExp(`^html\\[data-theme="${mode}"\\] \\{ --palette-cyan: (#[0-9a-f]{6});`, 'mu'))?.[1];
+    const brand = css.match(new RegExp(`^html\\[data-theme="${mode}"\\](?:, \\.theme-look[^{]*)? \\{[^}]*?--accent: (#[0-9a-f]{6});`, 'mu'))?.[1];
+    const cyan = css.match(new RegExp(`^html\\[data-theme="${mode}"\\](?:, \\.theme-look[^{]*)? \\{ --palette-cyan: (#[0-9a-f]{6});`, 'mu'))?.[1];
     assert.ok(brand && cyan, mode);
-    assert.equal(cyan, brand, `${mode}: the swatch of the default is the default accent`);
+    assert.equal(cyan, brand, `${mode}: the card of the default is the default accent`);
     for (const a of ['blue', 'violet', 'magenta']) {
-      assert.match(css, new RegExp(`^html\\[data-theme="${mode}"\\]\\[data-accent="${a}"\\] \\{ --accent: var\\(--palette-${a}\\);`, 'mu'), `${mode} ${a}`);
+      assert.match(css, new RegExp(`^html\\[data-theme="${mode}"\\]\\[data-accent="${a}"\\](?:, \\.theme-look[^{]*)? \\{ --accent: var\\(--palette-${a}\\);`, 'mu'), `${mode} ${a}`);
     }
   }
 });

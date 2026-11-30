@@ -137,7 +137,7 @@ test('icon-command ink clears 3:1 on normal and selected cards in both themes (#
     return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
   };
   for (const theme of ['light', 'dark']) {
-    const body = new RegExp(`html\\[data-theme="${theme}"\\] \\{([\\s\\S]*?)\\n\\}`, 'u').exec(css)?.[1];
+    const body = new RegExp(`html\\[data-theme="${theme}"\\](?:, \\.theme-look[^{]*)? \\{([\\s\\S]*?)\\n\\}`, 'u').exec(css)?.[1];
     assert.ok(body);
     const ink = rgb(body, '--text2');
     for (const base of ['--bg', '--bg2']) {

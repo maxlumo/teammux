@@ -177,7 +177,7 @@ test('a small square control takes the PAINT corner, so a token cannot deliver a
 test('agent name inks are exactly --agent-1..6 per theme, named only by agentHue', async () => {
   const css = await readFile(new URL('app.css', SRC), 'utf8');
   for (const theme of ['dark', 'light']) {
-    const start = css.indexOf(`html[data-theme="${theme}"] {`);
+    const start = css.indexOf(`html[data-theme="${theme}"], .theme-look[data-theme="${theme}"] {`);
     const block = css.slice(start, css.indexOf('\n}', start));
     const defs = [...block.matchAll(/--agent-(\w+):\s*(#[0-9a-f]{6});/giu)].map((m) => m[1]);
     assert.deepEqual(defs, ['1', '2', '3', '4', '5', '6'], `${theme}: six inks, in order`);

@@ -70,7 +70,7 @@ test('warning and destructive menu TEXT keeps 4.5:1 on normal and hover surfaces
   }).reduce((sum, n, i) => sum + n * [0.2126, 0.7152, 0.0722][i]!, 0);
   const ratio = (a: number[], b: number[]) => (Math.max(lum(a), lum(b)) + 0.05) / (Math.min(lum(a), lum(b)) + 0.05);
   for (const theme of ['light', 'dark']) {
-    const body = new RegExp(`html\\[data-theme="${theme}"\\] \\{([\\s\\S]*?)\\n\\}`, 'u').exec(css)?.[1];
+    const body = new RegExp(`html\\[data-theme="${theme}"\\](?:, \\.theme-look[^{]*)? \\{([\\s\\S]*?)\\n\\}`, 'u').exec(css)?.[1];
     assert.ok(body);
     const bg = color(body, '--bg'), warn = color(body, '--status-warn');
     const warnInk = mix(warn, color(body, '--text'), 0.6);

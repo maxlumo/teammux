@@ -208,10 +208,11 @@ danger semantics.
   track alike (on a 24px paint square `--ui-radius-control 10` or
   `--control-radius 12` IS a circle, which is what the owner stopped); a
   dense `.compact-tools` group paints 20px squares and scales the corner to
-  5px with them (#219 — 7 on 20 read as circles in the Files toolbar). A colour
-  choice's swatch (`ui/Segmented`, #176) is a 10px square on `--swatch-radius 3`,
-  the micro step: 3 on 10 is the command paint's 7 on 24, so it reads as a rounded
-  square and never as the status dot. The
+  5px with them (#219 — 7 on 20 read as circles in the Files toolbar). A theme
+  card's miniature (`ui/ThemeOption`, #189) is an 88×56 paint on
+  `--control-paint-radius 7`, and the drawing inside it takes the micro step
+  `--theme-option-micro 3`; #176's 10px colour swatch in `ui/Segmented` is gone
+  with its `--swatch-*` tokens (a theme option is shown, not named). The
   circle/capsule exceptions, by reason: agent avatars, the composer's Send
   (`CommandButton round`, its only wearer), the switch knob/track, tags and
   chips (day pills, count badges, `.pick`/AgentChip membership), dots (including `MediaRange`'s thumb, #453),
@@ -293,7 +294,7 @@ danger semantics.
   its fill and its ink, and derives the washes with `color-mix` at the brand's
   alphas; in dark its line is the brand's 70% mix, taken from the ink. Each accent
   colour is stated ONCE, as `--palette-*` per mode, which the accent blocks and the
-  Settings swatches both read. The brand mark is ONE file, `assets/icon.svg`, drawn
+  Settings accent cards both read. The brand mark is ONE file, `assets/icon.svg`, drawn
   as a CSS mask painted with `--accent` (`.brand-mark`: the top bar, the rail, the
   connect card); light keeps the top bar's `brightness(0.7)`, and the glow is a
   `color-mix` of `--accent` at the old alphas. A mask clips everything its own box
@@ -352,6 +353,34 @@ danger semantics.
   every surface of every style; on pure black every step (`--bg2`, `--bg3`,
   `--border*`, `--surface*`, `--control-surface`, band vs frame) is at least today's.
   The full 512-row table is #176's evidence (`temp/176/a2-table.tsv`).
+
+  **A theme option is shown, not named** (board #189, owner 2026-11-30, with another
+  product's theme settings as the reference: "我看人家这种主题设置这里就很好，你学习学习").
+  Incident: #176 offered the choice as four Segmented rows of WORDS (Theme, Dark style,
+  Light style, Accent with a 10px swatch), so a person could not see what Paper, Pure
+  black or Violet looked like before choosing. Settings → Appearance now has three rows
+  of preview cards, ONE atom, `ui/ThemeOption`: Theme (Auto split light | dark in the
+  chosen styles, Light, Dark), Style (one row with a Light sub-row and a Dark sub-row,
+  both always choosable, because Auto uses both) and Accent (the look in effect, each card
+  with its own accent). Each card paints a miniature of the app (canvas, top bar, an
+  incoming bubble with two lines, the accent on the sent line); the chosen card has a
+  `--theme-option-ring` ring in the PAGE's `--accent-line` and its label in ink at 600.
+  It is a radiogroup, the WAI-ARIA radio pattern: one tab stop, arrows, Home and End move
+  the choice. A group that cannot fit one row wraps to balanced rows, four as 2 × 2 (§ the
+  `ThemeOption` row); on a phone the cards fill the width.
+  **The miniature wears its look's own tokens**: `.theme-look` carries
+  data-theme / data-style / data-accent (by theme.ts's rule: none for the brand style or
+  cyan), and every theme block above is a selector LIST, `html[…], .theme-look[…]`, so
+  the card re-declares the same block on itself and its washes and mixes compute from
+  its own `--bg` and `--accent`. A new style or accent is one block and one option entry,
+  never a drawing. Inside a look only `--bg`, `--hub-tab-frame`, `--border`,
+  `--surface2`, `--text3` and `--accent` may paint, each declared in the theme blocks: a
+  `:root` token (`--bubble-in`) is computed on html and would carry the PAGE's look
+  into every card. `ThemeOption.source.test.ts` pins the list, the twin of every block
+  and the radio roles. The html half keeps its specificity and order, so the page is
+  unchanged: measured in Chromium 148, 169 custom properties read from html in 34 states
+  (no attribute and 16 looks, each under both system schemes) were equal to 23cb868b's,
+  and the 6 look tokens of all 16 card looks equal the page's own in that look (#189).
 - **Agent name inks are identity, the one exception to "one hue"** (board #292,
   owner 2026-10-01: "名字多个颜色更好看，可以的"). Six theme-aware tokens
   `--agent-1..6` in each theme block, chosen by ONE pure function,
@@ -616,7 +645,8 @@ existing thumb/track. No blanket pill conversion of cards, rows or fields.
 | `Slider` | Native range keyboard/input semantics, visible value and a named reset command. Provisional native values reset until the caller commits. Set min/max/step before value: Chromium otherwise rounds a fractional initial value against its default integer step. |
 | `MediaRange` | The media position bar (#453): a native range (arrows, Home/End, PageUp/Down, assistive adjust; min/max/step before value; `aria-valuetext` "m:ss of m:ss") over one painted track of buffered spans and the played part. A pointer previews on input and commits ONCE on release; a cancel or lost capture cancels; keyboard and AT commit on change. Each input is one transaction whose id rides every callback; a host `epoch` bump, a cancel or a lost capture kills the open one, and the physical press (tracked by pointer id) owns its inputs until that pointer really lifts. Its keydown stops, so a host's own arrow keys never double the step. `touch-action: none`; the dot is painted by the atom from the same `--p` as the played line, over the track inset by the dot's radius, and the browser's thumb is that size and unpainted (#462: one value, one geometry); the dot is an allowlisted round non-button. Not a settings `Slider`: no value text, no reset. |
 | `Select` | One fixed measured popover, native 28/44px trigger with 24/28px field paint; unique combobox/list relationships, active-descendant cursor and focus return. IME keys do not select/commit; disabling closes its menu and blocks queued choices. Uses its full border-box height, 6px trigger gap and 8px viewport inset. `dense` only retains the legacy text-size role, never another height. |
-| `Segmented` | A colour choice (board #176, Settings → Accent) gives every option a `swatch` (a `--palette-*` token) drawn as a small ROUNDED SQUARE (`--swatch-size`/`--swatch-radius`) before its label; all options or none, as with icons; never a circle, which is the status dot language. One quiet neutral track, equal option targets and one travelling selection surface (`.slide-pill.control`), all on `--control-paint-radius` (a rounded rectangle since #218, not a capsule); selected text also has weight 600. No independently framed option buttons or unused tail inside the group. Every cell is at least as wide as its label in BOTH weights (a hidden zero-height copy at 400 and at 600), so no text leaves its cell and no cell moves when the selection does; when equal one-line cells do not fit, the label wraps inside its equal cell, a long word included, and the cell grows taller (#172). The travelling pill matches the chosen cell to within one layout pixel per edge (#172 ruling 2): `ui/indicator.ts` places it from integer `offset*` values on purpose (a client rect carries every transform, the root zoom included, #345), so a cell on a fractional position is met only to a whole layout pixel. Measured in #172 round 1: Chromium within half a layout pixel; WebKit at UI zoom 1.8 up to 1.22 layout px (761 and 776 real px, the same on main) and 1.06 (1280, Notify about), an open finding of the indicator, not of this control. |
+| `Segmented` | A theme choice is never a Segmented row: it is shown, by `ui/ThemeOption` (board #189, which removed #176's colour swatch). One quiet neutral track, equal option targets and one travelling selection surface (`.slide-pill.control`), all on `--control-paint-radius` (a rounded rectangle since #218, not a capsule); selected text also has weight 600. No independently framed option buttons or unused tail inside the group. Every cell is at least as wide as its label in BOTH weights (a hidden zero-height copy at 400 and at 600), so no text leaves its cell and no cell moves when the selection does; when equal one-line cells do not fit, the label wraps inside its equal cell, a long word included, and the cell grows taller (#172). The travelling pill matches the chosen cell to within one layout pixel per edge (#172 ruling 2): `ui/indicator.ts` places it from integer `offset*` values on purpose (a client rect carries every transform, the root zoom included, #345), so a cell on a fractional position is met only to a whole layout pixel. Measured in #172 round 1: Chromium within half a layout pixel; WebKit at UI zoom 1.8 up to 1.22 layout px (761 and 776 real px, the same on main) and 1.06 (1280, Notify about), an open finding of the indicator, not of this control. |
+| `ThemeOption` | Every theme choice (board #189): a radiogroup of preview cards, the WAI-ARIA radio pattern (one tab stop on the checked card, arrows/Home/End move the choice and the focus, wrapping). Each card's miniature is `.theme-look`, which wears its look's own theme block (§ The theme choice); the chosen card has a `--theme-option-ring` ring in `--accent-line` and a 600 ink label, the others `--text2`. A group is ONE row when its column holds every card (`--theme-option-w`×`--theme-option-h`); when it cannot (a narrow desktop column, a large UI zoom, a phone) it wraps to balanced rows for its count, 4 → 2 × 2, 3 → 3, 2 → 2, never an orphan (ruling 189-3: validator-2 measured Accent at 3 + 1 at 761 px). The mechanism is inside the atom: the options are split into those rows, and each row's flex basis is 0 while the group's one-row width fits and huge once it does not, so they wrap together; the group is as wide as that one row, capped by its column. On a phone the cards share the full width. Measured (Chromium 148): one row per group at 1280; Accent 2 × 2 and the others one row at 761 × 850 and at 860 with UI zoom 1.8, and at 390. |
 | `Dialog` | The ONE modal shell (#317): scrim, card, phone sheet, `aria-modal` with the caller's role and label, IME-safe Escape, Tab wrapping over the dialog's fields and buttons, focus in on open and back to the opener on close, and the one motion. Escape is CONSUMABLE — the caller's `escapeGuard` peels its innermost open step first and the dialog closes only when nothing consumed it; the scrim is not routed through it. Only the top modal answers keys; a busy dialog neither cancels nor resubmits. Callers pass WORDS and actions as children — there is no `class` prop, and the confirmation's circular corners are keyed off `[role="alertdialog"]`. Back stays with the host's layer chain. |
 | `ConfirmDialog` | Same confirmation mechanism, shared command buttons; caller supplies the verb, icon and failure text. Danger is severity, not a trash-icon classifier. Starts on Cancel, traps Tab inside, restores connected trigger focus, and does not cancel or resubmit while busy. Only the active modal handles keys. |
 

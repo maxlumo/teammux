@@ -25,9 +25,8 @@
      * when EVERY option has an icon — a MIXED row falls back to text for all
      * of them, because the travelling pill cannot cross cells of two
      * different shapes; `Segmented.mount.test.ts` pins that fallback.
-     * A `swatch` (a colour TOKEN name, e.g. `--palette-blue`; board #176) draws a small
-     * rounded square of that colour before the label; like `icon`, all options or none. */
-    options: { value: T; label: string; icon?: string; swatch?: string }[];
+     * A theme choice is not a Segmented row: it is shown, ui/ThemeOption (board #189). */
+    options: { value: T; label: string; icon?: string }[];
     value: T;
     onchange: (value: T) => void;
     /** The row's name for a screen reader (the visible label sits beside it). */
@@ -35,17 +34,16 @@
     disabled?: boolean;
   } = $props();
   const iconic = $derived(options.every((o) => !!o.icon));
-  const swatched = $derived(!iconic && options.every((o) => !!o.swatch));
 </script>
 
-<div class="segmented" class:iconic class:swatched role="group" aria-label={ariaLabel} use:slideIndicator={{ key: value, active: '.active' }}>
+<div class="segmented" class:iconic role="group" aria-label={ariaLabel} use:slideIndicator={{ key: value, active: '.active' }}>
   <span class="slide-pill control" aria-hidden="true"></span>
   {#each options as o (String(o.value))}
     <button type="button" class="state-ctl" class:active={o.value === value} aria-pressed={o.value === value} {disabled}
       aria-label={iconic ? o.label : undefined} data-label={iconic ? undefined : o.label}
       use:hoverInfo={iconic ? () => ({ title: o.label }) : null}
       onclick={() => { if (!disabled) onchange(o.value); }}
-    >{#if iconic}<Icon name={o.icon ?? ''} size={14} />{:else}{#if swatched}<span class="swatch" style:background={`var(${o.swatch})`} aria-hidden="true"></span>{/if}{o.label}{/if}</button>
+    >{#if iconic}<Icon name={o.icon ?? ''} size={14} />{:else}{o.label}{/if}</button>
   {/each}
 </div>
 
@@ -91,7 +89,6 @@
     content: attr(data-label); content: attr(data-label) / "";
     display: block; height: 0; overflow: hidden; visibility: hidden;
   }
-  .segmented.swatched button::before, .segmented.swatched button::after { padding-inline-start: calc(var(--swatch-size) + var(--swatch-gap)); }
   .segmented:not(.iconic) button::before { font-weight: 400; }
   .segmented:not(.iconic) button::after { font-weight: 600; }
   /* An icon row: square cells (the glyph carries the meaning, the accessible
@@ -100,13 +97,5 @@
   .segmented.iconic button { display: grid; place-items: center; padding: 0; color: var(--text2); min-width: var(--control-height); }
   .segmented.iconic button.active { color: var(--text); }
   .segmented button:active:not(:disabled) { color: var(--accent-ink); }
-  /* A colour choice's mark (board #176, R6): a rounded SQUARE, because a circle is
-     the status dot language and a colour choice is not a state. A 1px inset ring
-     of the ink keeps a dark accent visible on the dark track. */
-  .segmented .swatch {
-    display: inline-block; width: var(--swatch-size); height: var(--swatch-size); border-radius: var(--swatch-radius);
-    margin-inline-end: var(--swatch-gap); vertical-align: -1px;
-    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 18%, transparent);
-  }
   .segmented button:disabled { opacity: var(--control-disabled-opacity); cursor: default; }
 </style>

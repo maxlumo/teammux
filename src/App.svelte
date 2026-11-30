@@ -1201,15 +1201,14 @@
     applyTheme();
   }
 
-  function applyTheme() {
-    const systemDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
-    applyThemeChoice(document, resolveTheme(themeChoice, systemDark), getComputedStyle);
-  }
+  let systemDark = $state(window.matchMedia('(prefers-color-scheme: dark)').matches); // the look in effect, ONE derivation: html and Settings' accent cards (#189)
+  const resolvedTheme = $derived(resolveTheme(themeChoice, systemDark));
+  const applyTheme = () => applyThemeChoice(document, resolvedTheme, getComputedStyle);
 
   $effect(() => {
     applyTheme();
     const mq = window.matchMedia('(prefers-color-scheme: dark)');
-    const handler = () => { if (themeChoice.mode === 'system') applyTheme(); };
+    const handler = () => { systemDark = mq.matches; };
     mq.addEventListener('change', handler);
     return () => mq.removeEventListener('change', handler);
   });
@@ -4275,7 +4274,7 @@
       {serverName} onServers={connected && layout.phone ? toggleServerMenu : null} serversOpen={serverMenuOpen} serversControls={serverPickerId}
       {optimizing} {linkCopied}
       onClose={togglePrefs}
-      {themeChoice} onThemeChoice={setThemeChoice}
+      {themeChoice} {resolvedTheme} onThemeChoice={setThemeChoice}
       uiZoom={zoom.value} uiZoomMax={zoom.max} showUiZoom={true} showShortcuts={shortcutsOn} {shortcutHost} onUiZoom={zoom.set}
       onFontSize={setFontSize}
       onOptimize={optimizeConnection}

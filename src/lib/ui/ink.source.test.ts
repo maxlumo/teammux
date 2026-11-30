@@ -12,8 +12,9 @@ const hex = (h: string) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16))
 const over = (ink: number[], a: number, bg: number[]) => ink.map((c, i) => Math.round(bg[i]! + a * (c - bg[i]!)));
 
 test('ink tokens are opaque in both themes, so overlapping strokes cannot double (#321)', () => {
-  // Every theme block, the #176 style blocks included (html[data-theme…][data-style…]).
-  const blocks = [...css.matchAll(/^html\[data-theme="(dark|light)"\](\[data-style="(\w+)"\])? \{([^}]*)\}/gmu)]
+  // Every theme block, the #176 style blocks included (html[data-theme…][data-style…]); each
+  // selector lists its .theme-look twin (#189, a theme card wears its look's own block).
+  const blocks = [...css.matchAll(/^html\[data-theme="(dark|light)"\](\[data-style="(\w+)"\])?(?:, \.theme-look[^{]*)? \{([^}]*)\}/gmu)]
     .map(([, mode, , style, body]) => ({ id: `${mode}/${style ?? 'brand'}`, body: body! }));
   const get = (body: string, name: string) => body.match(new RegExp(`${name}: ([^;]+);`, 'u'))?.[1];
   assert.deepEqual(blocks.filter((b) => get(b.body, '--bg')).map((b) => b.id), ['dark/brand', 'light/brand', 'dark/black', 'light/paper'],

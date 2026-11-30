@@ -216,12 +216,30 @@ test('Settings changes the style and the accent at once, and the keys persist (#
   assert.deepEqual(themeAttrs(app), ['dark', 'black', null]);
   option('Accent', 'Violet').click(); await app.settle();
   assert.deepEqual(themeAttrs(app), ['dark', 'black', 'violet']);
-  const swatches = [...prefs.querySelectorAll<HTMLElement>('[aria-label="Accent"] button .swatch')];
-  assert.equal(swatches.length, 4, 'every accent wears its swatch');
+  // Board #189: every option is a card painted in the look it stands for.
+  const looks = (row: string) => [...prefs.querySelectorAll<HTMLElement>(`[role="radiogroup"][aria-label="${row}"] [role="radio"]`)]
+    .map((r) => [...r.querySelectorAll('.theme-look')].map((l) => ['data-theme', 'data-style', 'data-accent'].map((k) => l.getAttribute(k)).join('/')).join(' | '));
+  assert.deepEqual(looks('Accent'), ['dark/black/', 'dark/black/blue', 'dark/black/violet', 'dark/black/magenta'],
+    'the accent cards: the look in effect, each with its own accent');
+  assert.deepEqual(looks('Theme'), ['light//violet | dark/black/violet', 'light//violet', 'dark/black/violet'],
+    'Auto is split light | dark, in the chosen styles and accent');
+  assert.deepEqual(looks('Light style'), ['light//violet', 'light/paper/violet'], 'the mode not in effect stays choosable');
   option('Accent', 'Cyan').click(); await app.settle();
   option('Dark style', 'Default').click(); await app.settle();
   assert.deepEqual(themeAttrs(app), ['dark', null, null], 'back to the brand: no attribute at all');
   assert.deepEqual(['tmux_theme', 'tmux_theme_dark', 'tmux_theme_light', 'tmux_accent'].map((k) => app.window.localStorage.getItem(k)), ['dark', 'brand', 'brand', 'cyan']);
+});
+
+test('the accent cards follow the look in effect when Auto meets a system switch (#189, ruling 189-2)', async (context) => {
+  let scheme!: ReturnType<typeof systemScheme>;
+  const app = await mount(context, (w) => { scheme = systemScheme(w, true); w.localStorage.setItem('tmux_theme', 'system'); w.localStorage.setItem('tmux_theme_light', 'paper'); });
+  app.document.querySelector<HTMLButtonElement>('.gear-btn')!.click(); await app.settle();
+  const prefs = app.document.querySelector('.page-layer:not(.hidden) .preferences')!;
+  const first = () => { const l = prefs.querySelector('[role="radiogroup"][aria-label="Accent"] .theme-look')!; return [l.getAttribute('data-theme'), l.getAttribute('data-style')]; };
+  assert.deepEqual(first(), ['dark', null]);
+  scheme.set(false); await app.settle();
+  assert.deepEqual(themeAttrs(app), ['light', 'paper', null], 'the page went light');
+  assert.deepEqual(first(), ['light', 'paper'], 'and the accent cards with it, from the same resolution');
 });
 
 /** Board #174: the screen's width as the app reads it (innerWidth; CSS zoom does not change it, measured). */
