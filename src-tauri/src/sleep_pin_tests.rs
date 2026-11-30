@@ -28,12 +28,6 @@ use std::path::{Path, PathBuf};
 /// file (relative to src-tauri) → (unmarked sleep lines today, where they are). Lower a row when a
 /// sleep is replaced by `test_wait::until` or marked; never raise one.
 const BASELINE: &[(&str, usize, &str)] = &[
-    ("src/backends/dsh.rs", 10, "test"),
-    ("src/backends/kiro.rs", 1, "test"),
-    ("src/backends/readiness.rs", 8, "test"),
-    ("src/config.rs", 2, "test"),
-    ("src/gateway/probe.rs", 5, "test"),
-    ("src/probe.rs", 2, "test"),
     ("src/projects/capture.rs", 1, "test"),
     ("src/projects/delivery.rs", 5, "test"),
     ("src/projects/delivery/lifetime.rs", 3, "test"),
@@ -50,7 +44,6 @@ const BASELINE: &[(&str, usize, &str)] = &[
     ("src/projects/stalls.rs", 4, "test"),
     ("src/projects/telemetry.rs", 2, "test"),
     ("src/projects/wakes.rs", 2, "test"),
-    ("src/tmux.rs", 8, "test"),
 ];
 
 /// The word this scan looks for, built so the scan's own source does not match it.

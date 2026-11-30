@@ -2071,7 +2071,7 @@ mod tests {
             std::fs::write(home.join("launch.json"), json!({ "backend": "kiro", "cmd": cmd, "team": "" }).to_string()).unwrap();
             let held = recipe_section(&home);
             let worker = { let (h, c) = (home.clone(), cfg.clone()); std::thread::spawn(move || migrate(&h, &c)) };
-            std::thread::sleep(std::time::Duration::from_millis(150));
+            crate::test_wait::until("the migration is blocked on the section", std::time::Duration::from_secs(10), || crate::projects::recipe::recipe_waiters(&home) == 1);
             assert!(!worker.is_finished(), "the migration waits for the section");
             update_in(&held, |r| r.as_mut().unwrap()["team"] = json!("squad")).unwrap();
             drop(held);

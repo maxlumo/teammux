@@ -937,7 +937,7 @@ mod test_seam {
     pub fn prepared() {
         let ms = PREP_DELAY_MS.load(Ordering::SeqCst);
         if ms > 0 {
-            std::thread::sleep(std::time::Duration::from_millis(ms));
+            std::thread::sleep(std::time::Duration::from_millis(ms)); // wait: the control's own knob, a preparation that takes at least ms (a lower bound)
         }
     }
     pub fn spawned() {
@@ -1597,22 +1597,27 @@ mod tests {
     #[test]
     fn a_test_is_never_joined_with_a_refresh_and_a_joiner_gets_the_same_answer() {
         static F: Flight = Flight::new();
-        static RUNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+        static RUNS: AtomicUsize = AtomicUsize::new(0);
+        static GO: AtomicBool = AtomicBool::new(false);
         let go = || {
             std::thread::spawn(|| {
                 F.run(Duration::from_secs(5), || json!({ "timed_out": true }), |_| {
-                    RUNS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    std::thread::sleep(Duration::from_millis(300));
+                    RUNS.fetch_add(1, SeqCst);
+                    crate::test_wait::until("the test lets the flight end", Duration::from_secs(10), || GO.load(SeqCst));
                     json!({ "n": 1 })
                 })
             })
         };
         let a = go();
-        crate::test_wait::until("the first caller is inside its flight", Duration::from_secs(10), || RUNS.load(std::sync::atomic::Ordering::SeqCst) >= 1);
+        crate::test_wait::until("the first caller is inside its flight", Duration::from_secs(10), || RUNS.load(SeqCst) >= 1);
         let b = go();
+        // B has joined once the flight's Shared has FOUR holders: the slot, the worker, A's and B's `shared`.
+        crate::test_wait::until("the second caller holds the flight", Duration::from_secs(10), || F.slot.lock().unwrap().as_ref().is_some_and(|s| std::sync::Arc::strong_count(s) == 4));
+        GO.store(true, SeqCst);
         assert_eq!(a.join().unwrap(), json!({ "n": 1 }));
         assert_eq!(b.join().unwrap(), json!({ "n": 1 }));
-        assert_eq!(RUNS.load(std::sync::atomic::Ordering::SeqCst), 1, "the second caller joined");
+        assert_eq!(RUNS.load(SeqCst), 1, "the second caller joined");
         assert!(!std::ptr::eq(&REFRESH, &KIRO_TEST), "a Refresh and a Test are separate flights");
         assert_eq!(check(Some("claude")), Err("no Test for claude in this phase".into()));
         assert_eq!(check(Some("nope")), Err("unknown backend 'nope'".into()));
@@ -1625,37 +1630,41 @@ mod tests {
     #[test]
     fn a_stuck_flight_answers_timed_out_by_its_deadline_and_starts_no_second_worker() {
         static F: Flight = Flight::new();
-        static RUNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+        static RUNS: AtomicUsize = AtomicUsize::new(0);
+        static GO: AtomicBool = AtomicBool::new(false);
         let call = || {
             F.run(Duration::from_millis(200), || json!({ "timed_out": true }), |_| {
-                RUNS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                std::thread::sleep(Duration::from_millis(800));
+                RUNS.fetch_add(1, SeqCst);
+                crate::test_wait::until("the test lets the stuck work end", Duration::from_secs(10), || GO.load(SeqCst));
                 json!({ "n": 1 })
             })
         };
         let t0 = Instant::now();
-        // a joiner that comes BEFORE the deadline answers at that same
-        // deadline, not 200 ms after it came
+        // a joiner that comes BEFORE the deadline answers at that same deadline, not 200 ms after it came
         let early = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(100));
-            let v = call();
-            (v, t0.elapsed())
+            crate::test_wait::until("the starter is inside its flight", Duration::from_secs(10), || RUNS.load(SeqCst) >= 1);
+            std::thread::sleep(Duration::from_millis(100)); // wait: the joiner comes at 100 ms or later, so a budget of its own would end at 300 ms or later, past the 280 ms bound
+            let came = t0.elapsed();
+            (call(), came, t0.elapsed())
         });
         assert_eq!(call(), json!({ "timed_out": true }));
         let took = t0.elapsed();
-        let (v, joined_took) = early.join().unwrap();
+        let (v, came, joined_took) = early.join().unwrap();
+        assert!(came < Duration::from_millis(200), "the joiner came before the deadline: {came:?}");
         assert_eq!(v, json!({ "timed_out": true }));
         assert!(joined_took < Duration::from_millis(280), "the early joiner shared the flight's deadline: {joined_took:?}");
         assert!(took >= Duration::from_millis(190) && took < Duration::from_millis(500), "the starter answered at the deadline: {took:?}");
         let t1 = Instant::now();
         assert_eq!(call(), json!({ "timed_out": true }));
         assert!(t1.elapsed() < Duration::from_millis(100), "past its deadline, a joiner answers at once: {:?}", t1.elapsed());
-        assert_eq!(RUNS.load(std::sync::atomic::Ordering::SeqCst), 1, "no second worker while the first is stuck");
+        assert_eq!(RUNS.load(SeqCst), 1, "no second worker while the first is stuck");
+        GO.store(true, SeqCst);
         crate::test_wait::until("the stuck work ended and cleared its flight", Duration::from_secs(10), || F.slot.lock().unwrap().is_none());
         // The stuck work ended and cleared its flight: the next call runs.
         let next = F.run(Duration::from_secs(2), || json!({ "timed_out": true }), |_| json!({ "n": 2 }));
         assert_eq!(next, json!({ "n": 2 }));
-        assert_eq!(RUNS.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(RUNS.load(SeqCst), 1);
         // the work is handed a deadline inside the flight's, from the one budget
         static G: Flight = Flight::new();
         let t = Instant::now();
@@ -1926,21 +1935,15 @@ mod tests {
         assert!(t1.elapsed() < Duration::from_millis(390), "{:?}", t1.elapsed());
         let first_batch = spawns();
         assert_eq!(first_batch, base + Backend::ALL.len(), "one batch of version threads");
-        let t2 = Instant::now();
+        let (t2, stuck) = (Instant::now(), F.slot.lock().unwrap().clone().expect("the stuck flight"));
         assert_eq!(F.run(Duration::from_millis(300), refresh_timed_out, refresh), refresh_timed_out());
         assert!(t2.elapsed() < Duration::from_millis(100), "past its deadline the stuck flight answers at once: {:?}", t2.elapsed());
-        std::thread::sleep(Duration::from_millis(200));
+        assert!(F.slot.lock().unwrap().as_ref().is_some_and(|s| std::sync::Arc::ptr_eq(s, &stuck)), "it joined: the stuck work still holds its flight");
+        std::thread::sleep(Duration::from_millis(200)); // grace: a wrong second batch would spawn on a worker; 200 ms, unmeasured, chosen by hand on 2026-11-02 (ab3ecf6a)
         assert_eq!(spawns(), first_batch, "no second batch while the first is stuck");
-        assert!(F.slot.lock().unwrap().is_some(), "the stuck work still holds its flight");
         // (3) released: the work ends, its flight clears, a Refresh runs fresh
         test_seam::open();
-        for _ in 0..100 {
-            if F.slot.lock().unwrap().is_none() {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        assert!(F.slot.lock().unwrap().is_none(), "the flight cleared when its work ended");
+        crate::test_wait::until("the flight cleared when its work ended", Duration::from_secs(10), || F.slot.lock().unwrap().is_none());
         let fresh = F.run(Duration::from_secs(5), refresh_timed_out, refresh);
         assert_eq!(spawns(), first_batch + Backend::ALL.len(), "a fresh run");
         assert_ne!(fresh["baseline"], "check_timeout", "{fresh}");
@@ -1960,18 +1963,13 @@ mod tests {
         let base = spawns();
         assert_eq!(F.run(Duration::from_millis(300), refresh_timed_out, refresh), refresh_timed_out());
         assert_eq!(spawns(), base + Backend::ALL.len());
-        std::thread::sleep(Duration::from_millis(150));
+        crate::test_wait::until("the work panicked", Duration::from_secs(10), || !test_seam::PANIC_AFTER_SPAWN.load(Ordering::SeqCst));
+        std::thread::sleep(Duration::from_millis(150)); // grace: a detaching flight would clear its slot after the panic; 150 ms, unmeasured, chosen by hand on 2026-11-02 (8a01faad)
         assert!(F.slot.lock().unwrap().is_some(), "the panicked work still holds its flight while its threads run");
         assert_eq!(F.run(Duration::from_millis(300), refresh_timed_out, refresh), refresh_timed_out());
         assert_eq!(spawns(), base + Backend::ALL.len(), "no second batch");
         test_seam::open();
-        for _ in 0..100 {
-            if F.slot.lock().unwrap().is_none() {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        assert!(F.slot.lock().unwrap().is_none(), "the flight cleared once the threads ended");
+        crate::test_wait::until("the flight cleared once the threads ended", Duration::from_secs(10), || F.slot.lock().unwrap().is_none());
         assert_eq!(spawns(), base + Backend::ALL.len());
     }
 

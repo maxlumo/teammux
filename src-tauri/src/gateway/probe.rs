@@ -564,7 +564,7 @@ mod tests {
         let (l, silent) = listener().await;
         tokio::spawn(async move {
             let (_s, _) = l.accept().await.unwrap();
-            tokio::time::sleep(Duration::from_secs(5)).await;
+            std::future::pending::<()>().await; // held open until the test's runtime ends
         });
         match probe(&cfg(silent)).await {
             Verdict::Occupied(why) => assert!(why.contains("did not answer"), "{why}"),
@@ -626,7 +626,7 @@ mod tests {
         for _ in 0..40 {
             v = probe(&cfg(port)).await;
             if v != Verdict::None { break; }
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            tokio::time::sleep(Duration::from_millis(50)).await; // wait: an async bounded poll (40 x 50 ms) until the started server answers, then asserted
         }
         assert!(matches!(v, Verdict::Ours { .. }), "{v:?}");
         // The real sealed login answer carries the server's build (board #368).
@@ -645,7 +645,7 @@ mod tests {
         // A configured cert that cannot be read or does not cover the address
         // dialled is never accepted and never reads as free.
         let (l, port) = listener().await;
-        tokio::spawn(async move { let _ = l.accept().await; tokio::time::sleep(Duration::from_secs(3)).await; });
+        tokio::spawn(async move { let _s = l.accept().await; std::future::pending::<()>().await });
         let mut c = cfg(port);
         c.tls_cert = Some("/nonexistent/cert.pem".into());
         c.tls_key = Some("/nonexistent/key.pem".into());
@@ -720,7 +720,7 @@ mod tests {
             for _ in 0..40 {
                 v = probe(&c).await;
                 if v != Verdict::None { break; }
-                tokio::time::sleep(Duration::from_millis(50)).await;
+                tokio::time::sleep(Duration::from_millis(50)).await; // wait: an async bounded poll (40 x 50 ms) until the started server answers, then asserted
             }
             if *ours {
                 assert!(matches!(v, Verdict::Ours { .. }), "{tag}: {v:?}");
@@ -780,7 +780,7 @@ mod tests {
         for _ in 0..40 {
             got = probe_and_ask(&cfg(port), Some("ui_info")).await;
             if got.0 != Verdict::None { break; }
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            tokio::time::sleep(Duration::from_millis(50)).await; // wait: an async bounded poll (40 x 50 ms) until the started server answers, then asserted
         }
         assert!(matches!(got.0, Verdict::Ours { .. }), "{got:?}");
         match got.1 {

@@ -353,15 +353,8 @@ mod tests {
     fn the_version_probe_leaves_none_of_its_processes_and_reads_at_most_its_cap() {
         let limit = std::time::Duration::from_millis(1500);
         let alive = |pid: libc::pid_t| unsafe { libc::kill(pid, 0) } == 0;
-        fn poll(what: &str, mut ok: impl FnMut() -> bool) {
-            for _ in 0..100 {
-                if ok() {
-                    return;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(20));
-            }
-            panic!("{what}");
-        }
+        // The bound it always had (100 x 20 ms): a child still alive past it outlived the probe.
+        fn poll(what: &str, ok: impl FnMut() -> bool) { crate::test_wait::until(what, std::time::Duration::from_secs(2), ok) }
         let mut outside = std::process::Command::new("sleep").arg("30").spawn().expect("a process outside the probe");
         let outside_pid = outside.id() as libc::pid_t;
         let child = r#"sh -c 'echo $$ > "$PIDF"; exec sleep 30'"#;
@@ -424,12 +417,7 @@ mod tests {
         let pid = child.id() as libc::pid_t;
         assert_eq!(leader_wait(pid), LeaderWait::Running);
         let _ = child.kill();
-        let mut exited = false;
-        for _ in 0..100 {
-            if leader_wait(pid) == LeaderWait::Exited { exited = true; break; }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        assert!(exited, "an exited leader is seen, and not reaped by the asking");
+        crate::test_wait::until("an exited leader is seen, and not reaped by the asking", std::time::Duration::from_secs(10), || leader_wait(pid) == LeaderWait::Exited);
         // Reaped by someone else: ECHILD.
         let mut status = 0;
         // SAFETY: reaping this test's own child, standing in for "someone else".

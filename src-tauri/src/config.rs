@@ -641,6 +641,8 @@ fn settled(path: &std::path::Path) -> Result<Option<String>, String> {
     loop {
         let Some(got) = read() else { return Ok(None) };
         if uuid::Uuid::parse_str(&got).is_ok() { return Ok(Some(got)); }
+        #[cfg(test)]
+        test_seam::NOT_YET.lock().unwrap().push(path.to_path_buf());
         if std::time::Instant::now() >= deadline {
             return Err(format!("{} does not hold a machine id (it holds {} bytes that are not a uuid); this machine's identity is unknown, so nothing was started. If no other process is writing it, delete the file and start again: a new id is made.", path.display(), got.len()));
         }
@@ -660,6 +662,8 @@ pub(crate) mod test_seam {
     pub static SPLIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     /// After the first 8 bytes the write fails (ENOSPC), validator-2 note 14.
     pub static FAIL_REST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    /// Every path a reader found not (yet) holding a uuid: the witness that it is waiting (#159 B5b).
+    pub static NOT_YET: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
     /// The exclusive create's write, as the seam shapes it for this dir.
     pub fn write(path: &Path, f: &mut std::fs::File, id: &str) -> std::io::Result<()> {
         use std::io::Write;
@@ -678,7 +682,7 @@ pub(crate) mod test_seam {
     }
     pub fn before_write(path: &Path) {
         let ms = DIR.lock().unwrap().as_ref().filter(|(d, _, _)| path.starts_with(d)).map(|(_, ms, _)| *ms);
-        if let Some(ms) = ms { std::thread::sleep(std::time::Duration::from_millis(ms)); }
+        if let Some(ms) = ms { std::thread::sleep(std::time::Duration::from_millis(ms)); } // wait: the rows' own knob, a write that lands at least ms late; their asserts hold for every interleaving
     }
 }
 
@@ -830,7 +834,11 @@ mod tests {
         std::fs::write(dir.join("machine_id"), "").unwrap();
         let late = uuid::Uuid::new_v4().to_string();
         let (d, l) = (dir.clone(), late.clone());
-        let writer = std::thread::spawn(move || { std::thread::sleep(std::time::Duration::from_millis(200)); std::fs::write(d.join("machine_id"), l).unwrap(); });
+        // Written only once the reader has found the file empty: the order the row means is made.
+        let writer = std::thread::spawn(move || {
+            crate::test_wait::until("the reader found the file empty", std::time::Duration::from_secs(10), || super::test_seam::NOT_YET.lock().unwrap().contains(&d.join("machine_id")));
+            std::fs::write(d.join("machine_id"), l).unwrap();
+        });
         assert_eq!(super::machine_id_at(&dir), Ok(late), "an empty file is waited for, not adopted or replaced");
         writer.join().unwrap();
     }

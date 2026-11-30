@@ -1768,7 +1768,7 @@ pub(crate) mod tests {
                 if let (0, Some(h)) = (n, &hold) {
                     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
                     while !h.exists() && std::time::Instant::now() < deadline {
-                        std::thread::sleep(std::time::Duration::from_millis(20));
+                        std::thread::sleep(std::time::Duration::from_millis(20)); // wait: the stand-in's hold-file gate, polled every 20 ms for at most 30 s; the test creates the file
                     }
                 }
                 let ev = |t: &str, d: Value| format!("event: {t}\ndata: {d}\n\n");
@@ -2288,15 +2288,14 @@ if (at < 0) {
             .unwrap_or(None)
     }
 
-    pub(crate) fn wait_for(what: &str, secs: u64, mut f: impl FnMut() -> bool) {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(secs);
-        while std::time::Instant::now() < deadline {
-            if f() {
-                return;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        }
-        panic!("timed out waiting for {what}");
+    pub(crate) fn wait_for(what: &str, secs: u64, f: impl FnMut() -> bool) { crate::test_wait::until(what, std::time::Duration::from_secs(secs), f) }
+
+    /// An EXECUTION fence for a managed zsh (board #159 B5b): a `!touch` line, waited for until it RAN. zsh reads it only
+    /// once the previous prompt's line-init work (`_tmm_ready`, a stale end) and the last line's precmd are done.
+    fn ran_fence(target: &str, dir: &Path) {
+        let f = dir.join(format!("fence-{}", uuid::Uuid::new_v4().simple()));
+        crate::tmux::send_command(target, &format!("!touch {}", crate::shell::quote_always(&f.to_string_lossy()))).unwrap();
+        wait_for("the fence line ran", 10, || f.exists());
     }
 
     /// The pane id of a fresh one-pane session: `session:0.0` assumes the
@@ -2362,7 +2361,7 @@ if (at < 0) {
             let target = pane_id(&session);
             let screen = || crate::tmux::capture_pane_plain(&target, Some(50)).unwrap_or_default();
             wait_for("the failure line", 15, || screen().contains("dsh cannot run here"));
-            std::thread::sleep(std::time::Duration::from_millis(800));
+            ran_fence(&target, &dir);
             let shown = screen();
             assert!(!shown.contains(READY_MARKER), "{tag}: never the ready prompt: {shown}");
             assert!(!dsh_home.join("tmm").join("ready").exists(), "{tag}: no ready file");
@@ -2456,6 +2455,7 @@ if (at < 0) {
         fn target(&self) -> String {
             self.target.clone()
         }
+        fn ran_fence(&self) { ran_fence(&self.target, &self.dir) }
         fn screen(&self) -> String {
             crate::tmux::capture_pane_plain(&self.target(), Some(50)).unwrap_or_default()
         }
@@ -2536,7 +2536,7 @@ if (at < 0) {
         let (runs, hooks) = (pane.runs(), pane.hooks().len());
         crate::tmux::send_command(&pane.target(), &format!("!touch {}", c("bang"))).unwrap();
         wait_for("the ! command", 10, || canary("bang").exists());
-        std::thread::sleep(std::time::Duration::from_millis(300));
+        pane.ran_fence();
         assert_eq!((pane.runs(), pane.hooks().len()), (runs, hooks), "a shell line is no turn");
     }
 
@@ -2808,7 +2808,7 @@ if (at < 0) {
         pane.mode(Some("hang"));
         crate::tmux::send_command(&pane.target(), "a turn that never ends").unwrap();
         wait_for("the hung run", 10, || pane.runs() == 1);
-        std::thread::sleep(std::time::Duration::from_millis(300));
+        std::thread::sleep(std::time::Duration::from_millis(300)); // grace: the hung fake owns the pane, no fence can run; 300 ms, unmeasured, chosen by hand on 2026-10-16 (b956b939)
         assert!(pane.stops().is_empty(), "nothing ends a run that is still running");
         pane.mode(None);
         pane.relaunch();
@@ -2819,7 +2819,7 @@ if (at < 0) {
         assert_eq!(normalize_kind(stop.as_object().unwrap()), Ok("completed"));
         assert!(!pane.hooks().iter().any(|h| h["hook_event_name"] == "UserPromptSubmit"), "its prompt was already reported");
         pane.relaunch();
-        std::thread::sleep(std::time::Duration::from_millis(500));
+        pane.ran_fence();
         assert_eq!(pane.stops().len(), 1, "one end, not one per shell");
         pane.deliver("the next turn works");
         assert_eq!(pane.stops().len(), 2);
@@ -3019,7 +3019,6 @@ if (at < 0) {
         assert!(!input_ready(&home, owner), "…not even against the dead owner's pid");
         let line = format!("[tmm chat 2026-10-16 14:30] lead: @d1 hi; touch {} $(touch {})", q(&canary), q(&canary));
         assert!(crate::tmux::send_command(&target, &line).is_err(), "nothing left to type into");
-        std::thread::sleep(std::time::Duration::from_millis(300));
         assert!(!canary.exists(), "no chat text ran as a command");
 
         let Some((_, again_target)) = launch(&mut guard) else { panic!("relaunch") };
@@ -3340,7 +3339,7 @@ const mk = () => {
   r.reader = p.makeReader({ submit: (t) => r.subs.push(t), interrupt: () => r.ints++, notSent: () => r.ns++ })
   return r
 }
-const run = async (chunks, wait = 5) => { const r = mk(); for (const c of chunks) { r.reader.feed(c); await sleep(wait) } return r }
+const run = async (chunks, wait = 0) => { const r = mk(); for (const c of chunks) { r.reader.feed(c); await (wait ? sleep(wait) : new Promise((t) => process.nextTick(t))) } return r } // wait: by default no timer between chunks, so readline's 500 ms ESC timer cannot fire; an explicit 700 ms is set after that timer and fires after it (expiry order)
 const out = {}
 const paste = B('\x1b[200~a\nb中\x1b[201~\r')
 out.paste_len = paste.length
@@ -3588,7 +3587,7 @@ process.exit(0)
         assert_eq!(sniff_dsh(&screen).context_pct, Some(50), "the newest row: {screen}");
         assert!(!pane.dir.join("dsh/tmm/vitals").exists(), "printed once, then gone");
         crate::tmux::send_command(&pane.target(), "!true").unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(500));
+        pane.ran_fence();
         assert_eq!(pane.screen().matches("[dsh] · fake-model").count(), 2, "a shell line repaints nothing");
     }
 
@@ -3625,7 +3624,7 @@ process.exit(0)
         let dir = crate::config::test_scratch("tmm-dsh-esc");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("index.mjs"), plugin_js("cat > /dev/null")).unwrap();
-        std::fs::write(dir.join("driver.mjs"), "import * as p from './index.mjs'\np.apply({ on() {} }, {})\nprocess.stdout.write('RUNNING\\n')\nsetInterval(() => {}, 1000)\n").unwrap();
+        std::fs::write(dir.join("driver.mjs"), "import * as p from './index.mjs'\nimport { appendFileSync } from 'node:fs'\np.apply({ on() {} }, {})\nprocess.stdin.on('data', (d) => appendFileSync('seen', d))\nprocess.stdout.write('RUNNING\\n')\nsetInterval(() => {}, 1000)\n").unwrap();
         let session = format!("tmm-dsh-esc-{}", &uuid::Uuid::new_v4().to_string()[..8]);
         let cmd = format!(
             "cd {} && DSH_HOME=. {} driver.mjs; echo EXIT=$?; sleep 30",
@@ -3649,7 +3648,8 @@ process.exit(0)
         let screen = || crate::tmux::capture_pane_plain(&target, Some(20)).unwrap_or_default();
         wait_for("the run", 10, || screen().contains("RUNNING"));
         crate::tmux::send_keys(&target, "a", false).unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(300));
+        // The driver's own data listener runs after the plugin's, in the same emit: once it has the key, the plugin has handled it.
+        wait_for("the plugin's handler had the key", 10, || std::fs::read_to_string(dir.join("seen")).is_ok_and(|w| w.contains('a')));
         assert!(!screen().contains("EXIT="), "an ordinary key does not end the run");
         crate::tmux::send_keys(&target, "Escape", false).unwrap();
         wait_for("the interrupt", 5, || screen().contains("EXIT=130"));

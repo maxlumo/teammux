@@ -2654,7 +2654,7 @@ mod tests {
         // Guarded from the moment it exists (validator, #251).
         let guard = KillOnDrop(session.to_string());
         let _ = run_tmux(&["new-window", "-d", "-t", &format!("={session}:"), "cat"]);
-        std::thread::sleep(std::time::Duration::from_millis(300));
+        crate::test_wait::until("both panes run cat", std::time::Duration::from_secs(10), || run_tmux(&["list-panes", "-s", "-t", &format!("={session}"), "-F", "#{pane_current_command}"]).unwrap_or_default().lines().filter(|c| *c == "cat").count() == 2);
         let targets: Vec<String> = run_tmux(&["list-panes", "-s", "-t", &format!("={session}"), "-F", "#{session_name}:#{window_index}.#{pane_index}"])
             .unwrap_or_default()
             .lines()
@@ -2691,7 +2691,7 @@ mod tests {
         for h in handles {
             h.join().unwrap().expect("every paste succeeds");
         }
-        std::thread::sleep(std::time::Duration::from_millis(400));
+        targets.iter().for_each(|t| crate::test_wait::fenced(t));
         let panes: Vec<String> = targets.iter().map(|t| capture_pane_plain(t, Some(400)).unwrap_or_default()).collect();
         let leftover: Vec<String> = buffers().difference(&before).filter(|b| b.starts_with("tmm-paste")).cloned().collect();
         let _ = kill_session(&session);
@@ -2725,27 +2725,25 @@ mod tests {
             let out = run_tmux(&["new-window", "-d", "-t", &exact_session(&session), "-n", n, "-P", "-F", "#{pane_id}", "sh", "-c", &slow]).unwrap();
             out.trim().to_string()
         };
-        let landed = |pane: &str, marker: &str| {
-            for _ in 0..60 {
-                let screen = run_tmux(&["capture-pane", "-p", "-t", pane]).unwrap_or_default();
-                if screen.lines().any(|l| l.trim() == marker) { return true; }
-                std::thread::sleep(std::time::Duration::from_millis(50));
-            }
-            false
-        };
+        let screen = |pane: &str| run_tmux(&["capture-pane", "-p", "-t", pane]).unwrap_or_default();
+        let ran = |pane: &str, marker: &str| screen(pane).lines().any(|l| l.trim() == marker);
+        let landed = |pane: &str, marker: &str| crate::test_wait::until_saying(&format!("{pane} ran {marker}"), std::time::Duration::from_secs(10), || ran(pane, marker), || screen(pane));
         // The line spells the marker only when it RUNS (the echo shows it split).
-        // Without the wait: typed into the flush, gone.
+        // Without the wait: typed into the flush, gone. A later line that RAN is the fence:
+        // the shell reads in order, so a MARK line that survived would have run before it.
         let raw = open("raw");
         send_command(&raw, "echo MARK-$((6*7))-raw").unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(1500));
-        let lost = !landed(&raw, "MARK-42-raw");
+        assert!(wait_for_shell(&raw, SHELL_READY), "the raw pane's prompt");
+        send_command(&raw, "echo FENCE-$((6*7))-raw").unwrap();
+        landed(&raw, "FENCE-42-raw");
+        let lost = !ran(&raw, "MARK-42-raw");
         // With it: the prompt is waited for, the line runs.
         let ready = open("ready");
         let t = std::time::Instant::now();
         assert!(wait_for_shell(&ready, SHELL_READY), "the prompt was seen");
         assert!(t.elapsed() >= std::time::Duration::from_millis(900), "it waited out the slow init ({:?})", t.elapsed());
         send_command(&ready, "echo MARK-$((6*7))-ready").unwrap();
-        assert!(landed(&ready, "MARK-42-ready"), "{}", run_tmux(&["capture-pane", "-p", "-t", &ready]).unwrap_or_default());
+        landed(&ready, "MARK-42-ready");
         assert!(lost, "negative control: without the wait the line is lost ({})", run_tmux(&["capture-pane", "-p", "-t", &raw]).unwrap_or_default());
         // Bounded: a pane that never shows a prompt returns false, no hang.
         let mute = run_tmux(&["new-window", "-d", "-t", &exact_session(&session), "-P", "-F", "#{pane_id}", "sleep", "30"]).unwrap();
@@ -2766,7 +2764,8 @@ mod tests {
         let still = pane_in_mode(reading).unwrap();
         let other = send_command(free, "free-line");
         run_tmux(&["send-keys", "-t", reading, "-X", "cancel"]).unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(300));
+        crate::test_wait::fenced(reading);
+        crate::test_wait::shown(free, "free-line");
         let typed = capture_pane_plain(reading, Some(40)).unwrap_or_default();
         let free_text = capture_pane_plain(free, Some(40)).unwrap_or_default();
         let _ = kill_session(&session);
@@ -2793,7 +2792,6 @@ mod tests {
             eprintln!("no tmux server — skipping");
             return;
         }
-        std::thread::sleep(std::time::Duration::from_millis(300));
         // base-index is host config; ask tmux for the real pane target.
         let target = String::from_utf8(
             std::process::Command::new("tmux")
@@ -2805,6 +2803,7 @@ mod tests {
         .unwrap()
         .trim()
         .to_string();
+        crate::test_wait::until("the pane runs cat", std::time::Duration::from_secs(10), || run_tmux(&["display-message", "-p", "-t", &target, "#{pane_current_command}"]).is_ok_and(|c| c.trim() == "cat"));
         let lines: Vec<String> = (0..4).map(|n| format!("burst-line-{n}-{}", "x".repeat(24))).collect();
         let handles: Vec<_> = lines
             .iter()
@@ -2816,7 +2815,7 @@ mod tests {
         for h in handles {
             h.join().unwrap().expect("send ok");
         }
-        std::thread::sleep(std::time::Duration::from_millis(400));
+        crate::test_wait::fenced(&target);
         let text = capture_pane_plain(&target, Some(60)).unwrap_or_default();
         let _ = kill_session(&session);
         for l in &lines {
@@ -2882,7 +2881,8 @@ mod tests {
         // as the parent of `sleep`, so `grok` stays in a live argv).
         run_tmux(&["new-window", "-d", "-t", &format!("={session}:"), "bash -c 'exec -a rg bash -c \"sleep 301; true\" grok'"])
             .expect("argument window");
-        std::thread::sleep(std::time::Duration::from_millis(300));
+        // Both windows have exec'd: the argv pane is kiro, the argument pane's bash has forked its sleep.
+        crate::test_wait::until("the panes' processes exec'd", std::time::Duration::from_secs(10), || list_panes(&session).is_ok_and(|p| p.len() == 3 && p.iter().any(|p| p.agent == Some("kiro")) && p.iter().any(|p| p.child_cmd.contains("sleep 301"))));
         let panes = list_panes(&session).expect("list");
         assert_eq!(panes.len(), 3);
         let stale = panes.iter().find(|p| p.pane_title == "grok").expect("the stale-title pane");
