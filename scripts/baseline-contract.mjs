@@ -18,8 +18,10 @@
 // Exit codes, the ONE table (also in testing.md):
 //   0  the contract holds
 //   1  the contract is broken (a row rose, or the total rose)
-//   2  cannot tell (no git, an unreadable ref, no table, an empty or malformed table, a duplicate
-//      row): never a pass
+//   2  cannot tell (no git, an unreadable ref, no table, an unterminated or malformed table, a
+//      duplicate row): never a pass
+// An EMPTY table, its start and end both present with zero rows, is a stated fact (every row
+// removed) and is judged like any other (ruling B5c-1, #159 note 180).
 import { spawnSync } from 'node:child_process';
 import { readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -61,7 +63,6 @@ export function rows(text, where) {
     if (out.has(m[1])) throw new CannotTell(`${m[1]} is listed twice in the table at ${where}`);
     out.set(m[1], BigInt(m[2])); // exact: a usize past 2^53 must not round a rise away (validator-2, #159 note 12)
   }
-  if (out.size === 0) throw new CannotTell(`the BASELINE table is empty at ${where}`);
   return out;
 }
 
@@ -78,7 +79,7 @@ export function judge(base, tip) {
   const sum = (m) => [...m.values()].reduce((a, b) => a + b, 0n);
   const [was, now] = [sum(base), sum(tip)];
   if (now > was) { broken = true; lines.push(`TOTAL ROSE: ${was} -> ${now} (new rows ${added}, lowered ${lowered})`); }
-  else lines.push(`total: ${was} -> ${now}`);
+  else lines.push(`${tip.size === 0 && base.size > 0 ? 'all rows removed, total' : 'total:'} ${was} -> ${now}`);
   return { broken, lines };
 }
 

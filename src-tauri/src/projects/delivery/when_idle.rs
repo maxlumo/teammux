@@ -549,7 +549,7 @@ mod tests {
         assert!(deliver_as(&s, "cx", "t", brief, "m2", true));
         check_command_effects();
         assert_eq!(held_lines(&s, "cx").len(), 2, "the same thread: no effect yet");
-        std::thread::sleep(std::time::Duration::from_millis(20));
+        // An equal mtime still names the new thread: codex::pane_thread picks by (mtime, id) (#159 B5c).
         std::fs::write(locks.join("01a1b0cc-0000-7000-8000-00000000000b.lock"), "").unwrap();
         check_command_effects();
         assert_eq!(held_lines(&s, "cx"), [(brief.to_string(), None)], "a new thread: the reset took effect");

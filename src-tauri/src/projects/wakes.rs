@@ -257,13 +257,22 @@ mod tests {
         })
         .unwrap();
         let task = tokio::spawn(run(record));
-        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        // An async poll, not test_wait::until: a blocking wait would hold a runtime worker (#159 B5c).
+        let fired = |ids: &[i64]| ids.iter().all(|id| FIRED.lock().unwrap().contains(id));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !fired(&[late_a, late_b]) {
+            assert!(std::time::Instant::now() < deadline, "the missed wakes never fired: {:?}", FIRED.lock().unwrap());
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await; // wait: the sleeper fired both missed wakes at its start, polled every 20 ms until the deadline
+        }
+        let now = super::now();
         let soon = tokio::task::spawn_blocking({
             let s = s.clone();
-            move || schedule(&s, "lead", "@dev soon", now + 2).unwrap()
+            move || schedule(&s, "lead", "@dev soon", now + 3).unwrap()
         })
         .await
         .unwrap();
+        // Due BEFORE `soon` and at least 1 s after its cancel: the sleeper fires in due order, so
+        // once `soon` has fired, a `never` that was not cancelled has fired too; its absence is read then.
         let gone = tokio::task::spawn_blocking({
             let s = s.clone();
             move || {
@@ -274,7 +283,19 @@ mod tests {
         })
         .await
         .unwrap();
-        tokio::time::sleep(std::time::Duration::from_millis(3500)).await;
+        // ON TIME (ruling B5c-4 amended, note 214): main's sleeps also bounded lateness. Its `now` was
+        // floored at the start, so due = floor(T0) + 2 lay in (T0 + 1, T0 + 2], and it read FIRED at
+        // T0 + 0.5 + 3.5: its least tolerance was (0.5 + 3.5) - 2 = 2.0 s after due (inferred from
+        // 9d905e10, 2026-09-29, unmeasured); plus this poll's 20 ms step. `deadline` (30 s) is only
+        // the hang guard.
+        const LATE_BOUND: std::time::Duration = std::time::Duration::from_millis(2000 + 20);
+        let due = std::time::UNIX_EPOCH + std::time::Duration::from_secs(soon.due_at as u64);
+        while !fired(&[soon.id]) {
+            assert!(std::time::Instant::now() < deadline, "hang guard: the new wake never fired: {:?}", FIRED.lock().unwrap());
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await; // wait: the sleeper fired the new wake, polled every 20 ms; its lateness is asserted below
+        }
+        let late = std::time::SystemTime::now().duration_since(due).unwrap_or_default();
+        assert!(late <= LATE_BOUND, "the new wake fired {late:?} after its due {} (allowed {LATE_BOUND:?})", soon.due_at);
         task.abort();
         let mine: Vec<i64> = FIRED.lock().unwrap().iter().copied().filter(|id| [late_a, late_b, soon.id, gone.id].contains(id)).collect();
         assert_eq!(mine, vec![late_a, late_b, soon.id], "missed ones once in due order, then the new one; never the cancelled one");

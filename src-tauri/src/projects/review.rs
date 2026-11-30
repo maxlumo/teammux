@@ -906,19 +906,26 @@ mod tests {
         let d = scratch();
         let rel = "src/main.rs";
         // A writer pauses inside its lock; another (its own Root, as another
-        // process would hold) must wait, not interleave.
-        let threads: Vec<_> = (0..8)
-            .map(|i| {
-                let d = d.clone();
-                std::thread::spawn(move || {
-                    let root = Root::open(d.to_str().unwrap()).unwrap();
-                    if i == 0 {
-                        INSIDE_LOCK.with(|h| *h.borrow_mut() = Some(Box::new(|| std::thread::sleep(std::time::Duration::from_millis(100)))));
-                    }
-                    add(&root, rel, &format!("a{i}")).unwrap();
-                })
+        // process would hold) must wait, not interleave. The order is MADE (#159 B5c): writer 0
+        // starts alone, and inside its lock it holds until the seven started after it all wait
+        // at the store lock (flock::WAITING).
+        let spawn = |i: usize, inside: Option<(std::sync::mpsc::Sender<()>, usize)>| {
+            let d = d.clone();
+            std::thread::spawn(move || {
+                let root = Root::open(d.to_str().unwrap()).unwrap();
+                if let Some((tx, waiting)) = inside {
+                    INSIDE_LOCK.with(|h| *h.borrow_mut() = Some(Box::new(move || {
+                        tx.send(()).unwrap();
+                        crate::test_wait::until("the seven other writers wait at the store lock", std::time::Duration::from_secs(10), || crate::flock::WAITING.load(std::sync::atomic::Ordering::SeqCst) >= waiting + 7);
+                    })));
+                }
+                add(&root, rel, &format!("a{i}")).unwrap();
             })
-            .collect();
+        };
+        let (tx, inside) = std::sync::mpsc::channel();
+        let first = spawn(0, Some((tx, crate::flock::WAITING.load(std::sync::atomic::Ordering::SeqCst))));
+        inside.recv().unwrap();
+        let threads: Vec<_> = std::iter::once(first).chain((1..8).map(|i| spawn(i, None))).collect();
         for t in threads {
             t.join().unwrap();
         }

@@ -402,18 +402,22 @@ pub(crate) mod tests {
     /// the migration ladder has rebuild steps (deliveries v20/v21 DROP+RENAME)
     /// that are not safe to run twice at once (board #150; reproduced in #149's
     /// probe as "migrate to 1: table projects already exists"). The open here
-    /// is slow on purpose so both callers are inside the cold window.
+    /// waits until both callers have STARTED their call (#159 B5c: `OPENING` is fn-local, so no
+    /// seam marks the other caller's arrival at it), then gives it a grace to reach the lock.
     #[test]
     fn a_cold_store_is_opened_exactly_once_under_a_race() {
         static CELL: OnceLock<Mutex<Store>> = OnceLock::new();
         static OPENS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        static STARTED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let slow_open = || {
             OPENS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            std::thread::sleep(std::time::Duration::from_millis(80));
+            crate::test_wait::until("both first callers started", std::time::Duration::from_secs(10), || STARTED.load(std::sync::atomic::Ordering::SeqCst) == 2);
+            std::thread::sleep(std::time::Duration::from_millis(80)); // grace: no second open may start meanwhile; the started caller reaches the init lock here, where a buggy open_once would open again (80 ms unmeasured, chosen by hand on 2026-09-09)
             Store::open_memory()
         };
-        let a = std::thread::spawn(move || open_once(&CELL, slow_open).map(|_| ()));
-        let b = std::thread::spawn(move || open_once(&CELL, slow_open).map(|_| ()));
+        let call = move || { STARTED.fetch_add(1, std::sync::atomic::Ordering::SeqCst); open_once(&CELL, slow_open).map(|_| ()) };
+        let a = std::thread::spawn(call);
+        let b = std::thread::spawn(call);
         a.join().unwrap().unwrap();
         b.join().unwrap().unwrap();
         assert_eq!(OPENS.load(std::sync::atomic::Ordering::SeqCst), 1, "both first callers opened (and would have migrated) the store");

@@ -1061,7 +1061,9 @@ flaky wall-clock assertions in the test.
   a lowered, unchanged or removed row is kept; a new row (a move) is accepted only while the
   total does not rise. It also reports the `cfg(test)` statics in production files at both
   versions. Exit codes: 0 the contract holds, 1 it is broken, 2 cannot tell (no git, an
-  unreadable ref, a missing, empty or malformed table, a duplicate row), which is never a pass.
+  unreadable ref, a missing, unterminated or malformed table, a duplicate row), which is never a
+  pass. An empty table, its start and end present with zero rows, is every row removed: exit 0
+  (ruling B5c-1; the table is empty since #159 B5c, and the pin alone keeps a new unmarked sleep out).
   Before treating a readiness site as a race, MEASURE whether its fixed beat carries the order:
   delay the worker and see the test go red on the old code. In agent_notifications.rs (#159 B3)
   none did; the synchronous record and the rig's own settle carried it, and the beats were only

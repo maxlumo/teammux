@@ -17,6 +17,11 @@ pub(crate) struct Flock {
     file: File,
 }
 
+/// Test-only: callers inside `Flock::exclusive` that have not taken the lock yet, a witness that a
+/// racer is at the door a holder keeps shut (board #159 B5c), read instead of a pause. Process-wide: sound only because test:rust runs --test-threads=1.
+#[cfg(test)]
+pub(crate) static WAITING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 impl Flock {
     /// `LOCK_EX | LOCK_NB` on `file`: `Ok(Some)` taken, `Ok(None)` another description holds
     /// it, `Err` for any other failure.
@@ -31,16 +36,19 @@ impl Flock {
 
     /// `LOCK_EX` on `file`, WAITING for another description to release it (EINTR retried).
     pub(crate) fn exclusive(file: File) -> std::io::Result<Flock> {
-        loop {
+        #[cfg(test)] WAITING.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let taken = loop {
             // SAFETY: a valid open fd; flock has no other preconditions.
             if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } == 0 {
-                return Ok(Flock { file });
+                break Ok(Flock { file });
             }
             let e = std::io::Error::last_os_error();
             if e.raw_os_error() != Some(libc::EINTR) {
-                return Err(e);
+                break Err(e);
             }
-        }
+        };
+        #[cfg(test)] WAITING.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        taken
     }
 
     /// The locked file (its contents are the holder's: the socket claim records its node).

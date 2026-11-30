@@ -15,7 +15,7 @@ const PIN = 'src-tauri/src/sleep_pin_tests.rs';
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
 type Rows = [string, number, string][];
-const table = (rows: Rows) => `//! the pin\nconst BASELINE: &[(&str, usize, &str)] = &[\n${rows.map(([f, n, l]) => `    ("${f}", ${n}, "${l}"),`).join('\n')}\n];\n\nfn word() -> String { String::new() }\n`;
+const table = (rows: Rows) => `//! the pin\nconst BASELINE: &[(&str, usize, &str)] = &[\n${rows.map(([f, n, l]) => `    ("${f}", ${n}, "${l}"),\n`).join('')}];\n\nfn word() -> String { String::new() }\n`;
 
 function repo() {
   const dir = mkdtempSync(join(tmpdir(), 'baseline-contract-'));
@@ -94,10 +94,28 @@ test('the tip may be the working tree', () => {
   assert.match(r.text, /^ROSE src\/a\.rs: 5 -> 7$/mu);
 });
 
+// Ruling B5c-1 (#159 note 180): a table whose start and end are both present with zero rows is a
+// stated fact, every row removed, not a table the script cannot read; a missing or unterminated
+// table stays exit 2.
+test('an empty table (start and end, zero rows) is every row removed (exit 0)', () => {
+  const r = judge([]);
+  assert.equal(r.status, 0, r.text);
+  assert.match(r.text, /^removed src\/a\.rs: 5 -> 0$/mu);
+  assert.match(r.text, /^all rows removed, total 9 -> 0$/mu);
+  assert.match(r.text, /^ok: the baseline did not rise/mu);
+  const r2 = repo();
+  try {
+    r2.put(PIN, table([]));
+    const base = r2.commit('base');
+    const again = r2.check(base, r2.commit('tip'));
+    assert.equal(again.status, 0, again.stdout + again.stderr);
+    assert.match(again.stdout, /^total: 0 -> 0$/mu, 'empty to empty removes nothing');
+  } finally { r2.done(); }
+});
+
 test('what it cannot read it refuses (exit 2), never a pass', () => {
   const cases: [string, RegExp][] = [
     ['//! no table here\n', /no BASELINE table/u],
-    ['const BASELINE: &[(&str, usize, &str)] = &[\n];\n', /the BASELINE table is empty/u],
     ['const BASELINE: &[(&str, usize, &str)] = &[\n    ("src/a.rs", 5, "test"),\n    ("src/b.rs", five, "test"),\n];\n', /line 3 of src-tauri\/src\/sleep_pin_tests\.rs is not a \("path", count, "label"\) row/u],
     ['const BASELINE: &[(&str, usize, &str)] = &[\n    ("src/a.rs", 5, "test"),\n    ("src/a.rs", 1, "test"),\n];\n', /src\/a\.rs is listed twice/u],
     ['const BASELINE: &[(&str, usize, &str)] = &[\n    ("src/a.rs", 5, "test"),\n', /the BASELINE table has no end/u],

@@ -564,7 +564,7 @@ mod tests {
             if done() {
                 return true;
             }
-            std::thread::sleep(std::time::Duration::from_millis(50));
+            std::thread::sleep(std::time::Duration::from_millis(50)); // wait: the hook's tmux fact, re-read every 50 ms for up to 6 s; false is typed()'s retry signal or the caller's assert
         }
         false
     }
@@ -657,7 +657,7 @@ mod tests {
         let mut before = sh.unwrap();
         let mut born = std::time::Instant::now();
         for round in 0..10 {
-            std::thread::sleep(std::time::Duration::from_secs(2).saturating_sub(born.elapsed()) + std::time::Duration::from_millis(100));
+            std::thread::sleep(std::time::Duration::from_secs(2).saturating_sub(born.elapsed()) + std::time::Duration::from_millis(100)); // grace: no exit may come before the shell is past the loop's 2 s check; born is read after the loop's own clock read, so this is a lower bound an oversleep keeps true (100 ms margin unmeasured, chosen by hand on 2026-10-09)
             typed(&target, "exit", || shell_pid(&target).is_some_and(|p| p != before));
             born = std::time::Instant::now();
             assert!(tmux::wait_for_shell(&target, tmux::SHELL_READY), "round {round}: the new shell draws its prompt");
@@ -671,7 +671,6 @@ mod tests {
 
         // Explicit Kill is still the one way to end it.
         assert_eq!(kill().unwrap()["killed"], true);
-        std::thread::sleep(std::time::Duration::from_millis(500));
         assert!(!tmux::session_exists(&n), "killed, not started again by its loop");
         assert_eq!(owned().unwrap(), Ownership::Absent);
 
@@ -756,10 +755,11 @@ mod tests {
         let p = panes.iter().min_by_key(|p| (p.window, p.pane)).unwrap();
         let target = format!("{s}:{}.{}", p.window, p.pane);
         assert!(settles(|| notices(&target) >= 1), "the pane says why");
-        let first = notices(&target);
-        std::thread::sleep(std::time::Duration::from_millis(4500));
-        let more = notices(&target) - first;
-        assert!((1..=2).contains(&more), "one start per 3 s, not a hot loop: {more} more in 4.5 s");
+        let (from, first) = (std::time::Instant::now(), notices(&target));
+        std::thread::sleep(std::time::Duration::from_millis(4500)); // wait: a window longer than the loop's 3 s backoff, so at least one restart lands in it; its allowed count follows the measured length (#159 B5c)
+        let (more, elapsed) = (notices(&target) - first, from.elapsed());
+        let most = elapsed.as_secs() as usize / 3 + 1;
+        assert!((1..=most).contains(&more), "one start per 3 s, not a hot loop: {more} more in {elapsed:?} (at most {most})");
         assert_eq!(tmux::pane_live(&target), Some(true), "the loop itself keeps running");
         let screen = tmux::run_tmux(&["capture-pane", "-p", "-t", &target]).unwrap_or_default();
         assert!(screen.contains("[tmm] /bin/false ended within 2 s of starting; starting it again in 3 s"), "{screen}");
@@ -784,7 +784,7 @@ mod tests {
         // index the first one had.
         tmux::run_tmux(&["split-window", "-d", "-t", &target]).expect("split");
         tmux::run_tmux(&["kill-pane", "-t", &held]).expect("kill the first pane");
-        std::thread::sleep(std::time::Duration::from_millis(300));
+        crate::test_wait::until("the position was handed to the survivor", std::time::Duration::from_secs(10), || tmux::pane_format(&target, "#{pane_id}").is_some_and(|id| id != held));
         let now = tmux::pane_format(&target, "#{pane_id}").expect("the position still resolves");
         assert_ne!(now, held, "the position was handed to another pane");
         // Which is the whole point: the id we read answers honestly that ITS

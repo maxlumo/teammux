@@ -991,6 +991,46 @@ mod tests {
         assert_eq!(procargs2_env(&buf[..60]), None, "argv cut short: no environment to trust");
     }
 
+    /// The processes whose environment names `home` as omp's worker home, with their start times:
+    /// what `stop_home_workers` will find, read through the module's own readers (#159 B5c).
+    #[cfg(target_os = "linux")]
+    fn holders(home: &std::path::Path) -> Vec<(libc::pid_t, u64)> {
+        let want = format!("OMP_TEXT_PREDICT_AGENT_DIR={}", home.display());
+        let holds = |pid| process_env(pid).ok().flatten().is_some_and(|env| env.iter().any(|kv| kv.as_slice() == want.as_bytes()));
+        all_pids().unwrap().into_iter().filter_map(|pid| match observe(pid) { Seen::Alive(start) if holds(pid) => Some((pid, start)), _ => None }).collect()
+    }
+    /// The workers in `found` NOT confirmed gone, each with its observation (ruling B5c-3): only
+    /// affirmative end evidence counts, Gone or the pid alive with another start (reused), as in
+    /// `stop_home_workers`; Unknown or Foreign cannot tell, so it is not an exit. Empty = all exited.
+    #[cfg(target_os = "linux")]
+    fn not_exited(found: &[(libc::pid_t, u64)]) -> Vec<String> {
+        found.iter().filter_map(|&(pid, start)| match observe(pid) {
+            Seen::Gone => None,
+            Seen::Alive(now) if now != start => None,
+            seen => Some(format!("{pid}: not confirmed gone: {seen:?}")),
+        }).collect()
+    }
+
+    /// Board #159 B5c-3: the helper's three answers. This process, alive with its own start, is
+    /// not exited; the same pid with another start is (a reused pid); an observation injected as
+    /// Unknown through `fault::observe` is NOT an exit and is named; a reaped child is.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_worker_is_exited_only_on_affirmative_evidence() {
+        let me = std::process::id() as libc::pid_t;
+        let Seen::Alive(start) = observe(me) else { panic!("this process is alive") };
+        assert_eq!(not_exited(&[(me, start)]), [format!("{me}: not confirmed gone: Alive({start})")]);
+        assert!(not_exited(&[(me, start + 1)]).is_empty(), "the pid alive with another start: the found instance has exited");
+        fault::set_observe(me, 0, "injected: stat unreadable");
+        let unknown = not_exited(&[(me, start)]);
+        fault::clear();
+        assert_eq!(unknown, [format!("{me}: not confirmed gone: Unknown(\"injected: stat unreadable\")")], "cannot tell is not an exit");
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        let pid = child.id() as libc::pid_t;
+        child.wait().unwrap();
+        assert!(not_exited(&[(pid, 1)]).is_empty(), "a reaped child is gone");
+    }
+
     /// Board #26 (measured on omp 18.15.0): omp's text-predict worker is a
     /// child of omp's global daemon broker, not of the pane. It holds
     /// `OMP_TEXT_PREDICT_AGENT_DIR=<home>`, survives the window kill, and
@@ -1018,11 +1058,14 @@ mod tests {
             .status()
             .unwrap();
         assert!(status.success());
-        std::thread::sleep(std::time::Duration::from_millis(200));
+        let mut found = Vec::new();
+        crate::test_wait::until("the backgrounded writer holds the home", std::time::Duration::from_secs(10), || { found = holders(&home); !found.is_empty() });
 
         let r = agent_remove(&session, "om").unwrap();
         assert_eq!(r["home_removed"].as_bool(), Some(true), "{r}");
-        std::thread::sleep(std::time::Duration::from_millis(4000));
+        // The remove returns only once each worker it found is confirmed gone, so no wait: an exited
+        // writer can write nothing more, and the home's absence is read at once.
+        assert_eq!(not_exited(&found), Vec::<String>::new(), "the writer outlived the remove: {found:?}");
         assert!(!home.exists(), "the home came back: {:?}", std::fs::read_dir(&home).map(|d| d.flatten().map(|e| e.path()).collect::<Vec<_>>()));
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1045,14 +1088,20 @@ mod tests {
         std::fs::create_dir_all(&home).unwrap();
         std::fs::write(home.join("launch.json"), r#"{"backend":"omp"}"#).unwrap();
         let late = format!("sleep 1.5; mkdir -p '{}/predict'", home.display());
-        let script = format!(r#"(trap 'exec env -i /bin/sh -c "{late}"' TERM; while :; do sleep 0.05; done) >/dev/null 2>&1 &"#);
+        // `trap-set` (outside the home) is touched once the TERM trap is in place.
+        let trap_set = dir.join("trap-set");
+        let script = format!(r#"(trap 'exec env -i /bin/sh -c "{late}"' TERM; touch '{}'; while :; do sleep 0.05; done) >/dev/null 2>&1 &"#, trap_set.display());
         let status = std::process::Command::new("sh").arg("-c").arg(&script).env("OMP_TEXT_PREDICT_AGENT_DIR", &home).status().unwrap();
         assert!(status.success());
-        std::thread::sleep(std::time::Duration::from_millis(300));
+        crate::test_wait::until("the stand-in set its TERM trap", std::time::Duration::from_secs(10), || trap_set.exists());
+        let mut found = Vec::new();
+        crate::test_wait::until("the trapped stand-in holds the home", std::time::Duration::from_secs(10), || { found = holders(&home); !found.is_empty() });
 
         let r = agent_remove(&session, "om").unwrap();
         assert_eq!(r["home_removed"].as_bool(), Some(true), "{r}");
-        std::thread::sleep(std::time::Duration::from_millis(2500));
+        // The trap's exec keeps the pid and its start: a remove that took the exec for an exit
+        // returns with that instance alive, and it would write 1.5 s later.
+        assert_eq!(not_exited(&found), Vec::<String>::new(), "the exec'd worker outlived the remove: {found:?}");
         assert!(!home.exists(), "the worker wrote after the remove: {:?}", std::fs::read_dir(&home).map(|d| d.flatten().map(|e| e.path()).collect::<Vec<_>>()));
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1068,8 +1117,7 @@ mod tests {
         assert_eq!(observe(me), Seen::Alive(start), "the same instance reads the same start");
         let mut child = std::process::Command::new("true").spawn().unwrap();
         let pid = child.id() as libc::pid_t;
-        std::thread::sleep(std::time::Duration::from_millis(300));
-        assert_eq!(observe(pid), Seen::Gone, "exited, not yet reaped: a zombie writes nothing more");
+        crate::test_wait::until("exited, not yet reaped: a zombie writes nothing more", std::time::Duration::from_secs(10), || observe(pid) == Seen::Gone);
         child.wait().unwrap();
         assert_eq!(observe(pid), Seen::Gone, "reaped: the pid does not exist");
     }
@@ -1118,7 +1166,8 @@ mod tests {
 
         let mut worker = std::process::Command::new("sleep").arg("30").env("OMP_TEXT_PREDICT_AGENT_DIR", &home).spawn().unwrap();
         let pid = worker.id() as libc::pid_t;
-        std::thread::sleep(std::time::Duration::from_millis(200));
+        let marker = format!("OMP_TEXT_PREDICT_AGENT_DIR={}", home.display());
+        crate::test_wait::until("the worker's environment names the home", std::time::Duration::from_secs(10), || process_env(pid).ok().flatten().is_some_and(|env| env.iter().any(|kv| kv.as_slice() == marker.as_bytes())));
         // Unobservable while it is being found: refused at once.
         fault::set_observe(pid, 0, "injected: stat unreadable");
         let err = agent_remove(&session, "om").unwrap_err();

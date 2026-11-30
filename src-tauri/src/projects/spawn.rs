@@ -4061,7 +4061,7 @@ hooks = [ { type = "command", command = "/opt/guard.sh" } ]
         // takes the same section; another agent's home is not held up.
         let held = super::super::recipe::recipe_section(&agent_home(&ws_str, "mvsolo"));
         let mover = { let ws = ws_str.clone(); std::thread::spawn(move || set_agent_team(&ws, "mvsolo", "mvteam", &|_| Ok(Vec::new()))) };
-        std::thread::sleep(std::time::Duration::from_millis(150));
+        crate::test_wait::until("the move waits at the section", std::time::Duration::from_secs(10), || super::super::recipe::recipe_waiters(&agent_home(&ws_str, "mvsolo")) == 1);
         assert_eq!(recipe()["team"], "", "the move waits for the section");
         assert!(refresh_agent(&ws_str, "proj", "lead").unwrap(), "another home's restart is not held up");
         drop(held);
@@ -4069,7 +4069,7 @@ hooks = [ { type = "command", command = "/opt/guard.sh" } ]
         assert_eq!(recipe()["team"], "mvteam");
         let held = super::super::recipe::recipe_section(&agent_home(&ws_str, "mvsolo"));
         let restart = { let ws = ws_str.clone(); std::thread::spawn(move || refresh_agent(&ws, "proj", "mvsolo").unwrap()) };
-        std::thread::sleep(std::time::Duration::from_millis(150));
+        crate::test_wait::until("the restart waits at the section", std::time::Duration::from_secs(10), || super::super::recipe::recipe_waiters(&agent_home(&ws_str, "mvsolo")) == 1);
         assert!(!restart.is_finished(), "a restart's refresh takes the same section");
         drop(held);
         assert!(restart.join().unwrap());
@@ -5633,7 +5633,7 @@ hooks = [ { type = "command", command = "/opt/guard.sh" } ]
             })
         };
         // The respawn is under way (it read nothing it may use: the section is held)...
-        std::thread::sleep(std::time::Duration::from_millis(400));
+        crate::test_wait::until("the respawn waits at the section", std::time::Duration::from_secs(10), || super::super::recipe::recipe_waiters(&home) == 1);
         // ...and the move commits: the team, a revision, the seeded ledger (what set_agent_team writes).
         super::super::recipe::update_in(&hold, |slot| {
             let recipe = slot.as_mut().expect("a recipe");

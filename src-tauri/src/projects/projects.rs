@@ -1658,11 +1658,7 @@ mod tests {
         let session = &scratch.session("s");
         tmux::ensure_session(session, &path).unwrap();
         tmux::send_command(session, &format!("cd {}", crate::shell::quote_always(&sub))).unwrap();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while tmux::list_panes(session).unwrap()[0].current_path != sub {
-            assert!(std::time::Instant::now() < deadline, "the pane went into {sub}: {:?}", tmux::list_panes(session));
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        }
+        crate::test_wait::until_saying(&format!("the pane went into {sub}"), std::time::Duration::from_secs(10), || tmux::list_panes(session).unwrap()[0].current_path == sub, || format!("{:?}", tmux::list_panes(session)));
         let adopted = adopt(session, None).unwrap();
         let id = adopted["project"]["id"].as_str().unwrap().to_string();
         assert_eq!(adopted["project"]["path"], path.as_str(), "the session's path, not the pane's cwd");

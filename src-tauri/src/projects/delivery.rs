@@ -1940,7 +1940,7 @@ mod tests {
                     presses.fetch_add(1, Ordering::SeqCst);
                     let mode = mode.clone();
                     std::thread::spawn(move || {
-                        std::thread::sleep(std::time::Duration::from_millis(120));
+                        std::thread::sleep(std::time::Duration::from_millis(120)); // grace: kiro repaints after Ctrl+S, so an unserialized second switch would read queue and press again (a lower bound: an oversleep widens that window; 120 ms unmeasured, chosen by hand on 2026-09-29)
                         let mut m = mode.lock().unwrap();
                         *m = if *m == "queue" { "steer" } else { "queue" };
                     });
@@ -2020,7 +2020,7 @@ mod tests {
         let mode = mode.clone();
         move || {
             std::thread::spawn(move || {
-                std::thread::sleep(std::time::Duration::from_millis(delay));
+                std::thread::sleep(std::time::Duration::from_millis(delay)); // grace: the repaint lags the key, so a read the switch does not order still sees the old mode (a lower bound; the stale control reads at the key, #159 B5c; delays unmeasured, chosen by hand on 2026-09-29)
                 let mut m = mode.lock().unwrap();
                 *m = if *m == "queue" { "steer" } else { "queue" };
             });
@@ -2044,17 +2044,16 @@ mod tests {
             let switch = {
                 let (s, mode) = (s.clone(), mode.clone());
                 std::thread::spawn(move || {
-                    let flip = slow_pane(&mode, 150);
-                    let press = move || { pressed_tx.send(()).unwrap(); flip() };
+                    let (flip, at_key) = (slow_pane(&mode, 150), mode.clone());
+                    let press = move || { pressed_tx.send(*at_key.lock().unwrap() == "queue").unwrap(); flip() };
                     switch_with(&s, "dev", "t-switch-first", "steer", || Some(*mode.lock().unwrap()), press, std::time::Duration::from_secs(2))
                 })
             };
-            pressed.recv().unwrap();
+            let stale = pressed.recv().unwrap(); // the control's read outside the lock, made at the key: before the flip by construction (#159 B5c)
             let line = "[tmm chat 2026-09-29 05:00] lead: @dev during the switch";
             if read_inside_lock {
                 assert!(deliver_with(&s, "dev", "t", line, 0, "", || Some(*mode.lock().unwrap())));
             } else {
-                let stale = *mode.lock().unwrap() == "queue";
                 assert!(deliver_as(&s, "dev", "t", line, "", stale));
             }
             assert_eq!(switch.join().unwrap(), Ok(true));
@@ -2096,7 +2095,7 @@ mod tests {
                     } else {
                         crate::tmux::with_pane_send_lock("t-deliver-first", || {
                             press().unwrap();
-                            while current() != Some("steer") { std::thread::sleep(std::time::Duration::from_millis(20)); }
+                            crate::test_wait::until("the pane shows steer", std::time::Duration::from_secs(10), || current() == Some("steer"));
                             Ok(true)
                         })
                     }
@@ -2220,7 +2219,6 @@ mod tests {
         let first = "[tmm chat 10:14] data: [board #13 reply] first";
         let second = "[tmm chat 10:14] data: [board #12 reply] second";
         assert!(deliver_with(&s, "dev", "t", first, 0, "m1", || Some("steer")));
-        std::thread::sleep(std::time::Duration::from_millis(200));
         assert!(deliver_with(&s, "dev", "t", second, 0, "m2", || Some("steer")));
         assert_eq!(typed().len(), 2, "both typed at once");
         assert_eq!(pending(&s, "dev"), 1, "only the first owes an echo");
@@ -2260,10 +2258,10 @@ mod tests {
         let first = "[tmm chat 10:14] data: [board #13 reply] first";
         assert!(deliver_with(&s, "dev", "t", first, 0, "m1", || Some("steer")));
         assert_eq!(pending(&s, "dev"), 1);
-        let (deleted_tx, deleted) = std::sync::mpsc::channel();
+        let ((deleted_tx, deleted), waiting) = (std::sync::mpsc::channel(), telemetry::TURN_WAITING.load(std::sync::atomic::Ordering::SeqCst));
         *telemetry::IN_PROMPT_SETTLED_HOOK.lock().unwrap() = Some(Box::new(move || {
             deleted_tx.send(()).unwrap();
-            std::thread::sleep(std::time::Duration::from_millis(300));
+            crate::test_wait::until("the second line waits for the prompt edge's lock", std::time::Duration::from_secs(10), || telemetry::TURN_WAITING.load(std::sync::atomic::Ordering::SeqCst) > waiting);
         }));
         let echo = {
             let s = s.clone();

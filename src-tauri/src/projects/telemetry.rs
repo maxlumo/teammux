@@ -960,7 +960,7 @@ fn turn_order() -> std::sync::MutexGuard<'static, ()> {
 }
 
 /// Test-only: how many callers are waiting for `turn_order()` right now —
-/// a barrier a test can observe instead of sleeping (board #414).
+/// a barrier a test can observe instead of sleeping (board #414). Process-wide: sound only because test:rust runs --test-threads=1.
 #[cfg(test)]
 pub(super) static TURN_WAITING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
@@ -5386,7 +5386,7 @@ mod tests {
                 record_notification(&s2, "kiro", "completed");
                 d2.store(true, std::sync::atomic::Ordering::SeqCst);
             }));
-            std::thread::sleep(std::time::Duration::from_millis(150));
+            crate::test_wait::until("the racing end waits for the turn-fact lock", std::time::Duration::from_secs(10), || TURN_WAITING.load(std::sync::atomic::Ordering::SeqCst) > 0);
             // Still INSIDE the echo's section, so the end cannot have finished.
             // Observed here, asserted below: see `a_command_recorded_during_an_end...`.
             seen.store(d3.load(std::sync::atomic::Ordering::SeqCst), std::sync::atomic::Ordering::SeqCst);
@@ -5415,7 +5415,7 @@ mod tests {
                 record_command_delivery(&s2, "kiro", "goal new", "m-new").unwrap();
                 d2.store(true, std::sync::atomic::Ordering::SeqCst);
             }));
-            std::thread::sleep(std::time::Duration::from_millis(150));
+            crate::test_wait::until("the racing insert waits for the turn-fact lock", std::time::Duration::from_secs(10), || TURN_WAITING.load(std::sync::atomic::Ordering::SeqCst) > 0);
             // Still INSIDE the end's section, so the insert cannot have finished:
             // that is the only moment "it waited" is a fact. It is OBSERVED here
             // and asserted after the call. Asserting `done` after

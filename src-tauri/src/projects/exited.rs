@@ -207,15 +207,11 @@ mod tests {
             let f = std::fs::File::options().write(true).open(&script).unwrap();
             f.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(ago)).unwrap();
         };
+        let dev = || crate::tmux::list_panes(&session).unwrap().into_iter().find(|p| p.window_name == "dev").unwrap();
         let pane = |want: Option<&str>| {
-            for _ in 0..100 {
-                let p = crate::tmux::list_panes(&session).unwrap().into_iter().find(|p| p.window_name == "dev").unwrap();
-                if p.agent == want {
-                    return p;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(100));
-            }
-            panic!("the pane's agent never became {want:?}");
+            let mut last = None;
+            crate::test_wait::until(&format!("the pane's agent became {want:?}"), std::time::Duration::from_secs(10), || last.insert(dev()).agent == want);
+            last.unwrap()
         };
         let state = |p: &TmuxPane| shown(&session, Some(&w), p, crate::projects::telemetry::derive(&session, "dev", 0));
 
@@ -251,10 +247,9 @@ mod tests {
 
         // A pane that is not a shell is not judged (a wrapper, a test's `cat`).
         crate::tmux::send_command(&format!("{session}:dev"), "exec cat").unwrap();
-        let other = (0..100).find_map(|_| {
-            let p = crate::tmux::list_panes(&session).unwrap().into_iter().find(|p| p.window_name == "dev").unwrap();
-            if p.current_command == "cat" { Some(p) } else { std::thread::sleep(std::time::Duration::from_millis(100)); None }
-        }).expect("the pane runs cat");
+        let mut last = None;
+        crate::test_wait::until("the pane runs cat", std::time::Duration::from_secs(10), || last.insert(dev()).current_command == "cat");
+        let other = last.unwrap();
         assert_eq!(state(&other).state, "idle");
 
         // A dsh's CLI is its resident zsh: at a shell while alive and idle,

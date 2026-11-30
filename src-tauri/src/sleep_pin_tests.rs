@@ -26,24 +26,10 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// file (relative to src-tauri) → (unmarked sleep lines today, where they are). Lower a row when a
-/// sleep is replaced by `test_wait::until` or marked; never raise one.
+/// sleep is replaced by `test_wait::until` or marked; never raise one. Empty since board #159 B5c
+/// (374 unmarked lines at #142, 0 now): every sleep in src-tauri is marked or gone, and a new
+/// unmarked one fails here with its file and line.
 const BASELINE: &[(&str, usize, &str)] = &[
-    ("src/projects/capture.rs", 1, "test"),
-    ("src/projects/delivery.rs", 5, "test"),
-    ("src/projects/delivery/lifetime.rs", 3, "test"),
-    ("src/projects/delivery/when_idle.rs", 1, "test"),
-    ("src/projects/exited.rs", 2, "test"),
-    ("src/projects/managed.rs", 6, "test"),
-    ("src/projects/mod.rs", 1, "test"),
-    ("src/projects/page_tests.rs", 1, "test"),
-    ("src/projects/projects.rs", 1, "test"),
-    ("src/projects/recipe.rs", 4, "test"),
-    ("src/projects/review.rs", 1, "test"),
-    ("src/projects/scratch.rs", 5, "test"),
-    ("src/projects/spawn.rs", 3, "test"),
-    ("src/projects/stalls.rs", 4, "test"),
-    ("src/projects/telemetry.rs", 2, "test"),
-    ("src/projects/wakes.rs", 2, "test"),
 ];
 
 /// The word this scan looks for, built so the scan's own source does not match it.

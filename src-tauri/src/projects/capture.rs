@@ -542,14 +542,9 @@ mod tests {
                 tmux::test_support::destroy_private_server(&sock).unwrap();
                 // kill-server returns before the server is gone: wait until
                 // the socket answers "no server", so the new one is new.
-                let gone = (0..200).any(|_| {
-                    let absent = tmux::run_tmux_on(Some(&sock), &["list-sessions"]).is_err_and(|e| tmux::session_confirmed_absent(&e));
-                    if !absent {
-                        std::thread::sleep(std::time::Duration::from_millis(10));
-                    }
-                    absent
+                crate::test_wait::until("the old server exited", std::time::Duration::from_secs(10), || {
+                    tmux::run_tmux_on(Some(&sock), &["list-sessions"]).is_err_and(|e| tmux::session_confirmed_absent(&e))
                 });
-                assert!(gone, "the old server exited");
                 tmux::run_tmux_on(Some(&sock), &["new-session", "-d", "-s", "reborn", "-c", &cwd2]).unwrap();
             }
         })));

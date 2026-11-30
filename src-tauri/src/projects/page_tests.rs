@@ -286,15 +286,12 @@ fn a_publication_racing_a_load_waits_for_its_mint() {
     let mut racer = None;
     let loaded = load(&w, &mut |root: &str, dir: &[String]| {
         let (w2, src2, moved2) = (w.clone(), src.clone(), moved.clone());
-        let started = Arc::new(Barrier::new(2));
-        let s2 = started.clone();
+        let waiting = crate::flock::WAITING.load(std::sync::atomic::Ordering::SeqCst);
         racer = Some(std::thread::spawn(move || {
-            s2.wait();
             publish(&w2, &src2, "b", H, &now_ms).unwrap();
             *moved2.lock().unwrap() = Some(now_ms());
         }));
-        started.wait();
-        std::thread::sleep(std::time::Duration::from_millis(300));
+        crate::test_wait::until("the racer waits for the store lock", std::time::Duration::from_secs(10), || crate::flock::WAITING.load(std::sync::atomic::Ordering::SeqCst) > waiting);
         minted_at = now_ms();
         assert_eq!(*moved.lock().unwrap(), None, "the pointer did not move while the cap was being minted");
         mint_ok(root, dir)

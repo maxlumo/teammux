@@ -328,8 +328,10 @@ mod tests {
             assert!(deliver(&self.s, "dev", &self.target(), &format!("[tmm chat 03:00] lead: @dev {word}"), 0, ""));
             assert_eq!(held(&self.s, "dev"), 1, "held behind the busy turn");
         }
+        /// Every line a returned delivery or flush typed into the `cat` stand-in has shown (#159 B5c):
+        /// the writes before it are synchronous, so a fence orders them (test_wait::fenced).
         fn settle(&self) {
-            std::thread::sleep(std::time::Duration::from_millis(500));
+            crate::test_wait::fenced(&format!("={}:dev", self.s));
         }
         fn home_dir(&self) -> std::path::PathBuf {
             std::path::Path::new(&self.scratch.path()).join(".tmm/agents/dev")
@@ -551,8 +553,7 @@ mod tests {
                 false
             })
         };
-        let ready = (0..200).any(|_| reads() || { std::thread::sleep(std::time::Duration::from_millis(25)); false });
-        assert!(ready, "{pane}: the stand-in never started reading");
+        crate::test_wait::until(&format!("{pane}: the stand-in started reading"), std::time::Duration::from_secs(10), reads);
     }
 
     /// A pane whose process logs every byte it reads, with its pid, into one
@@ -567,8 +568,20 @@ mod tests {
         reading(&pane);
         (pane, run, log)
     }
+    /// The keys `pid` logged before the fence `~` (no line these tests type holds one).
     fn keys_of(log: &std::path::Path, pid: &str) -> Vec<String> {
-        std::fs::read_to_string(log).unwrap_or_default().lines().filter(|l| l.starts_with(&format!("{pid} "))).map(|l| l.split_once(' ').unwrap().1.to_string()).collect()
+        std::fs::read_to_string(log).unwrap_or_default().lines().filter(|l| l.starts_with(&format!("{pid} "))).map(|l| l.split_once(' ').unwrap().1.to_string()).take_while(|k| k != FENCE_KEY).collect()
+    }
+    /// The byte fence of the per-byte stand-ins (#159 B5c): a `~` typed after the returned writes and
+    /// waited for where the process reports it (`seen`); it reads its bytes in order, so every
+    /// earlier byte is reported by then. The readers stop at it.
+    const FENCE_KEY: &str = "key:~";
+    fn fence_logged(log: &std::path::Path, pid: &str) -> bool {
+        std::fs::read_to_string(log).unwrap_or_default().lines().any(|l| l == format!("{} {FENCE_KEY}", pid.trim()))
+    }
+    fn byte_fenced(pane: &str, seen: impl Fn() -> bool) {
+        crate::tmux::run_tmux(&["send-keys", "-t", pane, "-l", "~"]).unwrap();
+        crate::test_wait::until(&format!("{pane} reported the fence key"), std::time::Duration::from_secs(10), seen);
     }
 
     /// #117 F1 (validator-2's probe on the retired path): a HELD steer line,
@@ -602,7 +615,7 @@ mod tests {
             assert_eq!(held(&t.s, "dev"), 0, "{at}: retired before the keys (#276), not re-held");
             end(&t.s, "dev");
             flush(&t.s, "dev");
-            t.settle();
+            byte_fenced(&format!("={}:dev", t.s), || fence_logged(&log, &new));
             let enters = |v: &[String]| v.iter().filter(|k| k.as_str() == "key:\\r").count();
             let (first, second) = (keys_of(&log, old.trim()), keys_of(&log, new.trim()));
             eprintln!("[DEBUG-117] steer retired, refused at {at}: old process {} keys {} Enter, new process {} keys", first.len(), enters(&first), second.len());
@@ -626,7 +639,7 @@ mod tests {
         let old_home = crate::projects::asks::home_id(s, "dev").ok().flatten();
         let old_pane = crate::tmux::run_tmux(&["display-message", "-p", "-t", &format!("={s}:dev"), "#{pane_id}"]).unwrap_or_default();
         crate::projects::delete(s).expect("the project deleted");
-        assert!((0..100).any(|_| crate::tmux::server_incarnation().is_err() || { std::thread::sleep(std::time::Duration::from_millis(50)); false }), "the server exited with its last session");
+        crate::test_wait::until("the server exited with its last session", std::time::Duration::from_secs(10), || crate::tmux::server_incarnation().is_err());
         crate::projects::with_store(|st| st.insert_project(&crate::projects::Project {
             id: s.into(), name: s.into(), path: path.into(), icon: None,
             session: s.into(), adopted: false, autostart: false, created_at: 1,
@@ -649,7 +662,7 @@ mod tests {
         assert_ne!(old_home, new_home, "another lifetime");
     }
     fn keys_in(s: &str) -> Vec<String> {
-        crate::tmux::capture_pane_plain(&format!("={s}:dev"), Some(0)).unwrap_or_default().lines().filter(|l| l.starts_with("key:")).map(|l| l.trim_end().to_string()).collect()
+        crate::tmux::capture_pane_plain(&format!("={s}:dev"), Some(0)).unwrap_or_default().lines().filter(|l| l.starts_with("key:")).map(|l| l.trim_end().to_string()).take_while(|k| k != FENCE_KEY).collect()
     }
 
     #[test]
@@ -682,7 +695,7 @@ mod tests {
             }
             AFTER_LIFETIME.with(|h| *h.borrow_mut() = None);
             crate::tmux::BEFORE_ENTER.with(|h| *h.borrow_mut() = None);
-            t.settle();
+            byte_fenced(&format!("={}:dev", t.s), || crate::tmux::capture_pane_plain(&format!("={}:dev", t.s), Some(0)).unwrap_or_default().lines().any(|l| l.trim_end() == FENCE_KEY));
             let keys = keys_in(&t.s);
             eprintln!("[DEBUG-117] {case}: the new server's pane read {} keys: {:?}", keys.len(), keys.iter().take(6).collect::<Vec<_>>());
             if !keys.is_empty() {
@@ -732,7 +745,7 @@ mod tests {
                 end(&t.s, "dev");
             }
             flush(&t.s, "dev");
-            t.settle();
+            byte_fenced(&pane, || fence_logged(&log, &new));
             let (first, second) = (keys_of(&log, old.trim()), keys_of(&log, new.trim()));
             let enters = |v: &[String]| v.iter().filter(|k| k.as_str() == "key:\\r").count();
             eprintln!("[DEBUG-117] {mode}: old process {} keys, {} Enter; new process {} keys, {} Enter", first.len(), enters(&first), second.len(), enters(&second));

@@ -266,8 +266,9 @@ mod tests {
         update_recipe(&h, |r| *r = Some(json!({ "cmd": "a", "team": "squad", "team_rev": 3 }))).unwrap();
         update_recipe(&h, |r| r.as_mut().unwrap()["cmd"] = json!("b")).unwrap();
         assert_eq!(read(&h), json!({ "cmd": "b", "team": "squad", "team_rev": 3 }), "a writer keeps the fields it does not own");
+        // An mtime no write can produce (#159 B5c), so any rewrite moves it, whatever the clock's granularity.
+        std::fs::File::options().write(true).open(h.join("launch.json")).unwrap().set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1)).unwrap();
         let before = std::fs::metadata(h.join("launch.json")).unwrap().modified().unwrap();
-        std::thread::sleep(Duration::from_millis(20));
         update_recipe(&h, |_| ()).unwrap();
         assert_eq!(std::fs::metadata(h.join("launch.json")).unwrap().modified().unwrap(), before, "no change, no write");
         assert!(!h.join("launch.json.tmp").exists());
@@ -297,7 +298,7 @@ mod tests {
         };
         read_done.wait();
         let mover = { let h = h.clone(); std::thread::spawn(move || update_recipe(&h, |r| r.as_mut().unwrap()["team"] = json!("squad")).unwrap()) };
-        std::thread::sleep(Duration::from_millis(150));
+        crate::test_wait::until("the second writer waits at the section", Duration::from_secs(10), || recipe_waiters(&h) == 1);
         assert!(!mover.is_finished(), "the second writer waits for the section");
         go.send(()).unwrap();
         migration.join().unwrap();
@@ -336,10 +337,9 @@ mod tests {
         let held = recipe_section(&a);
         assert!(held.is_for(&a.join(".")) && !held.is_for(&b));
         let other = { let b = b.clone(); std::thread::spawn(move || update_recipe(&b, |r| *r = Some(json!({}))).unwrap()) };
-        std::thread::sleep(Duration::from_millis(100));
-        assert!(other.is_finished(), "another agent's home is not held up");
+        crate::test_wait::until("another agent's home is not held up", Duration::from_secs(10), || other.is_finished());
         let same = { let a = a.join("."); std::thread::spawn(move || update_recipe(&a, |r| *r = Some(json!({}))).unwrap()) };
-        std::thread::sleep(Duration::from_millis(100));
+        crate::test_wait::until("the same home, spelled otherwise, waits at the section", Duration::from_secs(10), || recipe_waiters(&a) == 1);
         assert!(!same.is_finished(), "the same home, spelled otherwise, is");
         drop(held);
         same.join().unwrap();

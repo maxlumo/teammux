@@ -333,12 +333,8 @@ mod tests {
         // generous bound (board #429: a fixed 3.5 s sleep after a 1 s timer
         // read an empty log at load 29). Then a grace for a second nudge: a
         // wait for something that must NOT happen can only miss, never flake.
-        let deadline = std::time::Instant::now() + Duration::from_secs(30);
-        while acted.lock().unwrap().is_empty() {
-            assert!(std::time::Instant::now() < deadline, "the timer never nudged within 30 s");
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        std::thread::sleep(Duration::from_millis(1500));
+        crate::test_wait::until("the timer nudged", Duration::from_secs(30), || !acted.lock().unwrap().is_empty());
+        std::thread::sleep(Duration::from_millis(1500)); // grace: no second nudge may come for the same end; the first, waited for above, is the witness (1500 ms unmeasured, chosen by hand on 2026-10-15, 6b9b9511)
         assert_eq!(*acted.lock().unwrap(), vec![second], "one timer, one nudge, for the end that is still the newest");
         assert!(arm_nudge(&s, w).is_none(), "and the allowance is spent");
     }
@@ -371,12 +367,8 @@ mod tests {
         let second = empty_end(&s, w);
         // The lease is free again: the next empty end's watch takes it (on_empty_end's call).
         watch(&s, w, Duration::from_secs(1), act(acted.clone(), s.clone(), w.to_string()));
-        let deadline = std::time::Instant::now() + Duration::from_secs(30);
-        while acted.lock().unwrap().is_empty() {
-            assert!(std::time::Instant::now() < deadline, "the new watch never nudged within 30 s");
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        std::thread::sleep(Duration::from_millis(1500));
+        crate::test_wait::until("the new watch nudged", Duration::from_secs(30), || !acted.lock().unwrap().is_empty());
+        std::thread::sleep(Duration::from_millis(1500)); // grace: no second nudge may come; the new watch's first, waited for above, is the witness (1500 ms unmeasured, chosen by hand on 2026-11-16, e29f6536)
         assert_eq!(*acted.lock().unwrap(), vec![second], "one nudge, for the end after the work");
     }
 
