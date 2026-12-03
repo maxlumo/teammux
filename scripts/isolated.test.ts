@@ -8,7 +8,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, lstatSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { IMAGE, ancestry, cargoJobs, containerEnv, containerName, dockerArgs, forbiddenPaths, installRefusal, makeRunDir, newRunId, nodeRuntime, parseArgs, pnpmInstallsIn, RECEIPT, receiptRefusal, Refusal, roRefusal, runRecorded, selfCheck, target, withTripwire } from './isolated.mjs';
+import { boundedCall, CHECK_MS, CLOSE_MS, DEADLINE_MARGIN_S, GRACE_MS, IMAGE, LIMIT_EXIT, LIMIT_MAX_MIN, LIMIT_MIN, REPEAT_MS, ancestry, deadlineArgv, rowsWatch, stopContainer, cargoJobs, containerEnv, containerName, dockerArgs, forbiddenPaths, installRefusal, makeRunDir, newRunId, nodeRuntime, parseArgs, pnpmInstallsIn, RECEIPT, receiptRefusal, Refusal, roRefusal, runRecorded, selfCheck, target, withTripwire } from './isolated.mjs';
 
 const home = '/local/home/u';
 const worktree = '/local/home/u/work/repo/worktree/a-1';
@@ -55,9 +55,9 @@ test('a --ro directory is mounted read-only at its own path, after the worktree,
 test('the runner\'s own options come before its --: --ro takes an absolute, mountable, existing directory', () => {
   const dir = mkdtempSync(join(tmpdir(), 'iso-ro-'));
   try {
-    assert.deepEqual(parseArgs(['--', 'pnpm', 'test']), { readOnly: [], command: ['pnpm', 'test'] });
-    assert.deepEqual(parseArgs(['--ro', dir, '--', 'node', '--ro', 'x']), { readOnly: [dir], command: ['node', '--ro', 'x'] }, 'after -- everything is the command');
-    assert.deepEqual(parseArgs(['pnpm', 'test']), { readOnly: [], command: ['pnpm', 'test'] }, 'no -- : all of it is the command, as before');
+    assert.deepEqual(parseArgs(['--', 'pnpm', 'test']), { readOnly: [], command: ['pnpm', 'test'], limitMin: 30 });
+    assert.deepEqual(parseArgs(['--ro', dir, '--', 'node', '--ro', 'x']), { readOnly: [dir], command: ['node', '--ro', 'x'], limitMin: 30 }, 'after -- everything is the command');
+    assert.deepEqual(parseArgs(['pnpm', 'test']), { readOnly: [], command: ['pnpm', 'test'], limitMin: 30 }, 'no -- : all of it is the command, as before');
     for (const bad of [['--ro', 'rel', '--', 'x'], ['--ro', join(dir, 'absent'), '--', 'x'], ['--ro', '/a:b', '--', 'x'], ['--ro', '--', 'x'], ['--rw', dir, '--', 'x']]) {
       assert.throws(() => parseArgs(bad), Refusal, bad.join(' '));
     }
@@ -553,12 +553,12 @@ test('the node PATH already picks adds nothing: no mount, the same PATH, the tri
   const a = argsWith('/usr/bin/node', '/usr/bin/node');
   assert.deepEqual(mountsOf(a), mountsOf(args()), 'the mount list is unchanged');
   assert.equal(envOf(a).PATH, '/tmp/cargo-home/bin:/usr/local/bin:/usr/bin:/bin');
-  const s = a[a.indexOf('-c') + 1];
+  const s = a[a.indexOf('-c', a.indexOf(IMAGE) + 3) + 1];
   assert.ok(s.includes("'/usr/bin/node' -e"), 'the tripwire runs /usr/bin/node, quoted');
   assert.ok(!s.includes('/tmp/node-bin'), 'no node links are made');
   assert.deepEqual(a, args(), 'the whole argv is the default');
   const local = argsWith('/usr/local/bin/node', '/usr/local/bin/node');
-  assert.ok(local[local.indexOf('-c') + 1].includes("'/usr/local/bin/node' -e"));
+  assert.ok(local[local.indexOf('-c', local.indexOf(IMAGE) + 3) + 1].includes("'/usr/local/bin/node' -e"));
   assert.equal(envOf(local).PATH, '/tmp/cargo-home/bin:/usr/local/bin:/usr/bin:/bin');
 });
 
@@ -568,7 +568,7 @@ test('a visible node PATH would not pick is linked first on PATH, with nothing m
     const a = argsWith(execPath, pathNode);
     assert.deepEqual(mountsOf(a), mountsOf(args()), `${execPath}: visible already, nothing mounted`);
     assert.equal(envOf(a).PATH, '/tmp/node-bin:/tmp/cargo-home/bin:/usr/local/bin:/usr/bin:/bin', execPath);
-    const s = a[a.indexOf('-c') + 1];
+    const s = a[a.indexOf('-c', a.indexOf(IMAGE) + 3) + 1];
     assert.ok(s.includes(`'${execPath}' /tmp/node-bin/node`), `${execPath}: \`node\` on PATH is the running node`);
     assert.ok(s.includes(`'${execPath}' -e`), 'and the tripwire runs it');
   }
@@ -576,7 +576,7 @@ test('a visible node PATH would not pick is linked first on PATH, with nothing m
 
 test('the tripwire quotes the node path: a system install with a space runs', () => {
   const a = argsWith('/usr/my node/bin/node', null);
-  const s = a[a.indexOf('-c') + 1];
+  const s = a[a.indexOf('-c', a.indexOf(IMAGE) + 3) + 1];
   assert.ok(s.includes("'/usr/my node/bin/node' -e"), 'one shell word');
   const script = ['fail() { echo "[isolated] REFUSED: $1" >&2; exit 97; }', ...withTripwire('/usr/my node/bin/node')].join('\n');
   const r = spawnSync('bash', ['-n', '-c', script], { encoding: 'utf8' });
@@ -609,7 +609,7 @@ test('a node elsewhere mounts ONLY its binary, read-only, at /opt/node; npm besi
     assert.deepEqual(mountsOf(a).filter((m) => !m.endsWith(':ro')).sort(), mountsOf(args()).filter((m) => !m.endsWith(':ro')).sort(), 'nothing new is writable');
     assert.deepEqual(a.slice(0, 6), args().slice(0, 6), 'network and user unchanged');
     assert.equal(envOf(a).PATH, '/tmp/node-bin:/tmp/cargo-home/bin:/usr/local/bin:/usr/bin:/bin');
-    const s = a[a.indexOf('-c') + 1];
+    const s = a[a.indexOf('-c', a.indexOf(IMAGE) + 3) + 1];
     assert.ok(s.includes("'/opt/node/bin/node' -e"), 'the tripwire runs the mounted node, quoted');
     assert.ok(s.includes("'/opt/node/bin/node' /tmp/node-bin/node"), 'node is linked');
     assert.ok(!s.includes('/tmp/node-bin/npm') && !s.includes('/tmp/node-bin/npx'), 'npm and npx are not linked');
@@ -641,7 +641,7 @@ test('a pnpm elsewhere mounts ONLY its binary and its dist, read-only, at /opt/p
     assert.deepEqual(added, [`${app}/pnpm:/opt/pnpm/pnpm:ro`, `${app}/dist:/opt/pnpm/dist:ro`], `${parent}: the binary and dist only`);
     assert.ok(!mountsOf(a).some((m) => [app, join(t, parent)].includes(m.split(':')[0])), `${parent}: the dir holding SECRET is not mounted`);
     assert.equal(envOf(a).PATH, '/tmp/node-bin:/tmp/cargo-home/bin:/usr/local/bin:/usr/bin:/bin', 'linked first on PATH, even when node needs no link');
-    const s = a[a.indexOf('-c') + 1];
+    const s = a[a.indexOf('-c', a.indexOf(IMAGE) + 3) + 1];
     assert.ok(s.includes("'/opt/pnpm/pnpm' /tmp/node-bin/pnpm"), 'pnpm is linked to the mounted binary');
     assert.ok(!s.includes('/tmp/node-bin/node'), 'node, already on PATH, gets no link');
     assert.ok(s.includes("'/usr/bin/node' -e"), 'the tripwire still runs node');
@@ -655,7 +655,7 @@ test('a pnpm elsewhere mounts ONLY its binary and its dist, read-only, at /opt/p
 test('a pnpm under a system dir is linked at its own path with nothing mounted; no pnpm links nothing', () => {
   const a = argsWith('/usr/bin/node', '/usr/bin/node', '/usr/lib/pnpm/pnpm');
   assert.deepEqual(mountsOf(a), mountsOf(args()));
-  assert.ok(a[a.indexOf('-c') + 1].includes("'/usr/lib/pnpm/pnpm' /tmp/node-bin/pnpm"));
+  assert.ok(a[a.indexOf('-c', a.indexOf(IMAGE) + 3) + 1].includes("'/usr/lib/pnpm/pnpm' /tmp/node-bin/pnpm"));
   assert.deepEqual(argsWith('/usr/bin/node', '/usr/bin/node', null), args(), 'with no pnpm on the host, the default argv');
 });
 
@@ -851,4 +851,357 @@ test('F4: the env names recorded are the names the runner set, never a token of 
   assert.deepEqual(before.flatMap((x, i) => (before[i - 1] === '-e' ? [x.split('=')[0]] : [])), names);
   const src = readFileSync(new URL('./isolated.mjs', import.meta.url), 'utf8');
   assert.match(src, /env: Object\.keys\(containerEnv\(/u, 'meta.json takes the names from the built environment');
+});
+
+// ── #183: the rows finished, and the limit (reviewer's #163 retro, item 4) ──
+
+test('#183 --limit takes whole minutes from 1 to LIMIT_MAX_MIN before --; anything else is refused before docker, never read as unlimited', () => {
+  assert.equal(LIMIT_MIN, 30);
+  assert.equal(parseArgs(['--', 'x']).limitMin, 30);
+  assert.equal(parseArgs(['--limit', '1', '--', 'x']).limitMin, 1);
+  assert.equal(parseArgs(['--limit', String(LIMIT_MAX_MIN), '--', 'x']).limitMin, 1440);
+  assert.deepEqual(parseArgs(['--limit', '1', '--', 'node', '--limit', '9']).command, ['node', '--limit', '9'], 'after -- it is the command\'s');
+  // validator, #183 note 9: a 400-digit string parsed to Infinity and disabled the deadline.
+  for (const n of [undefined, '0', '1441', '9'.repeat(400), '1e3', '+5', '-1', '1.5', '10m', ' 5', '05', 'Infinity']) {
+    const argv = n === undefined ? ['--limit', '--', 'x'] : ['--limit', n, '--', 'x'];
+    assert.throws(() => parseArgs(argv), /--limit needs whole minutes from 1 to 1440/u, String(n).slice(0, 20));
+  }
+  // The door's refusal is main's exit 2, before any docker call.
+  const r = spawnSync(process.execPath, [new URL('./isolated.mjs', import.meta.url).pathname, '--limit', '9'.repeat(400), '--', 'true'], { encoding: 'utf8' });
+  assert.equal(r.status, 2, r.stderr);
+  assert.match(r.stderr, /REFUSED before docker: --limit needs whole minutes/u);
+});
+
+test('#183 the watch: a final summary that stays the last output past the grace is said, then every repeat; any later line disarms it', () => {
+  const min = 60_000;
+  const w = (start = 0) => rowsWatch({ start, graceMs: GRACE_MS, repeatMs: REPEAT_MS, limitMs: LIMIT_MIN * min });
+  // c1: node --test's last summary line, then silence.
+  const a = w();
+  a.line('ℹ pass 12', 1000);
+  a.line('ℹ duration_ms 4321.5', 2000);
+  a.line('', 2001); // a blank line is not output
+  assert.deepEqual(a.tick(2000 + GRACE_MS - 1), {}, 'not before the grace');
+  assert.deepEqual(a.tick(2000 + GRACE_MS), { say: 2 });
+  assert.deepEqual(a.tick(2000 + GRACE_MS + 1000), {}, 'once per period');
+  assert.deepEqual(a.tick(2000 + GRACE_MS + REPEAT_MS), { say: 7 });
+  assert.equal(a.rowsFinished(), 2000);
+  // c2: cargo's shape, a summary per binary with `Running` between them, each gap short of the grace,
+  // then the next binary's line: no line, however long that binary then runs.
+  const b = w();
+  let t = 0;
+  for (const bin of ['lib', 'tests/a.rs', 'tests/b.rs']) {
+    b.line(`     Running ${bin}`, t);
+    b.line('test x ... ok', t += 500);
+    b.line('test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.50s', t += 10);
+    b.line('', t);
+    assert.deepEqual(b.tick(t += GRACE_MS - 1), {}, `${bin}: a gap short of the grace`);
+  }
+  b.line('     Running the next one', t);
+  for (let k = 0; k < 2 * GRACE_MS; k += 1000) assert.deepEqual(b.tick(t + k), {}, 'disarmed by the next binary');
+  // c3: a summary followed by more output (a failure listing) is disarmed; the TAP form arms.
+  const c = w();
+  c.line('\x1b[32mtest result: FAILED. 1 passed; 1 failed\x1b[0m', 0);
+  c.line('error: test failed, to rerun pass `--lib`', 10);
+  assert.deepEqual(c.tick(10 * GRACE_MS), {});
+  assert.equal(c.rowsFinished(), null);
+  c.line('# duration_ms 12', 20);
+  assert.deepEqual(c.tick(20 + GRACE_MS), { say: 2 }, 'the TAP form arms it too');
+  // A command with no rows never arms it; the limit comes once, at the limit.
+  const d = w(5000);
+  d.line('    Finished `dev` profile', 6000);
+  assert.deepEqual(d.tick(5000 + LIMIT_MIN * min - 1), {});
+  assert.deepEqual(d.tick(5000 + LIMIT_MIN * min), { limit: true });
+  assert.deepEqual(d.tick(5000 + LIMIT_MIN * min + 1000), {});
+});
+
+/** A clock the test moves: `every` keeps the runner's tick; `at(t)` sets the time and ticks once;
+ * `set(t)` only sets it (a runner whose tick lagged). */
+function fakeClock() {
+  let now = 1_000_000, tick = () => {};
+  return {
+    clock: { now: () => now, every: (_ms: number, fn: () => void) => { tick = fn; return () => { tick = () => {}; }; } },
+    at: (t: number) => { now = 1_000_000 + t; tick(); },
+    set: (t: number) => { now = 1_000_000 + t; },
+  };
+}
+/** The fixture child's pids, from its `PID <n>` lines; a row ends them all in its finally, so a red
+ * row never leaves a child holding the test process up (this ticket's own incident). */
+const pidsIn = (out: Buffer[]) => [...Buffer.concat(out).toString().matchAll(/PID (\d+)/gu)].map((m) => Number(m[1]));
+const reap = (out: Buffer[]) => { for (const pid of pidsIn(out)) { try { process.kill(pid, 'SIGKILL'); } catch { /* already gone */ } } };
+const sink = (to: Buffer[], on?: (s: string) => void) => ({ write: (b: Buffer | string) => { to.push(Buffer.from(b)); on?.(Buffer.concat(to).toString()); return true; } });
+const seenIn = (to: Buffer[], text: string) => { let hit!: () => void; const p = new Promise<void>((r) => { hit = r; }); return { p, on: (s: string) => { if (s.includes(text)) hit(); } }; };
+/** A hang guard, not an order: a run that is never finalised fails the row by name instead of
+ * holding the test process up (the clock that drives the run is the fake one). */
+const within = <T>(p: Promise<T>, ms = 10_000) => Promise.race([p, new Promise<never>((_, no) => { const t = setTimeout(() => no(new Error(`the run was not finalised within ${ms} ms`)), ms); t.unref(); })]);
+const ID = (n: number) => `20261203T00000${n}Z-0000aaa${n}`;
+const lastLine = (dir: string) => readFileSync(join(dir, 'output.log'), 'utf8').trimEnd().split('\n').at(-1);
+const metaOf = (dir: string) => JSON.parse(readFileSync(join(dir, 'meta.json'), 'utf8'));
+
+test('#183 a run whose rows finished but whose process stays up: the line on stderr and output.log only; at the limit the stop confirms the container gone and the run ends with 124, the LIMIT line last', async () => {
+  const wt = realpathSync(mkdtempSync(join(tmpdir(), 'iso-limit-')));
+  const out: Buffer[] = [], err: Buffer[] = [];
+  try {
+    const dir = makeRunDir(wt, ID(1));
+    const seen = seenIn(out, 'duration_ms');
+    const { clock, at } = fakeClock();
+    let stops = 0;
+    const script = "console.log('PID ' + process.pid); console.log('ℹ duration_ms 7'); setInterval(() => {}, 1000);";
+    const run = runRecorded(process.execPath, ['-e', script], {
+      meta: { container: 'C' }, dir, out: sink(out, seen.on), err: sink(err),
+      watch: { limitMin: 3, name: 'iso-test-L', clock, stop: () => { stops += 1; reap(out); return { removed: true, says: 'the container is confirmed gone (test)' }; } },
+    });
+    await seen.p;
+    at(GRACE_MS);
+    const line = '[isolated] the rows finished 2 minutes ago and the process is still up (container iso-test-L)';
+    assert.equal(Buffer.concat(err).toString(), `${line}\n`, 'on the runner\'s stderr');
+    assert.doesNotMatch(Buffer.concat(out).toString(), /rows finished/u, 'never on the teed stdout');
+    at(3 * 60_000);
+    assert.equal(await within(run), LIMIT_EXIT);
+    assert.equal(stops, 1);
+    assert.equal(lastLine(dir), '[isolated] LIMIT: the run reached its limit of 3 min; the rows had finished 3 minutes ago; the container is confirmed gone (test)');
+    assert.ok(readFileSync(join(dir, 'output.log'), 'utf8').includes(line), 'the line is in output.log');
+    const meta = metaOf(dir);
+    assert.deepEqual([meta.limit_min, meta.finished, meta.exit, meta.ended_by, meta.container_check, meta.container_removed, meta.client_killed], [3, true, 124, 'limit', 'the container is confirmed gone (test)', true, false]);
+    assert.equal(meta.container, 'C', 'the container\'s name stays its own key');
+    assert.equal(meta.rows_finished, new Date(1_000_000).toISOString(), 'the time of the summary');
+  } finally { reap(out); rmSync(wt, { recursive: true, force: true }); }
+});
+
+test('#183 reviewer note 6: a stop that cannot remove the container, its client still attached and printing: the runner kills the client, finalises once with 124, and the LIMIT line is last', async () => {
+  const wt = realpathSync(mkdtempSync(join(tmpdir(), 'iso-reap-')));
+  const out: Buffer[] = [];
+  try {
+    const dir = makeRunDir(wt, ID(2));
+    const seen = seenIn(out, 'PID');
+    const { clock, at } = fakeClock();
+    // The stand-in for an attached docker client: it keeps printing until it is killed.
+    const script = "console.log('PID ' + process.pid); setInterval(() => console.log('still attached'), 20);";
+    const run = runRecorded(process.execPath, ['-e', script], {
+      dir, out: sink(out, seen.on), err: sink([]),
+      watch: { limitMin: 1, name: 'n', clock, reapMs: 15_000, stop: () => ({ removed: false, says: 'docker kill n failed (daemon gone); the check could not be made (ETIMEDOUT)' }) },
+    });
+    await seen.p;
+    at(60_000); // the limit: the stop answers, the client lives on
+    assert.equal(metaOf(dir).finished, false, 'not finalised while the client may still write');
+    at(60_000 + 15_000); // the reap
+    assert.equal(await within(run), LIMIT_EXIT);
+    assert.equal(lastLine(dir), '[isolated] LIMIT: the run reached its limit of 1 min; no test summary was its last output; docker kill n failed (daemon gone); the check could not be made (ETIMEDOUT); the docker client had not exited 15 s after the stop and was killed');
+    const meta = metaOf(dir);
+    assert.deepEqual([meta.finished, meta.exit, meta.ended_by, meta.container_removed, meta.client_killed], [true, 124, 'limit', false, true]);
+    assert.doesNotMatch(lastLine(dir), /confirmed gone/u, 'never "gone" for a check that could not be made');
+  } finally { reap(out); rmSync(wt, { recursive: true, force: true }); }
+});
+
+test('#183 validator note 32: the reap is counted from when the stop RETURNS, so a 20 s cleanup still gives the client its 15 s', async () => {
+  const wt = realpathSync(mkdtempSync(join(tmpdir(), 'iso-slow-')));
+  const out: Buffer[] = [];
+  try {
+    const dir = makeRunDir(wt, ID(8));
+    const seen = seenIn(out, 'PID');
+    const { clock, at, set } = fakeClock();
+    let killedAt: number | null = null;
+    const alive = seenIn(out, 'ALIVE');
+    // The client answers SIGUSR2 with a line: a positive witness that it has not been killed.
+    const script = "console.log('PID ' + process.pid); process.on('SIGUSR2', () => console.log('ALIVE')); setInterval(() => {}, 1000);";
+    const run = runRecorded(process.execPath, ['-e', script], {
+      dir, out: sink(out, (t) => { seen.on(t); alive.on(t); }), err: sink([]),
+      watch: { limitMin: 1, name: 'n', clock, reapMs: 15_000, stop: () => { set(60_000 + 20_000); return { removed: false, says: 'LEFT x (test)' }; } },
+    });
+    await seen.p;
+    at(60_000); // the stop starts at the limit and returns 20 s later
+    at(60_000 + 20_000 + 15_000 - 1);
+    assert.equal(metaOf(dir).finished, false, 'not finalised');
+    process.kill(pidsIn(out)[0], 'SIGUSR2');
+    await within(alive.p, 5_000); // the client answers: it was not killed 1 ms short of 15 s after the stop returned
+    at(60_000 + 20_000 + 15_000); // the reap
+    killedAt = 60_000 + 20_000 + 15_000;
+    at(killedAt + CLOSE_MS);
+    assert.equal(await within(run), LIMIT_EXIT);
+    assert.match(lastLine(dir)!, /the docker client had not exited 15 s after the stop and was killed$/u);
+  } finally { reap(out); rmSync(wt, { recursive: true, force: true }); }
+});
+
+test('#183 a reaped client whose stdio another process still holds: finalised CLOSE_MS later anyway, once', async () => {
+  const wt = realpathSync(mkdtempSync(join(tmpdir(), 'iso-close-')));
+  const out: Buffer[] = [];
+  try {
+    const dir = makeRunDir(wt, ID(3));
+    const seen = seenIn(out, 'GRANDCHILD');
+    const { clock, at } = fakeClock();
+    // The child starts a grandchild that inherits its stdout and outlives it.
+    const script = "const c = require('child_process').spawn(process.execPath, ['-e', \"console.log('PID ' + process.pid + ' GRANDCHILD'); setInterval(() => {}, 1000)\"], { stdio: ['ignore', 'inherit', 'inherit'] }); console.log('PID ' + process.pid); setInterval(() => {}, 1000);";
+    const run = runRecorded(process.execPath, ['-e', script], {
+      dir, out: sink(out, seen.on), err: sink([]),
+      watch: { limitMin: 1, name: 'n', clock, reapMs: 15_000, stop: () => ({ removed: false, says: 'LEFT abc (labelled teammux.run=x)' }) },
+    });
+    await seen.p;
+    at(60_000);
+    at(75_000); // the client is killed; the grandchild keeps the pipes open
+    assert.equal(metaOf(dir).finished, false);
+    at(75_000 + CLOSE_MS);
+    assert.equal(await within(run), LIMIT_EXIT);
+    assert.match(lastLine(dir)!, /^\[isolated\] LIMIT: .*LEFT abc .*was killed$/u);
+  } finally { reap(out); rmSync(wt, { recursive: true, force: true }); }
+});
+
+test('#183 reviewer note 19: the runner PROCESS exits 124 while a descendant still holds the command\'s pipes; only then is the descendant cleaned up', async () => {
+  const wt = realpathSync(mkdtempSync(join(tmpdir(), 'iso-exit-')));
+  let grand = 0;
+  let outer!: ReturnType<typeof spawn>;
+  try {
+    // The runner as main runs it (process.exitCode, no process.exit), on a clock that stands still
+    // until the descendant has said its pid and then runs 1000x real time: the 1 min limit is 60 ms,
+    // the reap 15 ms, the close bound 5 ms.
+    const runner = `
+      import { makeRunDir, runRecorded } from ${JSON.stringify(new URL('./isolated.mjs', import.meta.url).href)};
+      const dir = makeRunDir(${JSON.stringify(wt)}, '20261203T000009Z-0000aaa9');
+      const T = Date.now(); let from = null;
+      const clock = { now: () => (from === null ? T : T + (Date.now() - from) * 1000), every: (ms, fn) => { const t = setInterval(fn, 5); return () => clearInterval(t); } };
+      const out = { write: (b) => { if (from === null && String(b).includes('GRAND')) from = Date.now(); return process.stdout.write(b); } };
+      const script = "require('child_process').spawn(process.execPath, ['-e', \\"console.log('GRAND ' + process.pid); setInterval(() => {}, 1000)\\"], { stdio: ['ignore', 'inherit', 'inherit'] }); setInterval(() => {}, 1000);";
+      const rc = await runRecorded(process.execPath, ['-e', script], { dir, out, err: process.stderr, watch: { limitMin: 1, name: 'n', clock, stop: () => ({ removed: false, says: 'LEFT x (test)' }) } });
+      process.exitCode = rc;`;
+    const out: Buffer[] = [];
+    outer = spawn(process.execPath, ['--input-type=module', '-e', runner], { stdio: ['ignore', 'pipe', 'inherit'] });
+    // The descendant's pid is taken as soon as it shows, so the finally can end it even when the
+    // runner never exits (a red row must not hang the suite).
+    outer.stdout!.on('data', (b) => { out.push(b); grand ||= Number(/GRAND (\d+)/u.exec(Buffer.concat(out).toString())?.[1] ?? 0); });
+    const code = await within(new Promise<number | null>((done) => outer.on('exit', (c) => done(c))), 10_000);
+    assert.equal(code, LIMIT_EXIT, 'the runner process itself exited with 124');
+    assert.ok(grand > 0, 'the descendant said its pid');
+    assert.doesNotThrow(() => process.kill(grand, 0), 'and it was still alive when the runner exited');
+    const meta = metaOf(join(wt, 'temp', 'runs', '20261203T000009Z-0000aaa9'));
+    assert.deepEqual([meta.finished, meta.exit, meta.client_killed], [true, 124, true]);
+  } finally {
+    if (grand) { try { process.kill(grand, 'SIGKILL'); } catch { /* gone */ } }
+    if (outer.exitCode === null) outer.kill('SIGKILL');
+    rmSync(wt, { recursive: true, force: true });
+  }
+});
+
+test('#183 ruling 183-5: a client that already exited, its pipes held by a process it left, is said so: not "killed", client_killed false, no signal claimed', async () => {
+  const wt = realpathSync(mkdtempSync(join(tmpdir(), 'iso-exited-')));
+  const out: Buffer[] = [];
+  try {
+    const dir = makeRunDir(wt, ID(7));
+    const seen = seenIn(out, 'GRANDCHILD');
+    const { clock, at } = fakeClock();
+    // The client starts a descendant on its own stdout and exits at once with 0.
+    const script = "require('child_process').spawn(process.execPath, ['-e', \"console.log('PID ' + process.pid + ' GRANDCHILD'); setInterval(() => {}, 1000)\"], { stdio: ['ignore', 'inherit', 'inherit'] }).unref(); console.log('CLIENT ' + process.pid); process.exit(0);";
+    const run = runRecorded(process.execPath, ['-e', script], {
+      dir, out: sink(out, seen.on), err: sink([]),
+      watch: { limitMin: 1, name: 'n', clock, reapMs: 15_000, stop: () => ({ removed: false, says: 'the check could not be made (test)' }) },
+    });
+    await seen.p;
+    // The fact the reap reads: the client has been reaped (libuv reaps it and runs its 'exit'
+    // callback in one step), so kill(pid, 0) answers ESRCH.
+    const client = Number(/CLIENT (\d+)/u.exec(Buffer.concat(out).toString())![1]);
+    const gone = () => { try { process.kill(client, 0); return false; } catch { return true; } };
+    await within(new Promise<void>((done) => { const t = setInterval(() => { if (gone()) { clearInterval(t); done(); } }, 10); }), 10_000);
+    at(60_000);
+    at(75_000);
+    at(75_000 + CLOSE_MS);
+    assert.equal(await within(run), LIMIT_EXIT);
+    assert.equal(lastLine(dir), '[isolated] LIMIT: the run reached its limit of 1 min; no test summary was its last output; the check could not be made (test); the docker client had exited, but a process it left still held its pipes 15 s after the stop; the runner released them');
+    const meta = metaOf(dir);
+    assert.deepEqual([meta.exit, meta.client_killed, meta.signal], [124, false, undefined]);
+  } finally { reap(out); rmSync(wt, { recursive: true, force: true }); }
+});
+
+test('#183 the backstop is read off the runner\'s clock, never the command\'s words: a 124 at the deadline\'s time is ended_by deadline; the lookalike and an early 124 are ordinary exits', async () => {
+  const wt = realpathSync(mkdtempSync(join(tmpdir(), 'iso-deadline-')));
+  try {
+    const go = async (n: number, script: string, lagTo: number | null) => {
+      const dir = makeRunDir(wt, ID(n));
+      const { clock, set } = fakeClock();
+      const running = runRecorded(process.execPath, ['-e', script], { dir, out: sink([]), err: sink([]), watch: { limitMin: 1, name: 'n', clock, stop: () => assert.fail('no limit fired') } });
+      if (lagTo !== null) set(lagTo); // after the start: the runner's tick never ran, its clock has moved past the deadline
+      const rc = await running;
+      return { rc, meta: metaOf(dir), last: lastLine(dir) };
+    };
+    const late = await go(4, 'process.exit(124)', 60_000 + DEADLINE_MARGIN_S * 1000);
+    assert.deepEqual([late.rc, late.meta.ended_by], [124, 'deadline']);
+    assert.match(late.last!, /the in-container deadline \(1 min \+ 60 s\) ended the command/u);
+    const look = await go(5, "console.error('timeout: sending signal TERM to command ‘bash’'); process.exit(3)", null);
+    assert.deepEqual([look.rc, look.meta.ended_by], [3, undefined], 'timeout\'s words from the command are an ordinary exit 3');
+    const early = await go(6, 'process.exit(124)', null);
+    assert.deepEqual([early.rc, early.meta.ended_by], [124, undefined], 'a command\'s own 124 before the deadline is its own');
+  } finally { rmSync(wt, { recursive: true, force: true }); }
+});
+
+test('#183 the in-container wrapper leaves a run that ends by itself as it was: exit 0, 3, 101 and a signal death, stdout and stderr byte-equal; past its time it ends the command with 124', () => {
+  for (const [what, cmd] of [['exit 0', 'printf "out\\n"; printf "err\\n" >&2; exit 0'], ['exit 3', 'printf "o3"; exit 3'], ['exit 101', 'printf "e101" >&2; exit 101'], ['a TERM death', 'printf "before\\n"; kill -TERM $$'], ['the lookalike', 'echo "timeout: sending signal TERM to command x" >&2; exit 3']]) {
+    // The first process before #183: a bash that runs the command and exits with its status.
+    const bare = spawnSync('/usr/bin/bash', ['-c', '"$@"; exit $?', 'isolated', '/usr/bin/bash', '-c', cmd], { encoding: 'utf8' });
+    const a = deadlineArgv(30, ['/usr/bin/bash', '-c', cmd]);
+    const wrapped = spawnSync(a[0], a.slice(1), { encoding: 'utf8' });
+    assert.deepEqual([wrapped.status, wrapped.stdout], [bare.status, bare.stdout], what);
+    assert.equal(wrapped.stderr.replace(/^.*Terminated\n/u, ''), bare.stderr.replace(/^.*Terminated\n/u, ''), `${what}: stderr`);
+  }
+  const a = deadlineArgv(1, ['/usr/bin/bash', '-c', 'sleep 30']);
+  const hung = spawnSync(a[0], a.slice(1), { encoding: 'utf8' });
+  assert.equal(hung.status, 124, 'ended at its time');
+  // dockerArgs puts the run under it, with the runner's own limit plus the margin.
+  const d = dockerArgs({ worktree, gitDirs: {}, uid: 1, gid: 1, home, forbidden: [], command: ['true'], run: { id: 'R', dir: '/w/temp/runs/R', name: 'iso-w-R' }, jobs: '2', limitMin: 7 });
+  const after = d.slice(d.indexOf(IMAGE) + 1);
+  assert.deepEqual(after.slice(0, 5), deadlineArgv(7 * 60 + DEADLINE_MARGIN_S, []).slice(0, 5));
+  assert.equal(after[4], String(7 * 60 + 60));
+  assert.deepEqual(after.slice(5, 7), ['/usr/bin/bash', '-c'], 'then the self-check bash, as before');
+  assert.deepEqual(after.slice(-2), ['isolated', 'true']);
+});
+
+test('#183 a docker helper that ignores TERM is still ended at its bound: the helper kills hard', () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'iso-hard-')));
+  try {
+    const fake = join(dir, 'docker');
+    writeFileSync(fake, "#!/bin/sh\ntrap '' TERM\nsleep 30\n", { mode: 0o755 });
+    const t = Date.now();
+    const r = boundedCall(fake)(['kill', 'x'], 300);
+    const took = Date.now() - t;
+    assert.equal((r.error as NodeJS.ErrnoException | undefined)?.code, 'ETIMEDOUT');
+    assert.equal(r.signal, 'SIGKILL');
+    assert.ok(took < 5000, `ended near its 300 ms bound, not after the helper's own 30 s (${took} ms)`);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('#183 the container stop: docker kill by name, then the label check, bounded; exactly one of gone, LEFT or could not be made', () => {
+  const run = { id: 'R1', name: 'iso-w-R1' };
+  const ok = (stdout = '') => ({ status: 0, stdout, stderr: '' });
+  const calls: string[][] = [];
+  const gone = stopContainer(run, (a) => { calls.push(a); return ok(); }, () => {});
+  assert.deepEqual(calls, [['kill', 'iso-w-R1'], ['ps', '-a', '-q', '--filter', 'label=teammux.run=R1']]);
+  assert.deepEqual(gone, { removed: true, says: 'docker kill iso-w-R1; the container is confirmed gone (no container labelled teammux.run=R1)' });
+  let ps = 0;
+  const later = stopContainer(run, (a) => (a[0] === 'kill' ? ok() : ok(ps++ < 3 ? 'abc\n' : '')), () => {});
+  assert.equal(later.removed, true, 'the removal that follows the kill is waited for');
+  let t = 0;
+  const left = stopContainer(run, (a) => (a[0] === 'kill' ? { status: 1, stdout: '', stderr: 'No such container' } : ok('abc\ndef\n')), () => { t += 2000; }, () => t);
+  assert.deepEqual(left, { removed: false, says: 'docker kill iso-w-R1 failed (No such container); LEFT abc def (labelled teammux.run=R1)' });
+  assert.ok(t >= CHECK_MS && t < CHECK_MS + 2000 * 2, `re-read for CHECK_MS, not longer (${t} ms)`);
+  const hung = stopContainer(run, (a) => (a[0] === 'kill' ? { status: null, stdout: '', stderr: '', error: Object.assign(new Error('t'), { code: 'ETIMEDOUT' }) } : { status: 1, stdout: '', stderr: 'Cannot connect to the Docker daemon' }), () => {});
+  assert.deepEqual(hung, { removed: false, says: 'docker kill iso-w-R1 failed (ETIMEDOUT); the check could not be made (Cannot connect to the Docker daemon)' });
+  // Every real docker call is bounded.
+  assert.match(readFileSync(new URL('./isolated.mjs', import.meta.url), 'utf8'), /docker = boundedCall\('docker'\)/u, 'the real calls go through the bounded helper');
+  // Validator note 32: a read that returns 1 ms short of the budget, then the pause spends it: no
+  // further docker call starts, and the answer is that last read's.
+  let c2 = 0; const calls2: string[][] = [];
+  const spent = stopContainer(run, (a) => { calls2.push(a); if (a[0] === 'ps') c2 = Math.max(c2, CHECK_MS - 1); return a[0] === 'kill' ? ok() : ok('abc\n'); }, () => { c2 += 200; }, () => c2);
+  assert.equal(calls2.length, 2, `the kill and ONE read: ${JSON.stringify(calls2)}`);
+  assert.deepEqual(spent, { removed: false, says: 'docker kill iso-w-R1; LEFT abc (labelled teammux.run=R1)' });
+  // Reviewer note 39: ONE clock read per re-read decides it. Each call's bound is exactly what that
+  // read left, never a floor of 1 ms over a spent budget; a read that finds nothing left starts no call.
+  const reads: number[] = [];
+  const seq = [0, 5000, 9999, 10_000, 10_001];
+  const timed: { ms: number; read: number }[] = [];
+  const one = stopContainer(run, (a, ms) => { if (a[0] === 'ps') timed.push({ ms, read: reads.at(-1)! }); return a[0] === 'kill' ? ok() : ok('abc\n'); }, () => {}, () => { const v = seq[Math.min(reads.length, seq.length - 1)]; reads.push(v); return v; });
+  assert.deepEqual(timed, [{ ms: 5000, read: 5000 }, { ms: 1, read: 9999 }], 'each bound is CHECK_MS minus the read just before its call');
+  assert.ok(timed.every(({ ms, read }) => ms > 0 && ms === CHECK_MS - read));
+  assert.equal(reads.at(-1), 10_000, 'the last read found the budget spent, and no call followed');
+  assert.deepEqual(one, { removed: false, says: 'docker kill iso-w-R1; LEFT abc (labelled teammux.run=R1)' });
+  // Each call's bound: the kill DOCKER_CALL_MS, every re-read only what is left of CHECK_MS.
+  const bounds: number[] = [];
+  let clock = 0;
+  stopContainer(run, (a, ms) => { bounds.push(ms); clock += 4000; return a[0] === 'kill' ? ok() : ok('abc\n'); }, () => {}, () => clock);
+  assert.equal(bounds[0], 10_000, 'the kill');
+  assert.ok(bounds.slice(1).every((ms) => ms <= CHECK_MS) && bounds.slice(2).every((ms, i) => ms < bounds[i + 1]), `the re-reads shrink to the budget: ${bounds}`);
 });

@@ -182,7 +182,7 @@ export function containerEnv({ node = SYSTEM_NODE, run = null, jobs = '2' } = {}
 }
 
 /** The `docker run` argv for `command` on `worktree`. Pure, for the test. */
-export function dockerArgs({ worktree, gitDirs, uid, gid, home = homedir(), forbidden, chain = [], command, node = SYSTEM_NODE, readOnly = [], run = null, jobs = '2' }) {
+export function dockerArgs({ worktree, gitDirs, uid, gid, home = homedir(), forbidden, chain = [], command, node = SYSTEM_NODE, readOnly = [], run = null, jobs = '2', limitMin = LIMIT_MIN }) {
   const ro = (p, at = p) => ['-v', `${p}:${at}:ro`];
   const rw = (p) => ['-v', `${p}:${p}`];
   const args = [
@@ -205,7 +205,7 @@ export function dockerArgs({ worktree, gitDirs, uid, gid, home = homedir(), forb
   // the worktree is read-only over the writable worktree mount.
   for (const p of readOnly) args.push(...ro(p));
   for (const [k, v] of Object.entries(containerEnv({ node, run, jobs }))) args.push('-e', `${k}=${v}`);
-  args.push('-w', worktree, IMAGE, '/usr/bin/bash', '-c', selfCheck(forbidden, chain, node), 'isolated', ...command);
+  args.push('-w', worktree, IMAGE, ...underDeadline(limitMin, ['/usr/bin/bash', '-c', selfCheck(forbidden, chain, node), 'isolated', ...command]));
   return args;
 }
 
@@ -432,14 +432,25 @@ export function installRefusal({ worktree, installs = pnpmInstallsIn }) {
  * same path, and printed. Docker binds what a name resolves to, so checking the
  * name let an alias to a protected directory through, and read-only does not
  * stop a connect() to a Unix socket in it. A path that does not resolve (absent,
- * a dangling link, a loop) refuses. With no `--`, every word is the command. */
+ * a dangling link, a loop) refuses. With no `--`, every word is the command.
+ * `--limit <minutes>` (board #183) replaces the default wall-clock limit, LIMIT_MIN. */
 export function parseArgs(argv) {
   const at = argv.indexOf('--');
-  if (at === -1) return { readOnly: [], command: argv };
+  if (at === -1) return { readOnly: [], command: argv, limitMin: LIMIT_MIN };
   const readOnly = [];
+  let limitMin = LIMIT_MIN;
   const own = argv.slice(0, at);
   for (let i = 0; i < own.length; i += 1) {
-    if (own[i] !== '--ro') throw new Refusal(`unknown option ${own[i]} before --; the runner's only option is --ro <dir>`);
+    if (own[i] === '--limit') {
+      const n = own[i + 1];
+      i += 1;
+      // Digits only, then a range check on the value: a 400-digit string parses to Infinity, which
+      // would disable the deadline (validator, #183 note 9).
+      if (!/^[1-9]\d{0,3}$/u.test(n ?? '') || Number(n) > LIMIT_MAX_MIN) throw new Refusal(`--limit needs whole minutes from 1 to ${LIMIT_MAX_MIN}: ${n ?? '(none)'}`);
+      limitMin = Number(n);
+      continue;
+    }
+    if (own[i] !== '--ro') throw new Refusal(`unknown option ${own[i]} before --; the runner's options are --ro <dir> and --limit <minutes>`);
     const dir = own[i + 1];
     i += 1;
     if (!dir || !dir.startsWith('/')) throw new Refusal(`--ro needs an absolute directory: ${dir ?? '(none)'}`);
@@ -450,7 +461,72 @@ export function parseArgs(argv) {
     if (!statSync(real).isDirectory()) throw new Refusal(`--ro ${named} is not a directory`);
     readOnly.push(real);
   }
-  return { readOnly, command: argv.slice(at + 1) };
+  return { readOnly, command: argv.slice(at + 1), limitMin };
+}
+
+/** Board #183 (reviewer's #163 retro, item 4): five containers sat 25-55 min past their last row,
+ * a fixture child holding the test's stdio, and nothing in the runner noticed. Two guards, both
+ * read off the output the runner tees anyway.
+ * - THE ROWS FINISHED: a test runner's FINAL summary line arms it (node --test's `duration_ms`
+ *   line, spec or TAP; libtest's `test result:`, one per binary); any later non-blank line on
+ *   either stream disarms it. cargo prints `Running <next>` as soon as a binary exits, so a
+ *   summary that stays armed past GRACE_MS means its own process did not exit. Then the runner
+ *   says so on its stderr and in output.log (never the teed stdout, never the exit code), again
+ *   every REPEAT_MS. A command with no rows never arms it.
+ * - THE LIMIT: past `--limit` minutes (LIMIT_MIN by default) the container is killed and the run
+ *   exits LIMIT_EXIT, after checking no container with the run's label is left.
+ * GRACE_MS and REPEAT_MS are chosen by hand (2026-12-03, unmeasured); LIMIT_MIN is 1.9 x the
+ * longest of 1006 measured runs on this host (full test:rust, 954 s). */
+export const LIMIT_MIN = 30;
+export const LIMIT_EXIT = 124;
+export const LIMIT_MAX_MIN = 1440;
+/** The in-container backstop (ruling 183-2): the container's first process is GNU timeout, firing
+ * DEADLINE_MARGIN_S after the runner's own limit, then KILL DEADLINE_KILL_S later; when it exits, the
+ * container and everything in it end, and the daemon removes it, runner or no runner. The margin
+ * outlasts the runner's bounded path (docker kill 10 s + the check 10 s + the reap 15 s + its
+ * close 5 s + the 1 s tick). Chosen by hand on 2026-12-03, unmeasured. */
+export const DEADLINE_MARGIN_S = 60;
+export const DEADLINE_KILL_S = 10;
+/** The container's first process stays bash (it reaps the orphans a run leaves, which timeout,
+ * waiting only for its own child, would not): it runs the command under GNU timeout in the
+ * FOREGROUND, so the command's signals, stdio and exit status are as before, and exits with
+ * timeout's status (not exec'd: the trailing `exit` keeps bash as the first process). Whether the
+ * backstop fired is decided by the RUNNER's clock, never by the command's output (reviewer, #183
+ * note 12): see `runRecorded`. */
+export function deadlineArgv(seconds, argv) {
+  return ['/usr/bin/bash', '-c', `/usr/bin/timeout --kill-after=${DEADLINE_KILL_S}s "$1s" "\${@:2}"; rc=$?; exit "$rc"`, 'deadline', String(seconds), ...argv];
+}
+export function underDeadline(limitMin, argv) {
+  return deadlineArgv(limitMin * 60 + DEADLINE_MARGIN_S, argv);
+}
+export const GRACE_MS = 120_000;
+export const REPEAT_MS = 300_000;
+/** How long a command may outlive the limit's stop before the runner kills it (chosen by hand on
+ * 2026-12-03, unmeasured: `docker run` returns within a second of a kill on this host). */
+export const REAP_MS = 15_000;
+/** After the reap, how long its streams may take to close before the run is finalised anyway. */
+export const CLOSE_MS = 5_000;
+const SUMMARY = [/^ℹ duration_ms \d/u, /^# duration_ms \d/u, /^test result: (ok|FAILED)\. /u];
+
+/** The two guards as one pure state, driven by output lines and clock ticks (ms). `tick` answers
+ * what is due now: `say` (whole minutes since the rows finished) and/or `limit`. */
+export function rowsWatch({ start, graceMs = GRACE_MS, repeatMs = REPEAT_MS, limitMs }) {
+  let armed = null, next = null, limited = false;
+  return {
+    line(text, at) {
+      // eslint-disable-next-line no-control-regex
+      const plain = text.replace(/\x1b\[[0-9;]*m/gu, '').trim();
+      if (SUMMARY.some((r) => r.test(plain))) { armed = at; next = at + graceMs; }
+      else if (plain !== '') { armed = null; next = null; }
+    },
+    tick(at) {
+      const due = {};
+      if (armed !== null && at >= next) { due.say = Math.floor((at - armed) / 60_000); next += repeatMs; }
+      if (!limited && at - start >= limitMs) { limited = true; due.limit = true; }
+      return due;
+    },
+    rowsFinished: () => armed,
+  };
 }
 
 /** A prepared set's receipt (board #143 round 2, reviewer note 27): `--ro` is NOT a general mount.
@@ -581,28 +657,129 @@ const writeMeta = (dir, meta) => {
  * not kept). `meta.json` is written before the start (`finished: false`) and again at the end
  * with the exit; a run killed in between keeps its partial log and says it did not finish. The
  * caller's `meta` holds NAMES only (the environment's names, never its values). Resolves to the
- * command's exit code. `log` lets the caller write its own lines (the runner's) into the file. */
-export function runRecorded(cmd, args, { dir, meta = {}, out = process.stdout, err = process.stderr, log = null } = {}) {
+ * command's exit code. `log` lets the caller write its own lines (the runner's) into the file.
+ * `watch` (board #183) adds the two guards: `{ limitMin, stop, name, graceMs?, repeatMs?, reapMs?, clock? }`.
+ * `stop()` ends the run at the limit and returns `{ removed, says }` (removed: CONFIRMED that no
+ * container is left). `clock` is `{ now(), every(ms, fn) -> cancel }`, injected by a test so no row
+ * waits real minutes. The deadline bounds the RUNNER too (reviewer, #183 note 6): a command that
+ * has not exited `reapMs` after the stop (a docker client still attached to a container the stop
+ * could not remove) is killed and the run is finalised once, with LIMIT_EXIT. */
+export function runRecorded(cmd, args, { dir, meta = {}, out = process.stdout, err = process.stderr, log = null, watch = null } = {}) {
   const fd = log ?? openSync(join(dir, 'output.log'), 'wx');
-  const started = { ...meta, start: new Date().toISOString(), finished: false };
+  const clock = watch?.clock ?? { now: Date.now, every: (ms, fn) => { const t = setInterval(fn, ms); return () => clearInterval(t); } };
+  const startedAt = clock.now();
+  const started = { ...meta, ...(watch ? { limit_min: watch.limitMin } : {}), start: new Date(startedAt).toISOString(), finished: false };
   writeMeta(dir, started);
+  let ended = false;
+  const say = (line) => { if (ended) return; writeSync(fd, `${line}\n`); err.write(`${line}\n`); };
   return new Promise((done) => {
     const child = spawn(cmd, args, { stdio: ['inherit', 'pipe', 'pipe'] });
+    const rows = watch ? rowsWatch({ start: startedAt, graceMs: watch.graceMs, repeatMs: watch.repeatMs, limitMs: watch.limitMin * 60_000 }) : null;
+    // Each stream cut into lines for the watch; a line split across chunks is joined first.
+    const lines = (rest = '') => (b) => { if (!rows) return; const parts = (rest + b.toString('utf8')).split('\n'); rest = parts.pop(); for (const l of parts) rows.line(l, clock.now()); };
+    const [outLines, errLines] = [lines(), lines()];
     // The evidence first, then the caller's stream: what a caller has seen is already in the log.
-    child.stdout.on('data', (b) => { writeSync(fd, b); out.write(b); });
-    child.stderr.on('data', (b) => { writeSync(fd, b); err.write(b); });
-    let ended = false;
+    // After the run is finalised (a reaped client), late bytes are dropped: the log is closed.
+    child.stdout.on('data', (b) => { if (ended) return; writeSync(fd, b); out.write(b); outLines(b); });
+    child.stderr.on('data', (b) => { if (ended) return; writeSync(fd, b); err.write(b); errLines(b); });
+    let limit = null; // { at, finished, removed, says, reaped, killed, alreadyExited }
+    let exited = null; // the child's own 'exit' event: { code, signal }
+    const cancel = rows ? clock.every(1000, () => {
+      const now = clock.now();
+      const due = rows.tick(now);
+      if (due.say !== undefined) say(`[isolated] the rows finished ${due.say} minutes ago and the process is still up (container ${watch.name ?? 'none'})`);
+      if (due.limit) {
+        let r;
+        try { r = watch.stop(); } catch (e) { r = { removed: false, says: `the stop failed (${e?.message ?? e})` }; }
+        // The reap's clock starts when the stop RETURNS, so '15 s after the stop' is what happened
+        // however long the cleanup took (validator, #183 note 32).
+        limit = { at: now, stopped: clock.now(), finished: rows.rowsFinished(), removed: r.removed === true, says: r.says, reaped: false };
+      } else if (limit && !limit.reaped && now - limit.stopped >= (watch.reapMs ?? REAP_MS)) {
+        // The client outlived the stop: end it, then let its streams close so the LIMIT line comes
+        // after its last byte; past CLOSE_MS more the run is finalised anyway.
+        // Only what is OBSERVED is said (ruling 183-5): a client that already exited (its pipes held
+        // by a process it left) is not killed, and the kill's own answer is recorded.
+        limit.reaped = now;
+        if (exited) limit.alreadyExited = true;
+        else { try { limit.killed = child.kill('SIGKILL'); } catch { limit.killed = false; } }
+      } else if (limit?.reaped && now - limit.reaped >= CLOSE_MS) {
+        end(exited?.code ?? null, exited?.signal ?? null); // a signal only as the child's own exit reported it
+      }
+    }) : () => {};
     const end = (code, signal, error) => {
       if (ended) return; // a failed spawn emits 'error' and then 'close': one finalisation (board #119 F3)
+      cancel();
+      const finished = limit ? limit.finished : rows?.rowsFinished() ?? null;
+      // The backstop ended it: by the runner's own clock the command closed at or after its time,
+      // with timeout's status (124, or 137 after the KILL). A command's own 124 before then, or its
+      // own words on stderr, is an ordinary exit.
+      const deadline = !limit && rows !== null && clock.now() - startedAt >= watch.limitMin * 60_000 + DEADLINE_MARGIN_S * 1000 && (code === 124 || code === 137);
+      const exit = limit || deadline ? LIMIT_EXIT : code ?? 1;
+      if (limit) {
+        // Written at the finalisation, after the command's own output: the run's LAST line.
+        const seen = limit.finished === null ? 'no test summary was its last output' : `the rows had finished ${Math.floor((limit.at - limit.finished) / 60_000)} minutes ago`;
+        const after = `${Math.round((watch.reapMs ?? REAP_MS) / 1000)} s after the stop`;
+        const client = !limit.reaped ? ''
+          : limit.alreadyExited ? `; the docker client had exited, but a process it left still held its pipes ${after}; the runner released them`
+          : limit.killed ? `; the docker client had not exited ${after} and was killed`
+          : `; the docker client had not exited ${after}, and the kill did not succeed; the runner released its pipes`;
+        say(`[isolated] LIMIT: the run reached its limit of ${watch.limitMin} min; ${seen}; ${limit.says}${client}`);
+      } else if (deadline) {
+        say(`[isolated] LIMIT: the in-container deadline (${watch.limitMin} min + ${DEADLINE_MARGIN_S} s) ended the command before the runner's own limit did (exit ${code})`);
+      }
       ended = true;
+      // Let go of the command's pipes: a descendant that still holds their write ends must not keep
+      // this process (and its heavy-slot) alive after the run is finalised (reviewer, #183 note 19).
+      child.stdout?.destroy();
+      child.stderr?.destroy();
       closeSync(fd);
-      writeMeta(dir, { ...started, end: new Date().toISOString(), finished: true, exit: code ?? 1, ...(signal ? { signal } : {}), ...(error ? { error } : {}) });
-      done(code ?? 1);
+      writeMeta(dir, {
+        ...started, end: new Date(clock.now()).toISOString(), finished: true, exit,
+        ...(rows ? { rows_finished: finished === null ? null : new Date(finished).toISOString() } : {}),
+        ...(limit ? { ended_by: 'limit', container_check: limit.says, container_removed: limit.removed, client_killed: limit.killed === true } : deadline ? { ended_by: 'deadline' } : {}),
+        ...(signal ? { signal } : {}), ...(error ? { error } : {}),
+      });
+      done(exit);
     };
     child.on('error', (e) => end(null, null, e.message));
+    child.on('exit', (code, signal) => { exited = { code, signal }; });
     child.on('close', (code, signal) => end(code, signal));
   });
 }
+
+/** The limit's stop for a docker run (board #183): kill the container by name (it was started with
+ * --rm, so docker removes it), then check that no container with the run's label is left. Every
+ * docker call is bounded (DOCKER_CALL_MS): a hung daemon is a failed check, never a removal.
+ * `removed` is true only when a check that SUCCEEDED listed nothing. */
+export const DOCKER_CALL_MS = 10_000;
+/** A docker call bounded for real: past `ms` the helper is SIGKILLed (spawnSync's default TERM can
+ * be ignored, and is then waited for; reviewer, #183 note 19). */
+export const boundedCall = (cmd) => (a, ms) => spawnSync(cmd, a, { encoding: 'utf8', timeout: ms, killSignal: 'SIGKILL' });
+export function stopContainer(run, docker = boundedCall('docker'), pause = () => spawnSync('sleep', ['0.2']), now = Date.now) {
+  const why = (r) => (r.error ? r.error.code ?? r.error.message : (r.stderr ?? '').trim() || `exit ${r.status}`);
+  const killed = docker(['kill', run.name], DOCKER_CALL_MS);
+  const killedSays = killed.status === 0 && !killed.error ? `docker kill ${run.name}` : `docker kill ${run.name} failed (${why(killed)})`;
+  // `docker kill` returns once the signal is sent; --rm's removal follows. Re-read for at most
+  // CHECK_MS in total; exactly one of three answers, never "gone" for a check that failed.
+  const until = now() + CHECK_MS;
+  let ids = null;
+  for (;;) {
+    // ONE clock read decides each re-read (reviewer, #183 note 39): what is left of CHECK_MS. None
+    // left, no call, and the answer is the last read's; otherwise the call gets exactly that, and a
+    // timed-out call is SIGKILLed.
+    const budget = until - now();
+    if (budget <= 0) {
+      return ids ? { removed: false, says: `${killedSays}; LEFT ${ids.join(' ')} (labelled teammux.run=${run.id})` }
+        : { removed: false, says: `${killedSays}; the check could not be made within its ${CHECK_MS} ms budget` };
+    }
+    const left = docker(['ps', '-a', '-q', '--filter', `label=teammux.run=${run.id}`], budget);
+    if (left.status !== 0 || left.error) return { removed: false, says: `${killedSays}; the check could not be made (${why(left)})` };
+    ids = left.stdout.trim().split('\n').filter(Boolean);
+    if (ids.length === 0) return { removed: true, says: `${killedSays}; the container is confirmed gone (no container labelled teammux.run=${run.id})` };
+    pause();
+  }
+}
+export const CHECK_MS = 10_000;
 
 export async function main(argv = process.argv.slice(2)) {
   let parsed;
@@ -611,9 +788,9 @@ export async function main(argv = process.argv.slice(2)) {
     console.error(`[isolated] REFUSED before docker: ${e.message}`);
     return 2;
   }
-  const { command, readOnly } = parsed;
+  const { command, readOnly, limitMin } = parsed;
   if (command.length === 0) {
-    console.error('usage: node scripts/isolated.mjs [--ro <dir>]… -- <command…>   (run from the worktree under test)');
+    console.error('usage: node scripts/isolated.mjs [--ro <dir>]… [--limit <minutes>] -- <command…>   (run from the worktree under test)');
     return 2;
   }
   let t;
@@ -667,7 +844,7 @@ export async function main(argv = process.argv.slice(2)) {
   ensureImage();
   const args = dockerArgs({
     worktree, gitDirs: { common, own }, uid: process.getuid(), gid: process.getgid(), home,
-    forbidden, chain, command, node, readOnly, run, jobs,
+    forbidden, chain, command, node, readOnly, run, jobs, limitMin,
   });
   const log = openSync(join(dir, 'output.log'), 'wx');
   const say = (line) => { writeSync(log, `${line}\n`); process.stderr.write(`${line}\n`); };
@@ -677,7 +854,7 @@ export async function main(argv = process.argv.slice(2)) {
   let load = null;
   try { load = readFileSync('/proc/loadavg', 'utf8').split(' ').slice(0, 3).join(' '); } catch { /* not Linux */ }
   return runRecorded('docker', args, {
-    dir, log,
+    dir, log, watch: { limitMin, name: run.name, stop: () => stopContainer(run) },
     meta: {
       run: id, container: run.name, worktree,
       head: git('rev-parse', 'HEAD').stdout?.trim() || null,
