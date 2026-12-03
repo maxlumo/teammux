@@ -1001,8 +1001,10 @@ test('#183 validator note 32: the reap is counted from when the stop RETURNS, so
     const { clock, at, set } = fakeClock();
     let killedAt: number | null = null;
     const alive = seenIn(out, 'ALIVE');
-    // The client answers SIGUSR2 with a line: a positive witness that it has not been killed.
-    const script = "console.log('PID ' + process.pid); process.on('SIGUSR2', () => console.log('ALIVE')); setInterval(() => {}, 1000);";
+    // The client answers SIGUSR2 with a line: a positive witness that it has not been killed. The
+    // handler is installed BEFORE the pid is said: the test signals as soon as it reads the pid, and
+    // SIGUSR2's default action ends the process (red once under the full suite on main c454d7f1).
+    const script = "process.on('SIGUSR2', () => console.log('ALIVE')); console.log('PID ' + process.pid); setInterval(() => {}, 1000);";
     const run = runRecorded(process.execPath, ['-e', script], {
       dir, out: sink(out, (t) => { seen.on(t); alive.on(t); }), err: sink([]),
       watch: { limitMin: 1, name: 'n', clock, reapMs: 15_000, stop: () => { set(60_000 + 20_000); return { removed: false, says: 'LEFT x (test)' }; } },
