@@ -9,9 +9,9 @@ test('waiting for an old record does not report waiting on a newly shown record'
  const att=(app.window as any).__att;const held=await att.slots.acquire();let staged:Promise<unknown>|undefined;
  try{
   staged=att.stager.stage([new app.window.File(['abc'],'notes.txt',{type:'text/plain'})]);for(let i=0;i<12;i++)await app.flush();
-  assert.equal(att.slots.waiting,1);assert.equal(app.document.querySelector('.waiting')!.textContent,'waiting','control: the original record waits');
+  assert.equal(att.slots.waiting,1);assert.equal(app.document.querySelector('.waiting .pend-why')?.textContent,'Waiting for a transfer slot','control: the original record waits');
   att.show('q');for(let i=0;i<12;i++)await app.flush();
   assert.equal(app.document.querySelector('.attaching')!.textContent,'idle','control: the shown record has no pending job');
-  assert.equal(app.document.querySelector('.waiting')!.textContent,'not-waiting','waiting belongs to the queued job record, not any editor this stager later shows');
+  assert.equal(app.document.querySelector('.waiting .pend-why')?.textContent,undefined,'waiting belongs to the queued job record, not any editor this stager later shows');
  }finally{held();await staged;await app.close();}
 });

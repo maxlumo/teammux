@@ -1528,10 +1528,8 @@ Until #161 `attachments.svelte.ts` held two stage loops that did the same steps:
 per file in a store record, #148). Now `createStager(host)` without a `target` builds a LOCAL record
 for the message being written (`localRecord`: its staged set and an epoch, text through the host)
 and runs `targetStager` over it. The chat loop, the generation family (`attachGen`, `jobGens`,
-`waitingGens`, `put`'s gen) and the sequence counter (`resetSeq`) are gone. Two differences are the
-chat's on purpose (leader ruling 1): its record SHOWS only settled entries (`entries()`; a file in
-flight closes Send through `attaching`, which reads the whole record through `all()`, and shows no
-chip, as before), and its send DETACHES the settled set without revoking thumbs or cancelling a job,
+`waitingGens`, `put`'s gen) and the sequence counter (`resetSeq`) are gone. One difference is the
+chat's on purpose (leader ruling 1): its send DETACHES the settled set without revoking thumbs or cancelling a job,
 putting it back after a failed post (#25 round 2, `swap`). `clear()` resets the record: every job of
 it is retired and its upload cancelled through the record's one departure (unchanged since #158).
 What the merge changed, in two edge cases a person can see: the token number is derived from the
@@ -1542,6 +1540,17 @@ round 3 defect class; the chat never had the fix). A cleared job also no longer 
 image before stopping (local work). Pins: the chat retirement table in `attachments.mount.test.ts`
 (the boundaries of #160's table, retired by `clear()`, plus a live control), and #160's AST pin,
 whose allow-list stays exactly `ignoreSelf(`.
+
+**The chat shows a file in flight as the board does** (board #182, owner 2026-12-03; it reverses #161's
+D1 a, which kept the chat's record hiding entries in flight). `localRecord`'s `entries()` is the whole
+list, so the chat's strip draws an uploading chip named after the file, with what it waits for, and its ✕
+retires the job through the record's one departure: a waiting job leaves the line and never begins, a
+running one aborts, the same trace as a `clear()` (the chat retirement table runs every row both ways).
+With `entries()` the whole record on both hosts, `all()` was a second reader of the same list and is gone
+(ruling 182-1). **A wait is said once, on the chip**: "Waiting for a transfer slot" or "Waiting for the
+connection" (`waitingLabel`, AttachStrip); the attach button keeps its name, "Attach file", pending and
+closed while a file is up, in the chat and the board's three editors alike, and the stager-wide `waiting`
+getter (the button's old source) is gone. Send stays closed while any chip is uploading (`attaching`).
 
 ### An uploaded file's name is one the chat path carries (board #186, 2026-11-27)
 
@@ -1581,8 +1590,8 @@ of the same shape is #187.
 The stage's FIRST step is `whenOnline` (websocket-client.md § An RPC during a reconnect fails at once), and every
 put passes the same wait to `uploadFile`, so a file picked after the picker sat open waits for the login instead of
 failing with `upload failed: not connected`. While it waits, the job's entry is marked `waiting: 'connection'`
-(the slot wait stays `true`, #134): the board chip and the attach button say "Waiting for the connection"
-(`waitingLabel`, one label for both reasons); the chat still shows no chip (#161) and keeps Send closed. Past
+(the slot wait stays `true`, #134): the chip says "Waiting for the connection" (`waitingLabel`, one label for
+both reasons; since #182 in the chat too, and only there, not on the attach button) and Send stays closed. Past
 `ONLINE_WAIT_MS` (15 s) the entry fails as today. The stage's wait has its own signal, aborted once every job of
 the stage has retired (a chip removed, a Discard, the chat's `clear()`), so a cancel during the wait sends nothing;
 the #160 tables carry it as the row 'the connection logs in again' (board and chat), and a chat row asserts the
@@ -1595,7 +1604,7 @@ those at once, as before; the later puts wait again in `uploadFile`.
 
 ### A retired attachment's upload is cancelled (board #158, 2026-11-25)
 
-Measured on main `e5f6b42d` (Chromium, a real gateway, the transfer limit at 1 so a second upload waits, the first one's PUT held): a removed board chip's waiting upload still began when the slot freed, a removed running one still committed, a Discard landed both, and a chat that left the room landed both; every one left its file in `.tmm/uploads`, referenced by nothing. The stager never passed a signal to `uploadFile`, which already cancels in both states. Now **every upload job owns one `AbortController`, passed as `uploadFile`'s signal, and it is aborted at the ONE place the job is retired**: in the chat, `clear()` (the room change; a chat chip exists only once its file is up, so there is no in-flight chip to remove, and leaving the room cancels what is in flight); in the board, the draft store's `drop()`, which every departure of an entry goes through (board.md § Uploads are the store's jobs). A waiting upload leaves the line and never begins its session, so the next job gets the slot; a running one aborts its request and calls `fs_upload_abort`, and the gateway unlinks the part (`upload.rs` `abort`; if that call is lost, the part expires after 10 minutes idle, or is swept at the next begin after a restart). The cancelled job's `UploadCancelled` lands in its own catch, which writes nothing. **Not cancelled, on purpose:** the uploads folder's own `.gitignore` (two bytes that every later job needs); an attachment whose upload already finished (there is no transfer left; removing it leaves its file, and collecting such files is not done); and a sent message or created issue (Send and Create are blocked while anything is attaching, so nothing is in flight then). Pinned by `attachments.mount.test.ts` (#158: a waiting and a running job cancelled by `clear()` with the real limiter, a finished one untouched; the source pin that the one `uploadFile` call carries the signal, every `put` names its job's signal and only the `.gitignore` passes none, and the one cancel place in each stager) and `Board.drafts-retire.mount.test.ts` (#158: waiting and running × remove and Discard × the new form, an issue's body and its note; the other chip of the same draft still lands; a settled chip is removed with no cancel).
+Measured on main `e5f6b42d` (Chromium, a real gateway, the transfer limit at 1 so a second upload waits, the first one's PUT held): a removed board chip's waiting upload still began when the slot freed, a removed running one still committed, a Discard landed both, and a chat that left the room landed both; every one left its file in `.tmm/uploads`, referenced by nothing. The stager never passed a signal to `uploadFile`, which already cancels in both states. Now **every upload job owns one `AbortController`, passed as `uploadFile`'s signal, and it is aborted at the ONE place the job is retired**: in the chat, the record's one departure (`drop`, since #161), which a removed chip and `clear()` (the room change) both go through (until #182 a chat chip existed only once its file was up, so `clear()` was the chat's only retirement); in the board, the draft store's `drop()`, which every departure of an entry goes through (board.md § Uploads are the store's jobs). A waiting upload leaves the line and never begins its session, so the next job gets the slot; a running one aborts its request and calls `fs_upload_abort`, and the gateway unlinks the part (`upload.rs` `abort`; if that call is lost, the part expires after 10 minutes idle, or is swept at the next begin after a restart). The cancelled job's `UploadCancelled` lands in its own catch, which writes nothing. **Not cancelled, on purpose:** the uploads folder's own `.gitignore` (two bytes that every later job needs); an attachment whose upload already finished (there is no transfer left; removing it leaves its file, and collecting such files is not done); and a sent message or created issue (Send and Create are blocked while anything is attaching, so nothing is in flight then). Pinned by `attachments.mount.test.ts` (#158: a waiting and a running job cancelled by `clear()` with the real limiter; #182: the chat retirement table also by the chip's ✕, a finished one untouched; the source pin that the one `uploadFile` call carries the signal, every `put` names its job's signal and only the `.gitignore` passes none, and the one cancel place in each stager) and `Board.drafts-retire.mount.test.ts` (#158: waiting and running × remove and Discard × the new form, an issue's body and its note; the other chip of the same draft still lands; a settled chip is removed with no cancel).
 ### Pure composer decisions (board #117, 2026-09-09)
 
 `hub-composer.ts` owns palette-backend selection, `ALL_TARGET`, attachment

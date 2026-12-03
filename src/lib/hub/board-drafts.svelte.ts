@@ -104,8 +104,6 @@ export function createBoardDrafts(revoke: (url: string) => void = (url) => URL.r
     return {
       id: `${key}|${now ? epochOf(now) : 'none'}`,
       entries: () => { const r = current(); return r ? list(r) : []; },
-      // The board shows every entry, jobs in flight included (#148): its whole record is what it shows (#161).
-      all() { return this.entries(); },
       update: (fn) => {
         const r = current() ?? ensure();
         if (!r) return;

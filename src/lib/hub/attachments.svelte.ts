@@ -51,11 +51,10 @@ export const waitingLabel = (on: boolean | 'connection') => (on === 'connection'
 /** Board #148: a staged set and its text OWNED BY A STORE (the board's working copy), not by the
  * stager. `id` names the record and field it edits (stable across calls while that record lives). */
 export type StagedTarget = { id: string;
-  /** The entries the host SHOWS (and indexes for remove). */
+  /** The whole record, jobs in flight included: what the host SHOWS (and indexes for remove), and what
+   * attaching reads. Both hosts show every entry (#182: the chat too, as the board since #148). */
   entries(): Attachment[];
-  /** Board #161: the WHOLE record, jobs in flight included; attaching and waiting read it. The chat shows
-   * only settled entries, the board all of them (there all() is entries()). */
-  all(): Attachment[]; update(fn: (entries: Attachment[]) => Attachment[]): void; text(): string; setText(text: string): void; home(): JobHome | null };
+  update(fn: (entries: Attachment[]) => Attachment[]): void; text(): string; setText(text: string): void; home(): JobHome | null };
 /** An upload job's home: the ONE record it was staged into. It writes only while that record is still
  * the one under its key; `settle` answers false (and writes nothing) once the job's entry is gone. */
 export type JobHome = { id: string; add(entries: Attachment[]): void; settle(key: string, next: Attachment): boolean; text(): string; setText(text: string): void; entries(): Attachment[];
@@ -176,9 +175,7 @@ export function createStager(host: StagerHost) {
 
   if (host.target) return targetStager(host, host.target, put, ignoreSelf, failedAttachment, {});
   // Board #161: the chat composer stages through the SAME pipeline, over a record of its own: the message
-  // being written. Two differences are the chat's on purpose (ruling 1 on #161): its strip shows only
-  // SETTLED entries (a file in flight closes Send through `attaching` and shows no chip, as before #148),
-  // and its send DETACHES the set without revoking thumbs or cancelling anything (#25 round 2: the thumbs
+  // being written. One difference is the chat's on purpose (ruling 1 on #161): its send DETACHES the set without revoking thumbs or cancelling anything (#25 round 2: the thumbs
   // live until the post settles, and a failed post puts the set back).
   const local = localRecord(host);
   return targetStager(host, local.target, put, ignoreSelf, failedAttachment, { reset: local.reset, swap: local.swap });
@@ -194,9 +191,8 @@ function localRecord(host: StagerHost) {
   const drop = (lost: Attachment[]) => { for (const a of lost) { if (a.thumb) URL.revokeObjectURL(a.thumb); cancels.get(a.key)?.(); cancels.delete(a.key); } };
   const target = (): StagedTarget => ({
     id: `chat|${epoch}`,
-    // The chat shows only settled entries (ruling 1 on #161, D1 a): a file in flight shows no chip, as before.
-    entries: () => list.filter((a) => !a.uploading),
-    all: () => list,
+    // Every entry, a file in flight included: its uploading chip, removable, as on the board (#182).
+    entries: () => list,
     update: (fn) => { const before = list, next = fn(before); drop(before.filter((a) => !next.includes(a))); list = next; },
     text: host.getText,
     setText: host.setText,
@@ -238,16 +234,12 @@ function targetStager(host: StagerHost, of: () => StagedTarget | null, put: (des
   /** The chat's own record (#161): `reset` is its clear(), `swap` its send's detach and a failed post's restore. */
   own: { reset?: () => void; swap?: (settled: Attachment[]) => void }) {
   const entries = () => of()?.entries() ?? [];
-  const whole = () => of()?.all() ?? [];
   return {
     get pending() { return entries(); },
     /** The chat's send detaches the settled set without revoking a thumb or cancelling a job (#25 round 2), and
      * a failed post puts it back; the jobs in flight stay. A store-owned set is never assigned. */
     set pending(v: Attachment[]) { own.swap?.(v); },
-    get attaching() { return whole().some((a) => a.uploading); },
-    /** #134: a job of the record this host shows waits for a transfer slot: its entry says so, for every host.
-     * #184: and what for: 'connection' while one waits for the login, else true for a slot. */
-    get waiting() { const on = whole().filter((a) => a.waiting).map((a) => a.waiting!); return on.includes('connection') ? 'connection' : on.length > 0; },
+    get attaching() { return entries().some((a) => a.uploading); },
     get failed() { return entries().some((a) => a.error); },
     sendable(text: string) { return !!text.trim() || entries().some((a) => !a.error && !a.uploading); },
     body(raw: string) { return attachmentBody(raw, entries()); },
@@ -257,8 +249,8 @@ function targetStager(host: StagerHost, of: () => StagedTarget | null, put: (des
       if (a.n) { const tok = attachToken(a); into.setText(into.text().replace(new RegExp(`\\s?${tok.replace(/[[\]]/g, '\\$&')}`), '')); }
       into.update((l) => l.filter((x) => x !== a));
     },
-    /** The chat's one retirement (a project switch) resets its record: every job of it is retired and its
-     * upload cancelled (#158) through the record's one departure. A store's set: an editor going away
+    /** The chat's project switch resets its record: every job of it is retired and its upload cancelled (#158)
+     * through the record's one departure, the same one a removed chip goes through (remove, #182). A store's set: an editor going away
      * clears nothing. */
     clear() { own.reset?.(); },
     async stage(files: File[]) {

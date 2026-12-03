@@ -3,6 +3,7 @@
   // Host for #134's attachment case: one stager over fake upload RPCs, and the app's one transfer limiter,
   // which the test fills so the attachment has to wait.
   import { createStager } from './attachments.svelte.ts';
+  import AttachStrip from './AttachStrip.svelte';
   import { transferSlots } from '../files/transfers.ts';
   import { createBoardDrafts } from './board-drafts.svelte.ts';
   const drafts = createBoardDrafts();
@@ -36,8 +37,9 @@
   };
 </script>
 
-<span class="waiting">{stager.waiting ? 'waiting' : 'not-waiting'}</span>
+<!-- #182: a job's wait is read from its chip, the one place that says it. -->
+<div class="waiting"><AttachStrip pending={stager.pending} /></div>
 <span class="attaching">{stager.attaching ? 'attaching' : 'idle'}</span>
 
-<span class="waiting-twin">{twin.waiting ? 'waiting' : 'not-waiting'}</span>
+<div class="waiting-twin"><AttachStrip pending={twin.pending} /></div>
 <span class="attaching-twin">{twin.attaching ? 'attaching' : 'idle'}</span>

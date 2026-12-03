@@ -21,9 +21,10 @@ test('All, attachment and Send are a measured last-line signature (#186)', () =>
   assert.match(rule('.c-input'), /min-width: 0/u);
   assert.doesNotMatch(source, /class="all-choice"|onall|allMenuOpen/u, '#204: Everyone lives in the roster, beside Spawn');
   assert.ok(source.indexOf("label={t('hubEveryone')}") < source.indexOf("t('hubAttach')}"));
-  // A waiting attachment names itself on the same button (#134, leader note 2): not uploading, waiting.
-  // #184: the waiting words say what it waits for (a slot, or the connection), through the one label.
-  assert.match(source, /label=\{attachWaiting \? waitingLabel\(attachWaiting\) : t\('hubAttach'\)\}/u);
+  // #182 (ruling 182-1): a waiting attachment says so ONCE, on its chip (AttachStrip, which names the file
+  // and what it waits for); the attach button keeps its one name, pending and closed while a file is up.
+  assert.match(source, /label=\{t\('hubAttach'\)\} disabled=\{!selected \|\| attaching\}\s+pending=\{attaching\}/u);
+  assert.doesNotMatch(source, /attachWaiting|waitingLabel/u);
   assert.doesNotMatch(source, /justify-content: space-between/u, 'no separate footer distributes the controls');
   assert.match(source, /signatureLayout\(/u);
 });

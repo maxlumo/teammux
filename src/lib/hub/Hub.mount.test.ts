@@ -2254,6 +2254,37 @@ test('two overlapping stage jobs in one project both land while the uploads .git
   } finally { release(); await app.close(); }
 });
 
+// Board #182 (owner 2026-12-03): the chat composer shows a file in flight as the board does: an uploading
+// chip named after it, its words in the accessibility tree, removable; the ✕ aborts the transfer and nothing
+// lands. 'Waiting' and 'uploading' are said once, on the chip: the attach button keeps its name, closed.
+test('a file in flight is an uploading chip in the chat, and its \u2715 aborts the transfer (#182)', { timeout: 60000 }, async (context) => {
+  let release!: () => void;
+  const gate = new Promise<void>((r) => { release = r; });
+  const ch = uploadChannel(undefined, (path) => (path.endsWith('slow.txt') ? gate : undefined));
+  const app = await composerFixture(context, { ...ch.rpc, fetch: ch.fetch });
+  try {
+    await app.paste([new app.window.File(['x'], 'slow.txt', { type: 'text/plain' })]);
+    await app.wait(() => ch.begun.some((p) => p.endsWith('slow.txt')));
+    const chip = app.document.querySelector('.pend-chip.uploading')!;
+    assert.ok(chip, 'the chip is shown while the file is up');
+    assert.equal(chip.querySelector('.pend-name')?.textContent, 'slow.txt', 'named after the file');
+    assert.equal(chip.querySelector('.pend-why')?.textContent, 'uploading', 'and its state, in words');
+    assert.equal(chip.closest('[aria-hidden="true"]'), null, 'the words reach an assistive reader');
+    const attach = app.document.querySelector<HTMLButtonElement>('button[aria-label="Attach file"]');
+    assert.ok(attach, 'the attach button keeps its one name');
+    assert.equal(attach!.disabled, true, 'closed while a file is up');
+    assert.equal(app.document.querySelector<HTMLButtonElement>('button[aria-label="Send"]')?.disabled, true, 'Send stays closed');
+    chip.querySelector<HTMLButtonElement>('.pend-x')!.click();
+    await app.wait(() => ch.aborted.some((p) => p.endsWith('slow.txt')));
+    await app.wait(() => app.document.querySelector('.pend-chip') === null);
+    release();
+    for (let i = 0; i < 10; i++) await app.flush();
+    assert.deepEqual(ch.committed.filter((c) => c.path.endsWith('slow.txt')), [], 'nothing landed after the removal');
+    assert.equal(app.input.value, '', 'no token was written');
+    assert.equal(attach!.disabled, false, 'and the composer is open again');
+  } finally { release(); await app.close(); }
+});
+
 test('Composer paste keeps Office words, stages files once and isolates overlapping generations', { timeout: 60000 }, async (context) => {
   const uploads: Array<{ path: string; job: ReturnType<typeof deferred<object>> }> = [];
   const posts: string[] = [];

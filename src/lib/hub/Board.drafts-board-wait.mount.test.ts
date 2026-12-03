@@ -83,9 +83,11 @@ test('real Board twin renders Waiting for its one store-owned queued upload',asy
  const app=await mount(context);const held=await(app.window as any).__slots.acquire();try{
   await app.openNew();await app.type(app.q('drawer','textarea.n-title'),'Shared pending upload');await app.paste(app.q<HTMLTextAreaElement>('drawer','.d-body-edit.fill')!);
   assert.equal((app.window as any).__slots.waiting,1,'real app limiter has the queued job');
-  const wait=app.q<HTMLButtonElement>('drawer','.attach-line button');assert.ok(wait);assert.match(wait.getAttribute('aria-label')??'',/Waiting/u,'starting Board says Waiting');
+  // #182: said ONCE, on the file's chip; the attach button stays 'Attach file', pending and closed.
+  assert.equal(app.q('drawer','.pend-chip.uploading .pend-why')?.textContent,'Waiting for a transfer slot','starting Board says Waiting on the chip');
+  const wait=app.q<HTMLButtonElement>('drawer','.attach-line button');assert.ok(wait);assert.equal(wait.getAttribute('aria-label'),'Attach file');assert.equal(wait.disabled,true);
   await app.set({tab:true});app.q<HTMLButtonElement>('tab','[aria-label="New issue"]')!.click();await app.flush();
   assert.equal(app.document.querySelectorAll('.tab-host .pend-chip.uploading').length,1,'twin sees the SAME upload job');
-  const twin=app.q<HTMLButtonElement>('tab','.attach-line button');assert.ok(twin);assert.match(twin.getAttribute('aria-label')??'',/Waiting/u,'twin must report the actual waiting state of that shared job');
+  assert.equal(app.q('tab','.pend-chip.uploading .pend-why')?.textContent,'Waiting for a transfer slot','twin must report the actual waiting state of that shared job');
  }finally{held();await app.flush();await app.close();}
 });

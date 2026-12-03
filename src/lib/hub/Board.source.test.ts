@@ -1005,7 +1005,7 @@ test('images: one materialized body per submit, given to the save; refused while
   const note = source.slice(source.indexOf('async function addNote'), source.indexOf('// ── Delete is CONFIRMED'));
   assert.match(note, /blocked\(noteStage\)\) return;[\s\S]*const body = noteStage\.body\(noteText\)\.trim\(\);[\s\S]*await boardNote\(ctx\.session, id, body\);/u);
   // The SAME atoms as the chat: one pipeline, one strip, one image, one viewer.
-  assert.match(source, /import \{ createStager, attachPaste, waitingLabel, type Stager \} from '\.\/attachments\.svelte\.ts';/u);
+  assert.match(source, /import \{ createStager, attachPaste, type Stager \} from '\.\/attachments\.svelte\.ts';/u);
   assert.equal([...source.matchAll(/<AttachStrip /g)].length, 3, 'three editors, one strip');
   assert.match(source, /<ChatImage \{src\}/u);
   assert.match(source, /import Lightbox from '\.\.\/ui\/Lightbox\.svelte';/u);

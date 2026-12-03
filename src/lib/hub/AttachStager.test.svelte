@@ -2,6 +2,7 @@
   // Host for #134's attachment case: one stager over fake upload RPCs, and the app's one transfer limiter,
   // which the test fills so the attachment has to wait.
   import { createStager } from './attachments.svelte.ts';
+  import AttachStrip from './AttachStrip.svelte';
   import { whenOnline } from '../core/login-caps.ts';
   import { transferSlots } from '../files/transfers.ts';
   let text = $state('');
@@ -35,5 +36,6 @@
   };
 </script>
 
-<span class="waiting">{stager.waiting ? 'waiting' : 'not-waiting'}</span>
+<!-- #182: the chat's strip, as Composer renders it: a waiting job says so on its chip. -->
+<AttachStrip pending={stager.pending} onremove={(i) => stager.remove(i)} />
 <span class="attaching">{stager.attaching ? 'attaching' : 'idle'}</span>

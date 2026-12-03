@@ -11,8 +11,8 @@ test('a twin showing the SAME store-owned queued job also reports waiting truthf
   staged=att.stager.stage([new app.window.File(['abc'],'notes.txt',{type:'text/plain'})]);for(let i=0;i<12;i++)await app.flush();
   assert.equal(att.slots.waiting,1,'actual app limiter has the queued job');
   assert.equal(att.log.length,0,'no upload session has begun');
-  assert.equal(app.document.querySelector('.waiting')!.textContent,'waiting','control: starting stager knows waiting');
+  assert.equal(app.document.querySelector('.waiting .pend-why')?.textContent,'Waiting for a transfer slot','control: starting stager knows waiting');
   assert.equal(app.document.querySelector('.attaching-twin')!.textContent,'attaching','control: twin sees the same pending job');
-  assert.equal(app.document.querySelector('.waiting-twin')!.textContent,'waiting','the job is waiting, not Uploading, in every host that shows it');
+  assert.equal(app.document.querySelector('.waiting-twin .pend-why')?.textContent,'Waiting for a transfer slot','the job is waiting, not Uploading, in every host that shows it');
  }finally{held();await staged;await app.close();}
 });

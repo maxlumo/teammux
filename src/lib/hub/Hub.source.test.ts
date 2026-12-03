@@ -676,14 +676,15 @@ test('a stage job dies with its room, and nothing sends while one is in flight (
   const sendFn = /async function send\(\) \{([\s\S]*?)\n  \}/u.exec(source)?.[1] ?? '';
   assert.ok(sendFn, 'send found');
   assert.match(sendFn, /if \(attaching\) return;/u, 'send() refuses while a stage job is in flight');
-  assert.match(source, /\{pending\} \{attaching\} \{attachWaiting\} \{failed\} \{sendable\}/u,
+  assert.match(source, /\{pending\} \{attaching\} \{failed\} \{sendable\}/u,
     'the view receives the same gate verdicts; its button contract lives in Composer.source');
-  // The gate answers for the set on screen (#161: the chat record's WHOLE list, jobs in flight included,
-  // while its strip shows only settled entries); a job of a retired record is gone with it, so it neither
+  // The gate answers for the set on screen (#161: the chat record's whole list, jobs in flight included,
+  // which since #182 is also what its strip shows); a job of a retired record is gone with it, so it neither
   // holds the new room's send closed nor unlocks a job the new room started.
-  assert.match(pipeline, /get attaching\(\) \{ return whole\(\)\.some\(\(a\) => a\.uploading\); \},/u,
+  assert.match(pipeline, /get attaching\(\) \{ return entries\(\)\.some\(\(a\) => a\.uploading\); \},/u,
     'attaching asks whether the CURRENT record has a job in flight');
-  assert.match(pipeline, /entries: \(\) => list\.filter\(\(a\) => !a\.uploading\),\n\s*all: \(\) => list,/u, 'the chat shows settled entries; the gate reads all');
+  assert.match(pipeline, /entries: \(\) => list,\n/u, 'the chat shows every entry, a file in flight as its uploading chip (#182)');
+  assert.doesNotMatch(pipeline, /\ball[:(]|whole\(/u, 'one reader of the list: all() is gone (ruling 182-1)');
   assert.match(source, /const attaching = \$derived\(stager\.attaching\);/u);
   // Same genre on the way out (round 2): the SUCCESS path after `await
   // hubPost` used to reset attachSeq and refresh the feed unconditionally —

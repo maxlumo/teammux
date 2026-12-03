@@ -1,6 +1,6 @@
 // Board #134 (leader note 2): chat and board attachments go through the one transfer limiter, and the wait
-// is TRUTHFUL: while an attachment waits for a slot the stager says waiting (the composer names its attach
-// button 'Waiting for a transfer slot'), no upload session is begun, and Send stays gated (attaching).
+// is TRUTHFUL: while an attachment waits for a slot its chip says 'Waiting for a transfer slot' (#182: the
+// one place; the attach button stays 'Attach'), no upload session is begun, and Send stays gated (attaching).
 import test from 'node:test';
 import type { TestContext } from 'node:test';
 import assert from 'node:assert/strict';
@@ -17,11 +17,12 @@ test('an attachment waits for a transfer slot as waiting, begins nothing, and up
   } });
   const att = (app.window as any).__att;
   const read = (sel: string) => app.document.querySelector(sel)!.textContent;
+  const why = () => app.document.querySelector('.pend-chip.uploading .pend-why')?.textContent; // #182: the chip says it
   const held = await att.slots.acquire();
   const file = new app.window.File(['abc'], 'notes.txt', { type: 'text/plain' });
   const staged = att.stager.stage([file]);
-  for (let i = 0; i < 10 && read('.waiting') !== 'waiting'; i++) await app.flush();
-  assert.equal(read('.waiting'), 'waiting', 'the composer can say Waiting');
+  for (let i = 0; i < 10 && why() !== 'Waiting for a transfer slot'; i++) await app.flush();
+  assert.equal(why(), 'Waiting for a transfer slot', 'the file\u2019s chip says Waiting (#182: the one place)');
   assert.equal(read('.attaching'), 'attaching', 'Send stays gated while it waits');
   assert.deepEqual([...att.log], [], 'no upload session is begun while it waits');
   held();
@@ -29,7 +30,7 @@ test('an attachment waits for a transfer slot as waiting, begins nothing, and up
   for (let i = 0; i < 5; i++) await app.flush();
   assert.equal(att.log.length, 1, 'one session, begun after the slot');
   assert.match(att.log[0], /^begin .*notes\.txt$/u);
-  assert.equal(read('.waiting'), 'not-waiting');
+  assert.equal(why(), undefined);
   assert.equal(read('.attaching'), 'idle');
   assert.equal(att.text, '[file:1]', 'the attachment landed in the text');
   await app.close();
@@ -42,13 +43,14 @@ test('an attachment of a room left behind (clear) does not make the new composer
   } });
   const att = (app.window as any).__att;
   const read = (sel: string) => app.document.querySelector(sel)!.textContent;
+  const why = () => app.document.querySelector('.pend-chip.uploading .pend-why')?.textContent; // #182: the chip says it
   const held = await att.slots.acquire();
   const staged = att.stager.stage([new app.window.File(['abc'], 'old.txt', { type: 'text/plain' })]);
-  for (let i = 0; i < 10 && read('.waiting') !== 'waiting'; i++) await app.flush();
-  assert.equal(read('.waiting'), 'waiting');
+  for (let i = 0; i < 10 && why() !== 'Waiting for a transfer slot'; i++) await app.flush();
+  assert.equal(why(), 'Waiting for a transfer slot');
   att.stager.clear(); // a project switch: the composer on screen is a new set
   for (let i = 0; i < 5; i++) await app.flush();
-  assert.equal(read('.waiting'), 'not-waiting', 'the old room\'s wait is not this composer\'s');
+  assert.equal(why(), undefined, 'the old room\'s wait is not this composer\'s');
   assert.equal(read('.attaching'), 'idle');
   held();
   await staged;
@@ -66,6 +68,7 @@ test('a stage job whose .gitignore stat answers after clear() books its wait to 
   } });
   const att = (app.window as any).__att;
   const read = (sel: string) => app.document.querySelector(sel)!.textContent;
+  const why = () => app.document.querySelector('.pend-chip.uploading .pend-why')?.textContent; // #182: the chip says it
   const held = await att.slots.acquire();
   att.holdGitignore();
   const staged = att.stager.stage([new app.window.File(['abc'], 'old.txt', { type: 'text/plain' })]);
@@ -75,7 +78,7 @@ test('a stage job whose .gitignore stat answers after clear() books its wait to 
   for (let i = 0; i < 10; i++) await app.flush();
   assert.equal(att.slots.waiting, 0, 'the stale job queued nothing: its completion is a no-op');
   assert.deepEqual([...att.log], [], 'and began no upload');
-  assert.equal(read('.waiting'), 'not-waiting', 'and the new composer does not say it waits');
+  assert.equal(why(), undefined, 'and the new composer does not say it waits');
   assert.equal(read('.attaching'), 'idle');
   held();
   await staged;
@@ -89,8 +92,8 @@ test('put has no generation: a job\'s wait is its entry\'s, read from the record
   const src = await readFile(new URL('./attachments.svelte.ts', import.meta.url), 'utf8');
   assert.match(src, /const put = async \(dest: string, blob: Blob, signal: AbortSignal \| undefined, watch\?: JobWatch\) =>/u);
   assert.doesNotMatch(src, /attachGen|jobGens|waitingGens|genNow/u, 'no generation family');
-  // #184: and it says what for: 'connection' while one waits for the login, else true for a slot.
-  assert.match(src, /get waiting\(\) \{ const on = whole\(\)\.filter\(\(a\) => a\.waiting\)\.map\(\(a\) => a\.waiting!\); return on\.includes\('connection'\) \? 'connection' : on\.length > 0; \},/u);
+  // #184: and what for, 'connection' or a slot, on the entry; #182: said once, on its chip (no stager-wide getter).
+  assert.doesNotMatch(src, /get waiting\(\)/u);
   const calls = src.split('\n').filter((line) => /(?:await |=> )put\(/u.test(line));
   assert.equal(calls.length, 3, 'the .gitignore, an image, a file: one pipeline');
   for (const line of calls) assert.match(line, /put\(path, [^,]+, (?:undefined|cancels\.get\(j\.key\)!\.signal), watch\)/u, `every put names its signal and its watch: ${line.trim()}`);
@@ -116,8 +119,8 @@ test('every upload a stager starts carries its job\'s cancel (#158 ruling 1, R1)
 });
 
 // Board #158 (A1 measured on main e5f6b42d: a room left behind still uploaded its waiting and running
-// attachments): the chat's only retirement of an in-flight upload is clear() (a chat chip exists only once its
-// file is up), and it cancels the job through uploadFile's signal.
+// attachments): clear() retires the chat's in-flight uploads (since #182 so does an uploading chip's ✕, the
+// retirement table below), and it cancels the job through uploadFile's signal.
 /** Did `p` settle within a few turns? A cancel that does not reach the upload leaves it pending: red, not a hang. */
 async function ended(app: { flush(): Promise<void> }, p: Promise<unknown>) {
   let done = false;
@@ -185,8 +188,9 @@ test('clear() leaves an upload that already finished alone: nothing to abort (#1
 });
 
 // Board #161: the chat composer's retirement table, on the one pipeline (#160's table, the chat host). The
-// chat's one retirement is clear() (a project switch). Same trace vocabulary as Board.drafts-retire: every
-// request the job starts and its local steps, in order; `at` the exact trace when clear() runs, `after`
+// chat retires a job two ways, both through the record's one departure: clear() (a project switch) and, since
+// #182, the uploading chip's ✕. Same trace vocabulary as Board.drafts-retire: every request the job starts and
+// its local steps, in order; `at` the exact trace when the retirement runs, `after`
 // the exact trace once the held answer is in: no SUBSEQUENT own request. D4 (ruling 1): the recovery stat
 // is now gated for the chat too ('the .gitignore begin refuses'), red on main; a running PUT is aborted
 // (unchanged since #158).
@@ -253,16 +257,23 @@ const chatRows: { name: string; second?: true; hold: () => { hold: ChatHold; rel
   { name: 'the second image\u2019s turn comes', second: true, hold: () => { const g = gate(); return { hold: { commit: (p) => (p.endsWith('/.gitignore') ? undefined : g.p) }, release: g.release }; },
     at: [...head, 'bitmap', 'encode', 'begin:image1', 'put:image1'], after: [...head, 'bitmap', 'encode', 'begin:image1', 'put:image1', 'abort:image1'] },
 ];
-for (const row of chatRows) test(`#161 chat: cleared when ${row.name}: no subsequent own request`, async (context) => {
+// #182 (owner 2026-12-03): the chat shows a file in flight as the board does, an uploading chip named after
+// it, and its ✕ retires the job through the record's one departure (#158): the same trace as a clear().
+for (const action of ['clear', 'remove'] as const) for (const row of chatRows) test(`#161 chat: ${action === 'clear' ? 'cleared' : 'its chip removed'} when ${row.name}: no subsequent own request`, async (context) => {
   const { hold, release } = row.hold();
   const { app, att, trace, image, flush, back } = await chat(context, hold);
   try {
     const staged = att.stager.stage(row.second ? [image('a.png'), image('b.png')] : [image('a.png')]);
     await flush();
     assert.equal(att.stager.attaching, true, 'the job is actually in flight');
-    assert.equal(att.stager.pending.length, 0, 'the chat shows no chip while a file is up in the air (D1 a)');
-    assert.deepEqual([...trace], row.at, 'at clear(): the boundary was reached, nothing past it started');
-    att.stager.clear(); await flush();
+    const chips = [...app.document.querySelectorAll('.pend-chip.uploading')];
+    assert.deepEqual(chips.map((c) => c.querySelector('.pend-name')?.textContent), row.second ? ['a.png', 'b.png'] : ['a.png'], 'each file in flight is an uploading chip, named after it (#182)');
+    if (row.name === 'the connection logs in again') assert.equal(chips[0]!.querySelector('.pend-why')?.textContent, 'Waiting for the connection', 'the chip says what it waits for');
+    assert.deepEqual([...trace], row.at, `at the ${action}: the boundary was reached, nothing past it started`);
+    if (action === 'clear') att.stager.clear();
+    else for (const x of [...app.document.querySelectorAll<HTMLButtonElement>('.pend-chip.uploading .pend-x')].reverse()) x.click();
+    await flush();
+    assert.equal(app.document.querySelectorAll('.pend-chip').length, 0, 'no chip left');
     assert.equal(att.stager.attaching, false, 'cleared: nothing in flight on screen');
     release(); back(); await staged; await flush();
     assert.deepEqual([...trace], row.after, 'after the answer: no subsequent own request');
@@ -286,12 +297,12 @@ test('#184 chat: an image staged while the socket is down waits for the connecti
   try {
     const staged = att.stager.stage([image('a.png')]); await flush();
     assert.deepEqual([...trace], [], 'nothing is sent while the socket is down');
-    assert.equal(att.stager.waiting, 'connection', 'the composer says it waits for the connection');
+    assert.equal(app.document.querySelector('.pend-chip.uploading .pend-why')?.textContent, 'Waiting for the connection', 'the chip says it waits for the connection');
     assert.equal(att.stager.attaching, true, 'Send stays closed');
     await app.advance(2000); back(); await staged; await flush();
     assert.deepEqual([...trace], [...head, 'bitmap', 'encode', 'begin:image1', 'put:image1', 'commit:image1']);
     assert.equal(att.text, '[img:1]', 'it landed');
-    assert.equal(att.stager.waiting, false);
+    assert.equal(app.document.querySelector('.pend-chip.uploading'), null, 'and the chip became the image');
   } finally { back(); await app.close(); }
 });
 test('#184 chat: a socket that does not log in within the bound fails as today, with \u2018not connected\u2019', async (context) => {
