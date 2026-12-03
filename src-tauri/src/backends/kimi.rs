@@ -426,6 +426,11 @@ pub(crate) fn resume_command(cmd: &str, id: Option<&str>) -> String {
     }
 }
 
+/// The context commands an agent may schedule for itself (board #67): NONE until one is observed to run to
+/// completion without a person on Kimi Code (ruling 67-3: a command list says what it does, not that it asks
+/// nothing); not measured on this host's 2.5.1. A later ticket adds what it measures.
+pub(crate) const CONTEXT_COMMANDS: &[&str] = &[];
+
 /// This backend's detection/relaunch row (board #129). Kimi Code 2.0.2 is one
 /// `kimi` binary (`pane_current_command` says "kimi"); `-c` is cwd-scoped
 /// ("Continue the previous session for the working directory"), `-S <id>`

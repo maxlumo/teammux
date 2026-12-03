@@ -44,8 +44,9 @@ USAGE (agent):
   tmm send "@name /command [args]"    type a CLI command (e.g. /compact) into a teammate's
                                       pane verbatim, like the composer (@all = everyone else)
   tmm send "@name /command" --when-idle   type it at the agent's next idle edge, after its
-                                      current turn and before any line sent later; prints
-                                      the waiting id (@all = one per agent)
+                                      turn and before any line sent later; prints the waiting
+                                      id (@all = one per agent; to yourself, @$TMM_AGENT, only a
+                                      context command of your CLI, e.g. /compact)
   tmm send --cancel <id>              cancel a command still waiting for its idle edge
   tmm send "@name text" --re <seq|id>  reply quoting a room message: the line carries
                                       [re sender HH:MM: 「its first line」] (tmm log --output json
@@ -515,13 +516,12 @@ async fn main() {
             // rule, read by the same `address::slash_command` (board #274):
             // typed verbatim through hub_command, no chat stamp.
             // A quoted reply is a message, never a /command (board #290).
-            let route = send_route(&body, &from, !is_status && images.is_empty() && re.is_none());
+            let route = send_route(&body, !is_status && images.is_empty() && re.is_none());
             if when_idle && !matches!(route, SendRoute::Command { .. }) {
                 fail(EXIT_USAGE, WHEN_IDLE_NEEDS_COMMAND);
             }
             match route {
                 SendRoute::Post => {}
-                SendRoute::ToSelf => fail(EXIT_USAGE, &format!("{from} cannot send a command to itself")),
                 SendRoute::Command { to, command } => {
                     // A command aimed at nobody fails loudly (orchestrator
                     // 08:36): a named target must be a managed agent here.
@@ -3983,13 +3983,12 @@ const SEND_ALONE_CLASH: &[&str] = &["status", "image", "at", "in", "re", "when-i
 enum SendRoute {
     /// An ordinary room message (`hub_post`).
     Post,
-    /// Typed verbatim into `to`'s CLI (`hub_command`; `to` may be `all`).
+    /// Typed verbatim into `to`'s CLI (`hub_command`; `to` may be `all`, or the sender itself, which the
+    /// server allows only for a context command held with `--when-idle`, board #67).
     Command { to: String, command: String },
-    /// A command the sender addressed to itself: refused.
-    ToSelf,
 }
 
-fn send_route(body: &str, from: &str, plain: bool) -> SendRoute {
+fn send_route(body: &str, plain: bool) -> SendRoute {
     let Some((to, command)) = plain.then(|| tmux_mobile::address::slash_command(body)).flatten() else {
         return SendRoute::Post;
     };
@@ -3997,8 +3996,6 @@ fn send_route(body: &str, from: &str, plain: bool) -> SendRoute {
     // orchestrator 08:36): "@human /compact" is said to the person, as before.
     if to.is_empty() || to == "human" {
         SendRoute::Post
-    } else if to == from {
-        SendRoute::ToSelf
     } else {
         SendRoute::Command { to, command }
     }
@@ -4729,16 +4726,15 @@ Availability is not known yet: this server has not checked its CLIs. A check has
     #[test]
     fn tmm_send_routes_a_command_like_the_composer_but_never_to_the_human() {
         let cmd = |to: &str, c: &str| SendRoute::Command { to: to.into(), command: c.into() };
-        assert_eq!(send_route("@dev /compact", "lead", true), cmd("dev", "/compact"));
-        assert_eq!(send_route("@all /clear", "lead", true), cmd("all", "/clear"));
-        assert_eq!(send_route("@ghost /compact", "lead", true), cmd("ghost", "/compact"), "the roster check, not the rule, refuses a ghost");
-        assert_eq!(send_route("@human /compact", "lead", true), SendRoute::Post, "the human is told, not commanded");
-        assert_eq!(send_route("@human /compact", "human", true), SendRoute::Post, "…from any sender, never a self-refusal");
-        assert_eq!(send_route("@lead /compact", "lead", true), SendRoute::ToSelf);
-        assert_eq!(send_route("@dev /compact", "lead", false), SendRoute::Post, "--status or an image: a message");
-        assert_eq!(send_route("@dev please /compact", "lead", true), SendRoute::Post);
-        assert_eq!(send_route("@dev /usr/bin/ls", "lead", true), SendRoute::Post);
-        assert_eq!(send_route("/compact", "lead", true), SendRoute::Post, "no target: a message, as in the composer");
+        assert_eq!(send_route("@dev /compact", true), cmd("dev", "/compact"));
+        assert_eq!(send_route("@all /clear", true), cmd("all", "/clear"));
+        assert_eq!(send_route("@ghost /compact", true), cmd("ghost", "/compact"), "the roster check, not the rule, refuses a ghost");
+        assert_eq!(send_route("@human /compact", true), SendRoute::Post, "the human is told, not commanded");
+        assert_eq!(send_route("@lead /compact", true), cmd("lead", "/compact"), "#67: the sender itself; the server decides");
+        assert_eq!(send_route("@dev /compact", false), SendRoute::Post, "--status or an image: a message");
+        assert_eq!(send_route("@dev please /compact", true), SendRoute::Post);
+        assert_eq!(send_route("@dev /usr/bin/ls", true), SendRoute::Post);
+        assert_eq!(send_route("/compact", true), SendRoute::Post, "no target: a message, as in the composer");
     }
 
     /// Board #285: the pane test walks the parent chain; a chain that reaches

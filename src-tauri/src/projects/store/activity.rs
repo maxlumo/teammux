@@ -5,6 +5,10 @@
 
 use super::*;
 
+/// The `via` of an end row whose final reply was posted (board #67): its owes-reply obligation discharged by the
+/// post made for that end, in the room row's transaction (`Store::hub_append_discharging`).
+pub const REPLIED: &str = "replied";
+
 /// One row of the durable activity log. `id` is the rowid, which doubles as the
 /// paging cursor's tiebreak: several events share one millisecond inside a busy
 /// turn, so a ts-only cursor would skip or repeat them.
@@ -243,6 +247,11 @@ impl Store {
     pub fn hold_next_publish(f: Box<dyn FnOnce() + Send>) {
         *IN_PUBLISH_HOOK.lock().unwrap() = Some(f);
     }
+    /// The `via` column of one activity row (board #67: an end that owes its reply, or `REPLIED`), `None` when absent.
+    pub fn activity_via(&self, id: i64) -> Result<Option<String>, String> {
+        self.conn.query_row("SELECT via FROM activity WHERE id = ?1", rusqlite::params![id], |r| r.get(0)).optional().map_err(|e| format!("read activity via: {e}"))
+    }
+
     #[cfg(test)]
     pub fn activity_high_water(&self) -> u64 {
         self.activity_hw.get()

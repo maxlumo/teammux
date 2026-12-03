@@ -33,7 +33,7 @@ pub(crate) use lifetime::BEFORE_BIND;
 use lifetime::{hold_bound, observe, type_observed, Observed, NOT_OBSERVED, REPLACED, REPLACED_REASON, UNCHECKED_LIFETIME};
 #[cfg(test)]
 use lifetime::lifetime_matches;
-pub use when_idle::{accepted_line, cancel_command, check_command_effects, command_session_started, command_when_idle, WhenIdle};
+pub use when_idle::{accepted_line, cancel_command, check_command_effects, command_session_started, command_when_idle, reply_id, self_command, self_refusal, WhenIdle};
 use when_idle::{end_held_commands, release_command, Ending};
 #[cfg(test)]
 pub(crate) use when_idle::note_typed_at;

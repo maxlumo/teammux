@@ -1380,16 +1380,16 @@ pub(crate) fn launch_engine_is_v3(cmd: &str) -> bool {
         || tokens.windows(2).any(|w| w[0] == "--agent-engine" && w[1] == "v3")
 }
 
+/// Board #67: no context command an agent may schedule for itself until one is observed to complete with no person (ruling 67-3).
+pub(crate) const CONTEXT_COMMANDS: &[&str] = &[];
 /// This backend's detection/relaunch row (board #129). Resume flags from
 /// `kiro-cli chat --help`: `-r/--resume` — "Resume the most recent
 /// conversation from this directory"; `--resume-id <SESSION_ID>` exact.
 /// The recipe-based resume dialect lives in `resume_command` above — same
 /// knowledge, the template form serves adopted/hand-started windows.
-/// What this CLI's prompt hook reports after the slash command `name` (with
-/// `args`, may be empty) — measured 2026-09-28 (board #264) on kiro-cli 2.22.1
-/// v3: `/goal <args>` is echoed WITHOUT its slash, `goal <args>`. Declared per
-/// command, only where a prompt hook was measured: `/effort` and the other
-/// settings commands fire none, so they get no receipt row (validator, #264).
+/// What this CLI's prompt hook reports after the slash command `name` (`args` may be empty), measured 2026-09-28
+/// (board #264) on kiro-cli 2.22.1 v3: `/goal <args>` is echoed WITHOUT its slash, `goal <args>`. Only where a prompt
+/// hook was measured: `/effort` and the other settings commands fire none, so no receipt row (validator, #264).
 pub(crate) fn command_echo(name: &str, args: &str) -> Option<String> {
     (name == "/goal" && !args.is_empty()).then(|| format!("goal {args}"))
 }

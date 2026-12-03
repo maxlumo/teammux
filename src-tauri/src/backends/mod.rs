@@ -282,6 +282,23 @@ impl Backend {
         }
     }
 
+    /// The context commands an agent may send to ITSELF with `--when-idle` (board #67): each runs to completion
+    /// without a person (no picker, no confirm), measured or read from that CLI's docs, declared in its own file.
+    /// Today claude, codex and pi declare some; kiro, omp and kimi none until measured (ruling 67-3); grok none
+    /// (not installed, nothing measured); dsh none (its `/new` is app-run and refused while a turn runs, and its
+    /// `/compact` cannot run between headless turns, dsh.rs `app_command`).
+    pub fn context_commands(self) -> &'static [&'static str] {
+        match self {
+            Backend::Kiro => kiro::CONTEXT_COMMANDS,
+            Backend::Claude => claude::CONTEXT_COMMANDS,
+            Backend::Codex => codex::CONTEXT_COMMANDS,
+            Backend::Omp => omp::CONTEXT_COMMANDS,
+            Backend::Kimi => kimi::CONTEXT_COMMANDS,
+            Backend::Pi => pi::CONTEXT_COMMANDS,
+            Backend::Grok | Backend::Dsh => &[],
+        }
+    }
+
     /// The fact that shows this CLI's reset command `name` took effect, for a
     /// `--when-idle` command (board #45): the lines held behind it wait for
     /// it, never for a timer. `None`: no effect was measured, nothing waits.

@@ -589,6 +589,11 @@ fn header_cwd(file: &std::path::Path) -> Option<std::path::PathBuf> {
 /// deleting the home. It exits about 200 ms after SIGTERM.
 pub(crate) const HOME_WORKER_ENV: &str = "OMP_TEXT_PREDICT_AGENT_DIR";
 
+/// The context commands an agent may schedule for itself (board #67): NONE until one is observed to run to
+/// completion without a person on omp (ruling 67-3: a command list says what it does, not that it asks
+/// nothing); not measured on this host's 18.22.2. A later ticket adds what it measures.
+pub(crate) const CONTEXT_COMMANDS: &[&str] = &[];
+
 /// This backend's detection/relaunch row (board #129). oh-my-pi is one `omp`
 /// ELF binary, so pane_current_command says "omp" directly; detection
 /// matches the program NAME exactly (`agents::by_program`, board #260), so

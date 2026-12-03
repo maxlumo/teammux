@@ -6,6 +6,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 mod payload;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod inbox_notes;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+use inbox_notes::retain_note;
 #[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
 mod final_read_tests;
 #[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
@@ -38,9 +42,9 @@ const OWNER_MARKER: &str = "tmux-mobile-agent-notify";
 pub trait RoomPoster: Send + Sync {
     /// Record `body` in the room, then deliver it once to each reply target.
     /// `[reply]` deliveries create no reverse edge, preventing ping-pong.
-    /// `Err` = the room row was not written (board #404 round 6): a numbered
-    /// consumer retries the post; everyone else logs it.
-    fn post_final(&self, session: &str, agent: &str, body: &str, reply_to: &[String]) -> Result<(), String>;
+    /// `end`: the end row this is the final reply OF (board #67): its post discharges that end's obligation, in the
+    /// room row's transaction; `None` (a notice) discharges nothing. `Err` = not written: the consumer retries.
+    fn post_final(&self, session: &str, agent: &str, end: Option<i64>, body: &str, reply_to: &[String]) -> Result<(), String>;
 }
 
 #[derive(Debug, Deserialize)]
@@ -169,12 +173,11 @@ pub fn drain_inbox() {
     }
 }
 
-/// Test seam (#41): the next `check_pane` on this thread answers as if tmux could not be
-/// asked, so its envelope is KEPT for a later pass.
+/// Test seam: consumption on this thread "crashes" once at `point` (`crash_at`); #41's `tmux_unknown` KEEPS the envelope.
 #[cfg(test)]
-pub(crate) fn keep_next_envelope_for_test() {
-    CRASH.with(|c| *c.borrow_mut() = Some("tmux_unknown"));
-}
+pub(crate) fn crash_next_for_test(point: &'static str) { CRASH.with(|c| *c.borrow_mut() = Some(point)); }
+#[cfg(test)]
+pub(crate) fn keep_next_envelope_for_test() { crash_next_for_test("tmux_unknown") }
 
 /// Test seam: no hub is running any more.
 #[cfg(test)]
@@ -333,7 +336,7 @@ impl AgentNotificationHub {
         *RUNNING.lock().unwrap_or_else(|e| e.into_inner()) = Some(self.clone());
     }
 
-    fn consume_inbox(&self) {
+    pub(crate) fn consume_inbox(&self) {
         // ONE consumer at a time (board #41): the 250 ms loop and a restart's drain read the
         // same directory, and an envelope read by both would be consumed twice.
         let _one = CONSUMING.lock().unwrap_or_else(|e| e.into_inner());
@@ -344,8 +347,9 @@ impl AgentNotificationHub {
         // next envelope does not spawn another doomed query). A positive one never
         // authorises anything beyond the envelope it was asked for (board #425).
         let mut unavailable: Option<String> = None;
-        // Envelopes kept because tmux could not be asked, and the oldest's age.
-        let (mut kept, mut oldest) = (0usize, std::time::Duration::ZERO);
+        // Envelopes kept (tmux could not be asked, or retained for a retry), for the minute's summary.
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        let mut kept = inbox_notes::Kept::default();
         for path in inbox_files(&self.root.join("inbox")) {
             match self.consume_file(&path, &mut blocked, &mut unavailable) {
                 Ok(()) => {}
@@ -354,13 +358,13 @@ impl AgentNotificationHub {
                 #[cfg(not(any(target_os = "android", target_os = "ios")))]
                 Err(Consume::Retain(why)) => {
                     retain_note(&path, &why);
+                    kept.retained(&path, &why);
                     continue;
                 }
                 #[cfg(not(any(target_os = "android", target_os = "ios")))]
                 Err(Consume::Unavailable(why)) => {
                     retain_note(&path, &format!("kept, it will be tried again: {why}"));
-                    kept += 1;
-                    oldest = oldest.max(std::fs::metadata(&path).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).unwrap_or_default());
+                    kept.unavailable(&path);
                     continue;
                 }
                 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -392,7 +396,7 @@ impl AgentNotificationHub {
             let _ = std::fs::remove_file(path);
         }
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
-        kept_summary(kept, oldest);
+        inbox_notes::summary(&kept);
     }
 
     fn consume_file(
@@ -473,7 +477,7 @@ impl AgentNotificationHub {
             // (The pane was verified in `check_pane`; an unavailable tmux fenced it there.)
             // A restored window's facts are written only under its generation.
             let generation = generation_of(&envelope);
-            let (out, went) = crate::projects::telemetry::with_generation(generation.as_ref().map(|(s, w, l)| (s.as_str(), w.as_str(), l.as_str())), || self.consume_envelope(envelope));
+            let (out, went) = crate::projects::telemetry::with_generation(generation.as_ref().map(|(s, w, l)| (s.as_str(), w.as_str(), l.as_str())), || self.consume_owing(path, envelope));
             let out = generation_outcome(out, went);
             if matches!(out, Err(Consume::Retain(_))) {
                 blocked.insert(pane);
@@ -520,18 +524,8 @@ impl AgentNotificationHub {
         }
         if !self.state.lock().unwrap().effects_done.contains(path) {
             // A turn fact that does not reach the log stops consume_envelope
-            // itself, before any visible effect (`numbered_write_failed`); a
-            // room post that fails leaves the end's tail owed, retried alone.
-            let owed = self.state.lock().unwrap().owed.remove(path);
-            let done = crate::projects::telemetry::with_numbered(Some((&session, &window)), || match owed {
-                Some(tail) => self.finish_end(*tail),
-                None => self.consume_envelope(envelope),
-            });
-            if let Err(Consume::Owed(tail, why)) = done {
-                self.state.lock().unwrap().owed.insert(path.to_path_buf(), tail);
-                return Err(Consume::Retain(format!("its reply could not be posted ({why})")));
-            }
-            done?;
+            // itself, before any visible effect (`numbered_write_failed`).
+            crate::projects::telemetry::with_numbered(Some((&session, &window)), || self.consume_owing(path, envelope))?;
             self.state.lock().unwrap().effects_done.insert(path.to_path_buf());
             #[cfg(test)]
             if crash_at("before_mark") {
@@ -543,6 +537,19 @@ impl AgentNotificationHub {
         state.effects_done.remove(path);
         state.seq_marks.insert(key, seq);
         Ok(())
+    }
+
+    /// The envelope, or only the end tail a pass still owes (its post failed, kept for a retry, any producer: #67).
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    fn consume_owing(&self, path: &Path, envelope: InboxEnvelope) -> Result<(), Consume> {
+        let owed = self.state.lock().unwrap().owed.remove(path);
+        match owed.map_or_else(|| self.consume_envelope(envelope), |tail| self.finish_end(*tail)) {
+            Err(Consume::Owed(tail, why)) => {
+                self.state.lock().unwrap().owed.insert(path.to_path_buf(), tail);
+                Err(Consume::Retain(format!("its reply could not be posted ({why})")))
+            }
+            done => done,
+        }
     }
 
     fn consume_envelope(&self, envelope: InboxEnvelope) -> Result<(), Consume> {
@@ -756,24 +763,31 @@ impl AgentNotificationHub {
         } else {
             Vec::new()
         };
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        let post = if normalized.kind == "completed" { self.auto_post_body(home.is_some(), &normalized) } else { self.provider_failure_notice(home.is_some(), &session, &window, &normalized) };
         // Feed the telemetry channel BEFORE dedupe: dedupe is a notification-UI
         // concern; status derivation wants every observed fact.
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
-        {
+        let row = {
             // How a completion ended (board #355: its whole reply was the CLI's
             // placeholder, real text, or nothing usable) is written WITH the
-            // end, in one step: a separate "and it was empty" write could land
-            // on a different end.
+            // end, in one step, and so is whether it owes the room a reply (#67).
             // (Under a restore generation, its row is the hold's acceptance too.)
-            let _ = match &normalized.provider_error {
-                Some(text) => crate::projects::telemetry::record_provider_failure(&session, &window, &crate::projects::model_refused::named(&session, &window, text)),
-                None => crate::projects::telemetry::record_notification_with(&session, &window, &normalized.kind, normalized.quality),
-            };
+            let failure = normalized.provider_error.as_deref().map(|text| crate::projects::model_refused::named(&session, &window, text));
+            let kind = if failure.is_some() { "failed" } else { normalized.kind.as_str() };
+            let quality = if failure.is_some() { crate::backends::EndQuality::Unknown } else { normalized.quality };
+            // An owing end is a REQUIRED write (#67): under the numbered scope a failed INSERT publishes nothing in
+            // memory either (no end edge, no end_commands): the turn stays busy, kept for a retry.
+            let record = || crate::projects::telemetry::record_owing_end(&session, &window, kind, quality, failure.as_deref(), post.is_some());
+            let row = if post.is_some() && crate::projects::telemetry::persists() { crate::projects::telemetry::with_numbered(Some((&session, &window)), record) } else { record() };
+            if post.is_some() && row.is_none() && crate::projects::telemetry::persists() {
+                return Err(Consume::Retain("its end, which owes the room its reply, could not be written".into()));
+            }
             // A turn edge (stop, ask) means the CLI just repainted its footer —
             // the context-usage number is at its freshest right here.
             crate::projects::vitals::sniff_window_soon(&session, &window);
-        }
-
+            row
+        };
         // A numbered producer's end fact that did not reach the log stops
         // BEFORE the room post and the flush (round 5 P1-C): retrying a known
         // failure repeats no visible effect; only a crash may.
@@ -794,16 +808,13 @@ impl AgentNotificationHub {
         }
 
         let _ = pane;
-        #[cfg(not(any(target_os = "android", target_os = "ios")))]
-        let managed = home.is_some();
-        #[cfg(not(any(target_os = "android", target_os = "ios")))]
-        let post = if normalized.kind == "completed" { self.auto_post_body(managed, &normalized) } else { self.provider_failure_notice(managed, &session, &window, &normalized) };
         // The notice is for the person too, who reads the room (board #39).
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         let reply_to = if post.is_some() && normalized.kind == "failed" { with_human(reply_to) } else { reply_to };
         #[cfg(any(target_os = "android", target_os = "ios"))]
-        let post = None;
+        let (post, row) = (None, None);
         self.finish_end(EndTail {
+            row,
             session,
             window,
             post,
@@ -829,14 +840,10 @@ impl AgentNotificationHub {
     fn finish_end(&self, tail: EndTail) -> Result<(), Consume> {
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         if let Some(body) = &tail.post {
-            let poster = self.state.lock().unwrap().poster.clone();
-            if let Some(p) = poster {
-                if let Err(e) = p.post_final(&tail.session, &tail.window, body, &tail.reply_to) {
-                    if crate::projects::telemetry::numbered_active() {
-                        return Err(Consume::Owed(Box::new(tail), e));
-                    }
-                    eprintln!("⚠  the final reply of {}:{} was not recorded in the room: {e}", tail.session, tail.window);
-                }
+            // A reply with no poster to record it yet is OWED, never posted (#67: a start that replays a Stop).
+            let Some(p) = self.state.lock().unwrap().poster.clone() else { return Err(Consume::Owed(Box::new(tail), "no room poster is installed yet".into())) };
+            if let Err(e) = p.post_final(&tail.session, &tail.window, tail.row, body, &tail.reply_to) {
+                return Err(Consume::Owed(Box::new(tail), e));
             }
         }
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -1074,6 +1081,8 @@ struct EndTail {
     session: String,
     window: String,
     post: Option<String>,
+    /// The end's durable row (`None`: no durable log): its reply is posted as `delivery::reply_id(row)` (#67).
+    row: Option<i64>,
     reply_to: Vec<String>,
     flush: bool,
     /// (backend, conversation id) of the hook that ended the turn.
@@ -1219,36 +1228,6 @@ fn legacy_verdict(written: Option<u64>, server_start: u64) -> Result<(), Consume
         ))),
         Some(_) => Ok(()),
         None => Err(Consume::Unavailable("its file time cannot be read, so it cannot be told from an older server's".to_string())),
-    }
-}
-
-/// One line per pass that kept envelopes because tmux could not be asked (never a
-/// room line), at most once a minute: how many, and how long the oldest has waited.
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn kept_summary(kept: usize, oldest: std::time::Duration) {
-    static LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
-    if kept == 0 {
-        return;
-    }
-    let mut last = LAST.lock().unwrap();
-    if last.is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(60)) {
-        return;
-    }
-    *last = Some(std::time::Instant::now());
-    eprintln!("⚠  {kept} agent notification(s) kept in the inbox while tmux or the restore holds cannot be read (the oldest has waited {}s)", oldest.as_secs());
-}
-
-/// Say once per file that it is being kept for a retry, not at every poll.
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn retain_note(path: &Path, why: &str) {
-    static SEEN: std::sync::OnceLock<Mutex<std::collections::HashSet<PathBuf>>> = std::sync::OnceLock::new();
-    let seen = SEEN.get_or_init(|| Mutex::new(std::collections::HashSet::new()));
-    let mut seen = seen.lock().unwrap();
-    if seen.len() > 1024 {
-        seen.clear();
-    }
-    if seen.insert(path.to_path_buf()) {
-        eprintln!("⚠  agent notification kept for a retry ({}): {why}", path.display());
     }
 }
 
@@ -1442,7 +1421,7 @@ pub fn post_provider_notice(session: &str, window: &str, text: &str, targets: &[
         return false;
     }
     let Some(poster) = NOTICE_POSTER.lock().unwrap().clone() else { return false };
-    match poster.post_final(session, window, &provider_notice_body(text), targets) {
+    match poster.post_final(session, window, None, &provider_notice_body(text), targets) {
         Ok(()) => true,
         Err(e) => {
             eprintln!("⚠  the provider-failure notice of {session}:{window} was not recorded in the room: {e}");
@@ -2516,8 +2495,8 @@ mod tests {
         ).unwrap().trim().to_string();
         struct Real(std::sync::Mutex<Vec<String>>);
         impl RoomPoster for Real {
-            fn post_final(&self, session: &str, agent: &str, body: &str, reply_to: &[String]) -> Result<(), String> {
-                crate::server::post_final_for_test(session, agent, body, reply_to, |_, line| self.0.lock().unwrap().push(line.to_string()))
+            fn post_final(&self, session: &str, agent: &str, _end: Option<i64>, body: &str, reply_to: &[String]) -> Result<(), String> {
+                crate::server::post_final_for_test(session, agent, _end, body, reply_to, |_, line| self.0.lock().unwrap().push(line.to_string()))
             }
         }
         let real = std::sync::Arc::new(Real(std::sync::Mutex::new(Vec::new())));
@@ -2577,7 +2556,7 @@ mod tests {
         ).unwrap().trim().to_string();
         struct Spy(std::sync::Mutex<Vec<(String, String, Vec<String>)>>);
         impl RoomPoster for Spy {
-            fn post_final(&self, _session: &str, agent: &str, body: &str, reply_to: &[String]) -> Result<(), String> {
+            fn post_final(&self, _session: &str, agent: &str, _end: Option<i64>, body: &str, reply_to: &[String]) -> Result<(), String> {
                 self.0.lock().unwrap().push((agent.into(), body.into(), reply_to.to_vec()));
                 Ok(())
             }
@@ -2703,7 +2682,7 @@ mod tests {
         // A poster that records what it was asked to post.
         struct Spy(std::sync::Mutex<Vec<(String, String, String, Vec<String>)>>);
         impl RoomPoster for Spy {
-            fn post_final(&self, session: &str, agent: &str, body: &str, reply_to: &[String]) -> Result<(), String> {
+            fn post_final(&self, session: &str, agent: &str, _end: Option<i64>, body: &str, reply_to: &[String]) -> Result<(), String> {
                 self.0.lock().unwrap().push((
                     session.into(), agent.into(), body.into(), reply_to.to_vec()
                 ));
@@ -2908,7 +2887,7 @@ mod tests {
         ).unwrap().trim().to_string();
         struct Spy(std::sync::Mutex<Vec<Vec<String>>>);
         impl RoomPoster for Spy {
-            fn post_final(&self, _s: &str, _a: &str, _b: &str, reply_to: &[String]) -> Result<(), String> {
+            fn post_final(&self, _s: &str, _a: &str, _end: Option<i64>, _b: &str, reply_to: &[String]) -> Result<(), String> {
                 self.0.lock().unwrap().push(reply_to.to_vec());
                 Ok(())
             }
@@ -2956,7 +2935,7 @@ mod tests {
         crate::projects::restore_hold::with_store_for_test(|s| s.insert_project(&p)).unwrap();
         crate::projects::names::rename(&session, "dev", Some("robert")).unwrap();
         let mut typed = Vec::new();
-        crate::server::post_final_for_test(&session, "dev", "done", &["lead".to_string()], |t, l| typed.push((t.to_string(), l.to_string()))).unwrap();
+        crate::server::post_final_for_test(&session, "dev", None, "done", &["lead".to_string()], |t, l| typed.push((t.to_string(), l.to_string()))).unwrap();
         assert_eq!(typed.len(), 1);
         assert!(typed[0].1.ends_with("robert: [reply] done"), "{typed:?}");
         let _ = std::fs::remove_dir_all(ws);
@@ -3004,7 +2983,7 @@ mod tests {
         ).unwrap().trim().to_string();
         struct Spy(std::sync::Mutex<Vec<Vec<String>>>);
         impl RoomPoster for Spy {
-            fn post_final(&self, _s: &str, _a: &str, _b: &str, reply_to: &[String]) -> Result<(), String> {
+            fn post_final(&self, _s: &str, _a: &str, _end: Option<i64>, _b: &str, reply_to: &[String]) -> Result<(), String> {
                 self.0.lock().unwrap().push(reply_to.to_vec());
                 Ok(())
             }
@@ -3163,6 +3142,10 @@ mod tests {
         ).unwrap().trim().to_string();
         let root = crate::config::test_scratch("tmm-empty-turn-hub");
         let hub = AgentNotificationHub::load_at(root.clone());
+        // A reply is owed until a poster records it (#67), and the gateway installs one before it consumes.
+        struct Room;
+        impl RoomPoster for Room { fn post_final(&self, _s: &str, _a: &str, _end: Option<i64>, _b: &str, _r: &[String]) -> Result<(), String> { Ok(()) } }
+        hub.set_room_poster(Arc::new(Room));
         std::fs::create_dir_all(root.join("inbox")).unwrap();
         let mut seq = 0;
         let mut feed = |payload: Value| {
@@ -3277,7 +3260,7 @@ mod tests {
 
         struct Spy(std::sync::Mutex<Vec<(String, Vec<String>)>>);
         impl RoomPoster for Spy {
-            fn post_final(&self, _session: &str, agent: &str, _body: &str, reply_to: &[String]) -> Result<(), String> {
+            fn post_final(&self, _session: &str, agent: &str, _end: Option<i64>, _body: &str, reply_to: &[String]) -> Result<(), String> {
                 self.0.lock().unwrap().push((agent.into(), reply_to.to_vec()));
                 Ok(())
             }
@@ -3501,7 +3484,7 @@ mod tests {
 
         struct Spy(std::sync::Mutex<Vec<(String, String, Vec<String>)>>);
         impl RoomPoster for Spy {
-            fn post_final(&self, _session: &str, agent: &str, body: &str, reply_to: &[String]) -> Result<(), String> {
+            fn post_final(&self, _session: &str, agent: &str, _end: Option<i64>, body: &str, reply_to: &[String]) -> Result<(), String> {
                 self.0.lock().unwrap().push((agent.into(), body.into(), reply_to.to_vec()));
                 Ok(())
             }
@@ -3678,7 +3661,7 @@ mod tests {
     /// (a room write that failed), one per call.
     struct RigSpy(std::sync::Mutex<Vec<(String, String, Vec<String>)>>, std::sync::atomic::AtomicUsize);
     impl RoomPoster for RigSpy {
-        fn post_final(&self, _session: &str, agent: &str, body: &str, reply_to: &[String]) -> Result<(), String> {
+        fn post_final(&self, _session: &str, agent: &str, _end: Option<i64>, body: &str, reply_to: &[String]) -> Result<(), String> {
             use std::sync::atomic::Ordering;
             if self.1.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_ok() {
                 return Err("room write failed".into());
@@ -5622,7 +5605,7 @@ mod tests {
         .to_string();
         struct Spy(std::sync::Mutex<Vec<(String, Vec<String>)>>);
         impl RoomPoster for Spy {
-            fn post_final(&self, _session: &str, _agent: &str, body: &str, reply_to: &[String]) -> Result<(), String> {
+            fn post_final(&self, _session: &str, _agent: &str, _end: Option<i64>, body: &str, reply_to: &[String]) -> Result<(), String> {
                 self.0.lock().unwrap().push((body.into(), reply_to.to_vec()));
                 Ok(())
             }

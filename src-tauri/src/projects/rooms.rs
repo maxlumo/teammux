@@ -86,6 +86,16 @@ pub fn post_routed_as(
     append_routed(room, id, from, body, to, "msg")
 }
 
+/// `post_routed_as` for the final reply OF the end written as activity row `end` (board #67): the room row and
+/// that end's discharge in ONE transaction (`Store::hub_append_discharging`).
+pub fn post_routed_discharging(room: &str, id: &str, from: &str, body: &str, to: &[String], end: i64) -> Result<serde_json::Value, String> {
+    let to_json = serde_json::to_string(to).unwrap_or_else(|_| "[]".into());
+    let stored = with_store(|s| s.hub_append_discharging(room, id, now_ms(), from, &to_json, "msg", body, end))?;
+    let json = message_json(&stored);
+    let _ = channel().send(json.to_string());
+    Ok(json)
+}
+
 fn append_routed(room: &str, id: &str, from: &str, body: &str, to: &[String], kind: &str) -> Result<serde_json::Value, String> {
     let to_json = serde_json::to_string(to).unwrap_or_else(|_| "[]".into());
     let stored = with_store(|s| s.hub_append(room, id, now_ms(), from, &to_json, kind, body))?;

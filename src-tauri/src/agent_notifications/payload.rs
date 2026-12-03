@@ -46,7 +46,7 @@ pub(super) fn refuse(hub: &AgentNotificationHub, envelope: &InboxEnvelope, bytes
                 bytes as f64 / (1024.0 * 1024.0),
                 MAX_HOOK_PAYLOAD_BYTES / (1024 * 1024)
             );
-            if let Err(e) = poster.post_final(session, window, &body, &[crate::address::HUMAN.to_string()]) {
+            if let Err(e) = poster.post_final(session, window, None, &body, &[crate::address::HUMAN.to_string()]) {
                 eprintln!("⚠  the oversized-payload notice of {session}:{window} was not recorded in the room: {e}");
             }
         }
@@ -99,8 +99,8 @@ mod tests {
         ).unwrap().trim().to_string();
         struct Real;
         impl RoomPoster for Real {
-            fn post_final(&self, session: &str, agent: &str, body: &str, reply_to: &[String]) -> Result<(), String> {
-                crate::server::post_final_for_test(session, agent, body, reply_to, |_, _| {})
+            fn post_final(&self, session: &str, agent: &str, _end: Option<i64>, body: &str, reply_to: &[String]) -> Result<(), String> {
+                crate::server::post_final_for_test(session, agent, _end, body, reply_to, |_, _| {})
             }
         }
         let hub = AgentNotificationHub::load_at(root.clone());
@@ -175,7 +175,7 @@ mod tests {
         let pane_id = String::from_utf8(std::process::Command::new("tmux").args(["display-message", "-p", "-t", &session, "#{pane_id}"]).output().unwrap().stdout).unwrap().trim().to_string();
         struct Count(std::sync::Mutex<usize>);
         impl RoomPoster for Count {
-            fn post_final(&self, _: &str, _: &str, _: &str, _: &[String]) -> Result<(), String> {
+            fn post_final(&self, _: &str, _: &str, _end: Option<i64>, _: &str, _: &[String]) -> Result<(), String> {
                 *self.0.lock().unwrap() += 1;
                 Ok(())
             }

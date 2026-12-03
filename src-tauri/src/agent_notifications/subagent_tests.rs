@@ -32,7 +32,7 @@ mod tests {
 
     struct Spy(std::sync::Mutex<Vec<String>>);
     impl RoomPoster for Spy {
-        fn post_final(&self, _s: &str, _a: &str, body: &str, _reply_to: &[String]) -> Result<(), String> {
+        fn post_final(&self, _s: &str, _a: &str, _end: Option<i64>, body: &str, _reply_to: &[String]) -> Result<(), String> {
             self.0.lock().unwrap().push(body.to_string());
             Ok(())
         }

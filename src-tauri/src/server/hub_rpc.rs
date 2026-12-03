@@ -184,14 +184,10 @@ fn dispatch_hub(req: &Request, notifications: Option<&crate::agent_notifications
                 return Err(RpcError::InvalidParams("a command must start with '/'".into()));
             }
             // Who sent it (board #274): the composer omits it (the human),
-            // `tmm send "@bob /compact"` passes the calling agent. An agent's
-            // command to itself is refused — it would be typed into the very
-            // turn that sent it — and `all` skips the sender for the same
-            // reason.
+            // `tmm send "@bob /compact"` passes the calling agent. `all` skips
+            // the sender: typed now, it would land in the very turn that sent it.
+            // A command to ITSELF passes only `delivery::self_command` (#67).
             let from = p.get("from").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).unwrap_or("human");
-            if agent == from {
-                return Err(RpcError::InvalidParams(format!("'{from}' cannot send a command to itself")));
-            }
             let ws = ws_of_project.clone();
             let panes = crate::tmux::list_panes(session).unwrap_or_default();
             // The room line's id exists before the typing (board #264): each
@@ -214,7 +210,7 @@ fn dispatch_hub(req: &Request, notifications: Option<&crate::agent_notifications
                 if !seen.insert(pane.window) || !pane.active {
                     continue;
                 }
-                if (agent != "all" && pane.window_name != agent) || pane.window_name == from {
+                if (agent != "all" && pane.window_name != agent) || (agent == "all" && pane.window_name == from) {
                     continue;
                 }
                 // Same managed-only gate as delivery: typing into a window the
@@ -226,6 +222,7 @@ fn dispatch_hub(req: &Request, notifications: Option<&crate::agent_notifications
                 let target = format!("{}:{}.{}", session, pane.window, pane.pane);
                 let backend = crate::projects::agents::detect_pane(ws.as_deref(), pane)
                     .and_then(|a| crate::backends::Backend::parse(a.backend));
+                if pane.window_name == from { crate::projects::delivery::self_command(from, backend, name, when_idle).map_err(RpcError::InvalidParams)?; }
                 // A command the APP runs for this backend (board #411: dsh has
                 // none of its own, so `/model`, `/effort` and `/new` change its
                 // definition or its session, and the next turn is the changed

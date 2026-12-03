@@ -16,6 +16,12 @@ pub(crate) const SWITCHES_INPUT_MODE: bool = false;
 /// delivery types every `@` as `＠` (`delivery::typed_form`).
 pub(crate) const AT_OPENS_FILE_PICKER: bool = true;
 
+/// The context commands an agent may schedule for itself (board #67, ruling 67-1): pi 1.7.0's docs, `/compact
+/// [instructions]` (docs/compaction.md) and `/new` "starts a new session"; neither opens a picker or asks to
+/// confirm, and this team types both into pi panes through `hub_command` (the leader, 2026-12-03 10:28: `/new` →
+/// "New session started").
+pub(crate) const CONTEXT_COMMANDS: &[&str] = &["/compact", "/new"];
+
 /// pi 1.5.0 `--thinking` (its cli docs): off, minimal, low, medium, high,
 /// xhigh, max. A model without reasoning forces `off` (measured).
 pub(crate) fn effort_values() -> &'static [&'static str] {

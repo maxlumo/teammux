@@ -51,8 +51,8 @@ mod tests {
         ).unwrap().trim().to_string();
         struct Real;
         impl RoomPoster for Real {
-            fn post_final(&self, session: &str, agent: &str, body: &str, reply_to: &[String]) -> Result<(), String> {
-                crate::server::post_final_for_test(session, agent, body, reply_to, |_, _| {})
+            fn post_final(&self, session: &str, agent: &str, _end: Option<i64>, body: &str, reply_to: &[String]) -> Result<(), String> {
+                crate::server::post_final_for_test(session, agent, _end, body, reply_to, |_, _| {})
             }
         }
         let hub = AgentNotificationHub::load_at(root.clone());

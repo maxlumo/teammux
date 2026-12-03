@@ -1590,7 +1590,7 @@ mod tests {
         super::super::adopt(&session, Some("rec-provider-test")).expect("adopt");
         struct Spy(std::sync::Mutex<Vec<(String, String, Vec<String>)>>);
         impl crate::agent_notifications::RoomPoster for Spy {
-            fn post_final(&self, _s: &str, agent: &str, body: &str, reply_to: &[String]) -> Result<(), String> {
+            fn post_final(&self, _s: &str, agent: &str, _end: Option<i64>, body: &str, reply_to: &[String]) -> Result<(), String> {
                 self.0.lock().unwrap().push((agent.into(), body.into(), reply_to.to_vec()));
                 Ok(())
             }

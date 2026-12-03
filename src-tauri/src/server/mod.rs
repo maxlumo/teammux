@@ -104,8 +104,8 @@ struct HubRoomPoster;
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 impl crate::agent_notifications::RoomPoster for HubRoomPoster {
-    fn post_final(&self, session: &str, agent: &str, body: &str, reply_to: &[String]) -> Result<(), String> {
-        post_final_with(session, agent, body, reply_to, |target, line| {
+    fn post_final(&self, session: &str, agent: &str, end: Option<i64>, body: &str, reply_to: &[String]) -> Result<(), String> {
+        post_final_with(session, agent, end, body, reply_to, |target, line| {
             hub_rpc::deliver_chat_line(session, target, line);
         })
     }
@@ -118,11 +118,15 @@ impl crate::agent_notifications::RoomPoster for HubRoomPoster {
 /// (board #404 round 6): when it cannot be written nothing is typed and the
 /// error is returned, so a numbered consumer retries the post.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn post_final_with(session: &str, agent: &str, body: &str, reply_to: &[String], mut deliver: impl FnMut(&str, &str)) -> Result<(), String> {
+fn post_final_with(session: &str, agent: &str, end: Option<i64>, body: &str, reply_to: &[String], mut deliver: impl FnMut(&str, &str)) -> Result<(), String> {
     // A failed project read is this post's Err (board #121), like a room that could
     // not be written: nothing stored, nothing typed, and the consumer retries.
     let room = hub_rpc::project_room(session)?;
-    let row = crate::projects::rooms::post_routed(&room, agent, body, reply_to)?;
+    // The final reply OF an end discharges that end, in the row's transaction (board #67); a notice none.
+    let row = match end {
+        Some(end) => crate::projects::rooms::post_routed_discharging(&room, &crate::projects::delivery::reply_id(end), agent, body, reply_to, end)?,
+        None => crate::projects::rooms::post_routed(&room, agent, body, reply_to)?,
+    };
     // Typed under the replying agent's label (board #20), like every typed
     // line; the row above keeps the physical sender and recipients.
     let names = crate::projects::names::names(session);
@@ -158,8 +162,8 @@ fn typed_reply(body: &str, seq: Option<i64>) -> String {
 
 /// `post_final_with` for tests outside this module (board #20).
 #[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
-pub(crate) fn post_final_for_test(session: &str, agent: &str, body: &str, reply_to: &[String], deliver: impl FnMut(&str, &str)) -> Result<(), String> {
-    post_final_with(session, agent, body, reply_to, deliver)
+pub(crate) fn post_final_for_test(session: &str, agent: &str, end: Option<i64>, body: &str, reply_to: &[String], deliver: impl FnMut(&str, &str)) -> Result<(), String> {
+    post_final_with(session, agent, end, body, reply_to, deliver)
 }
 
 #[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
@@ -177,13 +181,13 @@ mod reply_edge_tests {
         let mut typed = Vec::new();
         let out = {
             let _away = crate::projects::tests::ProjectsUnreadable::now();
-            super::post_final_with(&session, "dev", "done 121", &edge, |target, _| typed.push(target.to_string()))
+            super::post_final_with(&session, "dev", None, "done 121", &edge, |target, _| typed.push(target.to_string()))
         };
         assert!(out.is_err(), "{out:?}");
         assert!(typed.is_empty(), "nothing typed");
         assert!(bodies(&format!("proj:{session}")).is_empty(), "nothing in the defaulted room");
         assert!(bodies(&room).is_empty(), "nothing stored yet");
-        super::post_final_with(&session, "dev", "done 121", &edge, |target, _| typed.push(target.to_string())).unwrap();
+        super::post_final_with(&session, "dev", None, "done 121", &edge, |target, _| typed.push(target.to_string())).unwrap();
         let page = crate::projects::rooms::history_page(&room, None, 5);
         let rows = page["messages"].as_array().unwrap();
         assert_eq!(rows.len(), 1, "once");
@@ -201,7 +205,7 @@ mod reply_edge_tests {
         let session = format!("tmm-reply-rec-{}", uuid::Uuid::new_v4());
         let mut typed = Vec::new();
         let edge = vec!["lead".to_string(), "human".to_string()];
-        super::post_final_with(&session, "dev", "done", &edge, |target, line| typed.push((target.to_string(), line.to_string()))).unwrap();
+        super::post_final_with(&session, "dev", None, "done", &edge, |target, line| typed.push((target.to_string(), line.to_string()))).unwrap();
         assert_eq!(typed.iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>(), vec!["lead"], "never typed to the human");
         assert!(typed[0].1.ends_with("dev: [reply] done"));
         let room = super::hub_rpc::project_room(&session).unwrap();
@@ -221,7 +225,7 @@ mod reply_edge_tests {
         let long = format!("{}TAIL-SURVIVES", "y".repeat(10_000));
         let mut typed = Vec::new();
         let edge = vec!["lead".to_string()];
-        super::post_final_with(&session, "dev", &long, &edge, |_, line| typed.push(line.to_string())).unwrap();
+        super::post_final_with(&session, "dev", None, &long, &edge, |_, line| typed.push(line.to_string())).unwrap();
         let page = crate::projects::rooms::history_page(&room, None, 5);
         let row = &page["messages"][0];
         assert_eq!(row["body"].as_str().unwrap(), long, "stored whole");
@@ -236,7 +240,7 @@ mod reply_edge_tests {
         // Exactly at the budget: typed whole, no pointer.
         let mut typed = Vec::new();
         let fits = "z".repeat(6144);
-        super::post_final_with(&session, "dev", &fits, &edge, |_, line| typed.push(line.to_string())).unwrap();
+        super::post_final_with(&session, "dev", None, &fits, &edge, |_, line| typed.push(line.to_string())).unwrap();
         assert!(typed[0].ends_with(&format!("dev: [reply] {fits}")), "a reply within the budget is typed whole");
     }
 
@@ -253,12 +257,12 @@ mod reply_edge_tests {
         sql(format!("CREATE TEMP TRIGGER room404 BEFORE INSERT ON hub_msgs WHEN NEW.room = '{room}' BEGIN SELECT RAISE(ABORT, 'disk full'); END;"));
         let mut typed = Vec::new();
         let edge = vec!["lead".to_string()];
-        let out = super::post_final_with(&session, "dev", "done", &edge, |target, _| typed.push(target.to_string()));
+        let out = super::post_final_with(&session, "dev", None, "done", &edge, |target, _| typed.push(target.to_string()));
         sql("DROP TRIGGER room404;".into());
         assert!(out.is_err());
         assert!(typed.is_empty(), "nothing typed for a reply the room does not hold");
         assert_eq!(crate::projects::rooms::history_page(&room, None, 5)["messages"].as_array().map_or(0, |m| m.len()), 0);
-        super::post_final_with(&session, "dev", "done", &edge, |target, _| typed.push(target.to_string())).unwrap();
+        super::post_final_with(&session, "dev", None, "done", &edge, |target, _| typed.push(target.to_string())).unwrap();
         assert_eq!(typed, ["lead"]);
         assert_eq!(crate::projects::rooms::history_page(&room, None, 5)["messages"].as_array().unwrap().len(), 1);
     }
@@ -428,6 +432,10 @@ pub async fn start_with_socket_ready(
             }
         }
     };
+    // The room poster is in place BEFORE the hook consumer runs (board #67): a Stop retained across a
+    // restart is replayed by the consumer's first pass, and its reply is owed until a poster records it.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    notifications.set_room_poster(Arc::new(HubRoomPoster));
     tokio::spawn(notifications.clone().run());
 
     // Fold live tmux state back into the project declarations. Nobody
@@ -449,13 +457,7 @@ pub async fn start_with_socket_ready(
         #[cfg(unix)]
         crate::projects::tighten_existing();
         crate::projects::rooms::import_legacy();
-        // Inject the room poster so hook-sourced stop events can auto-post
-        // managed agents' final replies into the project chat room. The hub's
-        // message store is always there on desktop (state.db), so this no
-        // longer depends on a team bus being configured.
-        let poster: Arc<dyn crate::agent_notifications::RoomPoster> = Arc::new(HubRoomPoster);
-        notifications.set_room_poster(poster);
-        // The restore's tmux work, after the room poster is in place; its
+        // The restore's tmux work, after the room poster is in place (above, before the consumer); its
         // windows are held from their creation (restore_hold).
         if let Some((inputs, start)) = restore_start {
             // Bound to this gateway's server (board #140), on its own thread.
@@ -690,6 +692,9 @@ mod find_tests;
 #[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
 mod picker_hold_tests;
 
+#[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
+mod self_command_tests;
+
 #[cfg(test)]
 pub(super) mod test_util {
     use super::rpc::Request;
@@ -750,7 +755,9 @@ mod start_order {
             assert!(prepare < at(later), "the prepare is awaited before {later}");
         }
         let run = at("crate::projects::restore_run::continue_schedule(inputs, start)");
-        assert!(at("notifications.set_room_poster(poster);") < run, "the room poster is in place first");
+        assert!(at("notifications.set_room_poster(Arc::new(HubRoomPoster));") < run, "the room poster is in place first");
+        // Board #67: and before the hook consumer, whose first pass replays a retained Stop.
+        assert!(at("notifications.set_room_poster(Arc::new(HubRoomPoster));") < at("tokio::spawn(notifications.clone().run());"), "the poster before the consumer");
         assert!(start.contains("crate::tmux::spawn_bound(move || crate::projects::restore_run::continue_schedule(inputs, start));"), "on its own thread, bound to this gateway's server (#140)");
         assert!(!start.contains(".join()"), "never joined: the listener does not wait for the windows");
         assert!(!start[run..].starts_with("crate::projects::restore_run::continue_schedule(inputs, start)).await"), "never awaited");

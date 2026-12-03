@@ -218,6 +218,20 @@ impl Store {
         })
     }
 
+    /// `hub_append` of the final reply OF the end written as activity row `end`, and that end's DISCHARGE, in ONE
+    /// transaction (board #67, ruling 67-6): the end row's `via` goes from owes-reply to `REPLIED`, keyed by the
+    /// end it discharges and written only by this post; a purge or archive of the room row later changes nothing.
+    #[allow(clippy::too_many_arguments)]
+    pub fn hub_append_discharging(&self, room: &str, id: &str, ts: i64, sender: &str, to_json: &str, kind: &str, body: &str, end: i64) -> Result<HubMsg, String> {
+        let tx = self.conn.unchecked_transaction().map_err(|e| format!("begin: {e}"))?;
+        let msg = self.hub_append(room, id, ts, sender, to_json, kind, body)?;
+        self.conn
+            .execute("UPDATE activity SET via = ?2 WHERE id = ?1 AND via = ?3", rusqlite::params![end, super::REPLIED, crate::projects::telemetry::OWES_REPLY])
+            .map_err(|e| format!("discharge end {end}: {e}"))?;
+        tx.commit().map_err(|e| format!("commit: {e}"))?;
+        Ok(msg)
+    }
+
     /// One page of `room`'s messages, oldest first, walking backwards.
     /// `before_seq` is exclusive; `None` is the newest page. Returns
     /// `(messages, has_more, head_seq)` — `head_seq` is the room's newest seq.

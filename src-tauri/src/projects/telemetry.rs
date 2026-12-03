@@ -1105,16 +1105,12 @@ fn turn_fact_held_row(
 /// turn stays open.
 /// The store stamps it at its INSERT (board #414); a test that needs a
 /// chosen time dates it with `record_notification_at`.
-pub fn record_notification(session: &str, window: &str, kind: &str) {
-    let _ = notification(session, window, kind, None, EndQuality::Unknown, None);
-}
+pub fn record_notification(session: &str, window: &str, kind: &str) { let _ = notification(session, window, kind, None, EndQuality::Unknown, None, false); }
 
 /// `record_notification` at a time the test names (seconds): a dated fact,
 /// test-only by the compiler (board #414 review P2-A).
 #[cfg(test)]
-pub fn record_notification_at(session: &str, window: &str, kind: &str, at: u64) {
-    let _ = notification(session, window, kind, Some(at), EndQuality::Unknown, None);
-}
+pub fn record_notification_at(session: &str, window: &str, kind: &str, at: u64) { let _ = notification(session, window, kind, Some(at), EndQuality::Unknown, None, false); }
 
 /// `record_notification` for a stop whose reply the caller has already read
 /// (board #355): `Empty` = the whole reply was the CLI's placeholder, so the
@@ -1130,9 +1126,15 @@ pub fn record_notification_at(session: &str, window: &str, kind: &str, at: u64) 
 ///
 /// Returns the durable row the fact was written as (`None`: its write
 /// failed), for a restored window's first accepted fact (board #422).
-pub fn record_notification_with(session: &str, window: &str, kind: &str, quality: EndQuality) -> Option<i64> {
-    notification(session, window, kind, None, quality, None)
-}
+pub fn record_notification_with(session: &str, window: &str, kind: &str, quality: EndQuality) -> Option<i64> { notification(session, window, kind, None, quality, None, false) }
+
+/// The end hook's end (board #67): the fact, a failure's text, and whether it OWES the room its final reply, in ONE
+/// row (`via` = `OWES_REPLY`), so no end exists without its obligation; the reply's row (`delivery::reply_id`) discharges it.
+pub fn record_owing_end(session: &str, window: &str, kind: &str, quality: EndQuality, failure: Option<&str>, owes: bool) -> Option<i64> { notification(session, window, kind, None, quality, failure, owes) }
+/// The `via` of an end row that owes its reply (board #67).
+pub const OWES_REPLY: &str = "owes-reply";
+/// The window's latest end, by its durable row (`Some(0)`: its INSERT failed), `None` when it has none.
+pub fn end_row(session: &str, window: &str) -> Option<i64> { store().lock().unwrap().get(&(session.to_string(), window.to_string())).and_then(|r| r.end.as_ref().map(|_| r.end_row)) }
 
 /// The CLI's own id for the window's newest accepted prompt (board #39
 /// slice 2): codex 0.166.0's `UserPromptSubmit` carries `turn_id`, the id its
@@ -1171,19 +1173,15 @@ pub const PROVIDER_FAILED_DETAIL: &str = "provider_failed";
 /// (the column a missed end's detail uses, so a restart replays the detail),
 /// and the error's `text` on the window's record. The next end of any kind
 /// supersedes both.
-pub fn record_provider_failure(session: &str, window: &str, text: &str) -> Option<i64> {
-    notification(session, window, "failed", None, EndQuality::Unknown, Some(text))
-}
+pub fn record_provider_failure(session: &str, window: &str, text: &str) -> Option<i64> { notification(session, window, "failed", None, EndQuality::Unknown, Some(text), false) }
 
 /// `record_notification_with` at a time the test names. Test-only.
 #[cfg(test)]
-pub fn record_notification_with_at(session: &str, window: &str, kind: &str, at: u64, quality: EndQuality) {
-    let _ = notification(session, window, kind, Some(at), quality, None);
-}
+pub fn record_notification_with_at(session: &str, window: &str, kind: &str, at: u64, quality: EndQuality) { let _ = notification(session, window, kind, Some(at), quality, None, false); }
 
 /// `at`: `None` for the observed fact; `Some` only from a test's dated
 /// wrapper.
-fn notification(session: &str, window: &str, kind: &str, at: Option<u64>, quality: EndQuality, provider_error: Option<&str>) -> Option<i64> {
+fn notification(session: &str, window: &str, kind: &str, at: Option<u64>, quality: EndQuality, provider_error: Option<&str>, owes: bool) -> Option<i64> {
     let completed = kind == "completed";
     let kind_is_ask = matches!(kind, "permission_required" | "input_required");
     // ONE critical section (board #264, orchestrator 11:57): whether the
@@ -1197,7 +1195,7 @@ fn notification(session: &str, window: &str, kind: &str, at: Option<u64>, qualit
         .get(&(session.to_string(), window.to_string()))
         .is_some_and(|r| r.prompt.is_some() && r.prompt_seq > r.end_seq);
     let detail = if provider_error.is_some() { PROVIDER_FAILED_DETAIL.to_string() } else { String::new() };
-    let event = ("notif", kind.to_string(), detail, String::new(), Vec::new());
+    let event = ("notif", kind.to_string(), detail, if owes { OWES_REPLY.to_string() } else { String::new() }, Vec::new());
     let kind = kind.to_string();
     let mut fact_seq = 0;
     let (_, row) = turn_fact_held_row(&order, session, window, at.map(|secs| secs * 1000), |_| false, Some(event), |r, ts, seq| match kind.as_str() {
@@ -1652,11 +1650,13 @@ pub fn with_numbered<T>(producer: Option<(&str, &str)>, f: impl FnOnce() -> T) -
     out
 }
 
+/// Is the durable log on (always, outside a unit test that did not opt in, board #249)?
+pub fn persists() -> bool { !cfg!(test) || PERSIST_IN_TEST.with(|p| p.get()) }
 /// Is a numbered envelope of exactly this window — or an envelope of a
 /// restored window's generation — being consumed on this thread, with the
 /// durable log on? Its prompt settles in one transaction.
 fn numbered_persists(session: &str, window: &str) -> bool {
-    (!cfg!(test) || PERSIST_IN_TEST.with(|p| p.get()))
+    persists()
         && (NUMBERED.with(|n| n.borrow().as_ref().is_some_and(|(s, w, _)| s == session && w == window)) || generation_for(session, window).is_some())
 }
 

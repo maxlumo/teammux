@@ -1430,6 +1430,10 @@ pub(crate) fn command_echo(_name: &str, _args: &str) -> Option<String> {
     None
 }
 
+/// The context commands an agent may schedule for itself (board #67), measured with #45 on codex-cli
+/// 0.166.0 (below). NOT `/new`: its picker waits for a person, so it never completes alone.
+pub(crate) const CONTEXT_COMMANDS: &[&str] = &["/compact", "/clear"];
+
 /// The fact that shows the reset command `name` took effect (board #45),
 /// measured 2026-11-06 on codex-cli 0.166.0 (scratch gateway, a hook spy):
 /// `/clear` writes a new thread-writer lock ~0.3 s after its Enter and fires

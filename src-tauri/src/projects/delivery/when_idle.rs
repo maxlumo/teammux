@@ -16,12 +16,59 @@ use super::*;
 /// (#38) or held by a restore (#422), and a CLI that loses typed text is
 /// ready (#404). Asked under the window lock.
 fn command_idle(session: &str, window: &str) -> bool {
-    telemetry::turn_known(session, window)
+    !reply_owed(session, window)
+        && telemetry::turn_known(session, window)
         && strict_occupied(session, window) != Some(true)
         && !telemetry::turn_busy(session, window)
         && telemetry::in_flight_row(session, window).is_none()
         && !super::super::restore_hold::held(session, window)
         && !starting(session, window)
+}
+
+/// Does the window's latest end still owe its final reply to the room (board #67, rulings 67-2 to 67-6)? The
+/// end hook writes the end fact, posts the reply, then flushes; a competing flush (the feed read's `flush_idle`,
+/// the capture tick, the start flush) between the two typed a held command before the reply was recorded.
+/// DERIVED from one durable fact, keyed by the end: the end's own row carries the OBLIGATION
+/// (`telemetry::record_owing_end`, `via` = `OWES_REPLY`, the end fact's one INSERT), and the post made for THAT
+/// end discharges it in the room row's transaction (`via` → `REPLIED`, `rooms::post_routed_discharging`). No
+/// other post (a provider notice, any `None`) writes a discharge, and the transcript row is never read, so a
+/// purge or archive changes nothing. An owing end whose row could not be written publishes nothing (the turn
+/// stays as it was); a store that cannot be read counts as owed; with no durable log at all (a unit test that
+/// did not opt in) nothing is owed.
+fn reply_owed(session: &str, window: &str) -> bool {
+    let Some(row) = telemetry::end_row(session, window).filter(|_| telemetry::persists()) else { return false };
+    super::super::with_store(|s| s.activity_via(row)).map_or(true, |via| via.as_deref() == Some(telemetry::OWES_REPLY))
+}
+
+/// The room id of the final reply of the end written as activity row `row` (board #67).
+pub fn reply_id(row: i64) -> String {
+    format!("reply-{row}")
+}
+
+/// May `from` send the `/command` `name` to ITSELF (board #67)? Only a context command its backend
+/// declares (`Backend::context_commands`), and only with `--when-idle`: typed now it would land in the
+/// very turn that sent it. Held, it is typed at the window's idle edge after that turn has ended and its
+/// reply is recorded (`command_idle`); if the window is already idle (a detached script that inherited
+/// `TMM_AGENT`), that is now. The guard's words live here, for `hub_command` and `tmm send` alike.
+pub fn self_command(from: &str, backend: Option<crate::backends::Backend>, name: &str, when_idle: bool) -> Result<(), String> {
+    let declared = backend.map(|b| b.context_commands()).unwrap_or(&[]);
+    if !when_idle {
+        return Err(self_refusal(from));
+    }
+    if declared.contains(&name) {
+        return Ok(());
+    }
+    let cli = backend.map(|b| b.name()).unwrap_or("its CLI");
+    Err(if declared.is_empty() {
+        format!("'{from}' cannot send {name} to itself: {cli} declares no context command an agent can schedule for itself")
+    } else {
+        format!("'{from}' cannot send {name} to itself: only its context commands ({}) can wait for its own idle edge", declared.join(", "))
+    })
+}
+
+/// The refusal of a command an agent sends to itself without `--when-idle`, naming the form that works.
+pub fn self_refusal(from: &str) -> String {
+    format!("'{from}' cannot send a command to itself now: it would be typed into this turn; a context command waits for the turn's end: tmm send \"@{from} /compact\" --when-idle")
 }
 
 /// What `command_when_idle` did with one window's command.
@@ -761,5 +808,220 @@ mod tests {
         assert_eq!(held_lines(&s, "cl").len(), 2, "the new CLI's startup is no compaction");
         command_session_started(&s, "cl", Some("compact"), Some(t + 1));
         assert_eq!(held_lines(&s, "cl"), [(brief.to_string(), None)], "compaction's own SessionStart releases it");
+    }
+
+    /// Board #67: a real tmux window `dev` (claude) in a managed home, the real hook consumer with the durable
+    /// log ON (the owed reply is derived from the end's row and the reply's room row), and a poster that first
+    /// runs a COMPETING flush (the feed read's `flush_idle`, the capture tick) and then answers the next of
+    /// `posts`: `Ok` writes the real room row under the id it is given, `Err` is a room write that failed. The
+    /// order "end fact → competing flush → reply" is made, not raced. A `/compact` is held for `dev` by another
+    /// sender while its turn runs (`start`).
+    struct OrderRig { session: String, root: std::path::PathBuf, pane_id: String, n: std::cell::Cell<u32>, gate: std::sync::Arc<Gate>, hub: crate::agent_notifications::AgentNotificationHub, held: i64, _t: Teardown }
+    struct Gate(String, Mutex<Vec<String>>, Mutex<Vec<Result<(), String>>>);
+    impl crate::agent_notifications::RoomPoster for Gate {
+        fn post_final(&self, session: &str, agent: &str, end: Option<i64>, body: &str, reply_to: &[String]) -> Result<(), String> {
+            super::super::flush_idle(&self.0);
+            let answer = self.2.lock().unwrap().remove(0);
+            let mut log = self.1.lock().unwrap();
+            log.extend(typed().into_iter().map(|t| format!("typed {t}")));
+            log.push(if answer.is_ok() { "reply recorded".into() } else { "reply refused".into() });
+            answer?;
+            crate::server::post_final_for_test(session, agent, end, body, reply_to, |_, _| {})
+        }
+    }
+    struct Teardown(String, Vec<std::path::PathBuf>);
+    impl Drop for Teardown {
+        fn drop(&mut self) {
+            telemetry::PERSIST_IN_TEST.with(|p| p.set(false));
+            let _ = std::process::Command::new("tmux").args(["kill-session", "-t", &format!("={}", self.0)]).status();
+            for d in &self.1 { let _ = std::fs::remove_dir_all(d); }
+        }
+    }
+    impl OrderRig {
+        fn start(posts: Vec<Result<(), String>>) -> OrderRig {
+            use serde_json::json;
+            crate::projects::tests::use_test_store();
+            telemetry::PERSIST_IN_TEST.with(|p| p.set(true));
+            fake();
+            let session = format!("tmm-67-order-{}", uuid::Uuid::new_v4());
+            let ws = crate::config::test_scratch("tmm-67-order-ws");
+            std::fs::create_dir_all(ws.join(".tmm/agents/dev")).unwrap();
+            std::fs::write(ws.join(".tmm/agents/dev/launch.json"), json!({ "backend": "claude", "input_mode": "queue", "cmd": "x" }).to_string()).unwrap();
+            let made = std::process::Command::new("tmux").args(["new-session", "-d", "-s", &session, "-n", "dev", "-c", &ws.to_string_lossy(), "sleep 60"]).status();
+            assert!(made.map(|s| s.success()).unwrap_or(false), "a tmux server is required");
+            let root = crate::config::test_scratch("tmm-67-order-hub");
+            let _t = Teardown(session.clone(), vec![ws.clone(), root.clone()]);
+            assert!(crate::projects::adopt(&session, Some("order-67")).is_ok());
+            let pane_id = String::from_utf8(std::process::Command::new("tmux").args(["display-message", "-p", "-t", &session, "#{pane_id}"]).output().unwrap().stdout).unwrap().trim().to_string();
+            let gate = std::sync::Arc::new(Gate(session.clone(), Mutex::new(Vec::new()), Mutex::new(posts)));
+            let hub = Self::hub(&root, Some(&gate));
+            let mut rig = OrderRig { session, root, pane_id, n: std::cell::Cell::new(0), gate, hub, held: 0, _t };
+            rig.feed(json!({"hook_event_name": "UserPromptSubmit", "prompt": "[tmm chat 2026-12-03 10:50] lead: @dev a task", "session_id": "c1"}));
+            assert!(telemetry::turn_busy(&rig.session, "dev"), "control: the turn runs");
+            let target = super::super::agent_target(&rig.session, "dev").expect("dev is a managed agent window");
+            rig.held = waiting(command_when_idle(&rig.session, "dev", &target, "/compact", "m1"));
+            rig
+        }
+        fn hub(root: &std::path::Path, gate: Option<&std::sync::Arc<Gate>>) -> crate::agent_notifications::AgentNotificationHub {
+            let hub = crate::agent_notifications::AgentNotificationHub::load_at(root.to_path_buf());
+            if let Some(gate) = gate { hub.set_room_poster(gate.clone()); }
+            hub
+        }
+        fn feed(&self, payload: serde_json::Value) {
+            self.n.set(self.n.get() + 1);
+            let env = serde_json::json!({"backend": "claude", "pane_id": self.pane_id, "payload": payload});
+            std::fs::write(self.root.join("inbox").join(format!("{}-ev.json", self.n.get())), serde_json::to_vec(&env).unwrap()).unwrap();
+            self.hub.consume_inbox();
+        }
+        fn stop(&self, reply: &str) {
+            self.feed(serde_json::json!({"hook_event_name": "Stop", "last_assistant_message": reply, "session_id": "c1"}));
+        }
+        fn seen(&self) -> Vec<String> {
+            self.gate.1.lock().unwrap().clone()
+        }
+        /// The final replies of `dev` in the room: exactly what a reader sees.
+        fn replies(&self) -> usize {
+            let room = crate::projects::rooms::session_room(&self.session).unwrap();
+            let page = crate::projects::rooms::history_page(&room, None, 50);
+            page["messages"].as_array().unwrap().iter().filter(|m| m["from"] == "dev" && m["body"] == "done").count()
+        }
+    }
+
+    /// Ruling 67-2 (validator-2 note 4): the end hook writes the end fact, then posts the final reply, then
+    /// flushes; a competing flush between the fact and the post must not type a held command first.
+    /// Measured red on bdeb9994: the poster saw `typed /compact` before the reply.
+    #[test]
+    fn a_held_command_is_not_typed_between_the_end_fact_and_the_final_reply() {
+        let rig = OrderRig::start(vec![Ok(())]);
+        rig.stop("done");
+        assert_eq!(rig.seen(), ["reply recorded"], "nothing typed between the end fact and the reply");
+        assert_eq!((rig.replies(), typed()), (1, vec!["/compact".to_string()]), "one reply, then one command");
+    }
+
+    /// Ruling 67-4 (A), only the DISCHARGE fails once (the reply's room row is not written; every other write
+    /// works): the end stays owed, its tail is retried by the next pass, no flush types the command meanwhile,
+    /// and the retry writes the row: exactly one room reply, then one command.
+    #[test]
+    fn a_failed_reply_keeps_the_command_held_until_its_retry_records_it() {
+        let rig = OrderRig::start(vec![Err("the room is read-only".into()), Ok(())]);
+        rig.stop("done");
+        assert_eq!(rig.seen(), ["reply refused"], "the competing flush typed nothing");
+        super::super::flush_idle(&rig.session);
+        assert!(typed().is_empty(), "the reply is owed: nothing typed by any flush: {:?}", typed());
+        assert_eq!((rig.replies(), telemetry::held_rows(&rig.session, "dev").len()), (0, 1), "no reply yet; the command WAITS, cancellable");
+        rig.hub.consume_inbox();
+        assert_eq!(rig.seen(), ["reply refused", "reply recorded"], "the retry posted the same tail, and its flush still typed nothing first");
+        assert_eq!((rig.replies(), typed()), (1, vec!["/compact".to_string()]), "exactly one room reply, then one command");
+    }
+
+    /// Ruling 67-4 (A), only the MARK fails once (the end's row, which carries its obligation, is not written;
+    /// a SQLite trigger refuses that one INSERT): nothing is published as recorded, nothing is posted or typed,
+    /// and the envelope is kept; the next pass writes end + obligation, posts the reply, then one command.
+    #[test]
+    fn a_failed_owed_end_records_nothing_until_its_retry() {
+        let rig = OrderRig::start(vec![Ok(())]);
+        let trigger = "temp.fail_owed_end";
+        telemetry::exec_test_sql(&format!("CREATE TEMP TRIGGER {} BEFORE INSERT ON activity WHEN NEW.via = '{}' BEGIN SELECT RAISE(ABORT, 'test: the end row failed'); END;", trigger.trim_start_matches("temp."), telemetry::OWES_REPLY));
+        rig.stop("done");
+        telemetry::exec_test_sql(&format!("DROP TRIGGER {trigger};"));
+        assert!(rig.seen().is_empty() && typed().is_empty(), "nothing posted or typed: {:?} {:?}", rig.seen(), typed());
+        // Ruling 67-5 (1), validator-2's control: nothing is published in memory either.
+        assert!(telemetry::turn_busy(&rig.session, "dev"), "the turn stays busy: no end edge from a write that did not happen");
+        assert_eq!(telemetry::end_row(&rig.session, "dev"), None, "and no end at all");
+        super::super::flush_idle(&rig.session);
+        assert!(typed().is_empty(), "a competing flush types nothing: the end that owes is not written");
+        assert_eq!(rig.replies(), 0);
+        rig.hub.consume_inbox();
+        assert_eq!(rig.seen(), ["reply recorded"], "the retry recorded the end and posted once");
+        assert_eq!((rig.replies(), typed()), (1, vec!["/compact".to_string()]), "exactly one room reply, then one command");
+    }
+
+    /// Ruling 67-3 (b): the gateway dies between the end fact and the post (`crash_at("after_end")`); a new
+    /// hub (the restart) and the start flush type nothing, because the obligation is the end's durable row and
+    /// the room has no reply for it; the replayed Stop posts, then exactly one command.
+    #[test]
+    fn a_restart_between_the_end_fact_and_the_reply_types_nothing_until_the_replay_posts() {
+        let mut rig = OrderRig::start(vec![Ok(())]);
+        crate::agent_notifications::crash_next_for_test("after_end");
+        rig.stop("done");
+        assert!(rig.seen().is_empty(), "control: the gateway died before the post");
+        let row = telemetry::end_row(&rig.session, "dev").expect("the end is recorded");
+        let via = crate::projects::with_store(|st| st.activity_via(row)).unwrap();
+        assert_eq!(via.as_deref(), Some(telemetry::OWES_REPLY), "the obligation is the end row's own column");
+        rig.hub = OrderRig::hub(&rig.root, Some(&rig.gate));
+        super::super::flush_on_start();
+        super::super::flush_idle(&rig.session);
+        assert!(typed().is_empty(), "after the restart nothing is typed before the replay: {:?}", typed());
+        rig.hub.consume_inbox();
+        assert_eq!(rig.seen(), ["reply recorded"], "the replayed end posted, nothing typed before it");
+        assert_eq!((rig.replies(), typed()), (1, vec!["/compact".to_string()]), "one room reply, then one command");
+    }
+
+    /// Ruling 67-4, added (validator-2's startup case): a retained end with a reply consumed while NO poster is
+    /// installed is owed, never acknowledged unposted: kept, nothing typed; once the poster is in, one room
+    /// reply, then one command.
+    #[test]
+    fn a_reply_with_no_poster_installed_is_owed_until_one_records_it() {
+        let mut rig = OrderRig::start(vec![Ok(())]);
+        rig.hub = OrderRig::hub(&rig.root, None);
+        rig.stop("done");
+        super::super::flush_on_start();
+        super::super::flush_idle(&rig.session);
+        assert!(typed().is_empty() && rig.replies() == 0, "owed: nothing typed, nothing posted: {:?}", typed());
+        assert_eq!(std::fs::read_dir(rig.root.join("inbox")).unwrap().count(), 1, "the Stop stays in the inbox");
+        rig.hub.set_room_poster(rig.gate.clone());
+        rig.hub.consume_inbox();
+        assert_eq!((rig.replies(), typed()), (1, vec!["/compact".to_string()]), "one room reply, then one command");
+    }
+
+    /// Ruling 67-5 (2), validator-2's note 41: the discharge is its own durable fact, written in the reply's
+    /// room-row transaction, never the transcript row: after one reply and one command, PURGING that reply
+    /// (`hub_msg_purge`'s `rooms::delete_messages`, "forgets them for good") changes nothing: a new context
+    /// command to the idle agent is typed at once, and a start flush after the purge types nothing extra.
+    #[test]
+    fn a_purged_reply_stays_discharged() {
+        let rig = OrderRig::start(vec![Ok(())]);
+        rig.stop("done");
+        assert_eq!((rig.replies(), typed()), (1, vec!["/compact".to_string()]), "control: one reply, one command");
+        cancel_command(&rig.session, rig.held, "human").expect("the typed /compact stops waiting for its effect");
+        let room = crate::projects::rooms::session_room(&rig.session).unwrap();
+        let row = telemetry::end_row(&rig.session, "dev").unwrap();
+        assert_eq!(crate::projects::rooms::delete_messages(&room, &[reply_id(row)]).unwrap(), 1, "the reply is purged");
+        assert_eq!(rig.replies(), 0);
+        super::super::flush_on_start();
+        assert_eq!(typed(), ["/compact"], "a start flush after the purge types nothing extra");
+        let target = super::super::agent_target(&rig.session, "dev").unwrap();
+        assert_eq!(command_when_idle(&rig.session, "dev", &target, "/clear", "m9"), Ok(WhenIdle::Typed), "the idle agent gets a new command at once");
+        assert_eq!(typed(), ["/compact", "/clear"]);
+    }
+
+    /// Ruling 67-6, validator-2's note 49 (measured red at 68f64eb5): the discharge is keyed by the END and
+    /// written only by the post made for it. A delayed provider notice posted after this end's reply, through
+    /// the same production poster (`end: None`), leaves the end discharged: its row reads `REPLIED`, a start
+    /// flush types nothing extra, and a new command to the idle agent is typed at once.
+    #[test]
+    fn a_notice_posted_after_an_ends_reply_leaves_that_end_discharged() {
+        let rig = OrderRig::start(vec![Ok(())]);
+        rig.stop("done");
+        assert_eq!((rig.replies(), typed()), (1, vec!["/compact".to_string()]), "control: one reply, one command");
+        let row = telemetry::end_row(&rig.session, "dev").unwrap();
+        let via = || crate::projects::with_store(|st| st.activity_via(row)).unwrap();
+        assert_eq!(via().as_deref(), Some(crate::projects::store::REPLIED), "the end's own row is discharged");
+        cancel_command(&rig.session, rig.held, "human").expect("the typed /compact stops waiting for its effect");
+        crate::server::post_final_for_test(&rig.session, "dev", None, "provider notice", &["human".to_string()], |_, _| {}).expect("the notice is posted");
+        assert_eq!(via().as_deref(), Some(crate::projects::store::REPLIED), "a post for no end writes no discharge");
+        super::super::flush_on_start();
+        assert_eq!(typed(), ["/compact"], "a start flush types nothing extra");
+        let target = super::super::agent_target(&rig.session, "dev").unwrap();
+        assert_eq!(command_when_idle(&rig.session, "dev", &target, "/clear", "m9"), Ok(WhenIdle::Typed), "the idle agent gets a new command at once");
+    }
+
+    /// Ruling 67-3 (c): an end with no reply at all (nothing to post) releases the command at its flush.
+    #[test]
+    fn an_end_with_no_reply_releases_the_held_command() {
+        let rig = OrderRig::start(vec![]);
+        rig.stop("");
+        assert!(rig.seen().is_empty(), "nothing was posted");
+        assert_eq!(typed(), ["/compact"], "released by the end's own flush");
     }
 }
