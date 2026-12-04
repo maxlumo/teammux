@@ -12,6 +12,7 @@ export const FLAGS = [
   ['--remote-debugging-pipe', 'the protocol over fds 3/4: no port'],
   ['--no-sandbox', "the runner's container gives Chrome no user namespace for its own sandbox; the page is a local fixture and the container has no network"],
   ['--disable-gpu', 'software rendering only'],
+  ['--disable-dev-shm-usage', "the renderers' shared memory in /tmp, not the container's 64 MB /dev/shm, which ran out and crashed the renderer (board #194)"],
   ['--no-first-run', 'no first-run work in the private profile'],
 ];
 
