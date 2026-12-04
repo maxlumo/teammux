@@ -143,6 +143,7 @@ pnpm test                # Frontend + dev-script tests (node --test; see docs/co
 pnpm run check           # svelte-check: type-checks .ts/.svelte.ts/.svelte files
 pnpm run check:android   # cargo check of the Rust lib for the phone (aarch64-linux-android); every src-tauri change
 pnpm run check:mac       # cargo check --tests for aarch64-apple-darwin, both feature sets, in the isolated runner; every src-tauri change
+pnpm run test:browser    # the editor's save result measured in a pinned headless Chrome, in the isolated runner; every merge, and every AgentsPage/CSS change (testing.md § test:browser)
 pnpm run build:server    # web UI (vite build) + server + tmm with it embedded (embed-ui), no webview needed (release)
 pnpm run dev:server     # standalone WS server (pair with `pnpm run dev`)
 pnpm run test:rust       # Rust tests, sequential (needs tmux running)

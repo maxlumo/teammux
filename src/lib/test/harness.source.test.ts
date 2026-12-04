@@ -48,7 +48,9 @@ test('the render tier is ONE process: every *.render.ts suite is collected by re
   // process: scripts/vite-config.test.ts (board #393) runs the dev server's real file
   // watcher in middleware mode on a scratch root — no port, no socket, no component —
   // to prove a changed build-output .html is not reported (Vite turns it into a reload).
-  assert.deepEqual(creators, ['scripts/vite-config.test.ts', 'src/lib/test/ssr.ts'], 'createServer( exists once for the render tier, in the helper (plus the watcher test)');
+  // scripts/browser/agents-save.mjs (board #93) is node:http's createServer, not Vite's: it
+  // serves test:browser's built page to a real Chrome inside the isolated runner, never a render suite.
+  assert.deepEqual(creators, ['scripts/browser/agents-save.mjs', 'scripts/vite-config.test.ts', 'src/lib/test/ssr.ts'], 'createServer( exists once for the render tier, in the helper (plus the watcher test and test:browser\'s page server)');
   const strays = files('src', 'scripts').filter((f) => f.endsWith('.render.test.ts'));
   assert.deepEqual(strays, [], 'no component owns a render PROCESS of its own — a *.render.test.ts is a stray');
   const suites = files('src').filter((f) => f.endsWith('.render.ts'));

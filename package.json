@@ -25,6 +25,7 @@
     "build:server": "vite build && cargo build --manifest-path src-tauri/Cargo.toml --no-default-features --features embed-ui --release --bins",
     "dev:server": "node scripts/preflight.mjs server && cargo run --manifest-path src-tauri/Cargo.toml --no-default-features --release --bin server",
     "test:rust": "node scripts/test-rust.mjs",
+    "test:browser": "node scripts/browser-check.mjs",
     "test:e2e:docker": "node scripts/e2e-docker.mjs",
     "test:live:docker": "node scripts/live-docker.mjs",
     "build:all": "pnpm run build && pnpm run tauri:build && pnpm exec tauri android build --target aarch64 --apk",

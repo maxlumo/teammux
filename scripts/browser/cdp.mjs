@@ -1,0 +1,98 @@
+// The smallest Chrome DevTools Protocol client this repository's browser checks need (board #93):
+// node built-ins only, the browser driven over --remote-debugging-pipe (fd 3 in, fd 4 out, one JSON
+// message per NUL), so it opens no port. One browser; each case gets its own browser context.
+import { spawn } from 'node:child_process';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+/** The flags, each with its reason (logged by the caller). */
+export const FLAGS = [
+  ['--headless', 'no display in the runner'],
+  ['--remote-debugging-pipe', 'the protocol over fds 3/4: no port'],
+  ['--no-sandbox', "the runner's container gives Chrome no user namespace for its own sandbox; the page is a local fixture and the container has no network"],
+  ['--disable-gpu', 'software rendering only'],
+  ['--no-first-run', 'no first-run work in the private profile'],
+];
+
+/** Start `binary`; resolves to { send, close, page }. `answerMs`: how long one request may go unanswered. */
+export function launch(binary, { answerMs = 15_000 } = {}) {
+  const profile = mkdtempSync(join(tmpdir(), 'browser-check-'));
+  const proc = spawn(binary, [...FLAGS.map(([f]) => f), `--user-data-dir=${profile}`, 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe', 'pipe', 'pipe'] });
+  let buf = Buffer.alloc(0), id = 0, stderr = '', lost = null, exited = false;
+  const waiting = new Map();
+  // The TRANSPORT ends once, by name: the protocol pipe broke or reached its end (EPIPE, ECONNRESET,
+  // EOF), or the process exited or could not start. Every request in flight and every later one is
+  // refused with that reason. The PROCESS is a separate fact (`ended`).
+  const lose = (why) => {
+    if (lost) return;
+    lost = new Error(`the browser is gone (${why})${stderr.trim() ? `: ${stderr.trim()}` : ''}`);
+    for (const w of waiting.values()) { clearTimeout(w.timer); w.rej(lost); }
+    waiting.clear();
+  };
+  const ended = new Promise((res) => {
+    proc.once('exit', (code, signal) => { exited = true; lose(signal ? `signal ${signal}` : `exit ${code}`); res(); });
+    proc.once('error', (e) => { exited = proc.pid === undefined; lose(e.code ?? e.message); if (exited) res(); });
+  });
+  proc.stderr.on('data', (d) => { stderr = (stderr + d).slice(-2000); });
+  proc.stdio[3].on('error', (e) => lose(`its protocol pipe broke: ${e.code ?? e.message}`));
+  proc.stdio[4].on('error', (e) => lose(`its protocol pipe broke: ${e.code ?? e.message}`));
+  proc.stdio[4].on('end', () => lose('its protocol pipe closed'));
+  proc.stdio[4].on('data', (d) => {
+    buf = Buffer.concat([buf, d]);
+    for (let i; (i = buf.indexOf(0)) >= 0; buf = buf.subarray(i + 1)) {
+      const m = JSON.parse(buf.subarray(0, i).toString());
+      const w = m.id && waiting.get(m.id);
+      if (!w) continue;
+      waiting.delete(m.id);
+      clearTimeout(w.timer);
+      if (m.error) w.rej(new Error(`${w.method}: ${m.error.message}`)); else w.res(m.result);
+    }
+  });
+  const send = (method, params = {}, sessionId) => new Promise((res, rej) => {
+    if (lost) return rej(lost);
+    const m = { id: ++id, method, params, ...(sessionId ? { sessionId } : {}) };
+    // A request left unanswered fails by name, never waited on until the runner's limit. It fails
+    // ITSELF only: a hung page fails its case, and the next case gets a fresh context.
+    const timer = setTimeout(() => { waiting.delete(m.id); rej(new Error(`no answer to ${method} in ${answerMs} ms`)); }, answerMs);
+    waiting.set(m.id, { res, rej, method, timer });
+    proc.stdio[3].write(`${JSON.stringify(m)}\0`);
+  });
+  /** Ends the transport and the owned process, and resolves once the process is gone. */
+  const close = () => {
+    lose('closed');
+    if (!exited) proc.kill('SIGKILL');
+    return ended;
+  };
+  /** A fresh browser context with one page at `width`×`height` (touch: a phone). */
+  async function page({ width, height, touch }) {
+    const { browserContextId } = await send('Target.createBrowserContext');
+    const { targetId } = await send('Target.createTarget', { url: 'about:blank', browserContextId });
+    const { sessionId: s } = await send('Target.attachToTarget', { targetId, flatten: true });
+    await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: touch }, s);
+    await send('Emulation.setTouchEmulationEnabled', { enabled: touch, maxTouchPoints: touch ? 5 : 1 }, s);
+    // The page's own errors, kept for a failed case's report.
+    await send('Page.addScriptToEvaluateOnNewDocument', { source: "window.__errors=[];addEventListener('error',(e)=>__errors.push(String(e.message||e.target?.src)),true);addEventListener('unhandledrejection',(e)=>__errors.push(String(e.reason)))" }, s);
+    const evaluate = async (expression) => {
+      const r = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }, s);
+      if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text);
+      return r.result.value;
+    };
+    return {
+      evaluate,
+      goto: (url) => send('Page.navigate', { url }, s),
+      /** The page as it is drawn now, a PNG's bytes (a failed case's evidence). */
+      screenshot: async () => Buffer.from((await send('Page.captureScreenshot', { format: 'png' }, s)).data, 'base64'),
+      /** Poll `expression` until it is truthy (25 ms steps, `ms` at most); its value, or a named failure. */
+      async until(expression, what, ms = 10_000) {
+        for (const end = Date.now() + ms; Date.now() < end; await new Promise((r) => setTimeout(r, 25))) {
+          const v = await evaluate(expression).catch(() => null);
+          if (v) return v;
+        }
+        throw new Error(`timed out after ${ms} ms waiting for ${what}`);
+      },
+      close: () => send('Target.disposeBrowserContext', { browserContextId }),
+    };
+  }
+  return { send, close, page };
+}

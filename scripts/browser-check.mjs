@@ -1,0 +1,140 @@
+#!/usr/bin/env node
+// `pnpm run test:browser` (board #93): the editor's save result, MEASURED in a real browser.
+//
+// The incident (#90 round 2, 2026-11-09): a mount test passed while the "saved, but not applied" alert
+// was in the DOM and hidden in an 850 px desktop pane; only validator's Chromium rig, kept in an ignored
+// temp/, saw it. This is that rig, retained: the real AgentsPage and stylesheet against a mocked RPC,
+// 4 layouts × 2 outcomes (scripts/browser/agents-save.mjs). Mocked-RPC browser evidence, not a device.
+//
+// Two steps, as check:mac:
+//   1. on the HOST, the pinned browser is used as a prepared set, or prepared once from the pinned
+//      local image (docker create + cp, offline). Nothing is skipped: no image, no set or another
+//      browser version fails by name with the one instruction that fixes it;
+//   2. in scripts/isolated.mjs (no network, private HOME), the set mounted read-only by --ro: one Vite
+//      build of the fixture page, then the cases.
+// `--control round2` (on demand, never in the gate) builds the page with #90 round 2's alert placement
+// put back; reduced-850 must then fail by name.
+import { spawnSync } from 'node:child_process';
+import { existsSync, realpathSync, writeFileSync } from 'node:fs';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { ensureSet, Refusal } from './mac-check.mjs';
+import { insideRunner } from './isolation-guard.mjs';
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+export const DIR_ENV = 'TEAMMUX_BROWSER_DIR';
+export const DEFAULT_DIR = '/opt/dlami/nvme/work/teammux/browser';
+/** The pinned browser: Chrome for Testing's headless shell inside this image, by digest. */
+export const IMAGE = 'mcr.microsoft.com/playwright:v1.60.0-noble@sha256:9bd26ad900bb5e0f4dee75839e957a89ae89c2b7ab1e76050e559790e946b948';
+export const IN_IMAGE = '/ms-playwright/chromium_headless_shell-1223/chrome-headless-shell-linux64';
+export const PINNED = 'HeadlessChrome/148.0.7778.96';
+export const KEY = 'chrome-headless-shell-148.0.7778.96';
+const BINARY = 'chrome-headless-shell';
+const say = (line) => console.error(`[test:browser] ${line}`);
+
+/** Where the prepared sets live: $TEAMMUX_BROWSER_DIR, else the default (rebuildable data on this host's NVMe). */
+export function setsRoot({ env = process.env } = {}) {
+  const v = env[DIR_ENV];
+  if (v === undefined || v === '') return DEFAULT_DIR;
+  if (!isAbsolute(v) || /[:,"\\]/u.test(v)) throw new Refusal(`${DIR_ENV} must be an absolute path with no ':', ',', '"' or '\\': ${JSON.stringify(v)}`);
+  return v;
+}
+
+/** The host step: the set, used or prepared from the pinned image. */
+export async function prepare({ env = process.env, docker = (args) => spawnSync('docker', args, { encoding: 'utf8' }) } = {}) {
+  const set = await ensureSet(setsRoot({ env }), KEY, 'browser', (stage) => {
+    if (docker(['image', 'inspect', '--format', '{{.Id}}', IMAGE]).status !== 0) {
+      throw new Refusal(`the pinned browser image is not on this host: run \`docker pull ${IMAGE}\` once (it needs the network)`);
+    }
+    const made = docker(['create', IMAGE]);
+    if (made.status !== 0) throw new Refusal(`docker create ${IMAGE} failed: ${made.stderr.trim()}`);
+    const id = made.stdout.trim();
+    try {
+      const cp = docker(['cp', `${id}:${IN_IMAGE}`, join(stage, 'chrome')]);
+      if (cp.status !== 0) throw new Refusal(`docker cp of the browser failed: ${cp.stderr.trim()}`);
+    } finally {
+      docker(['rm', id]);
+    }
+  });
+  if (!existsSync(join(set.dir, 'chrome', BINARY))) throw new Refusal(`${set.dir} holds no ${BINARY}: remove it and run again`);
+  return set;
+}
+
+/** #90 round 2's placement of the save-result alert, put back in the page's source (the on-demand red
+ * control). Refuses, by name, when the two lines are no longer exactly where #90 left them. */
+export function round2Placement(code) {
+  const lines = [['{#if !backendsFront && error}', '{#if section && error}'], ['{#if backendsFront && error}', '{#if !section && error}']];
+  for (const [now] of lines) {
+    if (code.split(now).length !== 2) throw new Refusal(`--control round2: AgentsPage.svelte no longer has exactly one \`${now}\`; the control must be rewritten for the new placement`);
+  }
+  return lines.reduce((c, [now, then]) => c.replace(now, then), code);
+}
+
+/** One Vite build of the fixture page into `out` (the real AgentsPage, the real stylesheet). */
+async function buildPage(out, control) {
+  const { build } = await import('vite');
+  const { svelte } = await import('@sveltejs/vite-plugin-svelte');
+  const plugins = [svelte({ configFile: false })];
+  if (control) plugins.unshift({ name: 'round2', enforce: 'pre', transform: (code, id) => (id.endsWith('/src/lib/hub/AgentsPage.svelte') ? round2Placement(code) : undefined) });
+  const result = await build({
+    configFile: false, root, publicDir: false, cacheDir: join(out, 'vite-cache'), logLevel: 'error', plugins,
+    build: { target: 'esnext', outDir: join(out, 'page'), emptyOutDir: true, minify: false, lib: { entry: join(root, 'scripts/browser/agents-save-entry.js'), name: 'Fixture', formats: ['es'], fileName: 'entry' }, rollupOptions: { output: { inlineDynamicImports: true } } },
+  });
+  const output = (Array.isArray(result) ? result : [result])[0].output;
+  const js = output.find((x) => x.type === 'chunk').fileName;
+  const css = output.filter((x) => x.type === 'asset' && x.fileName.endsWith('.css')).map((x) => `<link rel="stylesheet" href="/${x.fileName}">`).join('');
+  writeFileSync(join(out, 'page', 'index.html'), `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">${css}</head><body><script type="module" src="/${js}"></script></body></html>`);
+  return join(out, 'page');
+}
+
+/** The runner step. */
+async function inside(setDir, control) {
+  if (!insideRunner()) {
+    say('REFUSED: the check step runs only inside scripts/isolated.mjs; run `pnpm run test:browser`');
+    return 96;
+  }
+  const { FLAGS } = await import('./browser/cdp.mjs');
+  const { CASES, runCases } = await import('./browser/agents-save.mjs');
+  const binary = join(setDir, 'chrome', BINARY);
+  if (!existsSync(binary)) { say(`REFUSED: no browser at ${binary}`); return 97; }
+  say(`pinned ${PINNED} from ${IMAGE}`);
+  for (const [flag, why] of FLAGS) say(`flag ${flag}: ${why}`);
+  say(`cases: ${CASES.map((c) => c.id).join(', ')}${control ? ' (control round2: #90 round 2 placement put back)' : ''}`);
+  const out = join(process.env.ISOLATED_RUN_DIR ?? join(root, 'temp', 'test-browser'), 'test-browser');
+  const started = Date.now();
+  let page;
+  try {
+    page = await buildPage(out, control);
+  } catch (e) {
+    say(`FAIL build: ${e.message}`);
+    return 1;
+  }
+  say(`page built in ${Date.now() - started} ms`);
+  // runCases closes the browser and its page server on every path, a throw included.
+  const failed = await runCases({ binary, uiDir: page, pinned: PINNED, log: (l) => say(l), shots: join(out, 'failed') }).catch((e) => { say(`FAIL run: ${e.message}`); return ['run']; });
+  say('the browser and the page server are closed');
+  say(failed.length ? `FAILED: ${failed.join(', ')}` : `all ${CASES.length} cases passed in ${Date.now() - started} ms`);
+  return failed.length ? 1 : 0;
+}
+
+async function main(argv) {
+  if (argv[0] === 'inside') return inside(argv[1], argv[2] === 'round2');
+  const control = argv.includes('--control') ? argv[argv.indexOf('--control') + 1] : null;
+  if (control !== null && control !== 'round2') { say(`REFUSED: unknown control ${JSON.stringify(control)}; the one control is round2`); return 2; }
+  let set;
+  try {
+    set = await prepare();
+  } catch (e) {
+    if (!(e instanceof Refusal)) throw e;
+    say(`REFUSED: ${e.message}`);
+    return 1;
+  }
+  say(`${set.outcome === 'used' ? 'using' : 'prepared'} ${set.dir}`);
+  const dir = realpathSync(set.dir);
+  const r = spawnSync(process.execPath, [join(root, 'scripts', 'isolated.mjs'), '--ro', dir, '--', 'node', 'scripts/browser-check.mjs', 'inside', dir, ...(control ? [control] : [])], { cwd: root, stdio: 'inherit' });
+  return r.status ?? 1;
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  process.exitCode = await main(process.argv.slice(2));
+}

@@ -1,0 +1,149 @@
+// Board #93: `pnpm run test:browser`. What can be checked without a browser is checked here: the set
+// is never skipped (a missing image refuses by name and publishes nothing), an existing set is used
+// without docker, the on-demand round-2 control refuses when its lines moved, and the matrix is the
+// eight named cases. The browser cases themselves run only through `pnpm run test:browser`.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DEFAULT_DIR, DIR_ENV, IMAGE, KEY, prepare, round2Placement, setsRoot } from './browser-check.mjs';
+import { CASES, establish, judge, runCases } from './browser/agents-save.mjs';
+import { launch } from './browser/cdp.mjs';
+import { RECEIPT, Refusal } from './mac-check.mjs';
+
+test('the sets live on the NVMe by default, and the override must be a plain absolute path', () => {
+  assert.equal(setsRoot({ env: {} }), '/opt/dlami/nvme/work/teammux/browser');
+  assert.equal(DEFAULT_DIR, '/opt/dlami/nvme/work/teammux/browser');
+  assert.equal(setsRoot({ env: { [DIR_ENV]: '/x/browser' } }), '/x/browser');
+  assert.throws(() => setsRoot({ env: { [DIR_ENV]: 'rel/dir' } }), Refusal);
+  assert.throws(() => setsRoot({ env: { [DIR_ENV]: '/a:b' } }), Refusal);
+});
+
+test('a missing pinned image refuses with the pull that fixes it, and publishes nothing', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'browser-sets-'));
+  const calls: string[][] = [];
+  const docker = (args: string[]) => { calls.push(args); return { status: 1, stdout: '', stderr: 'No such image' }; };
+  await assert.rejects(prepare({ env: { [DIR_ENV]: dir }, docker }), (e: Error) => e instanceof Refusal && e.message.includes(`docker pull ${IMAGE}`));
+  assert.deepEqual(calls.map((c) => c[0]), ['image'], 'only asked whether the image is here');
+  assert.deepEqual(readdirSync(dir), [], 'no set and no stage left');
+});
+
+test('a prepared set is used as it is, without docker', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'browser-sets-'));
+  mkdirSync(join(dir, KEY, 'chrome'), { recursive: true });
+  writeFileSync(join(dir, KEY, 'chrome', 'chrome-headless-shell'), '');
+  const set = await prepare({ env: { [DIR_ENV]: dir }, docker: () => { throw new Error('docker must not run'); } });
+  assert.deepEqual(set, { dir: join(dir, KEY), outcome: 'used' });
+});
+
+test('a prepared set is the image\'s browser directory under its receipt', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'browser-sets-'));
+  const docker = (args: string[]) => {
+    if (args[0] === 'cp') { mkdirSync(args[2], { recursive: true }); writeFileSync(join(args[2], 'chrome-headless-shell'), ''); }
+    return { status: 0, stdout: args[0] === 'create' ? 'c0ffee\n' : '', stderr: '' };
+  };
+  const set = await prepare({ env: { [DIR_ENV]: dir }, docker });
+  assert.equal(set.outcome, 'published');
+  assert.deepEqual(JSON.parse(readFileSync(join(dir, KEY, RECEIPT), 'utf8')), { kind: 'browser', key: 'chrome-headless-shell-148.0.7778.96' });
+  assert.ok(existsSync(join(dir, KEY, 'chrome', 'chrome-headless-shell')));
+});
+
+test('the round-2 control puts #90 round 2 placement back, and refuses by name when the lines moved', () => {
+  // Synthetic source (reviewer, #93 P1): the gate never reads the real page for this control, so an
+  // edit of those two lines in AgentsPage breaks only `--control round2`, which says so by name.
+  const page = '<a>{#if !backendsFront && error}<b/>{/if}</a><c>{#if backendsFront && error}<d/>{/if}</c>';
+  assert.equal(round2Placement(page), '<a>{#if section && error}<b/>{/if}</a><c>{#if !section && error}<d/>{/if}</c>');
+  assert.throws(() => round2Placement(page.replace('{#if !backendsFront && error}', '{#if moved}')), /no longer has exactly one `\{#if !backendsFront && error\}`/);
+});
+
+test('a browser that cannot start, or dies by a signal, ends the run at once and by name', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'browser-gone-'));
+  const page = join(dir, 'page');
+  mkdirSync(page);
+  const script = (name: string, body: string, mode = 0o755) => { const p = join(dir, name); writeFileSync(p, `#!/bin/sh\n${body}\n`, { mode }); return p; };
+  const killed = script('killed.sh', 'kill -9 $$');
+  // validator-2's two piped terminal paths: a browser that reads the first request, then dies.
+  const readThenKilled = script('read-then-killed.sh', 'head -c 1 <&3 >/dev/null; kill -9 $$');
+  const unexecutable = script('unexecutable', 'exit 0', 0o644);
+  for (const [binary, said] of [[join(dir, 'absent'), /ENOENT/u], [unexecutable, /EACCES/u], [killed, /signal SIGKILL|its protocol pipe (broke|closed)/u], [readThenKilled, /signal SIGKILL|its protocol pipe (broke|closed)/u]] as const) {
+    const lines: string[] = [];
+    const started = Date.now();
+    const failed = await runCases({ binary, uiDir: page, pinned: 'HeadlessChrome/148.0.7778.96', log: (l: string) => lines.push(l) });
+    assert.deepEqual(failed, ['browser']);
+    assert.match(lines.join('\n'), /FAIL browser: it did not start: the browser is gone/u);
+    assert.match(lines.join('\n'), said);
+    assert.match(lines.join('\n'), /remove the prepared set .* and run pnpm run test:browser again/u, 'with the one instruction that fixes it');
+    assert.ok(Date.now() - started < 5000, `returned in ${Date.now() - started} ms`);
+  }
+  // validator-2's note 28: a stand-in that answers the version, then dies at the first page request.
+  // Every case fails by name (setup failed: the browser is gone), never an uncaught throw.
+  const late = script('late.sh', `head -c 1 <&3 >/dev/null; printf '{"id":1,"result":{"product":"HeadlessChrome/148.0.7778.96"}}\\000' >&4; head -c 1 <&3 >/dev/null; kill -9 $$`);
+  const lines: string[] = [];
+  const failed = await runCases({ binary: late, uiDir: page, pinned: 'HeadlessChrome/148.0.7778.96', log: (l: string) => lines.push(l) });
+  assert.deepEqual(failed, CASES.map((c) => c.id), lines.join('\n'));
+  assert.ok(lines.slice(1).every((l) => /^FAIL \S+ null — setup failed: the browser is gone/u.test(l)), lines.join('\n'));
+  // The reviewer's note on fbb515d0: launch() itself throws (its private profile cannot be made):
+  // the run rejects by name and the page server it started is closed, not left listening.
+  // No other row of this file leaves a listener, so the end state is none at all.
+  const servers = () => process.getActiveResourcesInfo().filter((r) => r === 'TCPServerWrap').length;
+  const tmp = process.env.TMPDIR;
+  process.env.TMPDIR = join(dir, 'no-such-dir');
+  try {
+    await assert.rejects(runCases({ binary: killed, uiDir: page, pinned: 'x', log: () => {} }), /ENOENT/u);
+  } finally {
+    if (tmp === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = tmp;
+  }
+  // (A closed listener leaves the list a moment after its close callback: poll, at most 2 s.)
+  for (const end = Date.now() + 2000; servers() !== 0 && Date.now() < end;) await new Promise((r) => setTimeout(r, 20));
+  assert.equal(servers(), 0, 'the page server is closed');
+  // The reviewer's control (note 22): a live process that closes its protocol pipes, and one that
+  // keeps them open and never answers. Each is refused by name, and close() ends the process.
+  for (const [body, said, answerMs] of [['exec 3<&- 4>&-; sleep 30', /its protocol pipe (broke|closed)/u, 15_000], ['sleep 30', /no answer to Browser.getVersion in 300 ms/u, 300]] as const) {
+    const started = Date.now();
+    const alive = launch(script(`alive-${answerMs}.sh`, body), { answerMs });
+    await assert.rejects(alive.send('Browser.getVersion'), said);
+    await alive.close();
+    assert.ok(Date.now() - started < 5000, `refused and ended in ${Date.now() - started} ms`);
+  }
+  const gone = launch(join(dir, 'absent'));
+  await gone.close();
+  await assert.rejects(gone.send('Browser.getVersion'), /the browser is gone/u, 'a request after the end is refused, never left waiting');
+});
+
+test('the matrix is four layouts by two outcomes, by name', () => {
+  assert.deepEqual(CASES.map((c) => c.id), [
+    'wide-1280/mixed', 'wide-1280/quiet', 'reduced-850/mixed', 'reduced-850/quiet',
+    'stacked-650/mixed', 'stacked-650/quiet', 'phone-390/mixed', 'phone-390/quiet',
+  ]);
+});
+
+test('a failed visibility names the condition that failed, with its numbers (ruling 93-2)', () => {
+  const box = { l: 0, t: 0, r: 650, b: 900 };
+  const view = { viewport: { w: 1280, h: 900 }, cut: 'body', running: [] };
+  const row = { visible: true, rects: 1, shown: true, w: 200, h: 30, rect: { l: 0, t: 100, r: 200, b: 130 }, box, ...view };
+  const text = 'grok-1 (teammux): permission denied; application not confirmed: grok-2 (other): its recipe is not readable';
+  const hidden = { text, visible: false, rects: 1, shown: true, w: 0, h: 24, rect: { l: 650, t: 40, r: 900, b: 64 }, box, ...view, running: ['CSSTransition on div.err'] };
+  const c = { outcome: 'mixed' };
+  assert.deepEqual(judge(c, { alerts: [{ ...hidden, visible: true, w: 250 }], saves: 1, category: 'backends', backends: row }), [], 'control: visible passes');
+  assert.deepEqual(judge(c, { alerts: [hidden], saves: 1, category: 'backends', backends: row }), [
+    'the result alert is in the page but NOT VISIBLE in its pane: rects 1, checkVisibility true, 0x24 px inside the box {"l":0,"t":0,"r":650,"b":900} (viewport 1280x900, cut by body), its rect {"l":650,"t":40,"r":900,"b":64}, running animations: CSSTransition on div.err',
+  ]);
+  assert.deepEqual(judge({ outcome: 'quiet' }, { alerts: [], saves: 2, category: 'agents', backends: { visible: false, missing: true } }), [
+    '2 saves were sent, not 1', 'the stored category is agents, not backends', "grok's harness row is not visible: not in the page",
+  ]);
+});
+
+test('a pass needs a confirming sample; a first green at the deadline never passes unconfirmed (ruling 93-3)', async () => {
+  // A scripted page: each sample is green (true) or red (false), and the clock reads `t`; the deadline is 100.
+  const run = async (script: boolean[], clock: number[]) => {
+    let i = 0, t = 0;
+    const sample = async () => { t = clock[i] ?? t; return script[i++] ?? false; };
+    return establish({ sample, judge: (green: boolean) => (green ? [] : ['red']), deadline: 100, now: () => t, wait: async () => {} });
+  };
+  assert.deepEqual(await run([true, true], [0, 1]), { seen: true, why: [], samples: 2 }, 'confirmed at once');
+  assert.deepEqual(await run([true, false, true, true], [0, 1, 2, 3]), { seen: true, why: [], samples: 4 }, 'a failed confirmation is sampled again within the deadline');
+  assert.deepEqual(await run([false, false, true, false], [0, 50, 100, 101]), { seen: false, why: ['a passing sample was NOT CONFIRMED by the next one', 'red'], samples: 4 }, 'the first green AT the deadline does not pass on its own');
+  assert.deepEqual(await run([false, true, true], [0, 100, 101]), { seen: true, why: [], samples: 3 }, 'a green at the deadline that its next sample confirms passes');
+  assert.deepEqual(await run([false, false], [0, 100]), { seen: false, why: ['red'], samples: 2 }, 'never green: the last reasons');
+});
