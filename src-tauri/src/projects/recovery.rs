@@ -779,13 +779,12 @@ fn commit_person(session: &str, window: &str, sig: &str, detail: &str, seen: u64
     matches!(record_missed_end(session, window, detail, Identity::Paint(sig), seen), Missed::Ended | Missed::Attached)
 }
 
-/// Record the turn end the hooks missed for a provider failure the CLI's own
-/// file names (board #39 slice 2): `(turn, text)`, identified by the CLI's
-/// turn id (`provider|<turn>`), so it is once per failure, never ends a later
-/// turn and survives a restart, exactly as a paint (`Identity::Paint`). On
-/// the END it records, the text goes on the window and ONE notice to the
-/// turn's requesters and the human, whose edge is read before the end
-/// closes it. An attached or stale observation says nothing.
+/// Record the turn end the hooks missed for a provider failure the CLI's own file names (board #39 slice 2):
+/// `(turn, text)`, identified by the CLI's turn id (`provider|<turn>`), so it is once per failure, never ends a
+/// later turn and survives a restart, exactly as a paint (`Identity::Paint`). On the END it records, the text goes
+/// on the window and ONE notice to the turn's requesters and the human, whose edge is read before the end closes
+/// it. An attached or stale observation says nothing (a window idle on an end that still owes its reply attaches,
+/// #193's row `the_provider_tick_posts_nothing_while_an_end_still_owes`).
 fn commit_provider(session: &str, window: &str, (turn, text): (String, String), seen: u64) -> bool {
     use super::telemetry::{record_missed_end, Identity, Missed, PROVIDER_FAILED_DETAIL};
     let targets = crate::agent_notifications::provider_notice_targets(session, window);
@@ -799,6 +798,7 @@ fn commit_provider(session: &str, window: &str, (turn, text): (String, String), 
         _ => false,
     }
 }
+#[cfg(test)] pub(crate) fn commit_provider_for_test(session: &str, window: &str, turn: &str, text: &str) -> bool { commit_provider(session, window, (turn.into(), text.into()), super::telemetry::turn_version(session, window)) }
 
 /// Record the turn end the hooks missed for an ORDINARY failure the CLI
 /// ended the turn on (board #52; codex 0.166.0's max_output_tokens, a 429):

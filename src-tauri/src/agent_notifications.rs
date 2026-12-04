@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 mod payload;
+pub(crate) mod replay;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod inbox_notes;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -87,6 +88,9 @@ struct InboxEnvelope {
     /// strictly after the reset was typed). `None` for an old-format name.
     #[serde(skip)]
     produced: Option<u128>,
+    /// Its inbox file, set by `consume_file`: where a resolved reply body is kept with it (#193, `replay::keep_body`).
+    #[serde(skip)]
+    path: Option<PathBuf>,
     /// The same production time at the precision the helper stamped it,
     /// whole seconds included (board #88: macOS's stock date has no %N), set
     /// by `consume_file`; `None` only when the name holds no parseable stamp.
@@ -410,7 +414,7 @@ impl AgentNotificationHub {
         let oversized = metadata.len() > payload::MAX_HOOK_PAYLOAD_BYTES;
         #[cfg_attr(any(target_os = "android", target_os = "ios"), allow(unused_mut))]
         let mut envelope: InboxEnvelope = if oversized { payload::head_envelope(path)? } else { payload::whole_envelope(path)? };
-        envelope.produced = produced_ns(path);
+        (envelope.produced, envelope.path) = (produced_ns(path), Some(path.to_path_buf()));
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         {
             envelope.stamp = produced_stamp(path);
@@ -758,28 +762,27 @@ impl AgentNotificationHub {
         // recovers the prompt newer than the previous turn end.
         // A provider failure a person must clear closes the edge too: its
         // notice goes to the same requesters (board #39).
-        let reply_to = if normalized.kind == "completed" || normalized.provider_error.is_some() {
-            self.take_reply_targets(&session, &window)
-        } else {
-            Vec::new()
-        };
+        let (owed, reply_to) = self.end_edge(&session, &window, normalized.kind == "completed" || normalized.provider_error.is_some())?;
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         let post = if normalized.kind == "completed" { self.auto_post_body(home.is_some(), &normalized) } else { self.provider_failure_notice(home.is_some(), &session, &window, &normalized) };
+        // A body read from a mutable session file is kept with the Stop BEFORE its end can owe it (#193, ruling 193-4).
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        if owed.is_none() && post.is_some() { replay::keep_body(&envelope, normalized.full_reply.as_deref())?; }
         // Feed the telemetry channel BEFORE dedupe: dedupe is a notification-UI
         // concern; status derivation wants every observed fact.
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         let row = {
-            // How a completion ended (board #355: its whole reply was the CLI's
-            // placeholder, real text, or nothing usable) is written WITH the
-            // end, in one step, and so is whether it owes the room a reply (#67).
-            // (Under a restore generation, its row is the hold's acceptance too.)
+            // How a completion ended (#355: the CLI's placeholder, real text, or nothing usable) is written WITH the end,
+            // in one step, and so is whether it owes the room a reply (#67); under a restore generation, the hold's acceptance.
             let failure = normalized.provider_error.as_deref().map(|text| crate::projects::model_refused::named(&session, &window, text));
             let kind = if failure.is_some() { "failed" } else { normalized.kind.as_str() };
             let quality = if failure.is_some() { crate::backends::EndQuality::Unknown } else { normalized.quality };
             // An owing end is a REQUIRED write (#67): under the numbered scope a failed INSERT publishes nothing in
             // memory either (no end edge, no end_commands): the turn stays busy, kept for a retry.
             let record = || crate::projects::telemetry::record_owing_end(&session, &window, kind, quality, failure.as_deref(), post.is_some());
-            let row = if post.is_some() && crate::projects::telemetry::persists() { crate::projects::telemetry::with_numbered(Some((&session, &window)), record) } else { record() };
+            // A replayed Stop for an end that still owes is THAT end's retry (#193): no second end; `retry_end` fences it.
+            let retry = owed.map(|end| crate::projects::telemetry::retry_end(&session, &window, end, post.is_some())).transpose().map_err(|e| Consume::Retain(format!("its owed end could not be retried ({e})")))?;
+            let row = if let Some(retried) = retry { retried } else if post.is_some() && crate::projects::telemetry::persists() { crate::projects::telemetry::with_numbered(Some((&session, &window)), record) } else { record() };
             if post.is_some() && row.is_none() && crate::projects::telemetry::persists() {
                 return Err(Consume::Retain("its end, which owes the room its reply, could not be written".into()));
             }
@@ -812,7 +815,7 @@ impl AgentNotificationHub {
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         let reply_to = if post.is_some() && normalized.kind == "failed" { with_human(reply_to) } else { reply_to };
         #[cfg(any(target_os = "android", target_os = "ios"))]
-        let (post, row) = (None, None);
+        let (post, row, _) = (None, None, owed);
         self.finish_end(EndTail {
             row,
             session,
@@ -1467,16 +1470,7 @@ fn normalize_in(envelope: &InboxEnvelope, home: Option<&Path>) -> Result<Normali
     // The raw reply text for the auto-post path (bounded by `stored_reply`
     // at the call site). A completion without text asks the backend for its
     // other source (kiro --v3 reads the session file, board #207).
-    let raw_reply = string_field(
-        payload,
-        &[
-            "message",
-            "last_assistant_message",
-            "lastAssistantMessage",
-            "assistant_response",
-            "task_subject",
-        ],
-    );
+    let raw_reply = string_field(payload, replay::INLINE_REPLY);
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let raw_reply = if kind == "completed" && raw_reply.is_none() { backend.reply_fallback(payload, home) } else { raw_reply };
     #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -1639,7 +1633,9 @@ fn reply_targets(session: &str, prompt: &str) -> Vec<String> {
 /// on a char boundary with the cut SAID in words, never a bare `…`.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn stored_reply(reply: &str) -> String {
-    if reply.len() <= MAX_STORED_REPLY_BYTES {
+    // Idempotent (#193 ruling 193-6): a text this already bounded (a replay's kept body) is stored as it is.
+    let bounded = reply.strip_suffix(&format!("\n\n[reply cut at {} KiB]", MAX_STORED_REPLY_BYTES / 1024)).is_some_and(|cut| cut.len() <= MAX_STORED_REPLY_BYTES);
+    if reply.len() <= MAX_STORED_REPLY_BYTES || bounded {
         return reply.to_string();
     }
     let mut at = MAX_STORED_REPLY_BYTES;
@@ -1788,7 +1784,7 @@ mod tests {
             launch: None,
             resolved: None,
             restore: None,
-            produced: None,
+            produced: None, path: None,
             stamp: None,
         };
         assert_eq!(
@@ -1897,7 +1893,7 @@ mod tests {
             launch: None,
             resolved: None,
             restore: None,
-            produced: None,
+            produced: None, path: None,
             stamp: None,
         };
         for backend in ["claude", "codex"] {
@@ -1930,7 +1926,7 @@ mod tests {
             launch: None,
             resolved: None,
             restore: None,
-            produced: None,
+            produced: None, path: None,
             stamp: None,
         };
         assert!(is_user_prompt_submit(&envelope(
@@ -1959,7 +1955,7 @@ mod tests {
     #[test]
     fn a_tool_event_names_its_call_by_tool_use_id() {
         let envelope = |backend: &str, payload: Value| InboxEnvelope {
-            backend: backend.into(), pane_id: "%1".into(), payload, tmm_tmux: None, launch: None, resolved: None, restore: None, produced: None, stamp: None,
+            backend: backend.into(), pane_id: "%1".into(), payload, tmm_tmux: None, launch: None, resolved: None, restore: None, produced: None, path: None, stamp: None,
         };
         let pre = envelope("dsh", json!({"hook_event_name":"PreToolUse","tool_name":"bash","tool_input":{"command":"ls"},"tool_use_id":"call_1"}));
         let post = envelope("dsh", json!({"hook_event_name":"PostToolUse","tool_name":"bash","tool_input":{"command":"ls"},"tool_use_id":"call_1"}));
@@ -2414,7 +2410,7 @@ mod tests {
     #[test]
     fn each_measured_backends_provider_failure_normalises_with_its_text() {
         let norm = |backend: &str, payload: Value| {
-            normalize(&InboxEnvelope { backend: backend.into(), pane_id: "%1".into(), payload, tmm_tmux: None, launch: None, resolved: None, restore: None, produced: None, stamp: None }).unwrap()
+            normalize(&InboxEnvelope { backend: backend.into(), pane_id: "%1".into(), payload, tmm_tmux: None, launch: None, resolved: None, restore: None, produced: None, path: None, stamp: None }).unwrap()
         };
         let fake = "sk-FAKE0123456789abcdefFAKE0123456789";
         let n = norm("claude", json!({"hook_event_name":"StopFailure","error":"authentication_failed","last_assistant_message":format!("Please run /login · API Error: 401 invalid API key {fake}")}));
@@ -3079,7 +3075,7 @@ mod tests {
         let (s, w) = (format!("quality-{}", uuid::Uuid::new_v4()), "dev");
         let stop = |payload: Value| {
             record_prompt(&s, w, "[tmm chat 2026-10-15 14:00] lead: @dev go on");
-            let envelope = InboxEnvelope { backend: "kiro".into(), pane_id: "%1".into(), payload, tmm_tmux: None, launch: None, resolved: None, restore: None, produced: None, stamp: None };
+            let envelope = InboxEnvelope { backend: "kiro".into(), pane_id: "%1".into(), payload, tmm_tmux: None, launch: None, resolved: None, restore: None, produced: None, path: None, stamp: None };
             let n = normalize_in(&envelope, Some(&home)).unwrap();
             record_notification_with(&s, w, &n.kind, n.quality);
             n.quality

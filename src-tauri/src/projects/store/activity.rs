@@ -9,6 +9,24 @@ use super::*;
 /// post made for that end, in the room row's transaction (`Store::hub_append_discharging`).
 pub const REPLIED: &str = "replied";
 
+#[cfg(test)]
+thread_local! {
+    /// Test seam (board #193): the next read of this thread named here (`"activity_via"` or
+    /// `"open_turn_prompts"`) is refused once, as a failed SELECT, before it touches the database.
+    static REFUSE_READ: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+}
+/// Test seam (board #193): refuse this thread's next `which` read once.
+#[cfg(test)]
+pub fn refuse_next_read_for_test(which: &'static str) { REFUSE_READ.with(|r| r.set(Some(which))); }
+#[cfg(test)]
+fn refused(which: &str) -> Result<(), String> {
+    if REFUSE_READ.with(|r| r.get()) == Some(which) {
+        REFUSE_READ.with(|r| r.set(None));
+        return Err(format!("test: the {which} read was refused"));
+    }
+    Ok(())
+}
+
 /// One row of the durable activity log. `id` is the rowid, which doubles as the
 /// paging cursor's tiebreak: several events share one millisecond inside a busy
 /// turn, so a ts-only cursor would skip or repeat them.
@@ -247,8 +265,14 @@ impl Store {
     pub fn hold_next_publish(f: Box<dyn FnOnce() + Send>) {
         *IN_PUBLISH_HOOK.lock().unwrap() = Some(f);
     }
+    /// An owing end's obligation released with no reply (board #193: its replayed Stop has nothing to post).
+    pub fn release_owed_end(&self, id: i64) -> Result<(), String> {
+        self.conn.execute("UPDATE activity SET via = '' WHERE id = ?1 AND via = ?2", rusqlite::params![id, crate::projects::telemetry::OWES_REPLY]).map(|_| ()).map_err(|e| format!("release owed end: {e}"))
+    }
     /// The `via` column of one activity row (board #67: an end that owes its reply, or `REPLIED`), `None` when absent.
     pub fn activity_via(&self, id: i64) -> Result<Option<String>, String> {
+        #[cfg(test)]
+        refused("activity_via")?;
         self.conn.query_row("SELECT via FROM activity WHERE id = ?1", rusqlite::params![id], |r| r.get(0)).optional().map_err(|e| format!("read activity via: {e}"))
     }
 
@@ -376,7 +400,9 @@ impl Store {
     /// N (#256 review) — without holding a never-ending turn (grok, #252) in
     /// memory; the caller keeps only what it folds (distinct senders).
     /// `Some(n)` stops after n rows (the per-input "has this turn any input
-    /// yet?" question asks for one).
+    /// yet?" question asks for one). `before: Some(end)` visits instead the
+    /// prompts of the turn THAT end row closed (board #193: the replay of an
+    /// end that still owes its reply answers its own turn's requesters).
     /// Test-only: every prompt row of a window as (text, requesters) — the
     /// raw columns, to prove the pair was written by one statement.
     #[cfg(test)]
@@ -396,24 +422,27 @@ impl Store {
         session: &str,
         window: &str,
         limit: Option<usize>,
+        before: Option<i64>,
         mut visit: impl FnMut(&str, Option<&str>),
     ) -> Result<usize, String> {
+        #[cfg(test)]
+        refused("open_turn_prompts")?;
         let mut stmt = self
             .conn
             .prepare(
                 "SELECT text, requesters FROM activity
                  WHERE session = ?1 AND COALESCE(NULLIF(win, ''), CAST(window AS TEXT)) = ?2 AND kind = 'prompt'
-                   AND id > COALESCE((
+                   AND id < ?4 AND id > COALESCE((
                      SELECT MAX(id) FROM activity
                      WHERE session = ?1 AND COALESCE(NULLIF(win, ''), CAST(window AS TEXT)) = ?2 AND kind = 'notif'
-                       AND text IN ('completed', 'failed', 'interrupted')
+                       AND text IN ('completed', 'failed', 'interrupted') AND id < ?4
                    ), 0)
                  ORDER BY id LIMIT ?3",
             )
             .map_err(|e| format!("prepare open turn prompts: {e}"))?;
         // SQLite: a negative LIMIT is no limit.
         let mut rows = stmt
-            .query(rusqlite::params![session, window, limit.map_or(-1, |n| n as i64)])
+            .query(rusqlite::params![session, window, limit.map_or(-1, |n| n as i64), before.unwrap_or(i64::MAX)])
             .map_err(|e| format!("query open turn prompts: {e}"))?;
         let mut seen = 0;
         while let Some(row) = rows.next().map_err(|e| format!("read open turn prompts: {e}"))? {
@@ -1504,7 +1533,7 @@ mod tests {
         let store = Store::open_memory().unwrap();
         let all = |limit: Option<usize>| {
             let mut out = Vec::new();
-            let n = store.for_each_open_turn_prompt("s", "w2", limit, |t, _| out.push(t.to_string())).unwrap();
+            let n = store.for_each_open_turn_prompt("s", "w2", limit, None, |t, _| out.push(t.to_string())).unwrap();
             assert_eq!(n, out.len());
             out
         };
@@ -1520,8 +1549,12 @@ mod tests {
         );
         // The bound stops early (oldest first).
         assert_eq!(all(Some(1)), vec!["[tmm chat] lead: work".to_string()]);
-        store.insert_dated_activity("s", "w2", 1300, "notif", "completed", "", "", "", "").unwrap();
+        let end = store.insert_dated_activity("s", "w2", 1300, "notif", "completed", "", "", "", "").unwrap();
         assert!(all(None).is_empty());
+        // Board #193: `before` that end visits the turn IT closed, never the one before it.
+        let mut closed = Vec::new();
+        store.for_each_open_turn_prompt("s", "w2", None, Some(end), |t, _| closed.push(t.to_string())).unwrap();
+        assert_eq!(closed, vec!["[tmm chat] lead: work".to_string(), "[tmm chat] peer: [reply] fyi".to_string()]);
 
         // #256 review: an open turn of 200 inputs comes back WHOLE, so the
         // first requester survives recovery; Some(1) reads just one row.

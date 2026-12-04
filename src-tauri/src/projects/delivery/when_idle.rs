@@ -36,8 +36,7 @@ fn command_idle(session: &str, window: &str) -> bool {
 /// stays as it was); a store that cannot be read counts as owed; with no durable log at all (a unit test that
 /// did not opt in) nothing is owed.
 fn reply_owed(session: &str, window: &str) -> bool {
-    let Some(row) = telemetry::end_row(session, window).filter(|_| telemetry::persists()) else { return false };
-    super::super::with_store(|s| s.activity_via(row)).map_or(true, |via| via.as_deref() == Some(telemetry::OWES_REPLY))
+    telemetry::latest_end_owing(session, window).map_or(true, |owing| owing.is_some())
 }
 
 /// The room id of the final reply of the end written as activity row `row` (board #67).
@@ -816,8 +815,8 @@ mod tests {
     /// `posts`: `Ok` writes the real room row under the id it is given, `Err` is a room write that failed. The
     /// order "end fact → competing flush → reply" is made, not raced. A `/compact` is held for `dev` by another
     /// sender while its turn runs (`start`).
-    struct OrderRig { session: String, root: std::path::PathBuf, pane_id: String, n: std::cell::Cell<u32>, gate: std::sync::Arc<Gate>, hub: crate::agent_notifications::AgentNotificationHub, held: i64, _t: Teardown }
-    struct Gate(String, Mutex<Vec<String>>, Mutex<Vec<Result<(), String>>>);
+    struct OrderRig { backend: &'static str, session: String, root: std::path::PathBuf, pane_id: String, n: std::cell::Cell<u32>, gate: std::sync::Arc<Gate>, hub: crate::agent_notifications::AgentNotificationHub, held: i64, _t: Teardown }
+    struct Gate(String, Mutex<Vec<String>>, Mutex<Vec<Result<(), String>>>, Mutex<Vec<String>>);
     impl crate::agent_notifications::RoomPoster for Gate {
         fn post_final(&self, session: &str, agent: &str, end: Option<i64>, body: &str, reply_to: &[String]) -> Result<(), String> {
             super::super::flush_idle(&self.0);
@@ -826,7 +825,7 @@ mod tests {
             log.extend(typed().into_iter().map(|t| format!("typed {t}")));
             log.push(if answer.is_ok() { "reply recorded".into() } else { "reply refused".into() });
             answer?;
-            crate::server::post_final_for_test(session, agent, end, body, reply_to, |_, _| {})
+            crate::server::post_final_for_test(session, agent, end, body, reply_to, |target, _| self.3.lock().unwrap().push(target.to_string()))
         }
     }
     struct Teardown(String, Vec<std::path::PathBuf>);
@@ -839,6 +838,14 @@ mod tests {
     }
     impl OrderRig {
         fn start(posts: Vec<Result<(), String>>) -> OrderRig {
+            Self::start_with("[tmm chat 2026-12-03 10:50] lead: @dev a task", posts)
+        }
+        /// The rig, its turn opened by `prompt` (board #193: who asked).
+        fn start_with(prompt: &str, posts: Vec<Result<(), String>>) -> OrderRig {
+            Self::start_as("claude", prompt, posts)
+        }
+        /// The rig for `backend` (board #193: kiro, whose Stop carries no reply text).
+        fn start_as(backend: &'static str, prompt: &str, posts: Vec<Result<(), String>>) -> OrderRig {
             use serde_json::json;
             crate::projects::tests::use_test_store();
             telemetry::PERSIST_IN_TEST.with(|p| p.set(true));
@@ -846,17 +853,17 @@ mod tests {
             let session = format!("tmm-67-order-{}", uuid::Uuid::new_v4());
             let ws = crate::config::test_scratch("tmm-67-order-ws");
             std::fs::create_dir_all(ws.join(".tmm/agents/dev")).unwrap();
-            std::fs::write(ws.join(".tmm/agents/dev/launch.json"), json!({ "backend": "claude", "input_mode": "queue", "cmd": "x" }).to_string()).unwrap();
+            std::fs::write(ws.join(".tmm/agents/dev/launch.json"), json!({ "backend": backend, "input_mode": "queue", "cmd": "x" }).to_string()).unwrap();
             let made = std::process::Command::new("tmux").args(["new-session", "-d", "-s", &session, "-n", "dev", "-c", &ws.to_string_lossy(), "sleep 60"]).status();
             assert!(made.map(|s| s.success()).unwrap_or(false), "a tmux server is required");
             let root = crate::config::test_scratch("tmm-67-order-hub");
             let _t = Teardown(session.clone(), vec![ws.clone(), root.clone()]);
             assert!(crate::projects::adopt(&session, Some("order-67")).is_ok());
             let pane_id = String::from_utf8(std::process::Command::new("tmux").args(["display-message", "-p", "-t", &session, "#{pane_id}"]).output().unwrap().stdout).unwrap().trim().to_string();
-            let gate = std::sync::Arc::new(Gate(session.clone(), Mutex::new(Vec::new()), Mutex::new(posts)));
+            let gate = std::sync::Arc::new(Gate(session.clone(), Mutex::new(Vec::new()), Mutex::new(posts), Mutex::new(Vec::new())));
             let hub = Self::hub(&root, Some(&gate));
-            let mut rig = OrderRig { session, root, pane_id, n: std::cell::Cell::new(0), gate, hub, held: 0, _t };
-            rig.feed(json!({"hook_event_name": "UserPromptSubmit", "prompt": "[tmm chat 2026-12-03 10:50] lead: @dev a task", "session_id": "c1"}));
+            let mut rig = OrderRig { backend, session, root, pane_id, n: std::cell::Cell::new(0), gate, hub, held: 0, _t };
+            rig.prompt(prompt);
             assert!(telemetry::turn_busy(&rig.session, "dev"), "control: the turn runs");
             let target = super::super::agent_target(&rig.session, "dev").expect("dev is a managed agent window");
             rig.held = waiting(command_when_idle(&rig.session, "dev", &target, "/compact", "m1"));
@@ -868,16 +875,46 @@ mod tests {
             hub
         }
         fn feed(&self, payload: serde_json::Value) {
-            self.n.set(self.n.get() + 1);
-            let env = serde_json::json!({"backend": "claude", "pane_id": self.pane_id, "payload": payload});
-            std::fs::write(self.root.join("inbox").join(format!("{}-ev.json", self.n.get())), serde_json::to_vec(&env).unwrap()).unwrap();
+            self.write(payload);
             self.hub.consume_inbox();
+        }
+        /// An envelope the hook wrote that no pass has read yet.
+        fn write(&self, payload: serde_json::Value) {
+            self.n.set(self.n.get() + 1);
+            let env = serde_json::json!({"backend": self.backend, "pane_id": self.pane_id, "payload": payload});
+            std::fs::write(self.root.join("inbox").join(format!("{}-ev.json", self.n.get())), serde_json::to_vec(&env).unwrap()).unwrap();
+        }
+        fn prompt(&self, prompt: &str) {
+            self.feed(serde_json::json!({"hook_event_name": "UserPromptSubmit", "prompt": prompt, "session_id": "c1"}));
         }
         fn stop(&self, reply: &str) {
             self.feed(serde_json::json!({"hook_event_name": "Stop", "last_assistant_message": reply, "session_id": "c1"}));
         }
+        /// The bodies of `dev`'s replies in the room, in order.
+        fn bodies(&self) -> Vec<String> {
+            let room = crate::projects::rooms::session_room(&self.session).unwrap();
+            let page = crate::projects::rooms::history_page(&room, None, 50);
+            page["messages"].as_array().unwrap().iter().filter(|m| m["from"] == "dev").map(|m| m["body"].as_str().unwrap_or("").to_string()).collect()
+        }
+        /// kiro's session file for `dev` (`reply_fallback` reads its last assistant row); `None` removes it.
+        fn kiro_session(&self, reply: Option<&str>) {
+            let ws = crate::projects::managed_home(&self.session, "dev").expect("dev is managed");
+            let dir = ws.join("sessions/h193/c1");
+            match reply {
+                Some(text) => {
+                    std::fs::create_dir_all(&dir).unwrap();
+                    let rows = [serde_json::json!({"payload": {"type": "turn_start"}}), serde_json::json!({"payload": {"type": "assistant", "content": text}})];
+                    std::fs::write(dir.join("messages.jsonl"), rows.iter().map(|r| r.to_string()).collect::<Vec<_>>().join("\n")).unwrap();
+                }
+                None => { let _ = std::fs::remove_dir_all(&dir); }
+            }
+        }
         fn seen(&self) -> Vec<String> {
             self.gate.1.lock().unwrap().clone()
+        }
+        /// Every pane a final reply was typed to, in order.
+        fn answered(&self) -> Vec<String> {
+            self.gate.3.lock().unwrap().clone()
         }
         /// The final replies of `dev` in the room: exactly what a reader sees.
         fn replies(&self) -> usize {
@@ -955,6 +992,340 @@ mod tests {
         rig.hub.consume_inbox();
         assert_eq!(rig.seen(), ["reply recorded"], "the replayed end posted, nothing typed before it");
         assert_eq!((rig.replies(), typed()), (1, vec!["/compact".to_string()]), "one room reply, then one command");
+    }
+
+    /// Board #193 (measured red on b6c917e8: typed to `[]`): the gateway dies between the end row and the reply;
+    /// the new hub's replay of the retained Stop records the reply once and types it to the turn's requester
+    /// once. The requesters come from the log: an end that still owes its reply has not closed the edge.
+    #[test]
+    fn a_replay_after_a_crash_past_the_end_row_answers_the_turns_requester() {
+        let mut rig = OrderRig::start(vec![Ok(())]);
+        crate::agent_notifications::crash_next_for_test("after_end");
+        rig.stop("done");
+        assert!(rig.seen().is_empty(), "control: the gateway died before the post");
+        rig.hub = OrderRig::hub(&rig.root, Some(&rig.gate));
+        rig.hub.consume_inbox();
+        assert_eq!((rig.replies(), rig.answered()), (1, vec!["lead".to_string()]), "recorded once, typed to its requester once");
+    }
+
+    /// Board #193, reviewer's P1 on f4a63c20: the replay itself writes another owing end, and the gateway dies
+    /// again before ITS post; the next replay still folds the turn the unanswered ends closed: one reply, `lead`.
+    #[test]
+    fn a_second_crash_during_the_replay_still_answers_the_turns_requester() {
+        let mut rig = OrderRig::start(vec![Ok(())]);
+        crate::agent_notifications::crash_next_for_test("after_end");
+        rig.stop("done");
+        rig.hub = OrderRig::hub(&rig.root, Some(&rig.gate));
+        crate::agent_notifications::crash_next_for_test("after_end");
+        rig.hub.consume_inbox();
+        assert!(rig.seen().is_empty(), "control: the replay died before its post too");
+        let end = telemetry::end_row(&rig.session, "dev");
+        rig.hub = OrderRig::hub(&rig.root, Some(&rig.gate));
+        rig.hub.consume_inbox();
+        assert_eq!((rig.replies(), rig.answered()), (1, vec!["lead".to_string()]), "recorded once, typed to its requester once");
+        assert_eq!(telemetry::end_row(&rig.session, "dev"), end, "each replay retried the first end: no second end row");
+        assert_eq!(crate::projects::telemetry::derive(&rig.session, "dev", 0).state, "idle", "the window reads idle on that one end");
+        assert_eq!(rig.seen().last().map(String::as_str), Some("reply recorded"), "nothing typed before the reply");
+        assert_eq!(typed(), ["/compact"], "and #67's held command is typed once, after it");
+    }
+
+    /// Board #193 ruling 193-2 (reviewer's note 18): on the replay pass of a Stop whose end still owes, ONE read
+    /// (`which`: the end's `via`, or the turn's prompt rows) fails once. The Stop is kept with nothing written,
+    /// posted or typed, and the next pass answers the same end's requester once.
+    fn a_refused_read_on_the_replay_keeps_the_stop(which: &'static str) {
+        let mut rig = OrderRig::start(vec![Ok(())]);
+        crate::agent_notifications::crash_next_for_test("after_end");
+        rig.stop("done");
+        let end = telemetry::end_row(&rig.session, "dev");
+        rig.hub = OrderRig::hub(&rig.root, Some(&rig.gate));
+        crate::projects::store::refuse_next_read_for_test(which);
+        rig.hub.consume_inbox();
+        assert_eq!((rig.replies(), rig.answered()), (0, Vec::<String>::new()), "{which}: nothing posted or typed on the refused read");
+        assert_eq!(std::fs::read_dir(rig.root.join("inbox")).unwrap().count(), 1, "{which}: the Stop is kept");
+        assert_eq!(telemetry::end_row(&rig.session, "dev"), end, "{which}: no second end");
+        rig.hub.consume_inbox();
+        assert_eq!((rig.replies(), rig.answered()), (1, vec!["lead".to_string()]), "{which}: the retry answers lead once");
+        assert_eq!(telemetry::end_row(&rig.session, "dev"), end, "{which}: still the same end");
+    }
+    #[test]
+    fn a_refused_owing_end_read_on_the_replay_keeps_the_stop() {
+        a_refused_read_on_the_replay_keeps_the_stop("activity_via");
+    }
+    #[test]
+    fn a_refused_requester_read_on_the_replay_keeps_the_stop() {
+        a_refused_read_on_the_replay_keeps_the_stop("open_turn_prompts");
+    }
+
+    /// Board #193 round 2 (validator's note 24 (i)): a retry writes no fact, so it makes the restore fence a
+    /// write makes (#422): under a generation whose hold no longer carries its launch it retries nothing and the
+    /// fence reads Replaced (the consumer then drops the Stop, as for a write); with the hold present it retries.
+    #[test]
+    fn a_retry_under_a_replaced_restore_generation_retries_nothing() {
+        let rig = OrderRig::start(vec![Ok(())]);
+        crate::agent_notifications::crash_next_for_test("after_end");
+        rig.stop("done");
+        let end = telemetry::end_row(&rig.session, "dev").expect("the end is recorded");
+        let gone = telemetry::retry_end_under_for_test(&rig.session, "dev", "L193-gone", end);
+        assert_eq!(gone, (Ok(None), telemetry::GenerationWrite::Replaced), "a replaced generation retries nothing");
+        telemetry::exec_test_sql("INSERT INTO restore_holds (socket, project_id, batch, ord, slot, launch, stage, since) VALUES ('/s193', 'p', 'b', 0, 'dev', 'L193', 'armed', 0);");
+        let held = telemetry::retry_end_under_for_test(&rig.session, "dev", "L193", end);
+        telemetry::exec_test_sql("DELETE FROM restore_holds WHERE launch = 'L193';");
+        assert_eq!(held, (Ok(Some(end)), telemetry::GenerationWrite::Ok), "control: the current generation retries");
+        let via = crate::projects::with_store(|st| st.activity_via(end)).unwrap();
+        assert_eq!(via.as_deref(), Some(telemetry::OWES_REPLY), "neither call posted: the end still owes");
+    }
+
+    /// Board #193 ruling 193-4: kiro's Stop carries no reply; the first pass reads it from the session file,
+    /// keeps it with the Stop, writes the owing end, then the gateway dies. The session file then CHANGES (or,
+    /// separately, DISAPPEARS) before a fresh hub replays the Stop: the room gets the ORIGINAL text once, `lead`
+    /// is answered once, the end is the same, and the held command is typed after the reply.
+    fn a_kiro_replay_posts_the_text_its_first_pass_read(later: Option<&str>) {
+        let mut rig = OrderRig::start_as("kiro", "[tmm chat 2026-12-03 10:50] lead: @dev a task", vec![Ok(())]);
+        rig.kiro_session(Some("the original answer"));
+        crate::agent_notifications::crash_next_for_test("after_end");
+        rig.feed(serde_json::json!({"hook_event_name": "stop", "session_id": "c1"}));
+        let end = telemetry::end_row(&rig.session, "dev").expect("the end is recorded");
+        rig.kiro_session(later);
+        rig.hub = OrderRig::hub(&rig.root, Some(&rig.gate));
+        rig.hub.consume_inbox();
+        assert_eq!((rig.bodies(), rig.answered()), (vec!["the original answer".to_string()], vec!["lead".to_string()]), "{later:?}: the first pass's text, once");
+        assert_eq!(telemetry::end_row(&rig.session, "dev"), Some(end), "{later:?}: the same end");
+        assert!(telemetry::take_release_lines_for_test().is_empty(), "{later:?}: nothing released");
+        assert_eq!(rig.seen().last().map(String::as_str), Some("reply recorded"), "{later:?}: nothing typed before the reply");
+        assert_eq!(typed(), ["/compact"], "{later:?}: the held command after it");
+    }
+    #[test]
+    fn a_kiro_replay_after_its_session_file_changed_posts_the_original_text() {
+        a_kiro_replay_posts_the_text_its_first_pass_read(Some("a later turn's answer"));
+    }
+    #[test]
+    fn a_kiro_replay_after_its_session_file_vanished_posts_the_original_text() {
+        a_kiro_replay_posts_the_text_its_first_pass_read(None);
+    }
+
+    /// Board #193 ruling 193-6 (reviewer's note 48): a kiro Stop padded to just under the reader's 8 MiB ceiling,
+    /// with a modest fallback body. Keeping the body would push it over, so nothing is written (one log line) and
+    /// the envelope stays readable: after a crash past the end row a fresh hub still consumes it (never dropped),
+    /// answers `lead` once and discharges the end.
+    #[test]
+    fn a_stop_near_the_readers_ceiling_is_not_made_unreadable_by_keeping_its_body() {
+        const CEILING: usize = 8 * 1024 * 1024;
+        let mut rig = OrderRig::start_as("kiro", "[tmm chat 2026-12-03 10:50] lead: @dev a task", vec![Ok(())]);
+        rig.kiro_session(Some("the original answer"));
+        let stop = |pad: usize| serde_json::json!({"hook_event_name": "stop", "session_id": "c1", "pad": "x".repeat(pad)});
+        let size = |pad: usize| serde_json::to_vec(&serde_json::json!({"backend": "kiro", "pane_id": rig.pane_id, "payload": stop(pad)})).unwrap().len();
+        let pad = CEILING - 8 - size(0);
+        assert_eq!(size(pad), CEILING - 8, "control: the Stop as the hook wrote it is under the ceiling");
+        crate::agent_notifications::crash_next_for_test("after_end");
+        rig.feed(stop(pad));
+        let kept: Vec<_> = std::fs::read_dir(rig.root.join("inbox")).unwrap().flatten().map(|e| e.path()).collect();
+        assert_eq!(kept.len(), 1, "control: the Stop is kept after the crash");
+        assert_eq!(std::fs::metadata(&kept[0]).unwrap().len() as usize, CEILING - 8, "the envelope was not rewritten");
+        let said = crate::agent_notifications::replay::take_not_kept_lines_for_test();
+        assert!(said.len() == 1 && said[0].contains("its reply was not kept with it"), "one log line: {said:?}");
+        let end = telemetry::end_row(&rig.session, "dev").expect("the end is recorded");
+        rig.hub = OrderRig::hub(&rig.root, Some(&rig.gate));
+        rig.hub.consume_inbox();
+        assert_eq!((rig.bodies(), rig.answered()), (vec!["the original answer".to_string()], vec!["lead".to_string()]), "consumed, one reply to lead");
+        let via = crate::projects::with_store(|st| st.activity_via(end)).unwrap();
+        assert_eq!(via.as_deref(), Some(crate::projects::store::REPLIED), "the end is discharged");
+    }
+
+    /// Board #193 ruling 193-6: a body over the room's bound is kept as the BOUNDED text the room stores; its
+    /// replay (the session file gone) posts exactly what the no-crash path posts for the same body, `expected`.
+    fn a_long_kiro_body_replays_as_the_rooms_text(long: &str, expected: &str) {
+        let plain = OrderRig::start_as("kiro", "[tmm chat 2026-12-03 10:50] lead: @dev a task", vec![Ok(())]);
+        plain.kiro_session(Some(long));
+        plain.feed(serde_json::json!({"hook_event_name": "stop", "session_id": "c1"}));
+        assert_eq!(plain.bodies(), [expected], "control: the no-crash path posts the bounded text");
+        drop(plain);
+        let mut rig = OrderRig::start_as("kiro", "[tmm chat 2026-12-03 10:50] lead: @dev a task", vec![Ok(())]);
+        rig.kiro_session(Some(long));
+        crate::agent_notifications::crash_next_for_test("after_end");
+        rig.feed(serde_json::json!({"hook_event_name": "stop", "session_id": "c1"}));
+        rig.kiro_session(None);
+        rig.hub = OrderRig::hub(&rig.root, Some(&rig.gate));
+        rig.hub.consume_inbox();
+        assert_eq!((rig.bodies(), rig.answered()), (vec![expected.to_string()], vec!["lead".to_string()]), "the replay posts the same bounded text, once");
+    }
+    #[test]
+    fn a_kept_body_over_the_rooms_bound_replays_as_the_text_the_room_would_store() {
+        a_long_kiro_body_replays_as_the_rooms_text(&"a".repeat(300 * 1024), &format!("{}\n\n[reply cut at 256 KiB]", "a".repeat(256 * 1024)));
+    }
+    /// Validator's note 53: a two-byte character straddles the 256 KiB cut, so the bound backs off one byte; the
+    /// kept text must not be cut a second time (the marker's own bytes would enter the prefix).
+    #[test]
+    fn a_kept_body_cut_inside_a_character_replays_as_the_text_the_room_would_store() {
+        let long = format!("{}é{}", "a".repeat(256 * 1024 - 1), "b".repeat(1024));
+        a_long_kiro_body_replays_as_the_rooms_text(&long, &format!("{}\n\n[reply cut at 256 KiB]", "a".repeat(256 * 1024 - 1)));
+    }
+
+    /// Board #193 ruling 193-4: the body cannot be kept with the Stop (its write refused once): nothing is
+    /// written (no end, no reply), the Stop is kept, and the next pass keeps it, records the end, and posts once.
+    #[test]
+    fn a_kiro_body_that_cannot_be_kept_writes_nothing_until_it_can() {
+        let rig = OrderRig::start_as("kiro", "[tmm chat 2026-12-03 10:50] lead: @dev a task", vec![Ok(())]);
+        rig.kiro_session(Some("the original answer"));
+        crate::agent_notifications::replay::refuse_next_keep_for_test();
+        rig.feed(serde_json::json!({"hook_event_name": "stop", "session_id": "c1"}));
+        assert_eq!((telemetry::end_row(&rig.session, "dev"), rig.bodies(), typed()), (None, Vec::new(), Vec::new()), "nothing written, posted or typed");
+        assert!(telemetry::turn_busy(&rig.session, "dev"), "the turn is still open");
+        rig.hub.consume_inbox();
+        assert_eq!((rig.bodies(), rig.answered()), (vec!["the original answer".to_string()], vec!["lead".to_string()]), "then once");
+        assert_eq!(typed(), ["/compact"]);
+    }
+
+    /// Board #193 ruling 193-5 (validator's note 37): a fresh process whose log cannot be replayed reads the
+    /// window's turn as UNKNOWN; the replay keeps the Stop with nothing posted (never "busy, so an ordinary
+    /// Stop"), and once the log reads again the same end is answered once.
+    #[test]
+    fn a_replay_on_an_unknown_turn_keeps_the_stop() {
+        let mut rig = OrderRig::start(vec![Ok(())]);
+        crate::agent_notifications::crash_next_for_test("after_end");
+        rig.stop("done");
+        let end = telemetry::end_row(&rig.session, "dev");
+        telemetry::forget_process_state(&rig.session);
+        telemetry::exec_test_sql(&format!("UPDATE activity SET win = CAST(win AS BLOB) WHERE session = '{}'", rig.session));
+        rig.hub = OrderRig::hub(&rig.root, Some(&rig.gate));
+        rig.hub.consume_inbox();
+        assert!(!telemetry::turn_known(&rig.session, "dev"), "control: the turn is unknown");
+        assert_eq!((rig.replies(), rig.answered()), (0, Vec::<String>::new()), "nothing posted or typed");
+        assert_eq!(std::fs::read_dir(rig.root.join("inbox")).unwrap().count(), 1, "the Stop is kept");
+        telemetry::exec_test_sql(&format!("UPDATE activity SET win = CAST(win AS TEXT) WHERE session = '{}'", rig.session));
+        rig.hub.consume_inbox();
+        assert_eq!((rig.replies(), rig.answered()), (1, vec!["lead".to_string()]), "the same end, answered once");
+        assert_eq!(telemetry::end_row(&rig.session, "dev"), end);
+    }
+
+    /// Board #193 round 2 (validator's note 24 (ii)), the LEGACY case since ruling 193-4: an end an earlier build
+    /// wrote without keeping its body, whose kept Stop now has none. Such a replay has nothing to post: it writes no second
+    /// end and releases the first end's obligation (an end with no reply never owed one), so the end is not left
+    /// owing for ever and the held command still goes.
+    #[test]
+    fn a_replayed_stop_with_no_reply_left_releases_its_end() {
+        let mut rig = OrderRig::start(vec![Ok(())]);
+        crate::agent_notifications::crash_next_for_test("after_end");
+        rig.stop("done");
+        let end = telemetry::end_row(&rig.session, "dev").expect("the end is recorded");
+        let inbox: Vec<_> = std::fs::read_dir(rig.root.join("inbox")).unwrap().flatten().map(|e| e.path()).collect();
+        assert_eq!(inbox.len(), 1, "control: the Stop is kept");
+        let bodiless = serde_json::json!({"backend": "claude", "pane_id": rig.pane_id, "payload": {"hook_event_name": "Stop", "session_id": "c1"}});
+        std::fs::write(&inbox[0], serde_json::to_vec(&bodiless).unwrap()).unwrap();
+        rig.hub = OrderRig::hub(&rig.root, Some(&rig.gate));
+        rig.hub.consume_inbox();
+        assert_eq!((rig.replies(), rig.answered()), (0, Vec::<String>::new()), "nothing to post");
+        assert_eq!(telemetry::end_row(&rig.session, "dev"), Some(end), "no second end");
+        let via = crate::projects::with_store(|st| st.activity_via(end)).unwrap();
+        assert_eq!(via.as_deref(), Some(""), "the obligation is released");
+        assert_eq!(typed(), ["/compact"], "and the held command is typed, not stranded behind it");
+        let said = telemetry::take_release_lines_for_test();
+        assert!(said.len() == 1 && said[0].contains(&format!("its replayed end {end} had no reply text left")), "one log line names the end: {said:?}");
+    }
+
+    /// Board #193, a failed post and then a restart (its in-memory tail is lost): the replay retries the SAME
+    /// end, so the room gets one reply and `lead` one line, and the window still has one end row.
+    #[test]
+    fn a_failed_post_then_a_restart_retries_the_same_end() {
+        let mut rig = OrderRig::start(vec![Err("the room is read-only".into()), Ok(())]);
+        rig.stop("done");
+        let end = telemetry::end_row(&rig.session, "dev").expect("the end is recorded");
+        rig.hub = OrderRig::hub(&rig.root, Some(&rig.gate));
+        rig.hub.consume_inbox();
+        assert_eq!((rig.replies(), rig.answered()), (1, vec!["lead".to_string()]), "recorded once, typed to its requester once");
+        assert_eq!(telemetry::end_row(&rig.session, "dev"), Some(end), "no second end");
+        let via = crate::projects::with_store(|st| st.activity_via(end)).unwrap();
+        assert_eq!(via.as_deref(), Some(crate::projects::store::REPLIED), "the retry discharged the first end");
+    }
+
+    /// Board #193, leader's note 10 / validator's note 13: the capture tick's provider commit (`commit_provider`,
+    /// its real path) posts its notice to an OPEN turn's requester (the control), and nothing while the window is
+    /// idle with an end that still owes its reply; the replay then answers `lead` once.
+    #[test]
+    fn the_provider_tick_posts_nothing_while_an_end_still_owes() {
+        let open = OrderRig::start(vec![Ok(())]);
+        assert!(crate::projects::recovery::commit_provider_for_test(&open.session, "dev", "t1", "no credit left"));
+        assert_eq!((open.seen().iter().filter(|l| *l == "reply recorded").count(), open.answered()), (1, vec!["lead".to_string()]), "control: an open turn's notice is posted to lead");
+        drop(open);
+        let mut rig = OrderRig::start(vec![Ok(())]);
+        crate::agent_notifications::crash_next_for_test("after_end");
+        rig.stop("done");
+        crate::projects::recovery::commit_provider_for_test(&rig.session, "dev", "t2", "no credit left");
+        assert!(rig.seen().is_empty() && rig.answered().is_empty(), "nothing posted or typed while the end owes: {:?} {:?}", rig.seen(), rig.answered());
+        rig.hub = OrderRig::hub(&rig.root, Some(&rig.gate));
+        rig.hub.consume_inbox();
+        assert_eq!((rig.replies(), rig.answered()), (1, vec!["lead".to_string()]), "then the replay answers lead once");
+    }
+
+    /// Board #193, the control that already held: a crash BEFORE the end row (the envelope kept, no effect run)
+    /// is replayed by the new hub as a first pass: one reply, to `lead`.
+    #[test]
+    fn a_replay_after_a_crash_before_the_end_row_answers_the_turns_requester() {
+        let mut rig = OrderRig::start(vec![Ok(())]);
+        crate::agent_notifications::keep_next_envelope_for_test();
+        rig.stop("done");
+        assert_eq!(telemetry::end_row(&rig.session, "dev"), None, "control: no end was recorded");
+        rig.hub = OrderRig::hub(&rig.root, Some(&rig.gate));
+        rig.hub.consume_inbox();
+        assert_eq!((rig.replies(), rig.answered()), (1, vec!["lead".to_string()]));
+    }
+
+    /// Board #193, leader's note 5 (b): the next turn's prompt is already in the inbox behind the retained Stop
+    /// when the new hub starts. The pass consumes in the hooks' order and a kept envelope fences its pane's later
+    /// ones, so the replay folds the OLD turn (`lead`), and the next turn answers only its own requester. While
+    /// the end owes, the window is idle and a provider notice read is unchanged from main (note 5 (a)).
+    #[test]
+    fn a_prompt_behind_a_retained_stop_is_recorded_after_its_replay() {
+        let mut rig = OrderRig::start(vec![Ok(()), Ok(())]);
+        crate::agent_notifications::crash_next_for_test("after_end");
+        rig.stop("done");
+        assert_eq!(crate::projects::telemetry::derive(&rig.session, "dev", 0).state, "idle", "an owing end leaves the window idle");
+        assert_eq!(crate::agent_notifications::provider_notice_targets(&rig.session, "dev"), ["human"], "a notice read is fail-soft and folds since the end, as on main");
+        rig.write(serde_json::json!({"hook_event_name": "UserPromptSubmit", "prompt": "[tmm chat 2026-12-03 10:53] maker: @dev next", "session_id": "c1"}));
+        rig.hub = OrderRig::hub(&rig.root, Some(&rig.gate));
+        rig.hub.consume_inbox();
+        assert_eq!(rig.answered(), ["lead"], "the replay answered the old turn's requester, not the new one's");
+        assert!(telemetry::turn_busy(&rig.session, "dev"), "and the queued prompt then opened the next turn");
+        rig.stop("done");
+        assert_eq!((rig.replies(), rig.answered()), (2, vec!["lead".to_string(), "maker".to_string()]), "each requester once");
+    }
+
+    /// Board #193: a turn no one asked for (a line typed at the keyboard) is recorded and typed to no one, by a
+    /// first pass and by a replay past the end row alike.
+    #[test]
+    fn a_turn_with_no_requester_records_its_reply_and_types_it_to_no_one() {
+        let mut rig = OrderRig::start_with("look at the logs", vec![Ok(()), Ok(())]);
+        crate::agent_notifications::crash_next_for_test("after_end");
+        rig.stop("done");
+        rig.hub = OrderRig::hub(&rig.root, Some(&rig.gate));
+        rig.hub.consume_inbox();
+        assert_eq!((rig.replies(), rig.answered()), (1, Vec::<String>::new()), "recorded only");
+    }
+
+    /// Board #193: a turn that carried two requesters' lines, replayed past the end row: each is answered once.
+    #[test]
+    fn a_replay_after_a_crash_past_the_end_row_answers_both_requesters_once() {
+        let mut rig = OrderRig::start(vec![Ok(())]);
+        rig.prompt("[tmm chat 2026-12-03 10:51] maker: @dev and this");
+        crate::agent_notifications::crash_next_for_test("after_end");
+        rig.stop("done");
+        rig.hub = OrderRig::hub(&rig.root, Some(&rig.gate));
+        rig.hub.consume_inbox();
+        assert_eq!((rig.replies(), rig.answered()), (1, vec!["lead".to_string(), "maker".to_string()]));
+    }
+
+    /// Board #193, the no-crash path: an end whose reply was recorded closes the edge, so after a restart (the
+    /// memo gone, the edge folded from the log) the next turn's reply goes to ITS requester only, never again
+    /// to the first turn's.
+    #[test]
+    fn an_answered_end_closes_the_edge_and_the_next_turn_answers_only_its_own_requester() {
+        let mut rig = OrderRig::start(vec![Ok(()), Ok(())]);
+        rig.stop("done");
+        assert_eq!(rig.answered(), ["lead"], "control: the first turn answered lead");
+        rig.hub = OrderRig::hub(&rig.root, Some(&rig.gate));
+        rig.prompt("[tmm chat 2026-12-03 10:52] maker: @dev next");
+        rig.hub = OrderRig::hub(&rig.root, Some(&rig.gate));
+        rig.stop("done");
+        assert_eq!((rig.replies(), rig.answered()), (2, vec!["lead".to_string(), "maker".to_string()]), "each requester once");
     }
 
     /// Ruling 67-4, added (validator-2's startup case): a retained end with a reply consumed while NO poster is

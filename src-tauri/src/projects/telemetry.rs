@@ -648,26 +648,18 @@ pub fn turn_epoch(session: &str, window: &str) -> u64 {
         .map_or(0, |r| r.end_seq)
 }
 
-/// Visit every INPUT this window's turn has carried since its last end
-/// (`completed`/`failed`/`interrupted` — the same end facts
-/// `recover_open_turns` replays into `derive_from`), oldest first, streamed.
-/// Returns how many. This answers "whose requests is this turn carrying?"
-/// (the reply edge's MEMBERS), never "is the turn open?" — that is
-/// `turn_busy` alone (orchestrator, #256 review 03:07). A tool-only turn is
-/// open and carries no input here: it has no requester yet. Each input is
-/// visited as its SENDERS: the row's stored `requesters` (parsed from the
-/// full prompt at record time, #257), or — for a row from before v27, or
-/// the in-memory ring — its text parsed by the same `address::requesters`.
-/// Fail-soft: an unreadable store visits nothing.
+/// Visit every INPUT this window's turn has carried since its last end (`completed`/`failed`/`interrupted`, the
+/// same end facts `recover_open_turns` replays into `derive_from`), oldest first, streamed. Returns how many.
+/// This answers "whose requests is this turn carrying?" (the reply edge's MEMBERS), never "is the turn open?";
+/// that is `turn_busy` alone (orchestrator, #256 review 03:07). A tool-only turn is open and carries no input
+/// here: it has no requester yet. Each input is visited as its SENDERS: the row's stored `requesters` (parsed
+/// from the full prompt at record time, #257), or, for a row from before v27 or the in-memory ring, its text
+/// parsed by the same `address::requesters`. Fail-soft: an unreadable store visits nothing (the replay of an end
+/// that still owes reads that end's own inputs fallibly instead: `for_each_input_of_end`, #193).
 pub fn for_each_turn_input(session: &str, window: &str, limit: Option<usize>, mut visit: impl FnMut(&[String])) -> usize {
     if !cfg!(test) || PERSIST_IN_TEST.with(|p| p.get()) {
-        return super::with_store(|s| s.for_each_open_turn_prompt(session, window, limit, |text, stored| {
-            let senders = stored
-                .and_then(|j| serde_json::from_str::<Vec<String>>(j).ok())
-                .unwrap_or_else(|| crate::address::requesters(text));
-            visit(&senders);
-        }))
-        .unwrap_or(0);
+        return super::with_store(|s| s.for_each_open_turn_prompt(session, window, limit, None, |text, stored| visit(&owed::senders(text, stored))))
+            .unwrap_or(0);
     }
     let map = events().lock().unwrap();
     let Some(rows) = map.get(session) else { return 0 };
@@ -1135,6 +1127,9 @@ pub fn record_owing_end(session: &str, window: &str, kind: &str, quality: EndQua
 pub const OWES_REPLY: &str = "owes-reply";
 /// The window's latest end, by its durable row (`Some(0)`: its INSERT failed), `None` when it has none.
 pub fn end_row(session: &str, window: &str) -> Option<i64> { store().lock().unwrap().get(&(session.to_string(), window.to_string())).and_then(|r| r.end.as_ref().map(|_| r.end_row)) }
+#[path = "telemetry/owed.rs"]
+mod owed;
+pub use owed::*;
 
 /// The CLI's own id for the window's newest accepted prompt (board #39
 /// slice 2): codex 0.166.0's `UserPromptSubmit` carries `turn_id`, the id its
