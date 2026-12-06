@@ -95,6 +95,21 @@ async function buildPage(out, control) {
   return join(out, 'page');
 }
 
+/** Where the run's pages are built: its own private run directory, never a path it is handed (board #198:
+ * the build empties its page directory). */
+function pagesDir() {
+  return join(process.env.ISOLATED_RUN_DIR ?? join(root, 'temp', 'test-browser'), 'test-browser');
+}
+
+/** The build step, the runner step's child (board #198): inside the runner only, into pagesDir(). */
+async function buildStep(control) {
+  if (!insideRunner()) {
+    say('REFUSED: the build step runs only inside scripts/isolated.mjs, as the check step\'s child; run `pnpm run test:browser`');
+    return 96;
+  }
+  return buildPage(pagesDir(), control).then(() => 0, (e) => { say(`FAIL build: ${e.message}`); return 1; });
+}
+
 /** The runner step. */
 async function inside(setDir, control) {
   if (!insideRunner()) {
@@ -108,15 +123,14 @@ async function inside(setDir, control) {
   say(`pinned ${PINNED} from ${IMAGE}`);
   for (const [flag, why] of FLAGS) say(`flag ${flag}: ${why}`);
   say(`cases: ${CASES.map((c) => c.id).join(', ')}${control ? ' (control round2: #90 round 2 placement put back)' : ''}`);
-  const out = join(process.env.ISOLATED_RUN_DIR ?? join(root, 'temp', 'test-browser'), 'test-browser');
+  const out = pagesDir();
   const started = Date.now();
-  let page;
-  try {
-    page = await buildPage(out, control);
-  } catch (e) {
-    say(`FAIL build: ${e.message}`);
-    return 1;
-  }
+  // The pages are built in a CHILD process that has exited, with Vite's esbuild service, before Chrome
+  // starts (board #198): with the builds in this process Chrome died at start in 4 of 50 runs (signal 11,
+  // the fault inside libc's getenv; what triggers it is not known); with them in a child, 0 of 100 runs.
+  const page = join(out, 'page');
+  const built = spawnSync(process.execPath, [fileURLToPath(import.meta.url), 'build', control ? 'round2' : ''], { cwd: root, stdio: 'inherit' });
+  if (built.status !== 0) { say(`FAIL build: the page build exited ${built.status ?? built.signal}`); return 1; }
   say(`page built in ${Date.now() - started} ms`);
   // runCases closes the browser and its page server on every path, a throw included.
   const { READING_CASES, runReadingCases } = await import('./browser/reading-filter.mjs');
@@ -130,6 +144,7 @@ async function inside(setDir, control) {
 
 async function main(argv) {
   if (argv[0] === 'inside') return inside(argv[1], argv[2] === 'round2');
+  if (argv[0] === 'build') return buildStep(argv[1] === 'round2');
   const control = argv.includes('--control') ? argv[argv.indexOf('--control') + 1] : null;
   if (control !== null && control !== 'round2') { say(`REFUSED: unknown control ${JSON.stringify(control)}; the one control is round2`); return 2; }
   let set;

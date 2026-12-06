@@ -153,3 +153,20 @@ test('the reading filter cases are eight steps at desktop and phone, by name (bo
   const steps = ['off-on-kept', 'off-on-survivor', 'off-on-none-visible', 'on-off', 'round-trip', 'per-frame', 'long-reply', 'tail'];
   assert.deepEqual(READING_CASES.map((c: { id: string }) => c.id), ['desktop-1280', 'phone-390'].flatMap((l) => steps.map((s) => `${l}/${s}`)));
 });
+
+test('the build step refuses outside the runner before any write, and takes no path from its caller (board #198)', async () => {
+  const { spawnSync } = await import('node:child_process');
+  // An owned scratch run directory with a sentinel where the build would empty its page directory.
+  const run = mkdtempSync(join(tmpdir(), 'browser-build-guard-'));
+  mkdirSync(join(run, 'test-browser', 'page'), { recursive: true });
+  writeFileSync(join(run, 'test-browser', 'page', 'sentinel.txt'), 'keep');
+  const script = new URL('./browser-check.mjs', import.meta.url).pathname;
+  const r = spawnSync(process.execPath, [script, 'build', join(run, 'aimed')], { encoding: 'utf8', env: { PATH: process.env.PATH ?? '', ISOLATED_RUN_DIR: run } });
+  assert.equal(r.status, 96, r.stderr);
+  assert.match(r.stderr, /REFUSED: the build step runs only inside scripts\/isolated\.mjs/u);
+  assert.equal(readFileSync(join(run, 'test-browser', 'page', 'sentinel.txt'), 'utf8'), 'keep', 'nothing was emptied');
+  assert.ok(!existsSync(join(run, 'aimed')), 'nothing was built where the caller pointed');
+  const source = readFileSync(script, 'utf8');
+  assert.match(source, /if \(argv\[0\] === 'build'\) return buildStep\(argv\[1\] === 'round2'\);/u, 'the only argument is the control');
+  assert.match(source, /async function buildStep\(control\) \{\s*if \(!insideRunner\(\)\) \{/u, 'the refusal comes first, before Vite is imported');
+});
