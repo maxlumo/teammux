@@ -70,20 +70,28 @@ export function round2Placement(code) {
   return lines.reduce((c, [now, then]) => c.replace(now, then), code);
 }
 
-/** One Vite build of the fixture page into `out` (the real AgentsPage, the real stylesheet). */
-async function buildPage(out, control) {
+/** One Vite build of a fixture page (`entry`, under scripts/browser/) into `dir`: a real component, the
+ * real stylesheet. */
+async function buildOne(out, dir, entry, plugins) {
   const { build } = await import('vite');
-  const { svelte } = await import('@sveltejs/vite-plugin-svelte');
-  const plugins = [svelte({ configFile: false })];
-  if (control) plugins.unshift({ name: 'round2', enforce: 'pre', transform: (code, id) => (id.endsWith('/src/lib/hub/AgentsPage.svelte') ? round2Placement(code) : undefined) });
   const result = await build({
     configFile: false, root, publicDir: false, cacheDir: join(out, 'vite-cache'), logLevel: 'error', plugins,
-    build: { target: 'esnext', outDir: join(out, 'page'), emptyOutDir: true, minify: false, lib: { entry: join(root, 'scripts/browser/agents-save-entry.js'), name: 'Fixture', formats: ['es'], fileName: 'entry' }, rollupOptions: { output: { inlineDynamicImports: true } } },
+    build: { target: 'esnext', outDir: dir, emptyOutDir: true, minify: false, lib: { entry: join(root, 'scripts/browser', entry), name: 'Fixture', formats: ['es'], fileName: 'entry' }, rollupOptions: { output: { inlineDynamicImports: true } } },
   });
   const output = (Array.isArray(result) ? result : [result])[0].output;
   const js = output.find((x) => x.type === 'chunk').fileName;
-  const css = output.filter((x) => x.type === 'asset' && x.fileName.endsWith('.css')).map((x) => `<link rel="stylesheet" href="/${x.fileName}">`).join('');
-  writeFileSync(join(out, 'page', 'index.html'), `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">${css}</head><body><script type="module" src="/${js}"></script></body></html>`);
+  const css = output.filter((x) => x.type === 'asset' && x.fileName.endsWith('.css')).map((x) => `<link rel="stylesheet" href="${x.fileName}">`).join('');
+  writeFileSync(join(dir, 'index.html'), `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">${css}</head><body><script type="module" src="${js}"></script></body></html>`);
+}
+
+/** The two fixture pages: the editor's save result (AgentsPage) at /, the reading filter (Feed, board #195)
+ * at /reading/. */
+async function buildPage(out, control) {
+  const { svelte } = await import('@sveltejs/vite-plugin-svelte');
+  const plugins = [svelte({ configFile: false })];
+  if (control) plugins.unshift({ name: 'round2', enforce: 'pre', transform: (code, id) => (id.endsWith('/src/lib/hub/AgentsPage.svelte') ? round2Placement(code) : undefined) });
+  await buildOne(out, join(out, 'page'), 'agents-save-entry.js', plugins);
+  await buildOne(out, join(out, 'page', 'reading'), 'reading-filter-entry.js', [svelte({ configFile: false })]);
   return join(out, 'page');
 }
 
@@ -111,9 +119,12 @@ async function inside(setDir, control) {
   }
   say(`page built in ${Date.now() - started} ms`);
   // runCases closes the browser and its page server on every path, a throw included.
-  const failed = await runCases({ binary, uiDir: page, pinned: PINNED, log: (l) => say(l), shots: join(out, 'failed') }).catch((e) => { say(`FAIL run: ${e.message}`); return ['run']; });
+  const { READING_CASES, runReadingCases } = await import('./browser/reading-filter.mjs');
+  say(`reading cases: ${READING_CASES.map((c) => c.id).join(', ')}`);
+  const reading = ({ browser, base }) => runReadingCases({ browser, url: `${base}/reading/`, log: (l) => say(l) });
+  const failed = await runCases({ binary, uiDir: page, pinned: PINNED, log: (l) => say(l), shots: join(out, 'failed'), more: reading }).catch((e) => { say(`FAIL run: ${e.message}`); return ['run']; });
   say('the browser and the page server are closed');
-  say(failed.length ? `FAILED: ${failed.join(', ')}` : `all ${CASES.length} cases passed in ${Date.now() - started} ms`);
+  say(failed.length ? `FAILED: ${failed.join(', ')}` : `all ${CASES.length + READING_CASES.length} cases passed in ${Date.now() - started} ms`);
   return failed.length ? 1 : 0;
 }
 

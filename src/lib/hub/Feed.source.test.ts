@@ -74,7 +74,8 @@ test('resize restores a retained layout snapshot through one observer and one tr
   assert.match(resource, /if \(tail && following\) writeTail\(\);\s*else queueReadingCapture\(\);/u);
   assert.match(source, /if \(!feedEl \|\| !visible\) return;/u);
   assert.match(source, /const current = \(\) => feedEl === element && selected === session;/u);
-  assert.match(source, /before\.ref\.parentElement === feedEl/u);
+  // Board #195: the row that holds still is one still in THIS feed (holdingRow's alive()).
+  assert.match(source, /r\.el\.isConnected && r\.el\.parentElement === feedEl/u);
 });
 
 test('Feed preserves reveal gates and consumes the shared rendering and path mechanisms (#134)', () => {
@@ -419,12 +420,12 @@ test('the anchor transaction re-measures the fold line it is about to restore (b
   // itself, in ORDER: mutate → settled (new grid) → measureHeld (new width/
   // glyph → heldPerLine → folds re-cut) → settled (re-cut rendered) → only
   // then take the tail or restore the reference offset. Both branches.
-  const tx = source.match(/async function withReadingAnchor\(mutate, before = null\) \{[\s\S]*?\n  \}/u)?.[0] || '';
+  const tx = source.match(/async function withReadingAnchor\(mutate, before = null, survivors = false\) \{[\s\S]*?\n  \}/u)?.[0] || '';
   const step = String.raw`(?:\s*//[^\n]*\n)*\s*`; // why-comments allowed between steps, order is not
   const settledGuard = String.raw`await settled\(\);\n\s*if \(!current\(\)\) return;\n`;
   assert.match(tx, new RegExp(String.raw`mutate\(\);\n\s*${settledGuard}${step}measureHeld\(\);\n\s*${settledGuard}${step}writeTail\(\);`, 'u'),
     'the FOLLOWING branch re-measures and lets folds re-cut before taking the tail');
-  assert.match(tx, new RegExp(String.raw`mutate\(\);\n\s*${settledGuard}${step}measureHeld\(\);\n\s*${settledGuard}${step}if \(before\?\.ref\?\.isConnected`, 'u'),
+  assert.match(tx, new RegExp(String.raw`mutate\(\);\n\s*${settledGuard}${step}measureHeld\(\);\n\s*${settledGuard}${step}const hold = rows \? holdingRow\(rows, before, stood\)`, 'u'),
     'the HISTORY branch re-measures and lets folds re-cut before restoring the offset');
   // The width halves live in measureHeld, so ONE call is the whole re-read —
   // no second measurement dialect inside the transaction.

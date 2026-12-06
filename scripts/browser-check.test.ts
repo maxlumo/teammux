@@ -147,3 +147,9 @@ test('a pass needs a confirming sample; a first green at the deadline never pass
   assert.deepEqual(await run([false, true, true], [0, 100, 101]), { seen: true, why: [], samples: 3 }, 'a green at the deadline that its next sample confirms passes');
   assert.deepEqual(await run([false, false], [0, 100]), { seen: false, why: ['red'], samples: 2 }, 'never green: the last reasons');
 });
+
+test('the reading filter cases are eight steps at desktop and phone, by name (board #195)', async () => {
+  const { READING_CASES } = await import('./browser/reading-filter.mjs');
+  const steps = ['off-on-kept', 'off-on-survivor', 'off-on-none-visible', 'on-off', 'round-trip', 'per-frame', 'long-reply', 'tail'];
+  assert.deepEqual(READING_CASES.map((c: { id: string }) => c.id), ['desktop-1280', 'phone-390'].flatMap((l) => steps.map((s) => `${l}/${s}`)));
+});

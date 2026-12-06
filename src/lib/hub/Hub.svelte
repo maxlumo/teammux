@@ -1448,15 +1448,15 @@
    * the new value. Never a global "a jump is pending". */
   function setFilter(next, source = 'user') {
     if (filterAgent === next) return;
-    feedView?.retireTurnRail();   // a filtered feed is another set of turns (board #461)
-    filterAgent = next;
-    if (source !== 'user' && source.jump && source.jump === ownedJump) search.adoptAgent(next);
-    else search.setAgent(next);
-    // Showing one agent is talking to it (#482): the target follows, through
-    // the one writer — the agent while it runs, nobody while it is stopped
-    // (the same state a running one reaches when it stops). Clearing the
-    // filter leaves the target as it is.
-    if (shownAgent()) setRecipient(shownLive() ? next : '');
+    const apply = () => {
+      feedView?.retireTurnRail(); filterAgent = next;   // a filtered feed is another set of turns (board #461)
+      if (source !== 'user' && source.jump && source.jump === ownedJump) search.adoptAgent(next); else search.setAgent(next);
+      // Showing one agent is talking to it (#482): the target follows, through
+      // the one writer — the agent while it runs, nobody while it is stopped
+      // (the same state a running one reaches when it stops). Clearing the
+      // filter leaves the target as it is.
+      if (shownAgent()) setRecipient(shownLive() ? next : ''); };
+    if (source === 'user' && feedView) void feedView.withReadingAnchor(apply, null, true); else apply();   // #195: a reader's switch keeps their place, as ONE anchored mutation; a jump's own clear is placed by its hit
   }
   /** The agent the reading filter shows, '' when off or on "Only mine": the
    * lock `canAddress` holds every target choice to (#482). */

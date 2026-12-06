@@ -138,12 +138,12 @@ async function runCase(browser, base, c, shots) {
 }
 
 /** Serve `uiDir` on 127.0.0.1 at an OS-assigned port, start `binary`, run every case; one line per case. */
-export async function runCases({ binary, uiDir, pinned, log, shots = null }) {
+export async function runCases({ binary, uiDir, pinned, log, shots = null, more = null }) {
   const root = resolve(uiDir);
   const types = { '.html': 'text/html', '.js': 'application/javascript', '.css': 'text/css', '.svg': 'image/svg+xml' };
   const server = createServer((req, res) => {
     let p = resolve(root, `.${new URL(req.url, 'http://fixture').pathname}`);
-    if (p === root) p = join(root, 'index.html');
+    if (p === root || req.url.split('?')[0].endsWith('/')) p = join(p, 'index.html');
     if (!p.startsWith(`${root}/`)) return res.writeHead(404).end();
     try { res.setHeader('Content-Type', types[extname(p)] ?? 'application/octet-stream'); res.end(readFileSync(p)); } catch { res.writeHead(404).end(); }
   });
@@ -166,6 +166,8 @@ export async function runCases({ binary, uiDir, pinned, log, shots = null }) {
       log(`${why.length ? 'FAIL' : 'ok  '} ${c.id} ${JSON.stringify(seen)}${why.length ? ` — ${why.join('; ')}` : ''}`);
       if (why.length) failed.push(c.id);
     }
+    // Another fixture's cases in the same browser and page server (board #195: the reading filter).
+    if (more) failed.push(...await more({ browser, base }));
     return failed;
   } finally {
     // The listener closes on every path, a launch that threw before the browser existed included.

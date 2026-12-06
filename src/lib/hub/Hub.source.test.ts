@@ -976,3 +976,17 @@ test('the chat composer stages into its own list, never a store target (#148)', 
   assert.ok(block, 'the composer creates its stager');
   assert.doesNotMatch(block, /target:/u);
 });
+
+test('a reader\u2019s filter switch keeps their place: ONE anchored mutation in the one writer (board #195)', () => {
+  // The owner (2026-12-06): clearing "only this agent" landed far back in history; measured 9267 px on
+  // desktop. The geometry is test:browser's (reading-filter cases); this row pins the wiring it relies on.
+  const writer = source.slice(source.indexOf('function setFilter(next'), source.indexOf('/** The agent the reading filter shows'));
+  assert.match(writer, /const apply = \(\) => \{[\s\S]*feedView\?\.retireTurnRail\(\); filterAgent = next;[\s\S]*search\.setAgent\(next\);[\s\S]*setRecipient\(shownLive\(\) \? next : ''\); \};/u,
+    'everything the switch changes that can move layout (the list, the turn rail, the search face, the recipient) is inside the mutation');
+  assert.match(writer, /if \(source === 'user' && feedView\) void feedView\.withReadingAnchor\(apply, null, true\); else apply\(\);/u, 'a reader\u2019s switch is anchored, scanning the survivors (the filter alone does); a jump\u2019s own clear is placed by its hit');
+  // Every door ends in setFilter with 'user' (the default), except the jump's own clear, which passes its claim.
+  const calls = [...source.matchAll(/setFilter\(([^;]*?)\);/gu)].map((m) => m[1] ?? '').filter((a) => !a.startsWith('next'));
+  assert.ok(calls.length >= 8, `setFilter's callers were found: ${calls.length}`);
+  for (const args of calls) assert.match(args, /'user'\)?$|^sa\.apply\.agent$|\{ jump: n \}|ownedJump \? \{ jump: claim \} : 'user'/u, `a door that is neither a reader's switch nor a jump's clear: setFilter(${args})`);
+  assert.match(source, /async function withReadingAnchor\(mutate\) \{\s*if \(!feedView\) \{ mutate\(\); return; \}\s*return feedView\.withReadingAnchor\(mutate\);/u, 'the one anchor, Feed\u2019s');
+});

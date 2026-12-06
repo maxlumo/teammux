@@ -175,7 +175,8 @@ test('retire() is CALLED at every place the reading context changes', () => {
   assert.match(feed, /export function resetForRoom\(\) \{\s*turnRail\?\.retire\(\);/u, 'every room selection, cached or not');
   assert.match(hub, /const newReading = \(\) => \{ feedView\?\.retireTurnRail\(\); return \+\+readGen; \};/u,
     'a jump, a return and a room switch each mint a reading');
-  assert.match(hub, /if \(filterAgent === next\) return;\s*feedView\?\.retireTurnRail\(\);[^\n]*\n\s*filterAgent = next;/u, 'the one filter writer');
+  // (Board #195: the writer's change is one anchored mutation, `apply`, so the retirement sits inside it.)
+  assert.match(hub, /if \(filterAgent === next\) return;\s*const apply = \(\) => \{\s*feedView\?\.retireTurnRail\(\); filterAgent = next;/u, 'the one filter writer');
   // The call-constraint proof: every write of the window or the filter sits in a
   // function that also retires. A new write site without it fails here.
   const starts = [...hub.matchAll(/\n  (?:async )?function \w+|\n  const \w+ = (?:async )?\(/gu)].map((m) => m.index!);

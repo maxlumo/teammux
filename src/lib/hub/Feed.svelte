@@ -98,6 +98,35 @@
     }
     return { session: selected, element: feedEl, size, ref, offset: ref ? rowTop(ref) - top : 0 };
   }
+  /** The feed's readable rows as they are now, top to bottom (board #195): each with its offset
+   * from the feed's top edge and how many of its pixels are on screen. */
+  function readingRows() {
+    const top = feedEl.scrollTop, bottom = top + feedEl.clientHeight;
+    return [...feedEl.children].filter(readableRow).map((el) => {
+      const at = rowTop(el);
+      return { el, offset: at - top, shown: Math.max(0, Math.min(at + el.offsetHeight, bottom) - Math.max(at, top)) };
+    });
+  }
+  /** The row a filter switch held, and where the feed then stood: held again by the next switch while
+   * the reader has not scrolled, so a round trip comes back to it (board #195). */
+  let lastHold = null;
+  /** Which row holds still across a filter switch, and at which offset (board #195, ruling 195-3):
+   * the surviving row with the MOST PIXELS ON SCREEN keeps ITS OWN offset (ties: the upper one), so
+   * what the person mostly sees does not move. That is the row a round trip held, while the reader
+   * has not scrolled since. If nothing on screen survives, the nearest survivor of the reference (the
+   * first below it, the next thing to read, else the nearest above) takes the reference's offset.
+   * A row that did not survive is never chosen. */
+  function holdingRow(rows, before, stood) {
+    const alive = (r) => r.el.isConnected && r.el.parentElement === feedEl;
+    const again = lastHold && Math.abs(lastHold.scrollTop - stood) < 1 && rows.find((r) => r.el === lastHold.el && r.shown > 0 && alive(r));   // (a scroll clears lastHold)
+    if (again) return again;
+    const seen = rows.filter((r) => r.shown > 0 && alive(r)).reduce((best, r) => (!best || r.shown > best.shown ? r : best), null);
+    if (seen) return seen;
+    const at = rows.findIndex((r) => r.el === before?.ref);
+    if (at < 0) return null;
+    const near = rows.slice(at).find(alive) ?? rows.slice(0, at).reverse().find(alive);
+    return near ? { el: near.el, offset: before.offset } : null;
+  }
   function rememberReading(acceptResize = false) {
     if (!visible) return;
     const size = readingSize();
@@ -229,6 +258,7 @@
       scrollFrame = 0;
       if (!feedEl || !visible) return;
       const top = feedEl.scrollTop;
+      if (lastHold && Math.abs(top - lastHold.scrollTop) >= 1) lastHold = null;   // the reader scrolled: a new reading (board #195)
       // Near the top: reach for the previous page. 120px of runway starts the
       // fetch before the reader actually hits the edge.
       if (top < 120 && roomReady) loadOlder();
@@ -556,7 +586,7 @@
    * is the element itself; a pinned (sticky) ask is skipped as the reference
    * because its rect does not move with the flow. At the tail, just stay at the
    * tail — that is what "where I was" means there. */
-  export async function withReadingAnchor(mutate, before = null) {
+  export async function withReadingAnchor(mutate, before = null, survivors = false) {
     if (!feedEl) { mutate(); return; }
     const element = feedEl, session = selected;
     const current = () => feedEl === element && selected === session;
@@ -576,6 +606,9 @@
       return;
     }
     if (before?.session !== session || before?.element !== element) before = captureReading();
+    // The reading filter (board #195) adds or removes rows, the reference among them: it alone scans
+    // the survivors; every other caller restores the reference exactly as before.
+    const rows = survivors ? readingRows() : null, stood = feedEl.scrollTop;
     mutate();
     await settled();
     if (!current()) return;
@@ -586,9 +619,9 @@
     measureHeld();
     await settled();
     if (!current()) return;
-    if (before?.ref?.isConnected && before.ref.parentElement === feedEl) {
-      feedEl.scrollTop += rowTop(before.ref) - feedEl.scrollTop - before.offset;
-    }
+    const hold = rows ? holdingRow(rows, before, stood) : before?.ref?.isConnected && before.ref.parentElement === feedEl ? { el: before.ref, offset: before.offset } : null;
+    if (hold) feedEl.scrollTop += rowTop(hold.el) - feedEl.scrollTop - hold.offset;
+    if (rows) lastHold = hold && { el: hold.el, scrollTop: feedEl.scrollTop };
     // The anchor machinery reads geometry; it must re-decide for the new widths.
     syncAsk();
     rememberReading(true);
