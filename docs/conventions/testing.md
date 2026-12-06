@@ -310,6 +310,8 @@ and a control that breaks the product on purpose would reach the wrong process. 
 the group while its leader is not yet reaped; signal 0 still finds a zombie, so "gone"
 means reaped.
 
+A hand-written docker rig that nests one bind mount under another bind into the worktree makes the inner mount point itself first (`mkdir -p`, as the user), or mounts from outside the worktree: Docker creates a missing mount point as ROOT in the host directory, and `git worktree remove` cannot delete it. Incident (board #199, 2026-12-06): #182's screenshot rig, copied for #196, mounted a run directory at `/b` and `playwright-core` at `/b/node_modules/playwright-core`, and left root-owned `temp/196/run-*/node_modules` in `worktree/builder-196` and `temp/196/brand/node_modules` in `worktree/validator-196-r2`. The project's own commands leave none (measured: `test:browser`, the runner's own tests, `check:mac` with its sets inside the worktree).
+
 ## A rig cannot reach the live gateway, by network or by socket (board #440)
 
 Incident, 2026-10-20 14:52:36 to 14:53:37: a validator's #438 rig ran `tmm gateway install` with a rig HOME but no rig config.toml. Its preflight probed the DEFAULT port 9899 (the live gateway) with the rig's token. Five failures tripped the per-IP auth lockout (MAX_AUTH_FAILURES 5, AUTH_LOCKOUT_SECS 60) for 127.0.0.1, which is every agent's tmm on this host, so for a minute every `tmm` call was refused. No hook envelope was lost, because the hook helper only writes the inbox and opens no socket (`the_hook_helper_never_opens_a_network_connection`). The product half is websocket-server.md § Two transports: this host's own tmm now reaches its gateway over a 0600 socket that has no lockout.
