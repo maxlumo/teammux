@@ -80,8 +80,8 @@ function whoOwnsPort(port) {
 const serverPort = devServerPort();
 const devPorts = {
   web: [[DEV_WEB_PORT, 'vite dev server']],
-  server: [[serverPort, 'Teammux WS server']],
-  dev: [[DEV_WEB_PORT, 'vite dev server'], [serverPort, 'Teammux WS server']],
+  server: [[serverPort, 'Teammax WS server']],
+  dev: [[DEV_WEB_PORT, 'vite dev server'], [serverPort, 'Teammax WS server']],
 };
 
 if (mode in devPorts) {

@@ -29,7 +29,7 @@ pub(crate) fn extension(notify: &str, dialect: Dialect) -> String {
 }
 
 /// Everything up to the hook's body; `{NOTIFY}` is the helper's literal.
-const HEAD: &str = r#"// Teammux telemetry hook — auto-generated, rewritten on every start
+const HEAD: &str = r#"// Teammax telemetry hook — auto-generated, rewritten on every start
 // (refresh_hooks). Forwards turn edges and tool events to the tmm notify
 // helper, which is a no-op outside a tmux pane. Do not edit.
 import { spawn } from "node:child_process";

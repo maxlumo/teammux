@@ -340,7 +340,7 @@
   <div class="card">
     <div class="card-header">
       <div class="icon"><span class="brand-mark" aria-hidden="true"></span></div>
-      <h2>Team<span class="accent">mux</span></h2>
+      <h2>Team<span class="accent">max</span></h2>
       <p class="subtitle">{t('connectTitle')}</p>
     </div>
 

@@ -1054,7 +1054,7 @@
         {/snippet}
         <div class="config-section">
           <div class="preference-row">
-            <div class="pref-label"><strong class="config-field-label">Teammux</strong><small class="config-note">{t('aboutThisApp')}</small></div>
+            <div class="pref-label"><strong class="config-field-label">Teammax</strong><small class="config-note">{t('aboutThisApp')}</small></div>
             <div class="pref-control">
               {#if uiBuild.devServer}
                 <small class="config-note connection-id about-build">{t('aboutDevServer').replace('{time}', clockOf(uiBuild.built))}</small>

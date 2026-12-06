@@ -1,24 +1,59 @@
-# Naming: Teammux, and what still says tmux-mobile
+# Naming: Teammax, and what still says Teammux or tmux-mobile
 
-The project is **Teammux** (owner, 2026-10-26, board #472). The command stays
-`tmm`, the project data stays `<workspace>/.tmm/`, and the repository is
-`github.com/maxlumo/teammux` (the old `vokako/tmux-mobile` address redirects).
+The project is **Teammax** (owner, 2026-12-06, board #196). Before that it was
+**Teammux** (owner, 2026-10-26, board #472), and before that tmux-mobile. The command
+stays `tmm`, the project data stays `<workspace>/.tmm/`, and the repository is
+`github.com/maxlumo/teammux` until the owner renames it (the old `vokako/tmux-mobile`
+address redirects).
 
 A person reads the new name everywhere: the README, the docs, the page title and
 installed-app name of the web app, the About row, what the binaries print and what
-agents are told. The old name remains only in the places below, each for a reason
-that is not "we have not got to it". A search for `tmux-mobile` (or `tmux_mobile`,
-`TMUX_MOBILE`, `TmuxMobile`, `tmuxmobile`) should land only on these, and `scripts/naming.test.ts` holds this table as a
-test: a new old-name string in prose, a UI string or a banner fails it until it says
-Teammux or is listed there with its reason. In `.svelte` and `.html` files the test
-reads each line twice: as written, which sees attributes (`placeholder`, `alt`,
-`aria-label`, `title`, `href`), and again with its static tags removed. The second
-reading exists because the two-tone wordmarks of the top bar and the connect card split
-the old name with an inline `<span>`, so the raw line never matched and #472's sweep
-left both on screen (owner, 2026-11-01, #489). Both now read `Team` with an accent
-`mux`. The tag-free reading covers one source line only: a name split across lines, an
-entity or a Svelte expression is not something a line regex renders. The rendered brand
-is pinned by its own test (`App.shell.mount.test.ts`).
+agents are told, and the two-tone wordmarks of the top bar and the connect card, which
+read `Team` with an accent `max`. The app's version became 2.0.0 with the rename. Each
+old name remains only in the places listed below, each for a reason that is not "we
+have not got to it". `scripts/naming.test.ts` holds both tables as tests: a new
+`tmux-mobile` (or `tmux_mobile`, `TMUX_MOBILE`, `TmuxMobile`, `tmuxmobile`) or a new
+`Teammux` (any case) in prose, a UI string or a banner fails until it says Teammax or
+is allowed there with its reason. An occurrence is allowed by its CONTEXT, never by its
+file (ruling 196-2), except for the dated records and the lists themselves: a file that
+legitimately holds `~/.config/teammux` still fails on a new banner that says Teammux. In the
+Teammux table the context is judged per OCCURRENCE (ruling 196-3): the shape of the word,
+or a line pattern whose own match covers that occurrence, so an allowed phrase on a line
+(`the rename to Teammux`) never carries a second, displayed `Teammux` beside it, and a
+token holding the name twice is two occurrences. No file has a blanket allowance for the
+lowercase word: in a doc each allowed `teammux` is its own phrase (ruling 196-4). In `.svelte` and
+`.html` files the test reads each line twice: as written, which sees attributes
+(`placeholder`, `alt`, `aria-label`, `title`, `href`), and again with its static tags
+removed. The second reading exists because the two-tone wordmarks split the name with an
+inline `<span>`, so the raw line never matched and #472's sweep left both on screen
+(owner, 2026-11-01, #489). The tag-free reading covers one source line only: a name
+split across lines, an entity or a Svelte expression is not something a line regex
+renders. The rendered brand is pinned by its own test (`App.shell.mount.test.ts`).
+
+## What still says Teammux (board #196)
+
+| Old string | Where | Why it stays |
+|---|---|---|
+| `~/.config/teammux/` (`config.rs` `ROOT_NAME`), and its spellings in rigs, tests and docs | config.rs, the config-root tests, scratch/live rigs, config.md | The directory a fresh install made since #472: the user's `config.toml`, `state.db`, `machine_id`. Renaming it would need a third root to resolve and a move that B1's rule (nothing is moved) forbids |
+| `TEAMMUX_DEV_HOST`, `TEAMMUX_DEV_SERVER_PORT`, `TEAMMUX_DEV_WITH_SERVER`, `TEAMMUX_GATEWAY_TMM`, `TEAMMUX_MAC_CHECK_DIR`, `TEAMMUX_BROWSER_DIR`, `TEAMMUX_HOST_TESTS` | scripts, their tests, development.md, testing.md | Each is set by a person, a unit or a gate command, and none is read as the product's name; kept under its name with no legacy layer (ruling 196-1). `TEAMMUX_HOST_TESTS` is the exact word the person types to run tests on the host |
+| docker labels `teammux.run` / `teammux.worktree` | `scripts/isolated.mjs` | `heavy-slot --status` finds runner containers by them, those already running included |
+| `.teammux-prepared-set` | `scripts/isolated.mjs` and the prepared sets | The receipt inside every prepared mac/browser set on disk; a rename refuses those sets |
+| `/etc/teammux-e2e-smoke`, `/etc/teammux-live-rig` | the validator image, e2e/scratch scripts | Markers baked into built images |
+| `/opt/dlami/nvme/work/teammux/{browser,mac-check}` | scripts, testing.md | Prepared data on this host |
+| `teammux-hover-guard` | `scripts/hover-guard.mjs` | An internal postcss plugin id, shown to nobody |
+| `"name": "teammux"` | `package.json` | A package identifier, never displayed |
+| the tmm project and tmux session named `teammux`, the checkout path `~/work/projects/teammux`, `/work/teammux` in samples | this host, tests, dated measurements | The name of a project declared on the owner's machine |
+| `github.com/maxlumo/teammux` | About, README | The repository's real address, until the owner renames it |
+| the first rename's history (`the rename to Teammux`, `#472`, `Teammux.app` as the app a Mac moves from) | install.md, pwa-install.md, `tmm config`'s note, env-names.mjs | A record of the first rename, which is still true |
+| `docs/exec-plans/`, dated incident text | docs | A record of what each board saw under the name it had |
+
+An installed unit's `Description=Teammux gateway` stays ours (`unit_identity` reads only
+`ExecStart` and `Environment`); the next `tmm gateway install` writes the new text once
+(install.md). A Mac's DMG installs `Teammax.app` beside `Teammux.app`; the bundle id did
+not change, so the saved servers are shared, and the gateway service still names the old
+app's `tmm` until it is re-pointed (install.md, moving from an older app name).
+
+## What still says tmux-mobile (board #472)
 
 | Old string | Where | Why it stays | Planned |
 |---|---|---|---|
@@ -37,8 +72,9 @@ is pinned by its own test (`App.shell.mount.test.ts`).
 | `tmux-mobile behavior(s)` / `reverse_proxy blocks` in the CloudFront and Caddy runbook | config.md | Steps against the owner's live infrastructure, worded as its console shows them | with the infrastructure |
 
 The names of the installed artefacts changed in their own step: `productName` and
-the window title (`Teammux.app`, `Teammux_<version>_<arch>.dmg`), the Android
-launcher label and its Settings > Apps entry. The identifiers in the table did not,
+the window title (then `Teammux.app`, `Teammux_<version>_<arch>.dmg`, now `Teammax.app`
+and `Teammax_<version>_<arch>.dmg`), the Android launcher label and its Settings > Apps
+entry. The identifiers in the table did not,
 so a new Android build installs over the old one, and on a Mac the new app shares
 the saved servers; the one thing that needs the owner's hands is the gateway
 service's path, in [install.md](install.md).

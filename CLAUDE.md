@@ -1,4 +1,4 @@
-# AGENTS.md — Teammux
+# AGENTS.md — Teammax
 
 This file is the MAP, not the manual. It says why the project exists, the
 tenets every decision answers to, the rules every change must respect, and
@@ -128,7 +128,7 @@ Each links to the doc that holds the reason and the details.
 
 ### Conventions, reference, history
 - [Development (commands, dev loop, build gotchas)](docs/conventions/development.md) · [Frontend conventions](docs/conventions/frontend.md) · [Testing](docs/conventions/testing.md)
-- [Configuration reference](docs/reference/config.md) · [Backend module map](docs/reference/backend-map.md) · [Naming (Teammux, and what still says tmux-mobile)](docs/reference/naming.md) · [Commit ids rewritten on 2026-12-03 (old → new)](docs/reference/commit-ids-2026-12-03.md)
+- [Configuration reference](docs/reference/config.md) · [Backend module map](docs/reference/backend-map.md) · [Naming (Teammax, and what still says Teammux or tmux-mobile)](docs/reference/naming.md) · [Commit ids rewritten on 2026-12-03 (old → new)](docs/reference/commit-ids-2026-12-03.md)
 - [Execution plans (history)](docs/exec-plans/)
 
 ## One entry point

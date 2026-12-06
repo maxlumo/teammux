@@ -2262,9 +2262,9 @@ fn build_prompt_as(def: &RegAgent, name: &str, physical: &str, session: &str, gl
         s += "\n\n";
     }
     let also = if name == physical {
-        " (a tmux session managed by Teammux)".to_string()
+        " (a tmux session managed by Teammax)".to_string()
     } else {
-        format!(" (its window and TMM_AGENT are \"{physical}\"; both names reach you), a tmux session managed by Teammux")
+        format!(" (its window and TMM_AGENT are \"{physical}\"; both names reach you), a tmux session managed by Teammax")
     };
     s += &format!(
         "You are agent \"{name}\" in project \"{session}\"{also}.\n\

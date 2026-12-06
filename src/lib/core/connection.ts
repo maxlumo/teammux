@@ -1,4 +1,4 @@
-// ONE connection to one Teammux server.
+// ONE connection to one Teammax server.
 //
 // Everything mutable about a live link belongs to the object `createConnection`
 // returns: the socket, the request counter and its pending map, the
