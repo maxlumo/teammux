@@ -1,0 +1,284 @@
+<!doctype html>
+<!-- Board #200 static mock, design round 2 (design only, no product code).
+     ?server=empty|half|host|failed &lang=en|zh &open=<backend> &view=page|terminal|cli &after=1 &d2b=1 (D2 B's field instead of A's steps)
+     The rows are the MEASURED `tmm agent backends --output json` facts of the #200 audit (empty = the e2e
+     gateway image, half = the live image with five real CLIs and no credential, host = this host on
+     2026-12-07), cut to the fields next() reads; `failed` is ONE synthetic row (a check_timeout), labelled.
+     `answered` is the durable last-answer fact (§2.1); measured only for pi on this host.
+     next() below is the note's §2.1 table, the ONE rule: the page, the summary and the CLI text are all
+     drawn from it, so they cannot disagree. Styles: src/app.css tokens and shared classes only; the button
+     approximates CommandButton on the same tokens (its styles are scoped inside the component). -->
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>#200 Backends mock, round 2</title>
+<link rel="stylesheet" href="../../src/app.css">
+<style>
+  body { margin: 0; background: var(--bg); color: var(--text); font: var(--fs-body)/1.4 var(--font-ui); }
+  .shell { display: flex; height: 100vh; }
+  .rail { width: 46px; border-right: 1px solid var(--border); background: var(--bg2); flex: none; }
+  .cats { width: 240px; border-right: 1px solid var(--border); background: var(--bg2); padding: 8px; flex: none; }
+  .cat { display: flex; align-items: center; min-height: 36px; padding: 0 10px; border-radius: var(--ui-radius-row); color: var(--text2); font: 600 var(--fs-body)/1.3 var(--font-display); }
+  .cat.on { background: var(--surface); color: var(--text); }
+  .rows { width: 240px; border-right: 1px solid var(--border); padding: 8px; flex: none; overflow-y: auto; }
+  .row { display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 10px; border-radius: var(--ui-radius-row); }
+  .row.on { background: var(--surface); }
+  .row .n { flex: 1; min-width: 0; font: 600 var(--fs-body)/1.3 var(--font-display); color: var(--text); }
+  .row .w { color: var(--text2); font-size: var(--fs-sub); }
+  .dot { flex: none; width: 7px; height: 7px; border-radius: 50%; }
+  .main { flex: 1; min-width: 0; overflow-y: auto; }
+  .head { display: flex; align-items: center; gap: 8px; min-height: var(--config-header-height); padding: 0 var(--config-padding); border-bottom: 1px solid var(--border); }
+  .head h1 { margin: 0; font: 600 var(--fs-title)/1.3 var(--font-display); }
+  .sum { font: 600 var(--fs-title)/1.3 var(--font-display); margin: 0; }
+  .step { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: var(--config-pref-gap); min-height: var(--config-pref-height); border-bottom: 1px solid var(--border); padding-block: var(--config-pref-inset); }
+  .step p { margin: 0; }
+  .btn { display: inline-flex; align-items: center; gap: 6px; height: var(--control-height); padding: 0 12px; border: 0; border-radius: var(--control-radius);
+         background: var(--control-surface); color: var(--text); font: 600 var(--fs-ui)/1 var(--font-ui); white-space: nowrap; }
+  .btn.primary { background: var(--accent-fill); color: var(--accent-fill-ink); }
+  .cmd { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: var(--ui-radius-control); background: var(--code-bg); font: var(--fs-sub)/1.5 var(--font-mono); overflow-wrap: anywhere; user-select: text; }
+  .cmd code { flex: 1; min-width: 0; }
+  .card { display: flex; flex-direction: column; gap: 10px; padding: 14px; border: 1px solid var(--border); border-radius: var(--ui-radius-panel); background: var(--surface); }
+  .card .st { display: flex; align-items: center; gap: 8px; font: 600 var(--fs-body)/1.4 var(--font-ui); }
+  .card ol { margin: 0; padding-left: 20px; font-size: var(--fs-ui); }
+  .card ol li { margin: 2px 0; }
+  .acts { display: flex; gap: 8px; flex-wrap: wrap; }
+  details summary { color: var(--text2); font-size: var(--fs-sub); }
+  .files { margin: 6px 0 0; padding: 0; list-style: none; }
+  .files li { padding: 6px 0; border-bottom: 1px solid var(--border); font-size: var(--fs-sub); color: var(--text2); }
+  .files .p { font-family: var(--font-mono); overflow-wrap: anywhere; color: var(--text); }
+  .field { display: grid; grid-template-columns: minmax(var(--config-pref-label), 1fr) minmax(0, var(--config-pref-value)); gap: var(--config-pref-gap); align-items: center; min-height: var(--config-pref-height); border-bottom: 1px solid var(--border); }
+  .sel { height: var(--control-height); border-radius: var(--control-radius); background: var(--control-field-bg); display: flex; align-items: center; padding: 0 10px; color: var(--text2); font-size: var(--fs-ui); }
+  .term { flex: 1; background: var(--bg3); padding: 10px 12px; font: var(--fs-ui)/1.5 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+  .tabhead { display: flex; gap: 6px; padding: 6px 10px; border-bottom: 1px solid var(--border); font-size: var(--fs-sub); color: var(--text2); }
+  .tabhead .on { color: var(--text); font-weight: 600; }
+  .cli { margin: 0; padding: 16px var(--config-padding); font: var(--fs-sub)/1.6 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+  .tabs { display: none; }
+  .phone-only { display: none; }
+  @media (max-width: 760px) {
+    .rail, .cats { display: none; }
+    .rows { width: auto; flex: 1; border: 0; }
+    .shell.editing .rows { display: none; }
+    .shell:not(.editing) .main { display: none; }
+    .tabs { display: flex; position: fixed; inset: auto 0 0 0; height: 46px; border-top: 1px solid var(--border); background: var(--nav-bg); }
+    .tabs span { flex: 1; text-align: center; padding-top: 14px; font-size: var(--fs-meta); color: var(--text3); }
+    .tabs span.on { color: var(--accent-ink); }
+    .phone-only { display: block; }
+    .phonehead { display: flex !important; }
+  }
+  .phonehead { display: none; align-items: center; min-height: var(--config-header-height); padding: 0 10px; border-bottom: 1px solid var(--border); margin: -8px -8px 8px; }
+  .phonehead h1 { margin: 0; font: 600 var(--fs-title)/1.3 var(--font-display); }
+</style>
+</head>
+<body>
+<div id="app"></div>
+<script>
+// ---- Inputs: measured facts (installed, set_up, plus the last-answer fact) ----
+const I = (state, reason, version) => ({ state, reason, version });
+const S = (state, reason, via, basis, missing) => ({ state, reason, via, basis, missing });
+const SERVERS = {
+  empty: {
+    kiro: [I('present', 'version_exit', null), S('unknown', 'test_only')],
+    claude: [I('missing', 'not_found'), S('unknown', 'cli_not_found', null, 'cli')],
+    codex: [I('missing', 'not_found'), S('missing', 'env_unset', null, 'presence', ['OPENAI_API_KEY'])],
+    grok: [I('missing', 'not_found'), S('missing', 'no_auth')],
+    omp: [I('missing', 'not_found'), S('unknown', 'credential_store_unverified', 'no credential store')],
+    kimi: [I('missing', 'not_found'), S('unknown', 'config_absent')],
+    dsh: [I('missing', 'not_found'), S('missing', 'env_unset', null, 'presence', ['DEEPSEEK_API_KEY'])],
+    pi: [I('missing', 'not_found'), S('unknown', 'credential_store_unverified', 'no provider config')],
+  },
+  half: {
+    kiro: [I('missing', 'not_found'), S('unknown', 'test_only')],
+    claude: [I('present', null, '2.1.319'), S('missing', 'not_signed_in', null, 'cli')],
+    codex: [I('present', null, '0.166.0'), S('missing', 'env_unset', null, 'presence', ['OPENAI_API_KEY'])],
+    grok: [I('missing', 'not_found'), S('missing', 'no_auth')],
+    omp: [I('present', null, '18.15.0'), S('unknown', 'credential_store_unverified', 'no credential store')],
+    kimi: [I('missing', 'not_found'), S('unknown', 'config_absent')],
+    dsh: [I('present', null, '0.2.0-rc.2'), S('missing', 'env_unset', null, 'presence', ['DEEPSEEK_API_KEY'])],
+    pi: [I('present', null, '1.5.0'), S('unknown', 'credential_store_unverified', 'no provider config')],
+  },
+  host: {
+    kiro: [I('present', null, '3.8.1'), S('unknown', 'test_only')],
+    claude: [I('present', null, '2.1.319'), S('present', null, 'other/first_party', 'cli')],
+    codex: [I('present', null, '0.166.0'), S('present', null, 'env UST_API_KEY', 'presence')],
+    grok: [I('missing', 'not_found'), S('missing', 'no_auth')],
+    omp: [I('present', null, '18.22.2'), S('unknown', 'credential_store_unverified', 'credential store present')],
+    kimi: [I('present', null, '2.5.1'), S('present', null, 'env UST_API_KEY', 'presence')],
+    dsh: [I('missing', 'not_found'), S('missing', 'env_unset', null, 'presence', ['DEEPSEEK_API_KEY'])],
+    pi: [I('present', null, '1.7.0'), S('unknown', 'credential_store_unverified', 'provider config present'), { at: '11:07', agent: 'leader' }],
+  },
+  failed: { codex: [I('unknown', 'check_timeout'), S('unknown', 'check_timeout')] },
+};
+// The after-sign-in frame: codex once `codex login --device-auth` wrote auth.json (the shape readiness reads).
+if (new URLSearchParams(location.search).get('after')) SERVERS.half.codex = [I('present', null, '0.166.0'), S('present', null, 'auth.json', 'presence')];
+
+// ---- Declared per backend file (§2.5); measured on Linux x86_64, debian trixie, 2026-12-07 ----
+const INSTALL = {
+  kiro: ['curl -fsSL https://cli.kiro.dev/install | bash', '~/.local/bin', '3.8.2'],
+  claude: ['curl -fsSL https://claude.ai/install.sh | bash', '~/.local/bin', '2.1.337'],
+  codex: ['curl -fsSL https://chatgpt.com/codex/install.sh | sh', '~/.local/bin', '0.174.0'],
+  grok: ['curl -fsSL https://x.ai/cli/install.sh | bash', '~/.grok/bin', '1.0.104'],
+  omp: ['curl -fsSL https://omp.sh/install | sh', '~/.local/bin', '19.4.8'],
+  kimi: ['curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash', '~/.kimi-code/bin', '2.9.0'],
+  dsh: ['npm install -g --prefix ~/.local @deepseek-ai/dsh@latest', '~/.local/bin', '0.2.2-rc.5'],
+  pi: ['npm install -g --prefix ~/.local @earendil-works/pi-coding-agent', '~/.local/bin', '1.8.0'],
+};
+// login: { line: the ONE executable line typed, or null; steps: human steps after it }
+const LOGIN = {
+  kiro: { line: 'kiro-cli login --use-device-flow', steps: 0 },
+  claude: { line: 'claude auth login', steps: 0 },
+  codex: { line: 'codex login --device-auth', steps: 0 },
+  grok: { line: 'grok login --device-auth', steps: 0 },
+  kimi: { line: 'kimi login', steps: 0 },
+  omp: { line: 'omp', steps: 'omp' },
+  pi: { line: 'pi', steps: 'pi' },
+  dsh: null,
+};
+const FILES = { // path · may hold a secret (every listed file does, §2.4) · presence on the half server
+  codex: [['~/.codex/config.toml', true], ['~/.codex/auth.json', false], ['~/.codex/.env', false]],
+  dsh: [],
+  pi: [['~/.pi/agent/models.json', false], ['~/.pi/agent/auth.json', false]],
+};
+const VARS = { codex: 'OPENAI_API_KEY', dsh: 'DEEPSEEK_API_KEY' };
+
+// ---- THE rule (§2.1). First match wins. ----
+const CHECK_REASONS = /^(check_|probe_|no_tmux|baseline_|shell_|helper_|scratch_|path_unreadable|version_lost)/;
+function next(name, [inst, set, ans]) {
+  if (inst.state === 'unknown') return { state: 'check', count: false };                                   // 1
+  if (inst.state === 'missing') return { state: 'install', count: false };                                 // 2
+  if (set.state === 'missing') return { state: LOGIN[name] ? 'sign_in' : 'set_key', basis: set.reason, count: false }; // 3
+  if (ans) return { state: 'answered', basis: ans, count: true };                                          // 4
+  if (set.state === 'present') return { state: 'ready', basis: set.via, cli: set.basis === 'cli', count: true };                     // 5
+  if (set.reason === 'test_only') return { state: 'test', count: false };                                  // 6
+  if (CHECK_REASONS.test(set.reason ?? '')) return { state: 'check', count: false };                       // 7
+  if (/^no /.test(set.via ?? '') || set.reason === 'config_absent') return { state: 'sign_in', basis: 'none_found', count: false }; // 8
+  return { state: 'unverified', basis: set.via ?? set.reason, count: false };                              // 9
+}
+
+const W = {
+  en: { title: 'Backends', of: (r, n) => `${r} of ${n} ready`, next: 'Next steps', all: 'Every backend is ready.', checked: 'Checked at 11:32.', checking: 'Checking…',
+    word: { answered: 'Ready', ready: 'Ready', sign_in: 'Sign in', set_key: 'Needs key', install: 'Install', test: 'Test', check: "Can't check", unverified: 'Not verified' },
+    line: { answered: (b, x) => `${b} last answered at ${x.at} on this server (agent ${x.agent}).`, ready: (b, v) => `${b} is ready (${v}).`,
+      sign_in: (b, why) => why === 'none_found' ? `${b} is installed; no sign-in found.` : `${b} is installed but not signed in.`,
+      set_key: (b) => `${b} needs ${VARS[b]}.`, install: (b) => `${b} is not installed on this server.`,
+      test: (b) => `${b} is installed. Only a Test can tell whether it is signed in.`, check: (b) => `This server could not check ${b} (the check did not answer in time).`,
+      unverified: (b, v) => `${b} is installed; its sign-in is not verified (${v}). Its first answer will tell.` },
+    short: { none_found: 'no sign-in found', sign_in: 'installed, not signed in', set_key: 'needs a key', install: 'not installed', test: 'needs a Test', check: 'could not be checked', unverified: 'sign-in not verified' },
+    act: { answered: 'New agent', ready: 'New agent', unverified: 'New agent', sign_in: 'Sign in in a terminal', set_key: 'Set key', install: 'Install in a terminal', test: 'Test', check: 'Refresh' },
+    copy: 'Copy', measured: (v, d) => `Measured on Linux (${v}, 2026-12-07). Installs into ${d}.`, notMac: 'Not measured on macOS: see the vendor\'s page.',
+    stepsOmp: ['Run omp in the terminal (typed for you).', 'Follow its setup: pick a provider and sign in.', 'Come back here.'],
+    stepsPi: ['Run pi in the terminal (typed for you).', 'Type /login and pick a provider.', 'Come back here.'],
+    editKey: 'Edit in a terminal',
+    stepsKey: ['Open your shell startup file in a terminal (typed for you).', 'Add the export line with your key, save.', 'Come back here.'],
+    termNote: 'Opens a new terminal on this server with the line typed, not run. Press Enter there.',
+    keyField: 'Value (kept on the server, never shown again)', keyNote: 'Saved for this harness\'s agents on this server. Not written to your shell files.',
+    filesH: 'Files and variables it reads', present: 'present', absent: 'absent', set: 'set', unset: 'not set', secret: 'may hold a secret, not opened here',
+    model: 'Model', effort: 'Thinking effort', busy: 'While busy', more: 'Persona, skills, MCP servers', details: 'Details',
+    tabs: ['Chat', 'Board', 'Files', 'Terminal', 'Settings'], cats: ['Instructions for every agent', 'Agents', 'Teams', 'Skills', 'MCP servers', 'Backends'] },
+  zh: { title: '后端', of: (r, n) => `${n} 个中 ${r} 个就绪`, next: '下一步', all: '所有后端都已就绪。', checked: '检查于 11:32。', checking: '正在检查…',
+    word: { answered: '就绪', ready: '就绪', sign_in: '需登录', set_key: '需密钥', install: '需安装', test: '需测试', check: '无法检查', unverified: '未验证' },
+    line: { answered: (b, x) => `${b} 最近一次在 ${x.at} 于此服务器应答（agent ${x.agent}）。`, ready: (b, v) => `${b} 已就绪（${v}）。`,
+      sign_in: (b, why) => why === 'none_found' ? `${b} 已安装，没找到登录信息。` : `${b} 已安装，但还没有登录。`,
+      set_key: (b) => `${b} 需要 ${VARS[b]}。`, install: (b) => `此服务器上没有安装 ${b}。`,
+      test: (b) => `${b} 已安装。只有测试才能确定它是否已登录。`, check: (b) => `此服务器没能检查 ${b}（检查没有及时返回）。`,
+      unverified: (b, v) => `${b} 已安装，登录未验证（${v}）。它第一次应答时就知道。` },
+    short: { none_found: '没找到登录信息', sign_in: '已安装，未登录', set_key: '需要密钥', install: '未安装', test: '需要测试', check: '没能检查', unverified: '登录未验证' },
+    act: { answered: '新建 agent', ready: '新建 agent', unverified: '新建 agent', sign_in: '在终端登录', set_key: '设置密钥', install: '在终端安装', test: '测试', check: '刷新' },
+    copy: '复制', measured: (v, d) => `已在 Linux 上实测（${v}，2026-12-07）。安装到 ${d}。`, notMac: '未在 macOS 上实测：请看厂商的页面。',
+    stepsOmp: ['在终端运行 omp（已替你输入）。', '按它的引导选择 provider 并登录。', '回到这里。'],
+    stepsPi: ['在终端运行 pi（已替你输入）。', '输入 /login 并选择 provider。', '回到这里。'],
+    editKey: '在终端编辑',
+    stepsKey: ['在终端打开你的 shell 启动文件（已替你输入）。', '加上带密钥的 export 一行并保存。', '回到这里。'],
+    termNote: '在此服务器上新开一个终端，命令已输入但不会执行。在那里按回车。',
+    keyField: '值（保存在服务器上，之后不再显示）', keyNote: '只给此服务器上这个 harness 的 agent 使用，不写入你的 shell 文件。',
+    filesH: '它读取的文件和变量', present: '存在', absent: '不存在', set: '已设置', unset: '未设置', secret: '可能含密钥，这里不打开',
+    model: '模型', effort: '思考强度', busy: '忙碌时', more: '人设、技能、MCP 服务器', details: '详情',
+    tabs: ['对话', '看板', '文件', '终端', '设置'], cats: ['所有 agent 的指令', 'Agents', '团队', '技能', 'MCP 服务器', '后端'] },
+};
+const q = new URLSearchParams(location.search);
+const lang = q.get('lang') ?? 'en', w = W[lang], server = q.get('server') ?? 'half', open = q.get('open'), view = q.get('view') ?? 'page';
+const s = SERVERS[server];
+const names = Object.keys(s);
+const st = Object.fromEntries(names.map((n) => [n, next(n, s[n])]));
+const ready = names.filter((n) => st[n].count).length;
+const ORDER = ['check', 'sign_in', 'set_key', 'test', 'install'];
+const steps = names.filter((n) => ORDER.includes(st[n].state)).sort((a, b) => ORDER.indexOf(st[a].state) - ORDER.indexOf(st[b].state));
+const DOT = { answered: 'var(--status-sleep)', ready: 'var(--status-sleep)', unverified: 'var(--text3)', test: 'var(--text3)', check: 'var(--text3)', sign_in: 'var(--status-warn)', set_key: 'var(--status-warn)', install: 'var(--status-warn)' };
+const esc = (t) => String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;');
+const btn = (label, primary) => `<span class="btn${primary ? ' primary' : ''}">${esc(label)}</span>`;
+const sentence = (n) => w.line[st[n].state](n, st[n].basis);
+const typed = (n) => st[n].state === 'install' ? INSTALL[n][0] : st[n].state === 'sign_in' ? LOGIN[n]?.line : st[n].state === 'set_key' && !q.get('d2b') ? '${EDITOR:-vi} ~/.zshenv' : null;
+
+function card(n) {
+  const x = st[n];
+  let body = `<div class="st"><span class="dot" style="background:${DOT[x.state]}"></span>${esc(sentence(n))}</div>`;
+  if (x.state === 'install') body += `<div class="cmd"><code>${esc(INSTALL[n][0])}</code>${btn(w.copy)}</div><p class="config-note">${esc(w.measured(INSTALL[n][2], INSTALL[n][1]))} ${esc(w.notMac)}</p>`;
+  if (x.state === 'sign_in' && LOGIN[n]?.steps) body += `<ol>${(LOGIN[n].steps === 'omp' ? w.stepsOmp : w.stepsPi).map((t) => `<li>${esc(t)}</li>`).join('')}</ol>`;
+  if (x.state === 'sign_in') body += `<div class="cmd"><code>${esc(LOGIN[n].line)}</code>${btn(w.copy)}</div>`;
+  if (typed(n)) body += `<p class="config-note">${esc(w.termNote)}</p>`;
+  if (x.state === 'set_key' && !q.get('d2b')) body += `<ol>${w.stepsKey.map((t) => `<li>${esc(t)}</li>`).join('')}</ol><div class="cmd"><code>${esc('${EDITOR:-vi} ~/.zshenv')}</code>${btn(w.copy)}</div><div class="cmd"><code>export ${esc(VARS[n])}=&lt;your key&gt;</code>${btn(w.copy)}</div>`;
+  if (x.state === 'set_key' && q.get('d2b')) body += `<div class="field"><span class="config-field-label">${esc(VARS[n])}</span><span class="sel">••••••••</span></div><p class="config-note">${esc(w.keyField)}. ${esc(w.keyNote)}</p>`;
+  body += `<div class="acts">${btn(x.state === 'set_key' && !q.get('d2b') ? w.editKey : w.act[x.state], true)}</div>`;
+  const f = FILES[n];
+  if (f) body += `<details open><summary>${esc(w.filesH)}</summary><ul class="files">${f.map(([p, there]) =>
+    `<li><span class="p">${esc(p)}</span> · ${esc(there ? w.present : w.absent)} · ${esc(w.secret)}</li>`).join('')}${VARS[n] ? `<li><span class="p">${esc(VARS[n])}</span> · ${esc(w.unset)}</li>` : ''}</ul></details>`;
+  const v = s[n][0].version;
+  body += `<details><summary>${esc(w.details)}${v ? ` · ${esc(v)}` : ''}</summary></details>`;
+  return `<div class="card">${body}</div>`;
+}
+const status = () => `<p class="config-note">${esc(q.get('checking') ? w.checking : w.checked)}</p>`;
+function stepsList() {
+  if (!steps.length) return `<p class="config-note">${esc(w.all)}</p>`;
+  return `<div class="side-h" style="padding-inline:0">${esc(w.next)}</div>` + steps.map((n) =>
+    `<div class="step"><p><strong>${esc(n)}</strong> · ${esc(w.short[st[n].basis === 'none_found' ? 'none_found' : st[n].state])}</p>${btn(w.act[st[n].state], false)}</div>`).join('');
+}
+function editor(n) {
+  return card(n) + [[w.model, 'backend default'], [w.effort, 'backend default'], [w.busy, 'Queue']].map(([l, v]) =>
+    `<div class="field"><span class="config-field-label">${esc(l)}</span><span class="sel">${esc(v)}</span></div>`).join('')
+    + `<details><summary>${esc(w.more)}</summary></details>`;
+}
+// The CLI text, drawn from the same next().
+function cliText() {
+  const word = { answered: 'ready', ready: 'ready', sign_in: 'sign in', set_key: 'set key', install: 'install', test: 'test', check: 'check', unverified: 'unverified' };
+  const order = { sign_in: 'sign in to', set_key: 'set a key for', install: 'install', test: 'test', check: 'check again:' };
+  const groups = {};
+  for (const n of steps) (groups[st[n].state] ??= []).push(n);
+  const nextLine = steps.length ? ` Next: ${ORDER.filter((k) => groups[k]).map((k) => `${order[k]} ${groups[k].join(', ')}`).join('; ')}.` : '';
+  const unv = names.filter((n) => st[n].state === 'unverified');
+  let out = `$ tmm agent backends\n${ready} of ${names.length} ready.${nextLine}${unv.length ? ` Not verified: ${unv.join(', ')}.` : ''}\n`;
+  for (const n of names) {
+    const x = st[n], i = s[n][0];
+    const inst = i.state === 'present' ? `installed ${i.version ?? '(version unknown)'}` : i.state === 'missing' ? 'not on the managed PATH' : 'install state unknown';
+    const tail = { answered: `last answered ${x.basis?.at} by ${x.basis?.agent}`, ready: x.cli ? `signed in per the CLI (${x.basis})` : `credential: ${x.basis}`, unverified: `sign-in not verified (${x.basis})`,
+      sign_in: `run: ${LOGIN[n]?.line}${LOGIN[n]?.steps ? ', then follow its steps' : ''}`, set_key: `needs ${VARS[n]}: tmm agent backends --set-key ${n}   (D2 B; under A: add it to the login shell)`,
+      install: `run: ${INSTALL[n]?.[0]}`, test: `run: tmm agent backends --test ${n}`, check: 'the check did not answer in time: tmm agent backends' }[x.state];
+    out += `${n.padEnd(7)} ${word[x.state].padEnd(10)} · ${inst} · ${tail}\n`;
+  }
+  return out;
+}
+function terminal(n) {
+  const win = `${st[n].state === 'install' ? 'install' : 'login'}-${n}`;
+  return `<div class="tabhead"><span>tmm-setup</span><span class="on">${esc(win)}</span></div><div class="term">~ $ ${esc(typed(n))}▌</div>`;
+}
+document.documentElement.lang = lang;
+const app = document.getElementById('app');
+if (view === 'cli') {
+  app.innerHTML = `<pre class="cli">${esc(cliText())}</pre>`;
+} else if (view === 'terminal') {
+  app.innerHTML = `<div class="shell" style="flex-direction:column"><div class="head"><h1>${esc(w.tabs[3])}</h1></div>${terminal(open)}</div>
+    <div class="tabs">${w.tabs.map((t, i) => `<span class="${i === 3 ? 'on' : ''}">${esc(t)}</span>`).join('')}</div>`;
+} else {
+  app.innerHTML = `<div class="shell${open ? ' editing' : ''}">
+    <div class="rail"></div>
+    <div class="cats">${w.cats.map((c, i) => `<div class="cat${i === 5 ? ' on' : ''}">${esc(c)}</div>`).join('')}</div>
+    <div class="rows"><div class="phonehead"><h1>${esc(w.title)}</h1></div>
+      <div class="phone-only" style="padding:0 10px 8px"><p class="sum">${esc(w.of(ready, names.length))}</p>${status()}</div>
+      ${names.map((n) => `<div class="row${n === open ? ' on' : ''}"><span class="dot" style="background:${DOT[st[n].state]}"></span><span class="n">${esc(n)}</span><span class="w">${esc(w.word[st[n].state])}</span></div>`).join('')}</div>
+    <div class="main"><div class="head"><h1>${esc(open ?? w.title)}</h1></div>
+      <div class="config-form">${open ? editor(open) : `<p class="sum">${esc(w.of(ready, names.length))}</p>${status()}${stepsList()}`}</div></div>
+  </div>
+  <div class="tabs">${w.tabs.map((t, i) => `<span class="${i === 4 ? 'on' : ''}">${esc(t)}</span>`).join('')}</div>`;
+}
+</script>
+</body>
+</html>
