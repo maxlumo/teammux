@@ -451,7 +451,10 @@ mod door_pin {
             for e in std::fs::read_dir(&dir).unwrap().flatten() {
                 let p = e.path();
                 if p.is_dir() { stack.push(p); continue; }
-                if p.extension().and_then(|x| x.to_str()) != Some("rs") || p.ends_with("projects/recipe.rs") { continue; }
+                // Test files by name (`*_tests.rs`) are test code, as the spawn pin reads them (board #202: kiro's
+                // test module moved to kiro/kiro_tests.rs to make room in kiro.rs).
+                let test_file = p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.ends_with("_tests.rs"));
+                if p.extension().and_then(|x| x.to_str()) != Some("rs") || p.ends_with("projects/recipe.rs") || test_file { continue; }
                 scanned += 1;
                 for line in raw_writers(&std::fs::read_to_string(&p).unwrap()) {
                     found.push(format!("{}: {line}", p.strip_prefix(&root).unwrap().display()));

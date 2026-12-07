@@ -95,6 +95,7 @@ tmm review feedback <path>           the [Document feedback on …] block, every
 tmm agent list                       windows + agent detection + derived state
 tmm agent backends [--test kiro]     backend readiness on this server: installed / set up / answers (#492)
 tmm agent backends --models          each CLI's declared model ids, their kind and the baseline default (#511)
+tmm agent backends --files <backend> the files it reads (path, present, may hold a secret; never opened) and its variable names, set or not (#202)
 tmm agent interrupt|stop|restart|remove <name>
 tmm agent restart --team <team> [--only a,b]   align a team with its definition (#286); --only restarts those
                                      members alone, so a re-defined member (a new backend, #46) takes effect and
@@ -803,7 +804,8 @@ a teammate:
 |---|---|---|
 | Agent | `tmm agent interrupt\|stop\|restart\|remove <name>` | roster card/context menu: Watch / Interrupt / Restart / Stop / Remove |
 | Fork | `tmm agent fork <name> [--as <new>]` | agent card/context menu: Fork (zh 复制一个), running agents only, one tap (#383) |
-| Backend readiness | `tmm agent backends [--test kiro] [--output json]` | Agents page, Backends section: Refresh, and kiro's Test (phase 2 of #492) |
+| Backend readiness | `tmm agent backends [--test kiro] [--output json]`: since #202 a summary line (`4 of 8 ready. Next: test kiro; install grok, dsh. Not verified: omp.`) and one line per backend, `name  state · installed <v> · <basis or the one next step>` | Agents page, Backends section: Refresh, and kiro's Test (phase 2 of #492; the states and next steps, #203) |
+| What a backend reads | `tmm agent backends --files <backend> [--output json]` | the editor card's presence-only list of files and variables (#203) |
 | Model catalogue | `tmm agent backends --models [--output json]` | the agent editor's Model field: its list, the empty field's "default: <id>" label, and Retry (#511) |
 | Input mode | `tmm agent mode <name> queue\|steer` | kiro card context menu: Switch to Steer / Switch to Queue (#271) |
 | Runtime team | `tmm agent team <name> <team\|->` | drag the card onto a team (mouse/pen); card menu: Move to team t / Leave team t (#384) |

@@ -269,6 +269,48 @@ impl Store {
     pub fn release_owed_end(&self, id: i64) -> Result<(), String> {
         self.conn.execute("UPDATE activity SET via = '' WHERE id = ?1 AND via = ?2", rusqlite::params![id, crate::projects::telemetry::OWES_REPLY]).map(|_| ()).map_err(|e| format!("release owed end: {e}"))
     }
+    /// Board #202: mark `end` as a model turn of `backend` that ANSWERED, when it is one. Only a completed end
+    /// (`kind` notif, `text` completed) still unmarked qualifies, and only when at least one prompt of the turn it
+    /// closed does not start with `/` (a typed /command is not a model turn, ruling 202-2). Whether its reply was
+    /// posted is the separate `via` = `REPLIED` the reader also asks. `Ok(true)` when it marked the row.
+    pub fn mark_answered_by(&self, session: &str, window: &str, end: i64, backend: &str) -> Result<bool, String> {
+        let mut model_turn = false;
+        self.for_each_open_turn_prompt(session, window, None, Some(end), |text, _| model_turn |= !text.trim_start().starts_with('/'))?;
+        if !model_turn {
+            return Ok(false);
+        }
+        self.conn
+            .execute(
+                "UPDATE activity SET answered_by = ?2 WHERE id = ?1 AND kind = 'notif' AND text = 'completed' AND answered_by IS NULL",
+                rusqlite::params![end, backend],
+            )
+            .map(|n| n == 1)
+            .map_err(|e| format!("mark answered end: {e}"))
+    }
+
+    /// The backend an end row was recorded as answered by (board #202), test-only.
+    #[cfg(test)]
+    pub fn activity_answered_by(&self, id: i64) -> Result<Option<String>, String> {
+        self.conn.query_row("SELECT answered_by FROM activity WHERE id = ?1", rusqlite::params![id], |r| r.get(0)).map_err(|e| format!("read answered_by: {e}"))
+    }
+
+    /// Board #202: each backend's LAST answer on this server: the newest end marked `answered_by` that backend
+    /// whose reply was posted (`via` = `REPLIED`), as (backend, unix seconds, the window's agent name).
+    pub fn last_answers(&self) -> Result<Vec<(String, i64, String)>, String> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT answered_by, ts, COALESCE(NULLIF(win, ''), CAST(window AS TEXT)) FROM activity
+                 WHERE id IN (SELECT MAX(id) FROM activity WHERE answered_by IS NOT NULL AND via = ?1 GROUP BY answered_by)
+                 ORDER BY answered_by",
+            )
+            .map_err(|e| format!("prepare last answers: {e}"))?;
+        let rows = stmt
+            .query_map(rusqlite::params![super::REPLIED], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? / 1000, r.get::<_, String>(2)?)))
+            .map_err(|e| format!("query last answers: {e}"))?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|e| format!("read last answers: {e}"))
+    }
+
     /// The `via` column of one activity row (board #67: an end that owes its reply, or `REPLIED`), `None` when absent.
     pub fn activity_via(&self, id: i64) -> Result<Option<String>, String> {
         #[cfg(test)]
@@ -1690,3 +1732,7 @@ fn accept_in_generation(tx: &rusqlite::Transaction, launch: &str, row: i64, prom
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "answered_tests.rs"]
+mod answered_tests;

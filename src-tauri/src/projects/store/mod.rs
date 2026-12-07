@@ -150,7 +150,7 @@ impl Store {
         self.ensure_activity_requesters()?;
         self.ensure_delivery_command()?;
         self.ensure_delivery_ask_at()?;
-        self.ensure_delivery_verbatim()?; self.ensure_omp_tools()?; self.ensure_delivery_home()?;
+        self.ensure_delivery_verbatim()?; self.ensure_omp_tools()?; self.ensure_delivery_home()?; self.ensure_activity_answered_by()?;
         self.ensure_wakes()?;
         self.ensure_restore_holds()?;
         self.ensure_hub_read()?; self.ensure_hub_asks()?; self.ensure_agent_names()?;

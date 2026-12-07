@@ -460,3 +460,15 @@ pub(crate) fn set_up_need_in(home: &Path) -> super::readiness::Need {
         None => Need::Found(SetUp::unknown("unrecognised_provider")),
     }
 }
+
+/// grok's setup (board #202). Installer measured on grok 1.0.104: it lands in ~/.grok/bin (#201 puts that on the managed PATH); the device sign-in from `grok login --help`.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub(crate) fn setup() -> super::readiness::next::Setup {
+    let home = || std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
+    super::readiness::next::Setup {
+        install: super::readiness::next::Install { line: "curl -fsSL https://x.ai/cli/install.sh | bash", dir: "~/.grok/bin", url: "https://x.ai/cli/install.sh", measured: super::readiness::next::Measured { os: "linux", arch: "x86_64", distro: "debian trixie", date: "2026-12-07", version: "1.0.104" } },
+        login: super::readiness::next::Login::Line("grok login --device-auth"),
+        files: { let h = grok_user_home(); vec![h.join("auth.json"), h.join("config.toml")] },
+        vars: &[],
+    }
+}

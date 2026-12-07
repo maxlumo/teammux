@@ -454,6 +454,18 @@ pub(crate) fn set_up_need() -> super::readiness::Need {
     Need::Found(SetUp::unknown("credential_store_unverified").with_via(via))
 }
 
+
+/// pi's setup (board #202). npm into ~/.local measured on pi 1.8.0 (a plain `npm install -g` as non-root failed EACCES); signed out it says "Use /login" (measured on 1.5.0), so the sign-in is `pi` and then `/login`.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub(crate) fn setup() -> super::readiness::next::Setup {
+    super::readiness::next::Setup {
+        install: super::readiness::next::Install { line: "npm install -g --prefix ~/.local @earendil-works/pi-coding-agent", dir: "~/.local/bin", url: "https://www.npmjs.com/package/@earendil-works/pi-coding-agent", measured: super::readiness::next::Measured { os: "linux", arch: "x86_64", distro: "debian trixie", date: "2026-12-07", version: "1.8.0" } },
+        login: super::readiness::next::Login::Steps("pi", &[super::readiness::next::Step::RunLine, super::readiness::next::Step::Type("/login"), super::readiness::next::Step::Return]),
+        files: { let d = pi_user_agent_dir(); vec![d.join("models.json"), d.join("auth.json")] },
+        vars: &[],
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #![cfg(not(any(target_os = "android", target_os = "ios")))]

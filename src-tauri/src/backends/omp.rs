@@ -687,6 +687,18 @@ pub(crate) fn set_up_need_in(dir: &Path) -> super::readiness::Need {
     Need::Found(SetUp::unknown("credential_store_unverified").with_via(via))
 }
 
+
+/// omp's setup (board #202). Installer measured on omp 19.4.8; its first start is a setup that signs in ("Setup step 1 of 5 · Sign in to your providers", measured on 18.15.0), so the sign-in is `omp` and then its own steps.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub(crate) fn setup() -> super::readiness::next::Setup {
+    super::readiness::next::Setup {
+        install: super::readiness::next::Install { line: "curl -fsSL https://omp.sh/install | sh", dir: "~/.local/bin", url: "https://omp.sh/install", measured: super::readiness::next::Measured { os: "linux", arch: "x86_64", distro: "debian trixie", date: "2026-12-07", version: "19.4.8" } },
+        login: super::readiness::next::Login::Steps("omp", &[super::readiness::next::Step::RunLine, super::readiness::next::Step::FollowSetup, super::readiness::next::Step::Return]),
+        files: { let d = omp_user_agent_dir(); vec![d.join("agent.db"), d.join("models.yml"), d.join("config.yml")] },
+        vars: &[],
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1579,6 +1579,19 @@ pub(crate) fn set_up_need_in(home: &std::path::Path) -> super::readiness::Need {
     }
 }
 
+
+/// codex's setup (board #202). Installer measured on codex-cli 0.174.0 (npm -g as a non-root user failed EACCES); the device sign-in from `codex login --help`.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub(crate) fn setup() -> super::readiness::next::Setup {
+    let home = || std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
+    super::readiness::next::Setup {
+        install: super::readiness::next::Install { line: "curl -fsSL https://chatgpt.com/codex/install.sh | sh", dir: "~/.local/bin", url: "https://chatgpt.com/codex/install.sh", measured: super::readiness::next::Measured { os: "linux", arch: "x86_64", distro: "debian trixie", date: "2026-12-07", version: "0.174.0" } },
+        login: super::readiness::next::Login::Line("codex login --device-auth"),
+        files: { let h = codex_user_home(); vec![h.join("config.toml"), h.join("auth.json"), h.join(".env")] },
+        vars: &["OPENAI_API_KEY"],
+    }
+}
+
 #[cfg(test)]
 mod tests {
 

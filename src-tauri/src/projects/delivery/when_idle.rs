@@ -1366,6 +1366,29 @@ mod tests {
         assert_eq!(typed(), ["/compact", "/clear"]);
     }
 
+    /// Board #202, through the real hook consumer: a model turn's Stop with reply text marks its end with the
+    /// ENVELOPE's backend, and its posted reply makes it that backend's last answer. The held `/compact` typed at
+    /// the idle edge then runs a command turn whose Stop also posts a reply: it is NOT an answer (ruling 202-2).
+    /// The window's launch.json naming another backend changes nothing: the backend is the one at the end.
+    #[test]
+    fn a_replied_model_turn_records_the_envelopes_backend_and_a_command_turn_does_not() {
+        let rig = OrderRig::start(vec![Ok(()), Ok(())]);
+        let ws = crate::projects::managed_home(&rig.session, "dev").expect("dev is managed");
+        std::fs::write(ws.join("launch.json"), serde_json::json!({ "backend": "codex", "input_mode": "queue", "cmd": "x" }).to_string()).unwrap();
+        let by = |row: i64| crate::projects::with_store(|st| st.activity_answered_by(row)).unwrap();
+        rig.stop("done");
+        let first = telemetry::end_row(&rig.session, "dev").unwrap();
+        assert_eq!(by(first).as_deref(), Some("claude"), "the envelope's backend, not launch.json's codex");
+        let answers = telemetry::last_answers();
+        assert!(answers.iter().any(|(b, _, w)| b == "claude" && w == "dev"), "{answers:?}");
+        rig.prompt("/compact");
+        rig.stop("Compacted.");
+        assert_eq!(rig.bodies().len(), 2, "control: the command turn's reply was posted too");
+        let second = telemetry::end_row(&rig.session, "dev").unwrap();
+        assert!(second > first);
+        assert_eq!(by(second), None, "a /command turn is no answer");
+    }
+
     /// Ruling 67-6, validator-2's note 49 (measured red at 68f64eb5): the discharge is keyed by the END and
     /// written only by the post made for it. A delayed provider notice posted after this end's reply, through
     /// the same production poster (`end: None`), leaves the end discharged: its row reads `REPLIED`, a start

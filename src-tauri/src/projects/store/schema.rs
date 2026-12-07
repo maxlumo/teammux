@@ -9,7 +9,7 @@ use super::registry::{DEFAULT_DSH_SYSTEM, DEFAULT_KIMI_SYSTEM, DEFAULT_OMP_SYSTE
 
 /// Bumped when the schema changes; `migrate` is the only place that knows the
 /// steps. Stored in SQLite's own `user_version` pragma.
-const SCHEMA_VERSION: i64 = 42;
+const SCHEMA_VERSION: i64 = 43;
 
 impl Store {
     /// Ensure the durable half of Board editability exists, then
@@ -823,6 +823,24 @@ impl Store {
             // (ON DELETE CASCADE), so a recreated project's #1 is never "held" through
             // the old #1's brief. Additive; inside the ladder, foreign keys off.
             self.ensure_issue_handoffs()?;
+        }
+        if version < 43 {
+            // v43 (board #202): an end that a model turn ANSWERED names its backend, recorded at that end
+            // from the hook's own envelope. One nullable column, added only when absent; every existing
+            // row reads NULL and counts for nothing. Inside the ladder, foreign keys off (non-negotiable 9).
+            self.ensure_activity_answered_by()?;
+        }
+        Ok(())
+    }
+
+    /// The v43 shape (also a heal floor): `activity.answered_by`, added only when absent (board #202).
+    pub(super) fn ensure_activity_answered_by(&self) -> Result<(), String> {
+        let has: bool = self
+            .conn
+            .query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('activity') WHERE name = 'answered_by')", [], |r| r.get(0))
+            .map_err(|e| format!("inspect activity.answered_by: {e}"))?;
+        if !has {
+            self.conn.execute_batch("ALTER TABLE activity ADD COLUMN answered_by TEXT;").map_err(|e| format!("add activity.answered_by: {e}"))?;
         }
         Ok(())
     }

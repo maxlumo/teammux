@@ -779,7 +779,7 @@ impl AgentNotificationHub {
             let quality = if failure.is_some() { crate::backends::EndQuality::Unknown } else { normalized.quality };
             // An owing end is a REQUIRED write (#67): under the numbered scope a failed INSERT publishes nothing in
             // memory either (no end edge, no end_commands): the turn stays busy, kept for a retry.
-            let record = || crate::projects::telemetry::record_owing_end(&session, &window, kind, quality, failure.as_deref(), post.is_some());
+            let record = || crate::projects::telemetry::record_owing_end_by(&session, &window, kind, quality, failure.as_deref(), post.is_some(), &envelope.backend);
             // A replayed Stop for an end that still owes is THAT end's retry (#193): no second end; `retry_end` fences it.
             let retry = owed.map(|end| crate::projects::telemetry::retry_end(&session, &window, end, post.is_some())).transpose().map_err(|e| Consume::Retain(format!("its owed end could not be retried ({e})")))?;
             let row = if let Some(retried) = retry { retried } else if post.is_some() && crate::projects::telemetry::persists() { crate::projects::telemetry::with_numbered(Some((&session, &window)), record) } else { record() };

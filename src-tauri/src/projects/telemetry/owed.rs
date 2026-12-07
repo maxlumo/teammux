@@ -82,3 +82,26 @@ thread_local! {
 /// Test witness: take the release lines said on this thread.
 #[cfg(test)]
 pub(crate) fn take_release_lines_for_test() -> Vec<String> { RELEASED.with(|r| r.take()) }
+
+/// Board #202: `record_owing_end`, and when this end is a model turn that ANSWERED, the backend it ran AT this end
+/// recorded on its row (`answered_by`), from the hook envelope's own `backend`. It qualifies only when it is
+/// `completed`, its reply is real text (`EndQuality::Said`, the proof `note_answered` already reads), it owes the
+/// room that reply, and a prompt of its turn is not a `/command` (ruling 202-2). A mark that cannot be written is
+/// no credit, never an error: the end itself is recorded as before.
+pub fn record_owing_end_by(session: &str, window: &str, kind: &str, quality: EndQuality, failure: Option<&str>, owes: bool, backend: &str) -> Option<i64> {
+    let row = record_owing_end(session, window, kind, quality, failure, owes);
+    if let (Some(end), Some(b)) = (row.filter(|r| *r > 0), crate::backends::Backend::parse(backend)) {
+        if kind == "completed" && quality == EndQuality::Said && owes && persists() {
+            let _ = queue(|s| s.mark_answered_by(session, window, end, b.name()));
+        }
+    }
+    row
+}
+
+/// Board #202: each backend's last answer, `Store::last_answers`; an unreadable store gives none (no credit).
+pub fn last_answers() -> Vec<(String, i64, String)> {
+    if !persists() {
+        return Vec::new();
+    }
+    queue(|s| s.last_answers()).unwrap_or_default()
+}

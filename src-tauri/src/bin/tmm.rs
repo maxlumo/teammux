@@ -24,6 +24,10 @@ use tmux_mobile::tasks;
 use tmux_mobile::projects::team_cli;
 use tokio_tungstenite::tungstenite::Message;
 
+#[path = "tmm/backends_text.rs"]
+mod backends_text;
+use backends_text::{backends_text, models_text};
+
 const EXIT_OK: i32 = 0;
 const EXIT_ERR: i32 = 1;
 const EXIT_NET: i32 = 2;
@@ -156,6 +160,8 @@ USAGE (human or agent — self-management):
   tmm agent list                      agents in this project and their states
   tmm agent backends --models         the model ids each CLI declares on this server, their kind
                                       and the baseline default (the agent editor's own list)
+  tmm agent backends --files <backend>  the files it reads (path, present, may hold a secret;
+                                      never opened) and its variable names, set or not
   tmm agent backends [--test kiro]    which agent CLIs a NEW agent on this server could use:
                                       installed (on the managed PATH), set up (what its
                                       default provider needs), answers (kiro only, on --test:
@@ -1488,6 +1494,19 @@ async fn main() {
         }
         ("agent", rest) if rest.first().map(String::as_str) == Some("backends") => {
             let test = flags.get("test").cloned().flatten();
+            // Board #202: what one backend reads, by path and presence, and its variable names.
+            // `--files` is a switch (`tmm log --files` is one too); the backend is the word after `backends`.
+            if flags.contains_key("files") {
+                let name = rest.get(1).cloned().unwrap_or_else(|| fail(EXIT_USAGE, "--files names a backend: tmm agent backends --files <backend>"));
+                if test.is_some() { fail(EXIT_USAGE, "--files lists what a CLI reads; --test runs one CLI's check. Give one of them"); }
+                let r = rpc(&ctx, "backends_check", json!({})).await;
+                match backends_text::files_text(&r, &name) {
+                    Some(text) if !ctx.json => print!("{text}"),
+                    Some(_) => println!("{}", r["backends"].as_array().and_then(|a| a.iter().find(|b| b["name"] == name.as_str())).map(|b| json!({ "name": name, "files": b["files"], "vars": b["vars"] })).unwrap_or_default()),
+                    None => fail(EXIT_USAGE, &format!("no files for '{name}': not a backend this server lists, or an older server")),
+                }
+                return;
+            }
             let params = match &test {
                 Some(t) => json!({ "test": t }),
                 None => json!({}),
@@ -3058,7 +3077,7 @@ const VERB_FLAGS: &[VerbFlags] = &[
     VerbFlags { key: "registry delete", ctx: true, flags: &[] },
     VerbFlags { key: "agent", ctx: true, flags: &[] },
     VerbFlags { key: "agent list", ctx: true, flags: &[] },
-    VerbFlags { key: "agent backends", ctx: true, flags: &["test", "models"] },
+    VerbFlags { key: "agent backends", ctx: true, flags: &["test", "models", "files"] },
     VerbFlags { key: "agent stop", ctx: true, flags: &[] },
     VerbFlags { key: "agent restart", ctx: true, flags: &["team", "only"] },
     VerbFlags { key: "agent remove", ctx: true, flags: &["team"] },
@@ -3714,53 +3733,6 @@ fn wake_shell(name: &str, to: &str, exe: &str, env: &[(String, String)]) -> Stri
     )
 }
 
-/// What `tmm agent list` prints after an agent's state: ` — <detail>`, and
-/// for a detail that needs a person its remedy too (board #362 c).
-/// What `tmm agent backends --models` prints (board #511 P3): one line per
-/// backend — its list and its kind, or why it has none, then its baseline
-/// default — in the words the reasons mean. An answer without a `kind` key is
-/// an older server that knows only `models`.
-fn models_text(answers: &[Value]) -> String {
-    let reason = |r: &str| -> &'static str {
-        match r {
-            "not_listed" => "nothing to list",
-            "not_derivable" => "not derivable from its config",
-            "unreadable" => "its config could not be read",
-            "invalid" => "its config or list is invalid",
-            "too_large" => "its config is larger than 1 MiB",
-            "overflow" => "larger than the list budget",
-            "cli_failed" => "its CLI gave no list",
-            _ => "unknown reason",
-        }
-    };
-    let mut out = String::new();
-    for a in answers {
-        let name = a.get("backend").and_then(|v| v.as_str()).unwrap_or("?");
-        let ids = a.get("models").and_then(|v| v.as_array()).map(|v| v.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>());
-        if a.get("kind").is_none() {
-            let list = ids.map_or_else(|| "none".to_string(), |v| v.join(", "));
-            out.push_str(&format!("{name:<7} models: {list} (an older server: kind and default unknown)\n"));
-            continue;
-        }
-        let list = match (ids, a.get("kind").and_then(|v| v.as_str())) {
-            (Some(v), Some(kind)) => {
-                let cut = if a.get("complete").and_then(|v| v.as_bool()) == Some(false) { ", incomplete" } else { "" };
-                format!("models ({kind}{cut}, {}): {}", v.len(), v.join(", "))
-            }
-            _ => format!("models: none ({})", reason(a.get("list_reason").and_then(|v| v.as_str()).unwrap_or(""))),
-        };
-        let default = match (a.get("default").and_then(|v| v.as_str()), a.get("default_reason").and_then(|v| v.as_str())) {
-            (Some(id), _) => format!("default: {id}"),
-            (None, Some(r)) => format!("default: unknown ({})", reason(r)),
-            (None, None) => "default: none declared".to_string(),
-        };
-        out.push_str(&format!("{name:<7} {list} · {default}\n"));
-    }
-    out.push_str("Kind: authoritative = an id outside it is refused at save; suggestions = any id may be typed. \
-                  Default = what a NEW agent with no model starts on, not a project's or a resumed session's.\n");
-    out
-}
-
 /// What `tmm agent rename` prints (board #20): the label now shown, the
 /// physical name it keeps, which old names still reach it, and that its own
 /// prompt follows at its next start.
@@ -3819,58 +3791,6 @@ fn registry_text(r: &Value) -> String {
     if unknown {
         out.push_str("Availability is not known yet: this server has not checked its CLIs. A check has started; run tmm agent backends to see it.\n");
     }
-    out
-}
-
-/// What `tmm agent backends` prints (board #492): one line per backend, the
-/// three facts in words, then the scope. A Test's answer is its own block,
-/// with what the Test wrote.
-fn backends_text(r: &Value) -> String {
-    use tmux_mobile::backends::readiness::reason_text;
-    let s = |v: &Value, k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
-    let reason = |v: &Value| v.get("reason").and_then(|x| x.as_str()).map(reason_text).unwrap_or("");
-    let set_up = |u: &Value| {
-        let via = s(u, "via");
-        match s(u, "state").as_str() {
-            "present" if s(u, "basis") == "cli" => format!("signed in per the CLI ({via})"),
-            "present" => format!("present ({via})"),
-            "missing" => {
-                let names = u.get("missing").and_then(|m| m.as_array()).map(|a| a.iter().filter_map(|n| n.as_str()).collect::<Vec<_>>().join(" or ")).unwrap_or_default();
-                if names.is_empty() { format!("missing ({})", reason(u)) } else { format!("missing {names} ({})", reason(u)) }
-            }
-            _ if via.is_empty() => format!("unknown ({})", reason(u)),
-            _ => format!("unknown ({}; {via})", reason(u)),
-        }
-    };
-    let answers = |a: &Value| match (s(a, "state").as_str(), s(a, "reason").as_str()) {
-        ("yes", _) => format!("yes ({} models)", a.get("count").and_then(|c| c.as_u64()).unwrap_or(0)),
-        ("no", _) => format!("no ({})", reason(a)),
-        (_, "test_only") => "not tested".to_string(),
-        _ => reason(a).to_string(),
-    };
-    let mut out = String::new();
-    if let Some(t) = r.get("test") {
-        out.push_str(&format!("{}  set up: {} · answers: {}\n", s(t, "name"), set_up(&t["set_up"]), answers(&t["answers"])));
-        out.push_str("This Test ran kiro-cli whoami and its model list; both write kiro's own state (~/.local/share/kiro-cli).\n");
-        return out;
-    }
-    let empty = Vec::new();
-    for b in r.get("backends").and_then(|v| v.as_array()).unwrap_or(&empty) {
-        let i = &b["installed"];
-        let installed = match (s(i, "state").as_str(), i.get("version").and_then(|v| v.as_str())) {
-            ("present", Some(v)) => format!("installed {v}"),
-            ("present", None) => format!("installed, version unknown ({})", reason(i)),
-            ("missing", _) => format!("{} not found on the managed PATH", s(b, "program")),
-            // unknown, or a field this reply lacks: never said to be absent
-            _ if reason(i).is_empty() => "install state unknown".to_string(),
-            _ => format!("install state unknown ({})", reason(i)),
-        };
-        out.push_str(&format!("{:<7} {installed} · set up: {} · answers: {}\n", s(b, "name"), set_up(&b["set_up"]), answers(&b["answers"])));
-    }
-    if let Some(why) = r.get("baseline").and_then(|v| v.as_str()) {
-        out.push_str(&format!("The login-shell check could not run: {}.\n", reason_text(why)));
-    }
-    out.push_str("Scope: a NEW agent on each CLI's default provider and model. Whether it can run a task is known at its first run.\n");
     out
 }
 

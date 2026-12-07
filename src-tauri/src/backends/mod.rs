@@ -793,6 +793,23 @@ impl Backend {
         }
     }
 
+    /// What a person does to make this backend usable here (board #202): its
+    /// install line as measured, its sign-in, the files and variable names it
+    /// reads. Each arm is the backend's own file.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub fn setup(self) -> readiness::next::Setup {
+        match self {
+            Backend::Kiro => kiro::setup(),
+            Backend::Claude => claude::setup(),
+            Backend::Codex => codex::setup(),
+            Backend::Grok => grok::setup(),
+            Backend::Omp => omp::setup(),
+            Backend::Pi => pi::setup(),
+            Backend::Kimi => kimi::setup(),
+            Backend::Dsh => dsh::setup(),
+        }
+    }
+
     /// Render an agent's isolated home from its definition — prompt, backend
     /// config, hooks, launch command (board #128). Each arm is the backend's
     /// own file; `workspace` is read by claude and codex (trust pre-seeding).

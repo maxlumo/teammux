@@ -589,6 +589,19 @@ pub(crate) fn set_up_need_in(home: &Path) -> super::readiness::Need {
     }
 }
 
+
+/// kimi's setup (board #202). Installer measured on Kimi Code 2.9.0 (the shorter code.kimi.com/install.sh fell back to the legacy uv install and failed); `kimi login` (device code) from its own `--help`.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub(crate) fn setup() -> super::readiness::next::Setup {
+    let home = || std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
+    super::readiness::next::Setup {
+        install: super::readiness::next::Install { line: "curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash", dir: "~/.kimi-code/bin", url: "https://code.kimi.com/kimi-code/install.sh", measured: super::readiness::next::Measured { os: "linux", arch: "x86_64", distro: "debian trixie", date: "2026-12-07", version: "2.9.0" } },
+        login: super::readiness::next::Login::Line("kimi login"),
+        files: vec![kimi_user_home().join("config.toml")],
+        vars: &[],
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

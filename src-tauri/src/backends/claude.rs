@@ -938,3 +938,14 @@ mod tests {
         }
     }
 }
+
+/// claude's setup (board #202). Installer measured on Claude Code 2.1.337; `claude auth login` from its own `--help`.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub(crate) fn setup() -> super::readiness::next::Setup {
+    super::readiness::next::Setup {
+        install: super::readiness::next::Install { line: "curl -fsSL https://claude.ai/install.sh | bash", dir: "~/.local/bin", url: "https://claude.ai/install.sh", measured: super::readiness::next::Measured { os: "linux", arch: "x86_64", distro: "debian trixie", date: "2026-12-07", version: "2.1.337" } },
+        login: super::readiness::next::Login::Line("claude auth login"),
+        files: { let settings = super::shared::claude_user_settings(); let dir = settings.parent().map(std::path::Path::to_path_buf).unwrap_or_default(); vec![settings, dir.join(".credentials.json")] },
+        vars: &["ANTHROPIC_API_KEY"],
+    }
+}
