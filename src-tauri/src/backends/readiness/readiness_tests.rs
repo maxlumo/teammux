@@ -368,9 +368,36 @@
         };
         use crate::backends::{codex, grok, kimi, omp};
         // codex
-        assert_eq!(codex::set_up_need_in(&home("cx0", &[])), Need::env(s(&["OPENAI_API_KEY"])), "no config: openai, its key asked");
+        // Board #208, measured on codex-cli 0.166.0: the built-in openai provider reads its key only from
+        // auth.json; OPENAI_API_KEY in the environment or in .env is never sent, so it is no credential.
+        // Confirmed absent is a definite negative (review on d3fd2f84: as unknown, a past answer outranked it).
+        let none_found = Need::Found(SetUp::missing(Vec::new(), "no_auth_json"));
+        assert_eq!(codex::set_up_need_in(&home("cx0", &[])), none_found, "no config: openai, not signed in (no key asked)");
         assert_eq!(codex::set_up_need_in(&home("cx1", &[("auth.json", "{}")])), Need::Found(SetUp::present("auth.json")));
-        assert_eq!(codex::set_up_need_in(&home("cx2", &[(".env", "OPENAI_API_KEY=sk-SENTINEL\n")])), Need::Found(SetUp::present(".env OPENAI_API_KEY")));
+        assert_eq!(codex::set_up_need_in(&home("cx2", &[(".env", "OPENAI_API_KEY=sk-SENTINEL\n")])), none_found, "OPENAI_API_KEY in .env is not read by the built-in provider");
+        // cli_auth_credentials_store = keyring | auto can hold a sign-in with no auth.json (measured headless: keyring
+        // fails with no secret service, auto falls back to auth.json; a desktop keyring was not measured).
+        for store in ["keyring", "auto"] {
+            let cfg = format!("cli_auth_credentials_store = \"{store}\"\n");
+            assert_eq!(codex::set_up_need_in(&home(&format!("cx11{store}"), &[("config.toml", &cfg)])), Need::Found(SetUp::unknown("credential_store_unverified").with_via("keyring store")), "{store}");
+        }
+        assert_eq!(codex::set_up_need_in(&home("cx12", &[("config.toml", "cli_auth_credentials_store = \"file\"\n")])), none_found);
+        // .env is not read for the built-in provider: an unreadable one never hides auth.json (review on d3fd2f84).
+        let unreadable_env = home("cx13", &[("auth.json", "{}")]);
+        std::fs::create_dir_all(unreadable_env.join(".env")).unwrap();
+        assert_eq!(codex::set_up_need_in(&unreadable_env), Need::Found(SetUp::present("auth.json")));
+        // auth.json that is not a regular file is unknown, never absent.
+        let odd_auth = home("cx14", &[]);
+        std::fs::create_dir_all(odd_auth.join("auth.json")).unwrap();
+        assert_eq!(codex::set_up_need_in(&odd_auth), Need::Found(SetUp::unknown("config_not_regular")));
+        // auth.json that cannot be looked at (a symlink loop: a real stat error, even for root) is the check's own
+        // failure, never absent (review on 0b9ed328).
+        let looped = home("cx15", &[]);
+        std::os::unix::fs::symlink(looped.join("auth.json"), looped.join("auth.json")).unwrap();
+        assert_eq!(codex::set_up_need_in(&looped), Need::Found(SetUp::unknown("auth_unreadable")));
+        // A custom provider's env_key IS read, from the environment or .env (measured, #208).
+        let x = "model_provider = \"x\"\n[model_providers.x]\nenv_key = \"X_KEY\"\n";
+        assert_eq!(codex::set_up_need_in(&home("cx10", &[("config.toml", x), (".env", "X_KEY=sk-SENTINEL\n")])), Need::Found(SetUp::present(".env X_KEY")));
         let aws = "model_provider = \"br\"\n[model_providers.br]\nname = \"b\"\n[model_providers.br.aws]\nprofile = \"p\"\n";
         assert_eq!(codex::set_up_need_in(&home("cx3", &[("config.toml", aws)])), Need::Found(SetUp::unknown("aws_chain").with_via("provider br")));
         let keyed = "model_provider = \"x\"\n[model_providers.x]\nenv_key = \"X_KEY\"\n";

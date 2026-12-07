@@ -820,6 +820,8 @@ pub fn reason_text(code: &str) -> &'static str {
         "config_too_large" => "its config is larger than 1 MiB",
         "env_unset" => "not set in the login shell's environment",
         "no_auth" => "no auth.json and no config: run grok's login or add a [model.*] with env_key",
+        "no_auth_json" => "no auth.json: codex is not signed in on this server",
+        "auth_unreadable" => "its auth.json could not be looked at",
         "first_run" => "known at its first run",
         "empty_catalogue" => "it listed no models",
         "needs_zsh" => "its managed shell is zsh, which is not on the managed PATH",

@@ -70,9 +70,6 @@ fn row_3_a_definite_negative_is_sign_in_or_set_key_and_beats_a_past_answer() {
     assert_eq!((c["next"]["line"].as_str(), c["next"]["steps"].clone()), (Some("claude auth login"), Value::Null));
     let old = last(1_796_638_020, "dev");
     assert_eq!(decided(claude, Backend::Claude, Some(&old))["state"], "sign_in", "a current negative beats any past success");
-    let codex = decided(row("codex", present("0.166.0"), up("missing", Some("env_unset"), None, "presence", &["OPENAI_API_KEY"])), Backend::Codex, None);
-    assert_eq!(four(&codex), ("sign_in".into(), false, json!({ "kind": "env_missing", "names": ["OPENAI_API_KEY"] }), "sign_in".into()));
-    assert_eq!(codex["next"]["line"], "codex login --device-auth");
     let dsh = decided(row("dsh", present("0.2.0-rc.2"), up("missing", Some("env_unset"), None, "presence", &["DEEPSEEK_API_KEY"])), Backend::Dsh, None);
     assert_eq!(four(&dsh), ("set_key".into(), false, json!({ "kind": "env_missing", "names": ["DEEPSEEK_API_KEY"] }), "set_key".into()));
     assert_eq!(dsh["next"]["steps"], json!([{ "step": "add_to_login_shell", "name": "DEEPSEEK_API_KEY" }, { "step": "return" }]));
@@ -130,6 +127,50 @@ fn row_9_a_store_nobody_read_is_unverified() {
     assert_eq!(four(&r), ("unverified".into(), false, json!({ "kind": "unverified", "via": "credential store present", "code": "credential_store_unverified" }), "new_agent".into()));
 }
 
+/// Board #208 (codex-cli 0.166.0, measured): on the built-in openai provider codex reads a key only from auth.json,
+/// so a codex without one is NOT signed in, whatever OPENAI_API_KEY says: its one line is the device sign-in,
+/// and no variable is offered.
+#[test]
+fn codex_without_auth_json_is_signed_out_with_its_one_sign_in_line() {
+    let no_auth = row("codex", present("0.166.0"), up("missing", Some("no_auth_json"), None, "presence", &[]));
+    let c = decided(no_auth.clone(), Backend::Codex, None);
+    assert_eq!(four(&c), ("sign_in".into(), false, json!({ "kind": "signed_out", "code": "no_auth_json" }), "sign_in".into()));
+    // A definite negative: it beats a past answer (review on d3fd2f84: as unknown it read Ready / New agent).
+    assert_eq!(decided(no_auth, Backend::Codex, Some(&last(1_796_638_020, "dev")))["state"], "sign_in");
+    assert_eq!(c["next"]["line"], "codex login --device-auth");
+    assert_eq!(c["next"]["steps"], Value::Null, "one line, no new step code (ruling 208-1)");
+    // A keyring store (cli_auth_credentials_store = keyring | auto) can hold a sign-in with no auth.json: not verified.
+    let k = decided(row("codex", present("0.166.0"), up("unknown", Some("credential_store_unverified"), Some("keyring store"), "presence", &[])), Backend::Codex, None);
+    assert_eq!(four(&k), ("unverified".into(), false, json!({ "kind": "unverified", "via": "keyring store", "code": "credential_store_unverified" }), "new_agent".into()));
+    assert_eq!(Backend::Codex.setup().vars, &[] as &[&str], "OPENAI_API_KEY is not one of codex's variables");
+    let ready = decided(row("codex", present("0.166.0"), up("present", None, Some("auth.json"), "presence", &[])), Backend::Codex, None);
+    assert_eq!(four(&ready), ("ready".into(), true, json!({ "kind": "credential", "via": "auth.json" }), "new_agent".into()), "auth.json: ready as before");
+}
+
+/// Ruling 208-3, on the FINAL row from a real metadata failure: codex's auth.json a symlink loop (a stat error for
+/// root too) is Can't check / Refresh, not counted, with or without a past answer; absence stays Sign in and a
+/// keyring store Not verified: three distinct rows.
+#[test]
+fn codex_auth_json_that_cannot_be_looked_at_is_cant_check_even_after_an_answer() {
+    use super::super::Need;
+    let fact = |files: &dyn Fn(&std::path::Path)| {
+        let d = crate::config::fresh_process_dir("tmm-208-codex-home");
+        files(&d);
+        match super::super::super::codex::set_up_need_in(&d) { Need::Found(s) => s.to_json(), other => panic!("{other:?}") }
+    };
+    let looped = fact(&|d| std::os::unix::fs::symlink(d.join("auth.json"), d.join("auth.json")).unwrap());
+    let absent = fact(&|_| {});
+    let keyring = fact(&|d| std::fs::write(d.join("config.toml"), "cli_auth_credentials_store = \"keyring\"\n").unwrap());
+    let old = last(1_796_638_020, "dev");
+    for prior in [None, Some(&old)] {
+        let r = decided(row("codex", present("0.166.0"), looped.clone()), Backend::Codex, prior);
+        assert_eq!(four(&r), ("check".into(), false, json!({ "kind": "reason", "code": "auth_unreadable" }), "refresh".into()), "past answer: {}", prior.is_some());
+        assert_eq!(decided(row("codex", present("0.166.0"), absent.clone()), Backend::Codex, prior)["state"], "sign_in");
+    }
+    assert_eq!(decided(row("codex", present("0.166.0"), keyring.clone()), Backend::Codex, None)["state"], "unverified");
+    assert_eq!(decided(row("codex", present("0.166.0"), keyring), Backend::Codex, Some(&old))["state"], "answered", "a keyring store is unverified, below a dated answer (§2.1 rows 4 > 9)");
+}
+
 /// The summary of the half server (§2.2): 0 of 8 ready, Next in the design's order.
 #[test]
 fn the_summary_counts_only_a_stated_basis_and_orders_the_next_steps() {
@@ -137,7 +178,7 @@ fn the_summary_counts_only_a_stated_basis_and_orders_the_next_steps() {
     let half = json!({ "backends": [
         row("kiro", missing(), up("unknown", Some("test_only"), None, "presence", &[])),
         row("claude", present("2.1.319"), up("missing", Some("not_signed_in"), None, "cli", &[])),
-        row("codex", present("0.166.0"), up("missing", Some("env_unset"), None, "presence", &["OPENAI_API_KEY"])),
+        row("codex", present("0.166.0"), up("missing", Some("no_auth_json"), None, "presence", &[])),
         row("grok", missing(), up("missing", Some("no_auth"), None, "presence", &[])),
         row("omp", present("18.15.0"), up("unknown", Some("credential_store_unverified"), Some("no credential store"), "presence", &[])),
         row("kimi", missing(), up("unknown", Some("config_absent"), None, "presence", &[])),
@@ -182,9 +223,9 @@ fn the_files_and_vars_carry_no_value() {
     let auth = files.as_array().unwrap().iter().find(|f| f["path"].as_str().unwrap().ends_with("auth.json")).unwrap();
     assert_eq!((auth["present"].clone(), auth["may_hold_secret"].clone()), (json!(true), json!(true)));
     let mut env = BTreeMap::new();
-    env.insert("OPENAI_API_KEY".to_string(), true);
-    assert_eq!(vars_json(setup.vars, &[], Some(&env)), json!([{ "name": "OPENAI_API_KEY", "set": true }]));
-    assert_eq!(vars_json(setup.vars, &["UST_API_KEY".into()], None), json!([{ "name": "OPENAI_API_KEY", "set": null }, { "name": "UST_API_KEY", "set": null }]));
+    env.insert("UST_API_KEY".to_string(), true);
+    assert_eq!(vars_json(setup.vars, &["UST_API_KEY".into()], Some(&env)), json!([{ "name": "UST_API_KEY", "set": true }]));
+    assert_eq!(vars_json(setup.vars, &["UST_API_KEY".into()], None), json!([{ "name": "UST_API_KEY", "set": null }]));
     let _ = std::fs::remove_file(home.join("auth.json"));
 }
 
@@ -310,7 +351,7 @@ fn a_check_that_could_not_look_neither_uses_nor_drops_the_kept_test() {
 fn a_row_no_check_reached_has_its_files_and_vars_unlooked() {
     let (files, vars) = unlooked(&Backend::Codex.setup());
     assert!(files.as_array().unwrap().iter().all(|f| f["present"].is_null() && f["may_hold_secret"] == true), "{files}");
-    assert_eq!(vars, json!([{ "name": "OPENAI_API_KEY", "set": null }]));
+    assert_eq!(vars, json!([]), "codex declares no variable of its own (#208); a custom provider's comes from its config");
 }
 
 /// Ruling 202-8, the first-setup order: a Refresh says kiro is missing, it is installed, a Test signs in. The Test's

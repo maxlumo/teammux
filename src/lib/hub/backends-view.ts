@@ -96,6 +96,8 @@ const REASON_KEY: Record<string, string> = {
   path_unreadable: 'backendsReasonPathUnreadable',
   env_unset: 'backendsReasonEnvUnset',
   no_auth: 'backendsReasonNoAuth',
+  no_auth_json: 'backendsReasonNoAuthJson',
+  auth_unreadable: 'backendsReasonAuthUnreadable',
   first_run: 'backendsReasonFirstRun',
   empty_catalogue: 'backendsReasonEmptyCatalogue',
   needs_zsh: 'backendsReasonNeedsZsh',
@@ -183,6 +185,8 @@ const NOT_RUN = new Set([
   'scratch_failed', 'probe_timeout', 'probe_failed', 'probe_lost', 'probe_protocol',
   'cli_not_found', 'cli_spawn_failed', 'cli_timeout', 'cli_lost',
   'cli_exit', 'cli_unreadable', 'cli_bad_answer', 'cli_overflow',
+  // board #208: codex's auth.json could not be looked at; the check could not decide.
+  'auth_unreadable',
 ]);
 
 type Fact = { state?: string; reason?: string | null };

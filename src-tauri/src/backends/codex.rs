@@ -1544,6 +1544,25 @@ pub(crate) fn set_up_need_in(home: &std::path::Path) -> super::readiness::Need {
         Ok(c) => c,
         Err(r) => return Need::Found(SetUp::unknown(r)),
     };
+    let provider = config.as_ref().and_then(|c| c.get("model_provider")).and_then(toml::Value::as_str).unwrap_or("openai");
+    // Built-in openai (board #208, measured on codex-cli 0.166.0 against a stand-in): the key is read from auth.json
+    // only; OPENAI_API_KEY in the environment or .env is never sent (the TUI opens its browser sign-in). An API key
+    // becomes auth.json through `printenv OPENAI_API_KEY | codex login --with-api-key` (typed at a terminal it is
+    // refused, and the key stays on the shell line). Confirmed absent is a definite negative (it beats a past
+    // answer, review on d3fd2f84); a keyring store can hold a sign-in elsewhere: not verified.
+    if provider == "openai" {
+        let store = config.as_ref().and_then(|c| c.get("cli_auth_credentials_store")).and_then(toml::Value::as_str);
+        return Need::Found(match std::fs::metadata(home.join("auth.json")) {
+            Ok(m) if m.is_file() => SetUp::present("auth.json"),
+            Ok(_) => SetUp::unknown("config_not_regular"),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => match store {
+                Some("keyring" | "auto") => SetUp::unknown("credential_store_unverified").with_via("keyring store"),
+                _ => SetUp::missing(Vec::new(), "no_auth_json"),
+            },
+            Err(_) => SetUp::unknown("auth_unreadable"),
+        });
+    }
+    // A custom provider's env_key is read from the environment or .env (measured, #208).
     let dotenv = match dotenv_names(&home.join(".env")) {
         Ok(n) => n,
         Err(r) => return Need::Found(SetUp::unknown(r)),
@@ -1555,13 +1574,6 @@ pub(crate) fn set_up_need_in(home: &std::path::Path) -> super::readiness::Need {
             Need::env(vec![k.to_string()])
         }
     };
-    let provider = config.as_ref().and_then(|c| c.get("model_provider")).and_then(toml::Value::as_str).unwrap_or("openai");
-    if provider == "openai" {
-        if home.join("auth.json").is_file() {
-            return Need::Found(SetUp::present("auth.json"));
-        }
-        return key("OPENAI_API_KEY");
-    }
     let table = config.as_ref().and_then(|c| c.get("model_providers")).and_then(|p| p.get(provider)).and_then(toml::Value::as_table);
     match table {
         // The provider's id rides `via` only in a plain shape: it is the
@@ -1588,7 +1600,7 @@ pub(crate) fn setup() -> super::readiness::next::Setup {
         install: super::readiness::next::Install { line: "curl -fsSL https://chatgpt.com/codex/install.sh | sh", dir: "~/.local/bin", url: "https://chatgpt.com/codex/install.sh", measured: super::readiness::next::Measured { os: "linux", arch: "x86_64", distro: "debian trixie", date: "2026-12-07", version: "0.174.0" } },
         login: super::readiness::next::Login::Line("codex login --device-auth"),
         files: { let h = codex_user_home(); vec![h.join("config.toml"), h.join("auth.json"), h.join(".env")] },
-        vars: &["OPENAI_API_KEY"],
+        vars: &[],
     }
 }
 

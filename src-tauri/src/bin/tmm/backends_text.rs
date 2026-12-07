@@ -261,7 +261,8 @@ mod tests {
         let half = json!({ "scope": "default", "baseline": null, "backends": [
             row("kiro", missing(), up("unknown", Some("test_only"), None, "presence", &[])),
             row("claude", present("2.1.319"), up("missing", Some("not_signed_in"), None, "cli", &[])),
-            row("codex", present("0.166.0"), up("missing", Some("env_unset"), None, "presence", &["OPENAI_API_KEY"])),
+            // codex's measured shape since #208: no auth.json is not signed in (OPENAI_API_KEY is no credential).
+            row("codex", present("0.166.0"), up("missing", Some("no_auth_json"), None, "presence", &[])),
             row("grok", missing(), up("missing", Some("no_auth"), None, "presence", &[])),
             row("omp", present("18.15.0"), up("unknown", Some("credential_store_unverified"), Some("no credential store"), "presence", &[])),
             row("kimi", missing(), up("unknown", Some("config_absent"), None, "presence", &[])),
@@ -334,9 +335,9 @@ mod tests {
         let r = json!({ "backends": [{ "name": "codex", "files": [
             { "path": "~/.codex/config.toml", "present": true, "may_hold_secret": true },
             { "path": "~/.codex/auth.json", "present": false, "may_hold_secret": true } ],
-            "vars": [{ "name": "OPENAI_API_KEY", "set": false }] }] });
+            "vars": [{ "name": "UST_API_KEY", "set": false }] }] });
         let t = super::files_text(&r, "codex").unwrap();
-        assert_eq!(t, "codex reads (paths and names only; nothing is opened):\n  ~/.codex/config.toml                     present                may hold a secret\n  ~/.codex/auth.json                       absent                 may hold a secret\n  OPENAI_API_KEY                           not set\n");
+        assert_eq!(t, "codex reads (paths and names only; nothing is opened):\n  ~/.codex/config.toml                     present                may hold a secret\n  ~/.codex/auth.json                       absent                 may hold a secret\n  UST_API_KEY                              not set\n");
         assert_eq!(super::files_text(&r, "pi"), None);
     }
 }

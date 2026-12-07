@@ -96,6 +96,7 @@ fn check_reason(code: &str) -> bool {
             code,
             "no_tmux" | "baseline_incomplete" | "shell_unsupported" | "helper_missing" | "scratch_failed" | "path_unreadable"
                 | "cli_timeout" | "cli_lost" | "cli_spawn_failed" | "cli_not_found"
+
         )
 }
 
@@ -277,6 +278,12 @@ pub fn decide(row: &Value, has_login: bool, testable: bool, last: Option<&LastAn
     if let Some(t) = tested.filter(|t| s(&t.set_up, "state") == Some("missing")) {
         let basis = json!({ "kind": "tested", "at": t.at, "signed_in": false, "code": s(&t.set_up, "reason") });
         return if has_login { d("sign_in", false, basis, "sign_in") } else { d("set_key", false, basis, "set_key") };
+    }
+    // The credential itself could not be looked at NOW (board #208, ruling 208-3: codex's auth.json, a stat
+    // error other than absence): the check could not decide, whatever was answered before. Only this reason;
+    // other backends' unreadable configs keep rows 7 and 9.
+    if u_state == "unknown" && u_reason == "auth_unreadable" {
+        return d("check", false, json!({ "kind": "reason", "code": u_reason }), "refresh");
     }
     // 4. It answered on this server (a positive, dated, durable fact).
     if let Some(a) = last {
