@@ -30,7 +30,7 @@
   import BackendsSection from './BackendsSection.svelte';
   import { FAILED_MODELS, NO_MODELS, defaultLabel, readModels } from './models-view.ts';
   import { watchBackendsCap } from './backends-cap.svelte.ts';
-  import { availabilityDot, customAgents, firstReport, harnessRows, isHarnessDefault, settleAvailability, unavailableText } from './backends-view.ts';
+  import { availabilityDot, customAgents, firstReport, harnessRows, isHarnessDefault, rowState, settleAvailability, stateDot, stateWordKey, unavailableText } from './backends-view.ts';
 
   // The backends a registry agent can run on and the effort levels each
   // accepts come from the SERVER (`backends_list`, board #130) — the client
@@ -154,6 +154,7 @@
   const harnessDefault = $derived(!!listedEditing && isHarnessDefault(listedEditing, defs));
   const editingWhy = $derived(listedEditing && listedEditing.backend === editing.backend ? unavailableText(listedEditing, t) : '');
   // One editor at a time across the three kinds.
+  let moreOpen = $state(false); // a harness editor's persona/skills/MCP fold (board #203)
   let editingSkill = $state(null);
   let skillIsNew = $state(false);
   let editingMcp = $state(null);
@@ -210,6 +211,11 @@
   // stacked desktop pane, the phone).
   const backendsFront = $derived(!compactViewport && (section ? paneMode !== 'stacked' : paneMode === 'wide'));
   const backendsActive = $derived(visible && showsBackends && !drilled && backendsFront);
+  // Board #203 (ruling 203-1): where the front page is not on screen (the
+  // phone, a stacked or reduced desktop pane), the rows carry the server's
+  // summary above them and that visit's ONE Refresh runs there, so each row
+  // can end with its state word. Never two sections active at once.
+  const rowsCheckActive = $derived(visible && showsBackends && !drilled && !backendsFront && (!!section || paneMode !== 'stacked' || categoryOpen));
   const harnessActive = $derived(visible && harnessDefault);
   let original = $state('');
   let pendingOperation = $state('');
@@ -507,6 +513,9 @@
   // found missing (needs_zsh included) says so.
   let readiness = $state.raw(null);
   const notInstalled = (backend) => readiness?.backends?.find((b) => b.name === backend)?.installed?.state === 'missing';
+  /** A harness row's state as the server sent it (board #203), or null: no
+   * Refresh yet, or an older server, and the row is what it was before. */
+  const harnessState = (backend) => rowState(readiness?.backends?.find((b) => b.name === backend));
   $effect(() => {
     const visit = editing;
     const backend = visit?.backend;
@@ -854,7 +863,7 @@
     });
   }
 
-  function startEdit(def) {
+  function startEdit(def, backend = null) {
     if (refusedFor('agent')) return;
     if (def && editing?.name === def.name && !isNew) return;
     requestLeave(() => {
@@ -885,7 +894,7 @@
             mcpSel: mcpEntries.filter((x) => typeof x === 'string'),
             mcpExtra: mcpEntries.filter((x) => typeof x !== 'string'),
           }
-        : { name: '', backend: defaultBackend(), model: '', effort: '', input_mode: backendDefaultInputMode(defaultBackend()), modeFollowsDefault: true, system: '', skillSel: [], mcpSel: [], mcpExtra: [] };
+        : { name: '', backend: backend ?? defaultBackend(), model: '', effort: '', input_mode: backendDefaultInputMode(backend ?? defaultBackend()), modeFollowsDefault: true, system: '', skillSel: [], mcpSel: [], mcpExtra: [] };
       rememberDraft();
     });
   }
@@ -993,6 +1002,34 @@
 {#snippet inputModeHint(draft, inherited = null)}
   {#if (draft.input_mode || inherited) === 'steer'}<p class="hint">{t('agentsInputSteerHint')}</p>{/if}
 {/snippet}
+{#snippet personaFields()}
+        <label class="config-field"><span class="config-field-label">{t('agentsSystem')}</span>
+          <textarea class="config-input" rows="6" bind:value={editing.system} placeholder={t('agentsSystemPh')}></textarea>
+        </label>
+        <div class="config-field">
+          {#if skills.length}
+            <CheckboxGroup label={t('agentsSkills')} value={editing.skillSel} disabled={saving || removing}
+              options={skills.map(sk => ({ value: sk.name, label: sk.name }))}
+              onchange={next => editing.skillSel = next} />
+          {:else}
+            <span class="config-field-label">{t('agentsSkills')}</span>
+            <p class="hint">{t('agentsNoSkills')}</p>
+          {/if}
+        </div>
+        <div class="config-field">
+          {#if mcps.length}
+            <CheckboxGroup label={t('agentsMcp')} value={editing.mcpSel} disabled={saving || removing}
+              options={mcps.map(server => ({ value: server.name, label: server.name }))}
+              onchange={next => editing.mcpSel = next} />
+          {:else}
+            <span class="config-field-label">{t('agentsMcp')}</span>
+            <p class="hint">{t('agentsNoMcp')}</p>
+          {/if}
+          {#if editing.mcpExtra.length}
+            <p class="hint">{t('agentsMcpExtra').replace('{n}', String(editing.mcpExtra.length))}</p>
+          {/if}
+        </div>
+{/snippet}
 {#snippet agentRow(d)}
   {@const why = unavailableText(d, t)}
   <button class="side-row" class:open={editing?.name === d.name && !isNew} class:unavailable={!!why} title={why || undefined} onclick={() => startEdit(d)}>
@@ -1034,14 +1071,19 @@
       {#if kind === 'backends'}
       {#if listErrors.agents}<p class="hint over" role="alert">{listErrors.agents}</p>{/if}
       {#if !backendsFront && error}<div class="err config-error appear" role="alert">{error}</div>{/if}
+      {#if !backendsFront}
+        <BackendsSection runtime={guardOwner} active={rowsCheckActive} cap={backendsCap.state} summary onReport={(r) => { readiness = r; void reload(); }} />
+      {/if}
       {#each (listErrors.agents ? [] : harnessRows(backends, defs)) as h (h.backend)}
         {@const why = h.def ? unavailableText(h.def, t) : t('backendsNoDefault')}
-        {@const dot = availabilityDot(h.def)}
+        {@const st = harnessState(h.backend)}
+        {@const dot = st ? stateDot(st.state) : availabilityDot(h.def)}
         <button class="side-row harness" class:open={!!h.def && editing?.name === h.def.name && !isNew} class:unavailable={!!h.def && !!unavailableText(h.def, t)}
           title={why || undefined} disabled={!h.def} onclick={() => h.def && startEdit(h.def)}>
           {#if backendIcon(h.backend)}<img class="ava" src={backendIcon(h.backend)} alt="" />{:else}<span class="ava" style:background={backendColor(h.backend)}>{h.backend.slice(0, 1).toUpperCase()}</span>{/if}
           <span class="r-name">{h.backend}</span>
           <span class="h-dot" class:live-dot={stateIsLive(dot)} style:background={stateDotColor(dot)} aria-hidden="true"></span>
+          {#if st}<span class="h-word">{t(stateWordKey(st.state))}</span>{/if}
         </button>
       {/each}
       {/if}
@@ -1414,7 +1456,7 @@
           <!-- Board #90: a harness is its readiness and its default definition,
                on one page: this harness's facts, then the definition. -->
           <BackendsSection runtime={guardOwner} active={harnessActive} cap={backendsCap.state} head={false} only={editing.backend}
-            onReport={(r) => { readiness = r; void reload(); }} icon={backendIcon} />
+            onReport={(r) => { readiness = r; void reload(); }} icon={backendIcon} onNewAgent={(b) => startEdit(null, b)} />
         {/if}
 
         <label class="config-field"><span class="config-field-label">{t('agentsName')}</span>
@@ -1450,32 +1492,16 @@
         {#if editingWhy}<p class="hint">{editingWhy}</p>{/if}
         {@render modelNotes(editing.backend)}
         {@render inputModeHint(editing)}
-        <label class="config-field"><span class="config-field-label">{t('agentsSystem')}</span>
-          <textarea class="config-input" rows="6" bind:value={editing.system} placeholder={t('agentsSystemPh')}></textarea>
-        </label>
-        <div class="config-field">
-          {#if skills.length}
-            <CheckboxGroup label={t('agentsSkills')} value={editing.skillSel} disabled={saving || removing}
-              options={skills.map(sk => ({ value: sk.name, label: sk.name }))}
-              onchange={next => editing.skillSel = next} />
-          {:else}
-            <span class="config-field-label">{t('agentsSkills')}</span>
-            <p class="hint">{t('agentsNoSkills')}</p>
-          {/if}
-        </div>
-        <div class="config-field">
-          {#if mcps.length}
-            <CheckboxGroup label={t('agentsMcp')} value={editing.mcpSel} disabled={saving || removing}
-              options={mcps.map(server => ({ value: server.name, label: server.name }))}
-              onchange={next => editing.mcpSel = next} />
-          {:else}
-            <span class="config-field-label">{t('agentsMcp')}</span>
-            <p class="hint">{t('agentsNoMcp')}</p>
-          {/if}
-          {#if editing.mcpExtra.length}
-            <p class="hint">{t('agentsMcpExtra').replace('{n}', String(editing.mcpExtra.length))}</p>
-          {/if}
-        </div>
+        <!-- Board #203: a harness default leads with its card and its model
+             fields; persona, skills and MCP fold under one line. -->
+        {#if harnessDefault}
+          <details class="fold" bind:open={moreOpen}>
+            <summary><span class="flip" class:on={moreOpen}><Icon name="chevron-down" size={11} /></span>{t('backendsEditorMore')}</summary>
+            <div class="config-fields">{@render personaFields()}</div>
+          </details>
+        {:else}
+          {@render personaFields()}
+        {/if}
       </fieldset></div>
     {:else if showsBackends}
       <!-- A harness editor returns here (board #90): its post-save result
@@ -1667,6 +1693,8 @@
      status dot (stateDotColor), at rest when available. */
   .side-row.unavailable .ava, .side-row.unavailable .r-backend { opacity: var(--control-disabled-opacity); }
   .h-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; transition: background var(--t-fast); }
+  /* Board #203: the server's state word ends the row, one line high. */
+  .h-word { flex: none; color: var(--text2); font-size: var(--fs-sub); white-space: nowrap; }
   @media (max-width: 760px) {
     .member-head { min-height: 72px; }
     .member-summary { grid-template-columns: 34px minmax(0, 1fr) auto; min-height: 72px; padding: 10px 8px 10px 10px; }

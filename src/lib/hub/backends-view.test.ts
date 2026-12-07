@@ -49,7 +49,7 @@ test('every reason the server writes has its words here; an unknown one falls ba
   assert.deepEqual(codes.filter((c) => !REASON_CODES.includes(c)), [], 'a server reason without page words');
   assert.equal(reasonKey('a_code_from_a_newer_server'), 'backendsReasonUnknown');
   assert.equal(reasonKey(null), 'backendsReasonUnknown');
-  const i18n = await readFile(new URL('../core/i18n.svelte.ts', import.meta.url), 'utf8');
+  const i18n = await readFile(new URL('./backends-words.ts', import.meta.url), 'utf8');
   const en = /^  en: \{([\s\S]*?)^  \},/mu.exec(i18n)?.[1] ?? '';
   const keys = new Set([...REASON_CODES.map(reasonKey), 'backendsReasonUnknown', ...REASON_CODES.map(hintKey).filter(Boolean)]);
   for (const key of keys) assert.match(en, new RegExp(`^    ${key}:`, 'mu'), `${key} has words`);
@@ -60,7 +60,7 @@ test('fix hints exist only where the fix is known, and each names the server', a
   for (const c of ['not_signed_in', 'aws_chain', 'config_invalid', 'config_absent', 'invalid_env_name', 'cli_exit', 'cli_timeout', 'nope', null]) {
     assert.equal(hintKey(c), null, `${c}: its reason alone`);
   }
-  const i18n = await readFile(new URL('../core/i18n.svelte.ts', import.meta.url), 'utf8');
+  const i18n = await readFile(new URL('./backends-words.ts', import.meta.url), 'utf8');
   for (const [, lang, body] of i18n.matchAll(/^  (en|zh): \{([\s\S]*?)^  \},/gmu)) {
     for (const key of ['backendsFixNotFound', 'backendsFixEnvUnset', 'backendsFixNoTmux', 'backendsFixCheckTimeout', 'backendsFixPathUnreadable']) {
       const line = new RegExp(`^    ${key}: (.*)$`, 'mu').exec(body!)?.[1] ?? '';
@@ -120,7 +120,7 @@ test('config_invalid says the same format-neutral words in tmm and on the page (
   // It covers Claude's settings.json and non-UTF-8 bytes too, not only TOML.
   const rust = await readFile(new URL('../../../src-tauri/src/backends/readiness.rs', import.meta.url), 'utf8');
   const server = /"config_invalid" => "([^"]*)"/u.exec(rust)?.[1];
-  const i18n = await readFile(new URL('../core/i18n.svelte.ts', import.meta.url), 'utf8');
+  const i18n = await readFile(new URL('./backends-words.ts', import.meta.url), 'utf8');
   const page = /^    backendsReasonConfigInvalid: '([^']*)',$/mu.exec(i18n)?.[1];
   assert.equal(server, 'its config is invalid');
   assert.equal(page, server, 'the CLI and the page say the same thing');

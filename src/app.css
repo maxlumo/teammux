@@ -1581,6 +1581,16 @@ textarea.config-input {
   .preference-row > .pref-control:has(.theme-options) { flex-basis: 100%; }
 }
 .config-section + .config-section { margin-top: var(--config-section-gap); }
+/* THE fold line (board #203): a <details class="fold"> whose summary is one
+   control-height line, a turning .flip chevron and its words, in the rows'
+   wash hover family. The Dashboard's finished list is the same dialect
+   (Dashboard.svelte .dash-finished, scoped there since #150). */
+.fold > summary {
+  display: flex; align-items: center; gap: 6px; min-height: var(--control-height); padding: 0 4px;
+  cursor: pointer; font: 400 var(--fs-meta)/1.4 var(--font-ui); color: var(--text2); border-radius: var(--control-radius);
+}
+.fold > summary::-webkit-details-marker { display: none; }
+.fold > summary:hover { background: var(--surface2); }
 .config-note, .config-error { font: var(--fs-sub)/1.5 var(--font-ui); }
 .config-note { color: var(--text2); }
 .config-error { color: var(--danger-ink); }

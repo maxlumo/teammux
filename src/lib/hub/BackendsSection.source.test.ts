@@ -58,3 +58,11 @@ test('the path is selectable text on every layout, never hover-only (reviewer (c
   // max-content, which dropped a long fact under its label; text shrinks instead.
   assert.match(style, /@media \(max-width: 760px\) \{ \.preference-row > \.fact-value \{ flex: 1 1 0; \} \}/u);
 });
+
+test('the card never opens a file: no Files door, no open of a path (#203 acceptance 3, design \u00a72.4)', () => {
+  assert.doesNotMatch(source, /openFilesTab|openFile|filesOpen|onOpenFile/u, 'nothing here calls the Files tab');
+  assert.doesNotMatch(source, /<a\b/u, 'no link either');
+  // Paths and variable names are text; the list renders presence words only.
+  assert.match(source, /<li><span class="b-text">\{f\.path\}<\/span> · \{t\(f\.present === true/u);
+  assert.match(source, /<li><span class="b-text">\{v\.name\}<\/span> · \{t\(v\.set === true/u);
+});

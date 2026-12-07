@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 
 const source = await readFile(new URL('./AgentsPage.svelte', import.meta.url), 'utf8');
-const i18n = await readFile(new URL('../core/i18n.svelte.ts', import.meta.url), 'utf8');
+// The Backends words live beside the page since board #203 (backends-words.ts).
+const i18n = await readFile(new URL('../core/i18n.svelte.ts', import.meta.url), 'utf8')
+  + await readFile(new URL('./backends-words.ts', import.meta.url), 'utf8');
 
 test('delete and neutral discard own explicit glyphs and reuse the existing exit copy (#167, 2026-09-12)', () => {
   // Source pins caller semantics, while mount tests exercise async behavior.

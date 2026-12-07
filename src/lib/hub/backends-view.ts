@@ -44,6 +44,13 @@ export function factDot(state: string | undefined): 'idle' | 'waiting' | 'shell'
   return 'shell';
 }
 
+/** A server word looked up by OWN key only (board #203, ruling 203-4): `constructor`,
+ * `__proto__` or `toString` from a newer or broken server is unknown, never an
+ * inherited property of the table. */
+function own(table: Record<string, string>, key: string): string | undefined {
+  return Object.hasOwn(table, key) ? table[key] : undefined;
+}
+
 /** Every reason code the server writes (readiness.rs `reason_text`), to its
  * i18n key. Codes the server groups share a key, the way its text does. An
  * unknown code gets the fallback and is never read as "missing". */
@@ -96,7 +103,7 @@ const REASON_KEY: Record<string, string> = {
 export const REASON_CODES = Object.keys(REASON_KEY);
 
 export function reasonKey(code: string | null | undefined): string {
-  return (code && REASON_KEY[code]) || 'backendsReasonUnknown';
+  return (code && own(REASON_KEY, code)) || 'backendsReasonUnknown';
 }
 
 /** A fix hint ONLY where the fix is known from code (orchestrator 07:13,
@@ -113,7 +120,7 @@ const HINT_KEY: Record<string, string> = {
 };
 
 export function hintKey(code: string | null | undefined): string | null {
-  return (code && HINT_KEY[code]) || null;
+  return (code && own(HINT_KEY, code)) || null;
 }
 
 /** A row's fix hints, once each, in fact order (installed, set up, answers):
@@ -147,10 +154,13 @@ export function readRefresh(answer: unknown): { backends: BackendRow[]; baseline
 }
 
 /** A Test answer for `name`, or null. */
-export function readTest(answer: unknown, name: string): { set_up: SetUp; answers: Answers } | null {
-  const t = (answer as { test?: { name?: unknown; set_up?: SetUp; answers?: Answers } } | null)?.test;
+export function readTest(answer: unknown, name: string): { set_up: SetUp; answers: Answers; row?: object } | null {
+  const t = (answer as { test?: { name?: unknown; set_up?: SetUp; answers?: Answers; row?: unknown } } | null)?.test;
   if (!t || t.name !== name || !t.set_up || !t.answers) return null;
-  return { set_up: t.set_up, answers: t.answers };
+  // Board #203: the row decided again with the Test's facts (#202), when the
+  // server sends one; its state is read like any row's (rowState).
+  const row = t.row && typeof t.row === 'object' && 'state' in t.row ? { row: t.row } : {};
+  return { set_up: t.set_up, answers: t.answers, ...row };
 }
 
 // ── A reply is not a result (reviewer P1-A on d7c6ab54) ───────────────────
@@ -229,6 +239,162 @@ export function testFailed(answer: unknown, name: string): string | null {
   if (!read) return null;
   if (notRun(read.set_up) && notRun(read.answers)) return read.set_up.reason ?? read.answers.reason ?? 'check_failed';
   return null;
+}
+
+// ── One state and one next step per backend (board #203, slice 2) ───────
+// The SERVER decides them (#202: readiness's one state function, rows 1-9 of
+// docs/exec-plans/2026-12-07-backends-setup.md §2.1); the page reads them as
+// sent and never re-derives one (tenet 8). What it cannot read is "Can't
+// check", with no line offered; a row without `state` is an older server.
+
+const STATE_WORD: Record<string, string> = {
+  ready: 'backendsStateReady',
+  answered: 'backendsStateReady',
+  sign_in: 'backendsStateSignIn',
+  set_key: 'backendsStateNeedsKey',
+  install: 'backendsStateInstall',
+  test: 'backendsStateTest',
+  check: 'backendsStateCheck',
+  unverified: 'backendsStateUnverified',
+};
+const ACTIONS = new Set(['refresh', 'install', 'sign_in', 'set_key', 'test', 'new_agent']);
+
+export type Basis =
+  | { kind: 'reason'; code: string }
+  | { kind: 'signed_out'; code: string }
+  | { kind: 'env_missing'; names: string[] }
+  | { kind: 'none_found'; via: string | null }
+  | { kind: 'cli'; via: string | null }
+  | { kind: 'credential'; via: string | null }
+  | { kind: 'answered'; at: number; agent: string }
+  | { kind: 'tested'; at: number; signed_in: boolean; via: string | null; models: number | null; code: string | null }
+  | { kind: 'unverified'; via: string | null; code: string | null }
+  | { kind: 'unreadable' };
+export type Step =
+  | { step: 'run_line' } | { step: 'follow_setup' } | { step: 'return' } | { step: 'install_zsh' }
+  | { step: 'add_to_login_shell'; name: string }
+  | { step: 'type'; text: string }
+  | { step: 'edit_shell_file'; path: string; name: string };
+export type InstallInfo = {
+  dir: string | null; url: string; here: boolean;
+  measured: { os: string; version: string; date: string } | null;
+};
+export type NextStep = { action: string; line: string | null; steps: Step[] | null; install: InstallInfo | null };
+export type RowState = { state: string; counted: boolean; basis: Basis; next: NextStep; unreadable: boolean };
+
+const str = (v: unknown): v is string => typeof v === 'string';
+const optStr = (v: unknown): string | null | undefined => (v == null ? null : str(v) ? v : undefined);
+const strList = (v: unknown): v is string[] => Array.isArray(v) && v.every(str);
+
+function readBasis(b: unknown): Basis | null {
+  const o = b as Record<string, unknown> | null;
+  if (!o || typeof o !== 'object') return null;
+  const via = optStr(o.via);
+  switch (o.kind) {
+    case 'reason': case 'signed_out': return str(o.code) ? { kind: o.kind, code: o.code } : null;
+    case 'env_missing': return strList(o.names) ? { kind: 'env_missing', names: o.names } : null;
+    case 'none_found': case 'cli': case 'credential': return via === undefined ? null : { kind: o.kind, via };
+    case 'answered': return typeof o.at === 'number' && Number.isFinite(o.at) && str(o.agent) ? { kind: 'answered', at: o.at, agent: o.agent } : null;
+    case 'tested': {
+      // #202 ruling 202-3: the server's kept Test, dated.
+      const code = optStr(o.code);
+      const models = o.models == null ? null : typeof o.models === 'number' ? o.models : undefined;
+      if (typeof o.at !== 'number' || !Number.isFinite(o.at) || typeof o.signed_in !== 'boolean' || via === undefined || code === undefined || models === undefined) return null;
+      return { kind: 'tested', at: o.at, signed_in: o.signed_in, via, models, code };
+    }
+    case 'unverified': { const code = optStr(o.code); return via === undefined || code === undefined ? null : { kind: 'unverified', via, code }; }
+    default: return null;
+  }
+}
+
+function readStep(s: unknown): Step | null {
+  const o = s as Record<string, unknown> | null;
+  if (!o || typeof o !== 'object') return null;
+  if (o.step === 'run_line' || o.step === 'follow_setup' || o.step === 'return' || o.step === 'install_zsh') return { step: o.step };
+  if (o.step === 'add_to_login_shell') return str(o.name) ? { step: 'add_to_login_shell', name: o.name } : null;
+  if (o.step === 'type') return str(o.text) ? { step: 'type', text: o.text } : null;
+  if (o.step === 'edit_shell_file') return str(o.path) && str(o.name) ? { step: 'edit_shell_file', path: o.path, name: o.name } : null;
+  return null;
+}
+
+function readInstall(i: unknown): InstallInfo | null | undefined {
+  if (i == null) return null;
+  const o = i as Record<string, unknown>;
+  const dir = optStr(o.dir);
+  if (typeof o !== 'object' || !str(o.url) || typeof o.here !== 'boolean' || dir === undefined) return undefined;
+  const m = o.measured as Record<string, unknown> | null | undefined;
+  const measured = m && str(m.os) && str(m.version) && str(m.date) ? { os: m.os, version: m.version, date: m.date } : null;
+  return { dir, url: o.url, here: o.here, measured };
+}
+
+function readNext(n: unknown): NextStep | null {
+  const o = n as Record<string, unknown> | null;
+  if (!o || typeof o !== 'object' || !str(o.action) || !ACTIONS.has(o.action)) return null;
+  const line = optStr(o.line);
+  if (line === undefined) return null;
+  let steps: Step[] | null = null;
+  if (o.steps != null) {
+    if (!Array.isArray(o.steps)) return null;
+    const read = o.steps.map(readStep);
+    if (read.some((s) => !s)) return null;
+    steps = read as Step[];
+  }
+  const install = readInstall(o.install);
+  if (install === undefined) return null;
+  return { action: o.action, line, steps, install };
+}
+
+const CANT: Omit<RowState, 'unreadable'> = {
+  state: 'check', counted: false, basis: { kind: 'unreadable' }, next: { action: 'refresh', line: null, steps: null, install: null },
+};
+
+/** The server's state for this row, read at the door; null for a row from
+ * an older server (no `state`), which keeps today's rendering. */
+export function rowState(row: unknown): RowState | null {
+  const o = row as Record<string, unknown> | null;
+  if (!o || typeof o !== 'object' || !('state' in o)) return null;
+  const basis = readBasis(o.basis);
+  const next = readNext(o.next);
+  if (!str(o.state) || !own(STATE_WORD, o.state) || typeof o.counted !== 'boolean' || !basis || !next) return { ...CANT, unreadable: true };
+  return { state: o.state, counted: o.counted, basis, next, unreadable: false };
+}
+
+/** A state's one word (the row's end, the card's head). */
+export function stateWordKey(state: string): string {
+  return own(STATE_WORD, state) ?? 'backendsStateCheck';
+}
+
+/** A state's dot in the one dot language: usable at rest, a person's next
+ * step the amber, nothing decided (can't check, not verified) neutral. */
+export function stateDot(state: string): 'idle' | 'waiting' | 'shell' {
+  if (state === 'ready' || state === 'answered') return 'idle';
+  if (state === 'check' || state === 'unverified' || !own(STATE_WORD, state)) return 'shell';
+  return 'waiting';
+}
+
+export type Summary = { ready: number; total: number; unverified: string[]; next: { state: string; names: string[] }[] };
+
+/** The server's summary, or null (an older server, or one this page cannot
+ * read): the page then says no count, and never counts the rows itself. */
+export function readSummary(answer: unknown): Summary | null {
+  const s = (answer as { summary?: Record<string, unknown> } | null)?.summary;
+  if (!s || typeof s !== 'object') return null;
+  if (typeof s.ready !== 'number' || typeof s.total !== 'number' || !strList(s.unverified) || !Array.isArray(s.next)) return null;
+  const next = s.next as { state?: unknown; names?: unknown }[];
+  if (!next.every((g) => g && str(g.state) && own(STATE_WORD, g.state) && strList(g.names))) return null;
+  return { ready: s.ready, total: s.total, unverified: s.unverified, next: next.map((g) => ({ state: g.state as string, names: g.names as string[] })) };
+}
+
+/** The files and variables a backend reads, as path or NAME and presence
+ * only (design §2.4: every one may hold a secret, so none is opened here).
+ * Only those fields are kept, so no other field the entry carries can reach
+ * the screen; a malformed entry is dropped. */
+export function readFiles(row: unknown): { files: { path: string; present: boolean | null }[]; vars: { name: string; set: boolean | null }[] } {
+  const o = (row ?? {}) as { files?: unknown; vars?: unknown };
+  const tri = (v: unknown) => (v === true || v === false || v === null);
+  const files = (Array.isArray(o.files) ? o.files : []).filter((f) => f && str(f.path) && tri(f.present)).map((f) => ({ path: f.path as string, present: f.present as boolean | null }));
+  const vars = (Array.isArray(o.vars) ? o.vars : []).filter((v) => v && str(v.name) && tri(v.set)).map((v) => ({ name: v.name as string, set: v.set as boolean | null }));
+  return { files, vars };
 }
 
 /** HH:MM, local, for "Showing the result from …". */

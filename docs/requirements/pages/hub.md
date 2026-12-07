@@ -299,6 +299,26 @@ completion).
   installed". The scope line says the facts are about a new agent on each
   CLI's default provider and model, and that whether it can run a task is
   known at its first run. Also `tmm agent backends`.
+  Since board #203 the server also says, per backend, ONE state and its one
+  next step (#202), and the page shows exactly that, deriving nothing: each
+  harness row ends with its state word (Ready, Sign in, Needs key, Install,
+  Test, Can't check, Not verified; zh 就绪, 需登录, 需密钥, 需安装, 需测试,
+  无法检查, 未验证) and wears that state's dot. The desktop front page says
+  the server's "{r} of {n} ready", a "Not verified: …" line, and Next steps:
+  one item per backend in the server's order, with its sentence, the line to
+  run (selectable), numbered steps where it takes more than one command, and
+  its one action. On the phone (and a stacked or reduced desktop pane) the
+  summary sits above the rows and the row's word is the step; entering those
+  rows runs their ONE Refresh. A harness editor starts with ONE card: the
+  state in a sentence with its basis, the line and its steps, the one
+  primary action (Copy for a line until a step can open its own terminal,
+  board #200 slice 3; Test; New agent once the backend can be used, which
+  opens a new custom agent on it), the files and variables it reads as path
+  or NAME and presence only ("may hold a secret, not opened here"; nothing
+  is opened), and the three facts folded under Details; then name, backend,
+  model, effort and input mode, with persona, skills and MCP folded under one
+  line. A state or shape the page cannot read is "Can't check" with no line
+  offered; a server without these fields shows the page as before.
   The agent editor's Model field offers the model ids this server's CLI
   declares, and any id can still be typed. The empty field reads
   "default: <id>" when the server knows what a new agent would start on, and

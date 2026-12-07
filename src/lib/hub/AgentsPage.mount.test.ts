@@ -1181,7 +1181,11 @@ test('a stored Backends category stays on any server, and a reconnect keeps its 
   } finally { await app.close(); }
 });
 
-test('phone: the Backends section lists one row per harness; a harness opens with its own facts, one Refresh (#492, #90)', async context => {
+// Board #203 (ruling 203-1) changed this row: the phone's rows carry the
+// server's summary and each row's state word, so their entry runs its ONE
+// Refresh (before, #90: nothing ran until a harness opened). Opening a
+// harness is a new entry with its own one Refresh.
+test('phone: the Backends section lists one row per harness; the rows and a harness each run one Refresh at entry (#492, #90, #203)', async context => {
   const s = capsServer(['backends_check']);
   const app = await (await compiled).mount(context, {
     props: { visible: false, section: 'backends' }, modules: [s.modules],
@@ -1193,12 +1197,77 @@ test('phone: the Backends section lists one row per harness; a harness opens wit
   try {
     await settle(app);
     await app.setProps({ visible: true }); await settle(app);
-    assert.deepEqual(s.checks, [], 'the phone shows the rows alone: nothing runs until a harness opens');
+    assert.deepEqual(s.checks, ['refresh'], 'the rows\u2019 entry is one Refresh (#203)');
     assert.deepEqual(harnessNames(app), ['kiro', 'claude', 'codex', 'grok', 'omp'], 'one row per backend, in the served order');
     harnessRow(app, 'kiro').click(); await settle(app);
-    assert.deepEqual(s.checks, ['refresh'], 'opening a harness is one entry');
+    assert.deepEqual(s.checks, ['refresh', 'refresh'], 'opening a harness is one more entry, never two sections at once');
     assert.equal(app.document.querySelector('.editor .fact-path')?.textContent, '/home/u/.local/bin/kiro-cli', 'its facts, path selectable, inside its editor');
     assert.equal(app.document.querySelector<HTMLButtonElement>('.editor [aria-label="Backend"]')!.disabled, true, 'its backend stays fixed (#84)');
+  } finally { await app.close(); }
+});
+
+// Board #203: the rows end with the SERVER's state word, the phone shows its
+// summary above them, and a harness editor leads with its one card; persona,
+// skills and MCP fold under one line. Rows from #202's shape note.
+const STATED = [
+  { ...KIRO_ROW, state: 'test', counted: false, basis: { kind: 'reason', code: 'test_only' }, next: { action: 'test', line: null, steps: null, install: null }, files: [], vars: [] },
+  { name: 'grok', program: 'grok', installed: { state: 'missing', path: null, version: null, reason: 'not_found' }, set_up: { state: 'present', basis: 'presence', via: 'auth.json', missing: [], reason: null }, answers: { state: 'unknown', count: null, reason: 'first_run' },
+    state: 'install', counted: false, basis: { kind: 'reason', code: 'not_found' }, next: { action: 'install', line: 'curl -fsSL https://x.ai/cli/install.sh | bash', steps: null, install: null }, files: [], vars: [] },
+];
+function statedServer() {
+  const checks: string[] = [];
+  const modules = rpc({
+    registryList: async () => ({ agents: listed }),
+    getCaps: () => ['backends_check'], onCaps: () => {},
+    backendsCheck: async (test?: string) => { checks.push(test ?? 'refresh'); return { backends: STATED, scope: 'default', baseline: null, summary: { ready: 0, total: 2, unverified: [], next: [{ state: 'test', names: ['kiro'] }, { state: 'install', names: ['grok'] }] } }; },
+  });
+  return { modules, checks };
+}
+const phone = (window: { matchMedia: (q: string) => MediaQueryList }) => {
+  const match = window.matchMedia;
+  window.matchMedia = (query: string) => Object.assign(match(query), { matches: query === '(max-width: 760px)' });
+};
+
+test('phone: the rows end with the server\u2019s state word and the summary sits above them (#203)', async context => {
+  const s = statedServer();
+  const app = await (await compiled).mount(context, { props: { visible: true, section: 'backends' }, modules: [s.modules], setup: phone as never });
+  try {
+    await settle(app);
+    assert.deepEqual(s.checks, ['refresh']);
+    assert.match(app.document.querySelector('.b-summary')?.textContent ?? '', /0 of 2 ready/u);
+    const word = (name: string) => harnessRow(app, name).querySelector('.h-word')?.textContent;
+    assert.deepEqual([word('kiro'), word('grok')], ['Test', 'Install']);
+    assert.equal(harnessRow(app, 'claude').querySelector('.h-word'), null, 'a backend the answer does not name says nothing');
+    assert.equal(app.document.querySelector('.b-step'), null, 'no Next steps list on the phone');
+  } finally { await app.close(); }
+});
+
+test('a harness editor leads with its card, then the model fields; persona, skills and MCP fold (#203)', async context => {
+  const s = statedServer();
+  const app = await (await compiled).mount(context, { props: { visible: true, section: 'backends' }, modules: [s.modules], setup: phone as never });
+  try {
+    await settle(app);
+    harnessRow(app, 'grok').click(); await settle(app);
+    const editor = app.document.querySelector('.editor')!;
+    const card = editor.querySelector('section.b-card[aria-label="grok"]');
+    assert.ok(card, 'the card');
+    assert.match(card!.textContent!, /grok is not installed on this server\./u);
+    const order = [...editor.querySelectorAll('section.b-card, input[aria-label="Model"], details.fold')].map((e) => e.matches('section.b-card') ? 'card' : e.matches('details') ? 'fold' : 'model');
+    assert.deepEqual(order, ['card', 'fold', 'model', 'fold'], 'the card (its Details fold inside it), the model, then the one fold');
+    const more = [...editor.querySelectorAll<HTMLDetailsElement>('details.fold')].at(-1)!;
+    assert.match(more.querySelector('summary')!.textContent!, /Persona, skills, MCP servers/u);
+    assert.equal(more.open, false);
+    assert.ok(more.querySelector('textarea'), 'the persona is inside the fold');
+  } finally { await app.close(); }
+});
+
+test('a custom agent\u2019s editor has no card and no fold (#203)', async context => {
+  const s = statedServer();
+  const app = await (await compiled).mount(context, { props: { visible: true, section: 'agents' }, modules: [s.modules] });
+  try {
+    await openAgent(app, 'pentester');
+    assert.equal(app.document.querySelector('.editor .b-card, .editor details.fold'), null);
+    assert.ok(app.document.querySelector('.editor textarea'), 'its persona stays in the open');
   } finally { await app.close(); }
 });
 
