@@ -3,8 +3,8 @@
 The project is **Teammax** (owner, 2026-12-06, board #196). Before that it was
 **Teammux** (owner, 2026-10-26, board #472), and before that tmux-mobile. The command
 stays `tmm`, the project data stays `<workspace>/.tmm/`, and the repository is
-`github.com/maxlumo/teammux` until the owner renames it (the old `vokako/tmux-mobile`
-address redirects).
+`github.com/maxlumo/teammax` (renamed by the owner on 2026-12-07; the old
+`maxlumo/teammux` and `vokako/tmux-mobile` addresses redirect).
 
 A person reads the new name everywhere: the README, the docs, the page title and
 installed-app name of the web app, the About row, what the binaries print and what
@@ -43,7 +43,6 @@ renders. The rendered brand is pinned by its own test (`App.shell.mount.test.ts`
 | `teammux-hover-guard` | `scripts/hover-guard.mjs` | An internal postcss plugin id, shown to nobody |
 | `"name": "teammux"` | `package.json` | A package identifier, never displayed |
 | the tmm project and tmux session named `teammux`, the checkout path `~/work/projects/teammux`, `/work/teammux` in samples | this host, tests, dated measurements | The name of a project declared on the owner's machine |
-| `github.com/maxlumo/teammux` | About, README | The repository's real address, until the owner renames it |
 | the first rename's history (`the rename to Teammux`, `#472`, `Teammux.app` as the app a Mac moves from) | install.md, pwa-install.md, `tmm config`'s note, env-names.mjs | A record of the first rename, which is still true |
 | `docs/exec-plans/`, dated incident text | docs | A record of what each board saw under the name it had |
 

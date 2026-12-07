@@ -82,7 +82,7 @@ test('an older server is "unknown", never blank and never a mismatch; offline th
 test('the GitHub link lives here once, opens outside, and carries no tracking of its own', async context => {
   const { app } = await about(context, { serverInfo: { hostname: 'h', machineId: 'm', build: SAME } });
   try {
-    const links = [...app.document.querySelectorAll<HTMLAnchorElement>('a[href*="github.com/maxlumo/teammux"]')];
+    const links = [...app.document.querySelectorAll<HTMLAnchorElement>('a[href*="github.com/maxlumo/teammax"]')];
     assert.equal(links.length, 1);
     assert.equal(links[0]!.target, '_blank');
     assert.match(links[0]!.rel, /noopener/);

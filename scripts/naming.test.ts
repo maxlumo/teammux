@@ -99,7 +99,6 @@ export const TEAMMUX: Table = {
     [/^\/?(?:etc\/)?teammux-(?:e2e-smoke|live-rig)/u, 'markers baked into built images'],
     [/^\/opt\/dlami\/nvme\/work\/teammux\//u, 'prepared data on this host'],
     [/^teammux-hover-guard$/u, 'an internal postcss plugin id, shown to nobody'],
-    [/github\.com\/(?:maxlumo|vokako)\/teammux/u, 'the repository address, until the owner renames it'],
     [/^(?:\/work\/teammux|~\/work\/projects\/teammux|.*projects\/teammux)$/u, 'the checkout path on this host'],
     [/^teammux-gateway-test\.service$/u, 'a unit name in a test rig'],
   ],
@@ -224,6 +223,8 @@ test('the Teammux check is by context, not by file (ruling 196-2): prose, a UI s
   assert.deepEqual(fake('docs/reference/install.md', 'the rename to Teammux, board #472; open Teammux now'), ['docs/reference/install.md:1: Teammux'], 'a displayed Teammux beside it is red');
   assert.deepEqual(fake('package.json', '  "name": "teammux", "title": "Teammux"'), ['package.json:1: Teammux'], 'the package id and a title on ONE line');
   assert.deepEqual(fake('src-tauri/src/bin/tmm.rs', 'println!("a fresh one uses teammux; welcome to Teammux")'), ['src-tauri/src/bin/tmm.rs:1: Teammux'], 'the directory word and a banner on one line');
+  // the repository is github.com/maxlumo/teammax since 2026-12-07: the old address is no exception
+  assert.deepEqual(fake('src/lib/app/Preferences.svelte', '<a href="https://github.com/maxlumo/teammux">github.com/maxlumo/teammux</a>'), ['src/lib/app/Preferences.svelte:1: https://github.com/maxlumo/teammux', 'src/lib/app/Preferences.svelte:1: github.com/maxlumo/teammux'], 'the old address in About');
   // a doc allowed to name the lowercase project still fails on a displayed Teammux
   assert.deepEqual(fake('docs/design-docs/features/agent-status.md', 'measured on teammux, the Teammux app'), ['docs/design-docs/features/agent-status.md:1: teammux', 'docs/design-docs/features/agent-status.md:1: Teammux']);
   // no file-wide lowercase allowance (ruling 196-4): each allowed span is its own
