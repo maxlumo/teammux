@@ -318,7 +318,7 @@ pub fn run() {
         // nothing (never a second server). Decided once at start.
         // The configuration root is decided before anything reads or seeds it (board #472).
         if let Err(e) = crate::config::init_root() {
-            eprintln!("Teammax: {e}");
+            eprintln!("TeamMux: {e}");
             std::process::exit(1);
         }
         let cfg = Config::load();
@@ -330,7 +330,7 @@ pub fn run() {
         // outside: the start DECISION here (`starting` for an embedded start
         // — only the later "listening" line, and a real listener, prove it).
         let decided = if mode.mode == "embedded" { "starting" } else { mode.mode };
-        eprintln!("Teammax: local server decision {decided} at {}{}", mode.url, mode.reason.as_deref().map(|r| format!(" ({r})")).unwrap_or_default());
+        eprintln!("TeamMux: local server decision {decided} at {}{}", mode.url, mode.reason.as_deref().map(|r| format!(" ({r})")).unwrap_or_default());
         if mode.mode == "embedded" {
             // `starting` until the listener is bound: the app says
             // `embedded` only for a server that is really listening. A
@@ -347,7 +347,7 @@ pub fn run() {
                     let ready_url = url.clone();
                     tokio::spawn(async move {
                         if rx.await.is_ok() {
-                            eprintln!("Teammax: local server embedded at {ready_url} (listening)");
+                            eprintln!("TeamMux: local server embedded at {ready_url} (listening)");
                             set_server_mode(GEN, ServerMode { mode: "embedded", url: ready_url, reason: None });
                         }
                     });

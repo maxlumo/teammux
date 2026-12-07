@@ -1003,7 +1003,7 @@ pub(crate) fn ensure_workspace_entry(workspace: &Path, home: &Path, name: &str) 
             std::fs::remove_file(&link).map_err(|e| format!("replace stale link {}: {e}", link.display()))?;
         } else {
             return Err(format!(
-                "{} exists and is not a Teammax link — the v3 engine would read it as '{name}'; move it aside or rename the agent",
+                "{} exists and is not a TeamMux link — the v3 engine would read it as '{name}'; move it aside or rename the agent",
                 link.display()
             ));
         }

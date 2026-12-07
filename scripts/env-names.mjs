@@ -13,7 +13,7 @@
 // The reader is a function so a test can hand it its own sink and its own "said"
 // memory; the one the scripts use writes to stderr.
 
-export function createEnvReader(warn = (line) => process.stderr.write(`[teammax] ${line}\n`)) {
+export function createEnvReader(warn = (line) => process.stderr.write(`[teammux] ${line}\n`)) {
   const said = new Set();
   const say = (legacy, line) => {
     if (said.has(legacy)) return;

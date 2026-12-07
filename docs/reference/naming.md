@@ -1,56 +1,58 @@
-# Naming: Teammax, and what still says Teammux or tmux-mobile
+# Naming: TeamMux, and what still says Teammax, Teammux or tmux-mobile
 
-The project is **Teammax** (owner, 2026-12-06, board #196). Before that it was
-**Teammux** (owner, 2026-10-26, board #472), and before that tmux-mobile. The command
-stays `tmm`, the project data stays `<workspace>/.tmm/`, and the repository is
-`github.com/maxlumo/teammax` (renamed by the owner on 2026-12-07; the old
-`maxlumo/teammux` and `vokako/tmux-mobile` addresses redirect).
+The project is **TeamMux**, with the second m capital (owner, 2026-12-07 21:11: "第二个m大写 TeamMux",
+board #205). It has had four names, in this order:
 
-A person reads the new name everywhere: the README, the docs, the page title and
-installed-app name of the web app, the About row, what the binaries print and what
-agents are told, and the two-tone wordmarks of the top bar and the connect card, which
-read `Team` with an accent `max`. The app's version became 2.0.0 with the rename. Each
-old name remains only in the places listed below, each for a reason that is not "we
-have not got to it". `scripts/naming.test.ts` holds both tables as tests: a new
-`tmux-mobile` (or `tmux_mobile`, `TMUX_MOBILE`, `TmuxMobile`, `tmuxmobile`) or a new
-`Teammux` (any case) in prose, a UI string or a banner fails until it says Teammax or
-is allowed there with its reason. An occurrence is allowed by its CONTEXT, never by its
-file (ruling 196-2), except for the dated records and the lists themselves: a file that
-legitimately holds `~/.config/teammux` still fails on a new banner that says Teammux. In the
-Teammux table the context is judged per OCCURRENCE (ruling 196-3): the shape of the word,
-or a line pattern whose own match covers that occurrence, so an allowed phrase on a line
-(`the rename to Teammux`) never carries a second, displayed `Teammux` beside it, and a
-token holding the name twice is two occurrences. No file has a blanket allowance for the
-lowercase word: in a doc each allowed `teammux` is its own phrase (ruling 196-4). In `.svelte` and
-`.html` files the test reads each line twice: as written, which sees attributes
-(`placeholder`, `alt`, `aria-label`, `title`, `href`), and again with its static tags
-removed. The second reading exists because the two-tone wordmarks split the name with an
-inline `<span>`, so the raw line never matched and #472's sweep left both on screen
-(owner, 2026-11-01, #489). The tag-free reading covers one source line only: a name
-split across lines, an entity or a Svelte expression is not something a line regex
-renders. The rendered brand is pinned by its own test (`App.shell.mount.test.ts`).
+1. **tmux-mobile**, until 2026-10-26.
+2. **Teammux** (owner, 2026-10-26, board #472).
+3. **Teammax** (owner, 2026-12-06, board #196; the repository moved to `github.com/maxlumo/teammax` on
+   2026-12-07 at 09:43). Version 2.0.0 came with it.
+4. **TeamMux** (owner, 2026-12-07 14:16: "刚才我们还是改名字吧 就叫 TeamMux吧", board #205). The repository is
+   `github.com/maxlumo/teammux` again; the `teammax` address redirects to it.
 
-## What still says Teammux (board #196)
+The command stays `tmm`, the project data stays `<workspace>/.tmm/`, and the app stays version 2.0.0:
+#205 took the name back, not the version. A person reads TeamMux everywhere: the README, the docs, the
+page title and installed-app name of the web app, the About row and its repository link, what the
+binaries print and what agents are told, and the two-tone wordmarks of the top bar and the connect card,
+which read `Team` with an accent `Mux`. Two banners that were lowercase before #196 are lowercase again:
+dsh's `teammux: dsh cannot run here …` and the scripts' `[teammux]` prefix, which read like a program's
+name.
+
+`scripts/naming.test.ts` holds the lists as tests, all by CONTEXT and never by file (ruling 196-2), except
+for the dated records and the lists themselves, and judged per OCCURRENCE (ruling 196-3): a line pattern
+allows only the occurrences inside its own match, so an allowed phrase never carries a second, displayed
+name beside it. In `.svelte` and `.html` files each line is read twice: as written, which sees attributes
+(`placeholder`, `alt`, `aria-label`, `title`, `href`), and with its static tags removed, because a two-tone
+wordmark splits the name with an inline `<span>` (#489). The tag-free reading covers one source line only;
+the rendered brand is pinned by `App.shell.mount.test.ts`.
+
+- **Teammax**, any case, fails anywhere but dated history (below).
+- **Teammux** as it was displayed, capital T and lowercase m, fails anywhere but the history of the first
+  rename and the app a Mac moves from. The check is CASE-EXACT (ruling 205-1 (3)), so the identifier
+  `teammux` (all lowercase) and `TEAMMUX_*` (all uppercase) are never read: they never stopped being
+  identifiers (`~/.config/teammux/`, `"name": "teammux"`, the docker labels, `.teammux-prepared-set`,
+  the image markers, `/opt/dlami/nvme/work/teammux/`, the session, project and checkout named teammux,
+  every `TEAMMUX_*` variable, ruling 196-1). The price, accepted by ruling 205-1 (3): new lowercase product
+  copy ("install the teammux app") is not caught, because it is the identifier's spelling; the guard is
+  for the name a person reads, which is capitalised.
+- **tmux-mobile** and its spellings, below.
+
+## What still says Teammax (board #205)
 
 | Old string | Where | Why it stays |
 |---|---|---|
-| `~/.config/teammux/` (`config.rs` `ROOT_NAME`), and its spellings in rigs, tests and docs | config.rs, the config-root tests, scratch/live rigs, config.md | The directory a fresh install made since #472: the user's `config.toml`, `state.db`, `machine_id`. Renaming it would need a third root to resolve and a move that B1's rule (nothing is moved) forbids |
-| `TEAMMUX_DEV_HOST`, `TEAMMUX_DEV_SERVER_PORT`, `TEAMMUX_DEV_WITH_SERVER`, `TEAMMUX_GATEWAY_TMM`, `TEAMMUX_MAC_CHECK_DIR`, `TEAMMUX_BROWSER_DIR`, `TEAMMUX_HOST_TESTS` | scripts, their tests, development.md, testing.md | Each is set by a person, a unit or a gate command, and none is read as the product's name; kept under its name with no legacy layer (ruling 196-1). `TEAMMUX_HOST_TESTS` is the exact word the person types to run tests on the host |
-| docker labels `teammux.run` / `teammux.worktree` | `scripts/isolated.mjs` | `heavy-slot --status` finds runner containers by them, those already running included |
-| `.teammux-prepared-set` | `scripts/isolated.mjs` and the prepared sets | The receipt inside every prepared mac/browser set on disk; a rename refuses those sets |
-| `/etc/teammux-e2e-smoke`, `/etc/teammux-live-rig` | the validator image, e2e/scratch scripts | Markers baked into built images |
-| `/opt/dlami/nvme/work/teammux/{browser,mac-check}` | scripts, testing.md | Prepared data on this host |
-| `teammux-hover-guard` | `scripts/hover-guard.mjs` | An internal postcss plugin id, shown to nobody |
-| `"name": "teammux"` | `package.json` | A package identifier, never displayed |
-| the tmm project and tmux session named `teammux`, the checkout path `~/work/projects/teammux`, `/work/teammux` in samples | this host, tests, dated measurements | The name of a project declared on the owner's machine |
-| the first rename's history (`the rename to Teammux`, `#472`, `Teammux.app` as the app a Mac moves from) | install.md, pwa-install.md, `tmm config`'s note, env-names.mjs | A record of the first rename, which is still true |
 | `docs/exec-plans/`, dated incident text | docs | A record of what each board saw under the name it had |
+| "The name became **Teammax** … say Teammax." | pwa-install.md | What the manifest said from #196 to #205 |
+| `Teammax.app`, `Teammax gateway` from board #196 | install.md | The app and the unit text a Mac or a host moves from |
+| "what still says Teammax" | AGENTS.md (the link to this list) | The list's own name |
 
-An installed unit's `Description=Teammux gateway` stays ours (`unit_identity` reads only
-`ExecStart` and `Environment`); the next `tmm gateway install` writes the new text once
-(install.md). A Mac's DMG installs `Teammax.app` beside `Teammux.app`; the bundle id did
-not change, so the saved servers are shared, and the gateway service still names the old
-app's `tmm` until it is re-pointed (install.md, moving from an older app name).
+A Mac that installed the Teammax DMG has `Teammax.app`; the TeamMux DMG installs `TeamMux.app` beside it,
+and on a default (case-insensitive) volume it REPLACES a `Teammux.app` rather than sitting beside it,
+because the two names differ only by case (inferred, not measured on a Mac; install.md). The bundle id did
+not change in any step, so the saved servers are shared, and the gateway service names whichever app's
+`tmm` installed it until it is re-pointed (install.md, moving from an older app name). An installed unit's
+`Description=Teammax gateway` (or `Teammux gateway`) stays ours (`unit_identity` reads only `ExecStart` and
+`Environment`); the next `tmm gateway install` writes `TeamMux gateway` once.
 
 ## What still says tmux-mobile (board #472)
 
@@ -70,10 +72,10 @@ app's `tmm` until it is re-pointed (install.md, moving from an older app name).
 | `docs/exec-plans/`, dated incident text in `docs/design-docs/` | docs | A record of what each board saw under the name it had | never |
 | `tmux-mobile behavior(s)` / `reverse_proxy blocks` in the CloudFront and Caddy runbook | config.md | Steps against the owner's live infrastructure, worded as its console shows them | with the infrastructure |
 
-The names of the installed artefacts changed in their own step: `productName` and
-the window title (then `Teammux.app`, `Teammux_<version>_<arch>.dmg`, now `Teammax.app`
-and `Teammax_<version>_<arch>.dmg`), the Android launcher label and its Settings > Apps
-entry. The identifiers in the table did not,
+The names of the installed artefacts changed in their own step each time: `productName` and
+the window title (`Teammux.app`, `Teammux_<version>_<arch>.dmg`; from #196 `Teammax.app`
+and `Teammax_<version>_<arch>.dmg`; now `TeamMux.app` and `TeamMux_<version>_<arch>.dmg`), the Android
+launcher label and its Settings > Apps entry. The identifiers in the table did not,
 so a new Android build installs over the old one, and on a Mac the new app shares
 the saved servers; the one thing that needs the owner's hands is the gateway
 service's path, in [install.md](install.md).

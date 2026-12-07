@@ -1,6 +1,6 @@
 # Backend map — `src-tauri/`
 
-Rust side of Teammax: the WebSocket server, the `tmm` CLI, project/agent
+Rust side of TeamMux: the WebSocket server, the `tmm` CLI, project/agent
 management, and the Tauri shell. Rules with their reasons live in the design
 docs (`../design-docs/`); this page only says where things are.
 

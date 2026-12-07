@@ -834,7 +834,7 @@
         let other = workspace_entry_path(&ws, "ops");
         std::fs::write(&other, "{\"name\":\"ops\",\"mine\":true}").unwrap();
         let err = ensure_workspace_entry(&ws, &home, "ops").unwrap_err();
-        assert!(err.contains("ops.json") && err.contains("not a Teammax link"), "{err}");
+        assert!(err.contains("ops.json") && err.contains("not a TeamMux link"), "{err}");
         assert_eq!(std::fs::read_to_string(&other).unwrap(), "{\"name\":\"ops\",\"mine\":true}");
         assert!(!remove_workspace_entry(&ws, "ops"), "not ours to remove");
 

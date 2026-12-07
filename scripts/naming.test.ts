@@ -1,10 +1,12 @@
-// The project is Teammax (board #196), and before that Teammux (board #472). Each OLD
-// name survives only where it is an identifier that something else reads, a project's
-// own name, or dated history, and docs/reference/naming.md says which and why. This
-// test is those two lists made executable: a new "tmux-mobile" or "Teammux" in prose, a
-// UI string, a banner or a doc fails here and must either say Teammax or be allowed
-// below WITH a reason. Allowed by CONTEXT (the shape of the word, or the line it is on),
-// never by whole file (ruling 196-2), except for records and the lists themselves.
+// The project is TeamMux (board #205, 2026-12-07: the owner took back #196's Teammax, "第二个m大写
+// TeamMux"); before Teammax it was Teammux (board #472), and before that tmux-mobile. Each OLD name
+// survives only where it is an identifier that something else reads, a project's own name, or dated
+// history, and docs/reference/naming.md says which and why. This test is those lists made executable:
+// a new "tmux-mobile", "Teammax" or DISPLAYED "Teammux" in prose, a UI string, a banner or a doc fails
+// here and must either say TeamMux or be allowed below WITH a reason. Allowed by CONTEXT (the shape of
+// the word, or the line it is on), never by whole file (ruling 196-2), except for records and the lists
+// themselves. "Teammux" (capital T, lowercase m) is told from the identifier "teammux" and from the name
+// "TeamMux" by CASE alone (ruling 205-1 (3)); the identifier is not checked.
 //
 // The list SHRINKS: phase B (config dir, env vars, service names, crate) removes its
 // rows as each identifier moves, and the owner's decisions (application id, folder,
@@ -81,53 +83,41 @@ const LINES: Array<[RegExp, RegExp, string]> = [
 
 const TMUX_MOBILE: Table = { old: OLD, files: FILES, words: WORDS, lines: LINES };
 
-/** The second rename (board #196): Teammux -> Teammax. What a person reads says Teammax;
- * these keep the old word, each for its reason (naming.md, second table). */
-export const TEAMMUX: Table = {
+/** The second rename (board #196) taken back (board #205): Teammax is no name of ours any more. It stands
+ * only in dated history: the record, and the sentences that say what it was. */
+export const TEAMMAX: Table = {
   byOccurrence: true,
-  old: /[\w./:@~$"'\-{}%]*teammux[\w./:@~\-]*/giu,
+  old: /[\w./:@~$"'\-{}%]*teammax[\w./:@~\-]*/giu,
+  core: /teammax/iu,
   files: [
     [/^docs\/exec-plans\//u, 'dated plans: what each board saw under the name it had'],
     [/^docs\/reference\/naming\.md$/u, 'the list itself'],
     [/^scripts\/naming\.test\.ts$/u, 'this file'],
   ],
-  words: [
-    [/TEAMMUX_[A-Z_]*/u, 'the TEAMMUX_* variables, kept under their names: a person or a unit sets each (ruling 196-1)'],
-    [/(?:^|[/'"(])(?:\.?config\}?|xdg-config|cfg|XDG_CONFIG_HOME)\/teammux(?:[/'")]|$)|^~\/\.config\/teammux|HOME\/\.config\/teammux|^\.config\/teammux/u, 'the config directory a fresh install uses (config.rs ROOT_NAME)'],
-    [/^teammux\.(?:run|worktree)=?/u, 'the docker labels heavy-slot --status finds runner containers by'],
-    [/^\.teammux-prepared-set$/u, 'the receipt inside every prepared mac/browser set on disk'],
-    [/^\/?(?:etc\/)?teammux-(?:e2e-smoke|live-rig)/u, 'markers baked into built images'],
-    [/^\/opt\/dlami\/nvme\/work\/teammux\//u, 'prepared data on this host'],
-    [/^teammux-hover-guard$/u, 'an internal postcss plugin id, shown to nobody'],
-    [/^(?:\/work\/teammux|~\/work\/projects\/teammux|.*projects\/teammux)$/u, 'the checkout path on this host'],
-    [/^teammux-gateway-test\.service$/u, 'a unit name in a test rig'],
-  ],
+  words: [],
   lines: [
-    [/./u, /rename to Teammux|The name Teammux|say Teammux; they said|became Teammux|Teammux or tmux-mobile|`Teammux\.app` \(the rename to Teammax|`Teammux gateway` before it|`TmuxMobile\.app` or `Teammux\.app`/u, 'the history of the first rename'],
-    [/^package\.json$/u, /"name": "teammux"/u, 'the package identifier, never displayed'],
-    [/^src-tauri\/src\/config\.rs$/u, /"teammux"|join\("teammux|teammux\/config|`teammux`|choose_teammux|is teammux|<base>\/teammux|"\$\{?\w*\}?\/teammux/u, 'the root resolver: the directory name teammux'],
-    [/^src-tauri\/src\/bin\/tmm\.rs$/u, /a fresh one uses teammux/u, 'the directory a fresh install uses'],
-    [/^src-tauri\/src\/gateway\/service_tests\.rs$/u, /\["teammux", "tmux-mobile"\]/u, 'both directory names in a fixture'],
-    [/^src-tauri\/tests\/config_root_(?:cli|cache|cache_refusal|service)\.rs$/u, /teammux/u, 'the test of which directory is the configuration root: the directory name is its subject'],
-    [/^scripts\/isolated(?:\.test)?\.(?:mjs|ts)$/u, /\['teammux', 'tmux-mobile'\]|uses teammux/u, 'both config directory names, which the runner keeps invisible'],
-    [/^scripts\/scratch-env\.mjs$/u, /'teammux'/u, 'the config directory in the scratch rig'],
-    [/^scripts\/scratch-env\.test\.ts$/u, /artex, teammux|'teammux'|\/teammux\/u|TMM_PROJECT=teammux/u, 'the config directory in the scratch rig, and the tmux session and project named teammux on this host in incident rows'],
-    [/^scripts\/live-docker(?:\.test)?\.(?:mjs|ts)$/u, /'teammux'/u, 'the config directory in the live rig'],
-    [/^docker\/live\/live-check\.sh$/u, /\.config\/teammux/u, 'the config directory'],
-    [/^docs\/reference\/config\.md$/u, /`teammux`|<base>\/teammux/u, 'the table of which directory is chosen'],
-    [/^docs\/conventions\/development\.md$/u, /xdg-config\/teammux/u, 'the config directory in the scratch rig'],
-    [/^docs\/design-docs\/features\/tmm-cli\.md$/u, /piled up in teammux/u, 'the session named teammux, in a measurement'],
-    [/^docs\/design-docs\/features\/hub-feed\.md$/u, /teammux with its worktrees/u, 'the checkout, in a measurement'],
-    [/^docs\/design-docs\/features\/agent-status\.md$/u, /token-porta, teammux and sound-factory/u, 'the sessions named on this host in a dated measurement'],
-    [/^docs\/design-docs\/features\/agents-overview\.md$/u, /我们的 teammux 里/u, 'the owner\'s dated quote'],
-    [/^src-tauri\/src\/projects\/page_tests\.rs$/u, /"teammux"|teammux's page|teammux has no page/u, 'a sample project name'],
-    [/^src-tauri\/src\/projects\/vitals\.rs$/u, /projects\/teammux/u, 'a sample pane line with the checkout path'],
-    [/^src\/lib\/files\/path-find\.test\.ts$/u, /'teammux'/u, 'a sample session name'],
-    [/^src\/lib\/hub\/AgentsPage\.mount\.test\.ts$/u, /\\?\(teammux\\?\)/u, 'a project name in an alert'],
-    [/^scripts\/browser-check\.test\.ts$/u, /\(teammux\)/u, 'a project name in an alert'],
-    [/^scripts\/browser\/agents-save-entry\.js$/u, /\/work\/teammux/u, 'a sample project path'],
-    [/^scripts\/e2e-docker\.test\.ts$/u, /teammux-e2e-smoke/u, 'the image marker'],
-    [/^scripts\/env-names\.(?:mjs|test\.ts)$/u, /TEAMMUX_X|TEAMMUX_Y|`TEAMMUX_/u, 'placeholders for the variable names'],
+    [/^docs\/design-docs\/features\/pwa-install\.md$/u, /The name became \*\*Teammax\*\*|say Teammax\./u, 'what the manifest said from #196 to #205'],
+    [/^docs\/reference\/install\.md$/u, /`Teammax\.app`|`Teammax gateway` from board #196/u, 'the app and the unit text a Mac or a host moves from'],
+    [/^(?:AGENTS|CLAUDE)\.md$/u, /what still says Teammax/u, 'the link to the list'],
+  ],
+};
+
+/** The DISPLAYED spelling before #196 (board #205): "Teammux", capital T and lowercase m, became "TeamMux".
+ * Case-exact, so the identifier teammux (the config directory, the package, the session) and TEAMMUX_* are
+ * never read here. It stays only in the history of the first rename and in what a person moves from. */
+export const TEAMMUX_SHOWN: Table = {
+  byOccurrence: true,
+  old: /[\w./:@~$"'\-{}%]*Teammux[\w./:@~\-]*/gu,
+  core: /Teammux/u,
+  files: [
+    [/^docs\/exec-plans\//u, 'dated plans: what each board saw under the name it had'],
+    [/^docs\/reference\/naming\.md$/u, 'the list itself'],
+    [/^scripts\/naming\.test\.ts$/u, 'this file'],
+  ],
+  words: [],
+  lines: [
+    [/./u, /rename to Teammux|The name Teammux|say Teammux; they said|became Teammux|Teammax, Teammux or tmux-mobile/u, 'the history of the first rename'],
+    [/^docs\/reference\/install\.md$/u, /`Teammux\.app`|`Teammux gateway` before it|ls -id \/Applications\/Teammux\.app/u, 'the app, its folder check and the unit text a Mac or a host moves from'],
   ],
 };
 
@@ -146,10 +136,12 @@ const MARKUP = /\.(?:svelte|html)$/u;
 const TAG = /<\/?[A-Za-z][^<>]*>/gu;
 
 /** The old names themselves, for the span an occurrence is judged by. */
-const CORE = /teammux|tmux[- ]?mobile|tmux_mobile|TmuxMobile|vokako|cc\.voka/iu;
+const CORE = /tmux[- ]?mobile|tmux_mobile|TmuxMobile|vokako|cc\.voka/iu;
 
 /** One rename's list: the old word, and where it may still stand. */
-type Table = { old: RegExp; files: Array<[RegExp, string]>; words: Array<[RegExp, string]>; lines: Array<[RegExp, RegExp, string]>; byOccurrence?: boolean };
+type Table = { old: RegExp; files: Array<[RegExp, string]>; words: Array<[RegExp, string]>; lines: Array<[RegExp, RegExp, string]>; byOccurrence?: boolean;
+  /** The name an occurrence is judged by inside a word (default CORE); its flags keep a case-exact table case-exact. */
+  core?: RegExp };
 
 /** Does one of `res`' matches on `text` cover the span [at, at + len)? (ruling 196-3: a line
  * pattern allows the occurrences INSIDE its own match, never the rest of the line). */
@@ -157,7 +149,8 @@ const covers = (res: RegExp[], text: string, at: number, len: number) =>
   res.some((re) => [...text.matchAll(new RegExp(re.source, re.flags.includes('g') ? re.flags : `${re.flags}g`))].some((m) => m.index! <= at && at + len <= m.index! + m[0].length));
 
 export function strays(files: string[], read: (f: string) => string | null, table: Table = TMUX_MOBILE): string[] {
-  const { old: OLD, files: FILES, words: WORDS, lines: LINES, byOccurrence = false } = table;
+  const { old: OLD, files: FILES, words: WORDS, lines: LINES, byOccurrence = false, core = CORE } = table;
+  const coreAll = new RegExp(core.source, core.flags.includes('i') ? 'giu' : 'gu');
   const out: string[] = [];
   for (const f of files) {
     if (FILES.some(([re]) => re.test(f))) continue;
@@ -172,7 +165,7 @@ export function strays(files: string[], read: (f: string) => string | null, tabl
         const word = m[0].replace(/^["']+|["']+$/gu, '');
         const lead = m[0].indexOf(word);
         if (!byOccurrence) return [{ word, wordAt: 0, at: m.index!, len: m[0].length, from }];
-        return [...word.matchAll(new RegExp(CORE.source, 'giu'))].map((c) => ({ word, wordAt: c.index!, at: m.index! + lead + c.index!, len: c[0].length, from }));
+        return [...word.matchAll(coreAll)].map((c) => ({ word, wordAt: c.index!, at: m.index! + lead + c.index!, len: c[0].length, from }));
       });
       const raw = words(line);
       // the tag-free reading adds only what the raw one could not see
@@ -193,48 +186,45 @@ const read = (f: string): string | null => {
 
 test('the old name appears only where naming.md says it must (board #472)', () => {
   const found = strays(tracked(), read);
-  assert.deepEqual(found, [], `say Teammux, or list it in scripts/naming.test.ts with the reason:\n${found.join('\n')}`);
+  assert.deepEqual(found, [], `say TeamMux, or list it in scripts/naming.test.ts with the reason:\n${found.join('\n')}`);
 });
 
-test('Teammux appears only where naming.md says it must (board #196)', () => {
-  const found = strays(tracked(), read, TEAMMUX);
-  assert.deepEqual(found, [], `say Teammax, or allow it in scripts/naming.test.ts's TEAMMUX table with the reason:\n${found.join('\n')}`);
+test('Teammax appears only in dated history (board #205)', () => {
+  const found = strays(tracked(), read, TEAMMAX);
+  assert.deepEqual(found, [], `say TeamMux, or allow it in scripts/naming.test.ts's TEAMMAX table with the reason:\n${found.join('\n')}`);
 });
 
-test('the Teammux check is by context, not by file (ruling 196-2): prose, a UI string, a banner and the two-tone mark fail; an identifier passes', () => {
-  const fake = (name: string, text: string) => strays([name], () => text, TEAMMUX);
-  assert.equal(fake('README.md', 'Teammux connects those sessions').length, 1);
-  assert.equal(fake('src/lib/core/i18n.svelte.ts', "installTitle: 'Install Teammux',").length, 1, 'a UI string');
-  assert.equal(fake('src-tauri/src/server/mod.rs', 'println!("Teammux server listening")').length, 1, 'a banner');
-  assert.equal(fake('src/App.svelte', '<span class="brand-text">Team<span class="brand-accent">mux</span></span>').length, 1, 'the old two-tone mark in the top bar');
-  assert.equal(fake('src/lib/app/Settings.svelte', '<h2>Team<span class="accent">mux</span></h2>').length, 1, 'and on the connect card');
-  assert.equal(fake('src/App.svelte', '<span class="brand-text">Team<span class="brand-accent">max</span></span>').length, 0, 'the new mark passes');
-  assert.equal(fake('README.md', 'a token in `~/.config/teammux/config.toml`').length, 0, 'the config directory is an identifier');
-  assert.equal(fake('README.md', 'set TEAMMUX_DEV_HOST=0.0.0.0').length, 0, 'a kept variable name');
-  assert.equal(fake('docs/exec-plans/x.md', 'the Teammux server').length, 0, 'history keeps its name');
-  // a file that holds an allowed row still fails on a new Teammux elsewhere in it
-  const config = 'pub const ROOT_NAME: &str = "teammux";\n    eprintln!("Teammux: could not start");';
-  const inConfig = fake('src-tauri/src/config.rs', config);
-  assert.deepEqual(inConfig, ['src-tauri/src/config.rs:2: Teammux:'], `the banner line is named, the directory constant is not: ${inConfig}`);
-  const pkg = '{\n  "name": "teammux",\n  "description": "Teammux on your phone"\n}';
-  assert.deepEqual(fake('package.json', pkg), ['package.json:3: Teammux'], 'the package id passes; a description in the same file does not');
-  // by OCCURRENCE, not by line (ruling 196-3): an allowed reference does not carry a second one on its line
-  assert.deepEqual(fake('docs/reference/install.md', 'the rename to Teammux, board #472'), [], 'the history phrase alone passes');
-  assert.deepEqual(fake('docs/reference/install.md', 'the rename to Teammux, board #472; open Teammux now'), ['docs/reference/install.md:1: Teammux'], 'a displayed Teammux beside it is red');
-  assert.deepEqual(fake('package.json', '  "name": "teammux", "title": "Teammux"'), ['package.json:1: Teammux'], 'the package id and a title on ONE line');
-  assert.deepEqual(fake('src-tauri/src/bin/tmm.rs', 'println!("a fresh one uses teammux; welcome to Teammux")'), ['src-tauri/src/bin/tmm.rs:1: Teammux'], 'the directory word and a banner on one line');
-  // the repository is github.com/maxlumo/teammax since 2026-12-07: the old address is no exception
-  assert.deepEqual(fake('src/lib/app/Preferences.svelte', '<a href="https://github.com/maxlumo/teammux">github.com/maxlumo/teammux</a>'), ['src/lib/app/Preferences.svelte:1: https://github.com/maxlumo/teammux', 'src/lib/app/Preferences.svelte:1: github.com/maxlumo/teammux'], 'the old address in About');
-  // a doc allowed to name the lowercase project still fails on a displayed Teammux
-  assert.deepEqual(fake('docs/design-docs/features/agent-status.md', 'measured on teammux, the Teammux app'), ['docs/design-docs/features/agent-status.md:1: teammux', 'docs/design-docs/features/agent-status.md:1: Teammux']);
-  // no file-wide lowercase allowance (ruling 196-4): each allowed span is its own
-  assert.deepEqual(fake('docs/design-docs/features/agent-status.md', '26 such rows across token-porta, teammux and sound-factory'), [], 'the measured session names');
-  assert.deepEqual(fake('docs/design-docs/features/agent-status.md', 'install the teammux app'), ['docs/design-docs/features/agent-status.md:1: teammux'], 'new lowercase product copy');
-  assert.deepEqual(fake('docs/design-docs/features/agents-overview.md', 'install the teammux app'), ['docs/design-docs/features/agents-overview.md:1: teammux']);
-  assert.deepEqual(fake('docs/design-docs/features/agents-overview.md', 'it prints `teammux: dsh cannot run here`'), ['docs/design-docs/features/agents-overview.md:1: teammux:'], 'the dsh line with the old word');
-  // a token holding the name twice is judged per occurrence
-  assert.deepEqual(fake('README.md', 'see `~/.config/teammux/Teammux-notes.txt`'), ['README.md:1: ~/.config/teammux/Teammux-notes.txt'], 'the directory part passes, the second name in the same token does not');
-  assert.deepEqual(fake('docs/design-docs/features/tmm-cli.md', '14 finished windows piled up in teammux, ~20 in Teammux'), ['docs/design-docs/features/tmm-cli.md:1: Teammux']);
+test('the displayed old spelling Teammux appears only in history (board #205)', () => {
+  const found = strays(tracked(), read, TEAMMUX_SHOWN);
+  assert.deepEqual(found, [], `say TeamMux (the second m capital), or allow it in TEAMMUX_SHOWN with the reason:\n${found.join('\n')}`);
+});
+
+test('Teammax and the shown Teammux are checked by context, by occurrence and by case (rulings 196-2..196-6, 205-1)', () => {
+  const max = (name: string, text: string) => strays([name], () => text, TEAMMAX);
+  const shown = (name: string, text: string) => strays([name], () => text, TEAMMUX_SHOWN);
+  // Teammax, in any case, anywhere a person reads it
+  assert.equal(max('README.md', 'Teammax connects those sessions').length, 1);
+  assert.equal(max('src/lib/core/i18n.svelte.ts', "installTitle: 'Install Teammax',").length, 1, 'a UI string');
+  assert.equal(max('src-tauri/src/server/mod.rs', 'println!("Teammax server listening")').length, 1, 'a banner');
+  assert.equal(max('src-tauri/src/backends/dsh.rs', 'print -r -- "teammax: dsh cannot run here"').length, 1, 'the lowercase banner');
+  assert.equal(max('src/App.svelte', '<span class="brand-text">Team<span class="brand-accent">max</span></span>').length, 1, 'the #196 mark in the top bar');
+  assert.equal(max('src/lib/app/Settings.svelte', '<h2>Team<span class="accent">max</span></h2>').length, 1, 'and on the connect card');
+  assert.deepEqual(max('src/lib/app/Preferences.svelte', '<a href="https://github.com/maxlumo/teammax">x</a>'), ['src/lib/app/Preferences.svelte:1: https://github.com/maxlumo/teammax'], 'the #196 repository address');
+  assert.equal(max('docs/exec-plans/x.md', 'the Teammax server').length, 0, 'history keeps its name');
+  assert.deepEqual(max('docs/reference/install.md', 'or `Teammax.app` (the name from board #196); open Teammax now'), ['docs/reference/install.md:1: Teammax'], 'the app moved from passes, a displayed one beside it does not');
+  // the shown Teammux: case-exact
+  assert.equal(shown('README.md', 'Teammux connects those sessions').length, 1, 'the pre-#196 spelling in prose');
+  assert.equal(shown('src/App.svelte', '<span class="brand-text">Team<span class="brand-accent">mux</span></span>').length, 1, 'the pre-#196 two-tone mark');
+  assert.equal(shown('src/lib/app/Settings.svelte', '<h2>Team<span class="accent">mux</span></h2>').length, 1);
+  assert.equal(shown('src/App.svelte', '<span class="brand-text">Team<span class="brand-accent">Mux</span></span>').length, 0, 'the TeamMux mark passes');
+  assert.equal(shown('README.md', 'TeamMux connects those sessions').length, 0, 'the name');
+  assert.equal(shown('README.md', 'a token in `~/.config/teammux/config.toml`, set TEAMMUX_DEV_HOST').length, 0, 'the identifier and the variables are never read');
+  assert.deepEqual(shown('README.md', 'see `~/.config/teammux/Teammux-notes.txt`'), ['README.md:1: ~/.config/teammux/Teammux-notes.txt'], 'one token: the identifier passes, the shown spelling in it does not');
+  assert.deepEqual(shown('docs/reference/install.md', 'the rename to Teammux, board #472'), [], 'the history phrase');
+  assert.deepEqual(shown('docs/reference/install.md', 'the rename to Teammux, board #472; open Teammux now'), ['docs/reference/install.md:1: Teammux'], 'a displayed one beside it is red');
+  assert.equal(shown('src/lib/core/i18n.svelte.ts', "installTitle: 'Install Teammux',").length, 1, 'a UI string');
+  // the accepted price (ruling 205-1 (3)): lowercase product copy is the identifier's spelling, and is not caught
+  assert.equal(shown('README.md', 'install the teammux app').length, 0);
 });
 
 test('the check sees what it should: prose, a UI string and a banner fail; an identifier passes', () => {
@@ -260,12 +250,12 @@ test('the check sees what it should: prose, a UI string and a banner fail; an id
   assert.equal(fake('src/App.svelte', '<span class="brand-text">tmux<span class="brand-accent">mobile</span></span>').length, 1, 'the two-tone mark in the top bar');
   assert.equal(fake('src/lib/app/Settings.svelte', '<h2>tmux<span class="accent">mobile</span></h2>').length, 1, 'the two-tone mark on the connect card');
   assert.equal(fake('index.html', '<b>Tmux</b> <i>Mobile</i>').length, 1, 'tags around each half, spaced');
-  assert.equal(fake('src/App.svelte', '<span class="brand-text">Team<span class="brand-accent">max</span></span>').length, 0, 'the new mark passes');
+  assert.equal(fake('src/App.svelte', '<span class="brand-text">Team<span class="brand-accent">Mux</span></span>').length, 0, 'the new mark passes');
   // and the raw read still sees what a tag holds (reviewer P1-A on 02c8f08a)
   assert.equal(fake('src/lib/app/X.svelte', '<input placeholder="TmuxMobile">').length, 1, 'a placeholder');
   assert.equal(fake('src/lib/app/X.svelte', '<img src="/a.svg" alt="TmuxMobile">').length, 1, 'an alt text');
   assert.equal(fake('src/lib/app/X.svelte', '<button aria-label="TmuxMobile" title="TmuxMobile">').length, 2, 'an accessible name and a tooltip');
-  assert.equal(fake('index.html', '<a href="https://github.com/vokako/teammux">Teammax</a>').length, 1, 'an old href behind a right label');
+  assert.equal(fake('index.html', '<a href="https://github.com/vokako/teammux">TeamMux</a>').length, 1, 'an old href behind a right label');
   assert.equal(fake('index.html', '<b>TmuxMobile</b>').length, 1, 'one occurrence, read either way, is reported once');
 });
 
@@ -292,18 +282,39 @@ test('the kept identifiers are kept verbatim (board #472)', () => {
   has('src-tauri/Cargo.toml', 'name = "tmux-mobile"', 'name = "tmux_mobile"');
 });
 
-test('the web app metadata says Teammax (boards #472, #196)', () => {
+test('the web app metadata says TeamMux (boards #472, #196, #205)', () => {
   const manifest = JSON.parse(readFileSync('public/manifest.webmanifest', 'utf8')) as { name: string; short_name: string };
-  assert.deepEqual([manifest.name, manifest.short_name], ['Teammax', 'Teammax']);
+  assert.deepEqual([manifest.name, manifest.short_name], ['TeamMux', 'TeamMux']);
   assert.equal((JSON.parse(readFileSync('package.json', 'utf8')) as { name: string }).name, 'teammux');
+  const html = readFileSync('index.html', 'utf8');
+  assert.match(html, /<title>TeamMux<\/title>/u);
+  assert.match(html, /name="apple-mobile-web-app-title" content="TeamMux"/u);
 });
 
-test('the installed-app names say Teammax and the identifiers beside them did not move (boards #472, #196)', () => {
-  const conf = JSON.parse(readFileSync('src-tauri/tauri.conf.json', 'utf8')) as { productName: string; identifier: string; app: { windows: Array<{ title: string }> } };
-  assert.equal(conf.productName, 'Teammax');
-  assert.equal(conf.app.windows[0]!.title, 'Teammax');
+test('the installed-app names say TeamMux and the identifiers beside them did not move (boards #472, #196, #205)', () => {
+  const conf = JSON.parse(readFileSync('src-tauri/tauri.conf.json', 'utf8')) as { productName: string; version: string; identifier: string; app: { windows: Array<{ title: string }> } };
+  assert.equal(conf.productName, 'TeamMux');
+  assert.equal(conf.app.windows[0]!.title, 'TeamMux');
   assert.equal(conf.identifier, 'com.tmuxmobile.dev', 'the bundle id is what makes a new build an upgrade (owner decision Q1)');
+  assert.equal(conf.version, '2.0.0', 'the version stays 2.0.0 (#205: the rename is taken back, not the version)');
   const strings = readFileSync('src-tauri/gen/android/app/src/main/res/values/strings.xml', 'utf8');
-  assert.match(strings, /<string name="app_name">Teammax<\/string>/u);
-  assert.match(strings, /<string name="main_activity_title">Teammax<\/string>/u);
+  assert.match(strings, /<string name="app_name">TeamMux<\/string>/u);
+  assert.match(strings, /<string name="main_activity_title">TeamMux<\/string>/u);
+  const gradle = readFileSync('src-tauri/gen/android/app/build.gradle.kts', 'utf8');
+  assert.match(gradle, /applicationId = "com\.tmuxmobile\.dev"/u);
+});
+
+// Review HOLD on 2d734b2b: a sweep turned install.md's "delete the old app (… Teammax.app)" into "… TeamMux.app",
+// so the Mac guide told a person to delete the NEW bundle. The step that deletes names only older bundles, and
+// says never to delete TeamMux.app, nor anything by the spelling Teammux.app (one folder on a case-insensitive volume).
+test('the Mac migration never tells a person to delete the new app (board #205)', () => {
+  const doc = readFileSync('docs/reference/install.md', 'utf8');
+  const del = /^4\. Only then delete[^\n]*$/mu.exec(doc)?.[0] ?? '';
+  assert.ok(del, 'the deleting step is there');
+  assert.match(del, /`TmuxMobile\.app` or `Teammax\.app`/u, 'it names the older bundles');
+  assert.match(del, /Never delete `TeamMux\.app`/u);
+  assert.doesNotMatch(del.replace(/Never delete `TeamMux\.app`/u, ''), /TeamMux\.app/u, 'the new app is named only to say never');
+  assert.match(del, /never delete anything by the spelling `Teammux\.app`/u, 'nor by a spelling that is the new app on a case-insensitive volume (ruling 205-2)');
+  assert.match(doc, /a link into `TeamMux\.app`: it is already right; keep it/u);
+  assert.match(doc, /a link into `TmuxMobile\.app` or `Teammax\.app` \(distinct older bundles\)/u);
 });

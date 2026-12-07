@@ -1,4 +1,4 @@
-// Known coding-agent CLIs that Teammax treats as "AI sessions".
+// Known coding-agent CLIs that TeamMux treats as "AI sessions".
 // Adding a new agent = one entry here + the matching icon in public/assets/.
 // Icons are lobehub-style AVATARS (visible on light AND dark themes):
 // @lobehub/icons is React-only and its static packages ship no avatar

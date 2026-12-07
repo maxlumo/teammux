@@ -62,7 +62,7 @@ android {
             if (hasReleaseKey) {
                 signingConfig = signingConfigs.getByName("release")
             } else {
-                logger.warn("Teammax: gen/android/key.properties missing — release APK will be unsigned")
+                logger.warn("TeamMux: gen/android/key.properties missing — release APK will be unsigned")
             }
             isMinifyEnabled = true
             proguardFiles(

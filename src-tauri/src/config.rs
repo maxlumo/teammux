@@ -263,7 +263,7 @@ pub(crate) fn resolve_root(base: &std::path::Path) -> Result<PathBuf, String> {
         (Found::Dir { reaches: a }, Found::Dir { reaches: b }) if a == b => Ok(new),
         (Found::Dir { reaches: a }, Found::Dir { reaches: b }) => Err(format!(
             "Two configuration directories exist and they are different places: {} (reaches {}) and {} (reaches {}). \
-             Teammax does not choose between them and does not merge them: the token, the machine id and state.db may differ. \
+             TeamMux does not choose between them and does not merge them: the token, the machine id and state.db may differ. \
              Move or remove the one you do not want, then start again. Nothing was changed.",
             new.display(), a.display(), old.display(), b.display()
         )),
@@ -1274,7 +1274,7 @@ pub fn get_config_json() -> serde_json::Value {
     })
 }
 
-/// Per-session "last opened in Teammax" timestamp store.
+/// Per-session "last opened in TeamMux" timestamp store.
 /// Persisted to ~/.config/tmux-mobile/session_usage.json as a name → unix-seconds map.
 /// Used by the Sessions page to sort recently-used sessions to the top.
 fn session_usage_path() -> std::path::PathBuf {

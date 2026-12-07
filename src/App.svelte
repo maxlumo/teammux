@@ -3972,7 +3972,7 @@
     <nav class="topbar">
       <div class="brand">
         <span class="logo" aria-hidden="true"><span class="brand-mark"></span></span>
-        <span class="brand-text">Team<span class="brand-accent">max</span></span>
+        <span class="brand-text">Team<span class="brand-accent">Mux</span></span>
       </div>
       <div class="nav-right">
         <button class="gear-btn" class:active={page === 'prefs'} aria-label={t('settings')} use:hoverInfo={() => ({ title: t('settings') })} onclick={togglePrefs}><span class="tab-glyph" class:on={page === 'prefs'}><Icon name="gear" size={16} /></span></button>

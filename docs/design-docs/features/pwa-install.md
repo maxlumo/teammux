@@ -34,7 +34,7 @@ stayed put (owner report, 2026-09-03). Leaving the member out yields
 back to the manifest, and do not call `screen.orientation.lock()`.
 
 ## Why no offline caching
-Teammax is useless without a live WebSocket server — there's nothing
+TeamMux is useless without a live WebSocket server — there's nothing
 meaningful to serve offline. A caching SW would only add risk: serving a stale
 build after deploy. So the SW deliberately caches nothing; it exists solely for
 the installability signal.
@@ -110,6 +110,8 @@ name appears on a new install, and on an existing one when the platform updates 
 or the app is reinstalled.
 
 The name became **Teammax** (board #196, 2026-12-06): the same three places (`name`, `short_name`, `apple-mobile-web-app-title`) say Teammax. `start_url` and `scope` did not change and there is still no `id`, so an installed PWA keeps its identity (when it shows the new name is the platform's call, as above); the service worker caches nothing (`public/sw.js`), so there is no cache name to migrate.
+
+The owner took that name back on 2026-12-07 (board #205): the same three places say **TeamMux**, with the second m capital, and nothing else changed for the same reasons.
 
 ## The app lives in its page's directory (board #517, 2026-11-04)
 

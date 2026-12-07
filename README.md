@@ -1,6 +1,6 @@
 <p align="center">
-  <img src="assets/icon.svg" width="128" alt="Teammax"><br>
-  <img src="assets/logo.svg" width="220" alt="Teammax">
+  <img src="assets/icon.svg" width="128" alt="TeamMux"><br>
+  <img src="assets/logo.svg" width="220" alt="TeamMux">
 </p>
 
 <p align="center">
@@ -17,7 +17,7 @@
 ---
 
 You run Kiro CLI, Claude Code, Codex, Grok, OMP, pi, Kimi Code or DeepSeek Harness
-inside tmux. Teammax connects those real sessions to your phone or desktop,
+inside tmux. TeamMux connects those real sessions to your phone or desktop,
 gives every project a chat room shared by you and your agents, and lets agents
 spawn, brief and review one another.
 
@@ -25,7 +25,7 @@ spawn, brief and review one another.
 
 **A shell, not an engine.** tmux owns processes and sessions. Each agent CLI
 owns its intelligence and its harness. MCP servers and skills own the tools.
-Teammax owns only four things:
+TeamMux owns only four things:
 
 | We own | What it is |
 |---|---|

@@ -1,6 +1,6 @@
 {
-  "name": "Teammax",
-  "short_name": "Teammax",
+  "name": "TeamMux",
+  "short_name": "TeamMux",
   "description": "Remotely monitor and control your coding agents from your phone.",
   "start_url": "./",
   "scope": "./",
