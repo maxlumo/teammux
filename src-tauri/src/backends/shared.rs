@@ -445,6 +445,9 @@ fn agent_launch_path_from(home: Option<&Path>, prepend: Option<&Path>, base: &st
         // Kimi Code's installer puts its one binary here (its install doc);
         // a documented per-user bin like .cargo/bin, not a backend literal.
         parts.push(home.join(".kimi-code/bin"));
+        // grok's own installer (x.ai/cli/install.sh, grok 1.0.104, measured
+        // on board #200) lands here; the same kind of per-user bin (#201).
+        parts.push(home.join(".grok/bin"));
     }
     parts.extend(std::env::split_paths(base));
     let mut seen = std::collections::HashSet::new();
@@ -1168,6 +1171,37 @@ mod tests {
                 .filter(|p| *p == &PathBuf::from("/home/tester/.local/bin"))
                 .count(),
             1
+        );
+    }
+
+    #[test]
+    fn managed_agent_path_is_the_user_bins_in_order_then_the_base() {
+        // Board #201: grok's own installer (grok 1.0.104, measured on #200)
+        // lands in ~/.grok/bin; it joins after ~/.kimi-code/bin and nothing
+        // else moves.
+        let path = agent_launch_path_from(Some(Path::new("/h")), Some(Path::new("/opt/tmm/bin")), "/usr/bin:/bin");
+        let parts: Vec<_> = std::env::split_paths(&path).map(|p| p.to_string_lossy().into_owned()).collect();
+        assert_eq!(
+            parts,
+            ["/opt/tmm/bin", "/h/.local/bin", "/h/bin", "/h/.cargo/bin", "/h/.kimi-code/bin", "/h/.grok/bin", "/usr/bin", "/bin"]
+        );
+    }
+
+    #[test]
+    fn a_grok_its_installer_put_in_home_grok_bin_is_installed_on_the_managed_path() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = crate::config::fresh_process_dir("tmm-201-home");
+        let bin = home.join(".grok/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join("grok"), "#!/bin/sh\necho 'grok 1.0.104 (0920c8169e27) [alpha]'\n").unwrap();
+        std::fs::set_permissions(bin.join("grok"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = agent_launch_path_from(Some(&home), None, "/usr/bin:/bin");
+        let held = std::env::split_paths(&path).any(|p| p == bin);
+        let got = super::super::readiness::installed("grok", &path, std::time::Instant::now() + Duration::from_secs(5));
+        assert_eq!(
+            (held, got.state, got.path, got.version.as_deref(), got.reason.as_deref()),
+            (true, super::super::readiness::State::Present, Some(bin.join("grok")), Some("1.0.104"), None),
+            "the recipe PATH holds ~/.grok/bin and the check finds the stub there: {path}"
         );
     }
 
