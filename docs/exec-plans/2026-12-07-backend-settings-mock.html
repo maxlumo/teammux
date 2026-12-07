@@ -1,0 +1,79 @@
+<!doctype html>
+<!-- Board #204 static mock (design only, no product code): the Settings block of a harness card (#203's card), for
+     claude. ?state=empty|set|changed &lang=en|zh &dialog=1. Styles: src/app.css tokens and shared classes only; the
+     button and select approximate CommandButton and ui/Select on the same tokens. The product name is not written
+     (#205 settles its spelling). -->
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>#204 backend settings mock</title>
+<link rel="stylesheet" href="../../src/app.css">
+<style>
+  body { margin: 0; background: var(--bg); color: var(--text); font: var(--fs-body)/1.4 var(--font-ui); }
+  .shell { display: flex; min-height: 100vh; }
+  .rows { width: 240px; border-right: 1px solid var(--border); padding: 8px; flex: none; background: var(--bg2); }
+  .row { display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 10px; border-radius: var(--ui-radius-row); }
+  .row.on { background: var(--surface); }
+  .row .n { flex: 1; font: 600 var(--fs-body)/1.3 var(--font-display); }
+  .row .w { color: var(--text2); font-size: var(--fs-sub); }
+  .dot { flex: none; width: 7px; height: 7px; border-radius: 50%; }
+  .main { flex: 1; min-width: 0; }
+  .head { display: flex; align-items: center; min-height: var(--config-header-height); padding: 0 var(--config-padding); border-bottom: 1px solid var(--border); }
+  .head h1 { margin: 0; font: 600 var(--fs-title)/1.3 var(--font-display); }
+  .card { display: flex; flex-direction: column; gap: 10px; padding: 14px; border: 1px solid var(--border); border-radius: var(--ui-radius-panel); background: var(--surface); }
+  .card .st { display: flex; align-items: center; gap: 8px; font: 600 var(--fs-body)/1.4 var(--font-ui); }
+  .btn { display: inline-flex; align-items: center; height: var(--control-height); padding: 0 12px; border-radius: var(--control-radius); background: var(--control-surface); color: var(--text); font: 600 var(--fs-ui)/1 var(--font-ui); white-space: nowrap; }
+  .btn.primary { background: var(--accent-fill); color: var(--accent-fill-ink); }
+  .btn.danger { color: var(--danger-ink); }
+  .field { display: grid; grid-template-columns: minmax(var(--config-pref-label), 1fr) minmax(0, var(--config-pref-value)); gap: var(--config-pref-gap); align-items: center; min-height: var(--config-pref-height); border-bottom: 1px solid var(--border); }
+  .field .lab { font: 600 var(--fs-ui)/1.4 var(--font-ui); overflow-wrap: anywhere; }
+  .field .lab.mono { font-family: var(--font-mono); font-weight: 400; font-size: var(--fs-sub); }
+  .sel, .inp { height: var(--control-height); border-radius: var(--control-radius); background: var(--control-field-bg); display: flex; align-items: center; justify-content: space-between; padding: 0 10px; color: var(--text); font-size: var(--fs-ui); min-width: 0; overflow: hidden; }
+  .sec { display: flex; align-items: center; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }
+  .sec .v { color: var(--text2); font-size: var(--fs-ui); margin-right: auto; }
+  .note { margin: 0; }
+  .side-h { padding-inline: 0 !important; }
+  .scrim { position: fixed; inset: 0; background: color-mix(in srgb, var(--control-overlay-dark) 30%, transparent); display: flex; align-items: center; justify-content: center; }
+  .dlg { width: min(420px, calc(100% - 32px)); background: var(--bg); border-radius: var(--control-dialog-radius); padding: 18px; display: flex; flex-direction: column; gap: 12px; box-shadow: var(--menu-shadow); }
+  .dlg h2 { margin: 0; font: 600 var(--fs-title)/1.3 var(--font-display); }
+  .acts { display: flex; gap: 8px; justify-content: flex-end; }
+  @media (max-width: 760px) { .rows { display: none; } }
+</style>
+</head>
+<body>
+<div id="app"></div>
+<script>
+const W = {
+  en: { st: { empty: 'claude is installed but not signed in.', set: 'claude is ready (credential: set in the app (AWS_BEARER_TOKEN_BEDROCK)).', changed: 'claude is ready (credential: set in the app (AWS_BEARER_TOKEN_BEDROCK)).' },
+    settings: 'Settings', provider: 'Provider', custom: 'Custom', bedrock: 'Amazon Bedrock', notset: 'Not set', isset: 'Set', setb: 'Set', replace: 'Replace', remove: 'Remove',
+    overrides: "Overrides the login shell's AWS_REGION.", saved: 'Saved. 2 running claude agents keep the old setting until they restart.',
+    dlgTitle: 'Set AWS_BEARER_TOKEN_BEDROCK', dlgBody: "Set AWS_BEARER_TOKEN_BEDROCK for claude. It is kept on this server and only given to claude's agents. It is never shown again.", cancel: 'Cancel', save: 'Save',
+    model: 'Model', effort: 'Thinking effort', busy: 'While busy', signin: 'Sign in in a terminal', newagent: 'New agent', hint: 'Choose a provider to fill these, or sign in with the CLI.' },
+  zh: { st: { empty: 'claude 已安装，但还没有登录。', set: 'claude 已就绪（凭据：在本应用中设置（AWS_BEARER_TOKEN_BEDROCK））。', changed: 'claude 已就绪（凭据：在本应用中设置（AWS_BEARER_TOKEN_BEDROCK））。' },
+    settings: '设置', provider: '提供方', custom: '自定义', bedrock: 'Amazon Bedrock', notset: '未设置', isset: '已设置', setb: '设置', replace: '替换', remove: '移除',
+    overrides: '覆盖登录 shell 里的 AWS_REGION。', saved: '已保存。正在运行的 2 个 claude agent 重启后才会用新设置。',
+    dlgTitle: '设置 AWS_BEARER_TOKEN_BEDROCK', dlgBody: '为 claude 设置 AWS_BEARER_TOKEN_BEDROCK。它只保存在此服务器上，只交给 claude 的 agent，之后不再显示。', cancel: '取消', save: '保存',
+    model: '模型', effort: '思考强度', busy: '忙碌时', signin: '在终端登录', newagent: '新建 agent', hint: '选择一个提供方来填好这些项，或用 CLI 自己登录。' },
+};
+const q = new URLSearchParams(location.search), lang = q.get('lang') ?? 'en', state = q.get('state') ?? 'empty', w = W[lang];
+const esc = (t) => String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;');
+const btn = (l, k = '') => `<span class="btn ${k}">${esc(l)}</span>`;
+const plain = (name, value) => `<div class="field"><span class="lab mono">${esc(name)}</span><span class="inp">${esc(value)}</span></div>`;
+const secret = (name, isSet) => `<div class="field"><span class="lab mono">${esc(name)}</span><span class="sec"><span class="v">${esc(isSet ? w.isset : w.notset)}</span>${isSet ? btn(w.replace) + btn(w.remove, 'danger') : btn(w.setb)}</span></div>`;
+const ready = state !== 'empty';
+let card = `<div class="card"><div class="st"><span class="dot" style="background:${ready ? 'var(--status-sleep)' : 'var(--status-warn)'}"></span>${esc(w.st[state])}</div>
+  <div class="sec" style="justify-content:flex-start">${btn(ready ? w.newagent : w.signin, 'primary')}</div></div>`;
+let block = `<div class="side-h">${esc(w.settings)}</div>
+  <div class="field"><span class="lab">${esc(w.provider)}</span><span class="sel">${esc(ready ? w.bedrock : w.custom)}<span>⌄</span></span></div>`;
+if (!ready) block += `<p class="config-note note">${esc(w.hint)}</p>` + secret('ANTHROPIC_API_KEY', false);
+else block += plain('CLAUDE_CODE_USE_BEDROCK', '1') + plain('AWS_REGION', 'us-west-2') + `<p class="config-note note">${esc(w.overrides)}</p>` + secret('AWS_BEARER_TOKEN_BEDROCK', true);
+if (state === 'changed') block += `<p class="config-note note" role="status">${esc(w.saved)}</p>`;
+const fields = [[w.model, 'backend default'], [w.effort, 'backend default'], [w.busy, 'Queue']].map(([l, v]) => `<div class="field"><span class="lab">${esc(l)}</span><span class="sel">${esc(v)}</span></div>`).join('');
+const rows = ['kiro', 'claude', 'codex', 'grok', 'omp', 'kimi', 'dsh', 'pi'].map((n) => `<div class="row${n === 'claude' ? ' on' : ''}"><span class="dot" style="background:var(--status-sleep)"></span><span class="n">${n}</span></div>`).join('');
+document.getElementById('app').innerHTML = `<div class="shell"><div class="rows">${rows}</div><div class="main"><div class="head"><h1>claude</h1></div>
+  <div class="config-form">${card}${block}${fields}</div></div></div>` + (q.get('dialog') ? `<div class="scrim"><div class="dlg" role="dialog"><h2>${esc(w.dlgTitle)}</h2><p class="config-note note">${esc(w.dlgBody)}</p><span class="inp">••••••••••••</span><div class="acts">${btn(w.cancel)}${btn(w.save, 'primary')}</div></div></div>` : '');
+document.documentElement.lang = lang;
+</script>
+</body>
+</html>
