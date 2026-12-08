@@ -48,6 +48,11 @@ tmm ask list [--all] · tmm ask close <id> "why" [--re <seq>]   open asks (--all
 tmm dashboard publish <dir> · tmm dashboard unpublish   the project page (#111): <dir>/index.html
                                      and its files, static, the Dashboard's last section; the
                                      server reads <dir>; a project file is ../../../<path>
+tmm dashboard publish --check <dir>  the author's check (#213): every picture a reader would not
+                                     get, a color-scheme or root colour that fights the theme, each
+                                     with its fix; exits 1 on any; publishes nothing (a publish
+                                     prints the same findings and goes through); pictures only
+                                     in a linked stylesheet and video/audio sources are not checked
 tmm task start <name> --wake [@who] -- <cmd>   wake @who (default: you) when it ends by itself
 tmm send "<text>" --status           ambient progress; room-only, interrupts nobody
 tmm scratch [--kill]                 the desktop's scratch terminal session (#324): ensure it

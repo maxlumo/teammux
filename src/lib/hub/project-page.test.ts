@@ -104,9 +104,9 @@ test('the height is the document block, rounded up', () => {
 test('the sheet carries the current token values and no literal of its own', () => {
   const values: Record<string, string> = Object.fromEntries(PAGE_TOKENS.map((n) => [n, ` value-of${n} `]));
   const dark = pageSheet((n) => values[n]!, true);
-  assert.ok(dark.startsWith(':root{color-scheme:dark;--bg:value-of--bg;'), dark.slice(0, 60));
+  assert.ok(dark.startsWith(':root{color-scheme:dark !important;--bg:value-of--bg;'), dark.slice(0, 60));
   for (const n of PAGE_TOKENS) assert.ok(dark.includes(`${n}:value-of${n}`), n);
-  assert.ok(pageSheet((n) => values[n]!, false).startsWith(':root{color-scheme:light;'));
+  assert.ok(pageSheet((n) => values[n]!, false).startsWith(':root{color-scheme:light !important;'), 'the app\u2019s scheme wins over an author\u2019s ordinary one (#213, ruling 213-1)');
   const sheet = dark.slice(dark.indexOf('}') + 1);
   assert.doesNotMatch(sheet, /#[0-9a-f]{3,8}\b|rgba?\(|hsla?\(/iu, 'no literal colour');
   assert.doesNotMatch(sheet, /font-size:\s*(?!var\(--fs-)/iu, 'type sizes are the type steps only');
@@ -114,4 +114,23 @@ test('the sheet carries the current token values and no literal of its own', () 
   for (const used of sheet.match(/var\(--[a-z0-9-]+\)/gu) ?? []) {
     assert.ok((PAGE_TOKENS as readonly string[]).includes(used.slice(4, -1)), `${used} is a token the frame receives`);
   }
+});
+
+test('a picture still loading or one that failed is marked at its place, and the mark goes when it arrives (#213)', async () => {
+  const { markPicture, markPictures, PICTURE_LOADING, PICTURE_FAILED } = await import('./project-page.ts');
+  const img = (complete: boolean, naturalWidth: number, src = 'a.png') => {
+    const cls = new Set<string>();
+    return { tagName: 'IMG', complete, naturalWidth, getAttribute: (n: string) => (n === 'src' ? src : null),
+      classList: { add: (c: string) => cls.add(c), remove: (c: string) => cls.delete(c), toggle: (c: string, on: boolean) => (on ? cls.add(c) : cls.delete(c)) }, cls };
+  };
+  const loading = img(false, 0), failed = img(true, 0), shown = img(true, 240);
+  markPictures({ images: [loading, failed, shown] } as unknown as Document);
+  assert.deepEqual([[...loading.cls], [...failed.cls], [...shown.cls]], [[PICTURE_LOADING], [PICTURE_FAILED], []]);
+  Object.assign(loading, { complete: true, naturalWidth: 240 });
+  markPicture(loading as unknown as EventTarget, 'load');
+  assert.deepEqual([...loading.cls], [], 'arrived: the mark goes');
+  const late = img(false, 0); markPictures({ images: [late] } as unknown as Document);
+  Object.assign(late, { complete: true }); markPicture(late as unknown as EventTarget, 'error');
+  assert.deepEqual([...late.cls], [PICTURE_FAILED], 'its error event marks it failed');
+  markPicture({ tagName: 'VIDEO' } as unknown as EventTarget, 'load');
 });

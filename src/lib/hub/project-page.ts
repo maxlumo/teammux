@@ -125,6 +125,25 @@ export function contentHeight(doc: Document): number {
   return Math.ceil(doc.documentElement.getBoundingClientRect().height);
 }
 
+/** Board #213: a picture still loading, or one that failed, is SEEN at its place, never a blank:
+ * the parent marks it (the page runs no script), the base sheet draws the mark, and the mark goes
+ * when the picture arrives. `markPictures` marks every picture of a just-parsed document by its
+ * state; `markPicture` follows one picture's own load or error event. */
+export const PICTURE_LOADING = 'tmm-pic-loading';
+export const PICTURE_FAILED = 'tmm-pic-failed';
+export function markPicture(el: EventTarget | null, event: string): void {
+  if (!el || (el as Element).tagName !== 'IMG') return;
+  const img = el as HTMLImageElement;
+  img.classList.remove(PICTURE_LOADING);
+  img.classList.toggle(PICTURE_FAILED, event === 'error' || (img.complete && img.naturalWidth === 0));
+}
+export function markPictures(doc: Document): void {
+  for (const img of doc.images) {
+    if (!img.complete) img.classList.add(PICTURE_LOADING);
+    else if (img.naturalWidth === 0 && img.getAttribute('src')) img.classList.add(PICTURE_FAILED);
+  }
+}
+
 /** The app tokens a page reads, by their app names. Their VALUES are read from
  * the app's computed style at injection time, so the page follows the current
  * theme and the reader's font settings; nothing here is a literal. */
@@ -163,6 +182,10 @@ const BASE_SHEET = [
   'details{border:1px solid var(--border);border-radius:var(--ui-radius-panel);padding:0.4em 0.75em}',
   'summary{cursor:pointer;font-weight:600}',
   'img,video,svg,canvas{max-width:100%;height:auto}',
+  // Board #213: a picture on its way, or one that could not be loaded, keeps a visible place
+  // (its alt text is what a failed one shows); the parent sets and clears these classes.
+  'img.tmm-pic-loading,img.tmm-pic-failed{display:inline-block;min-width:8em;min-height:3em;background:var(--surface2);border-radius:var(--ui-radius-control)}',
+  'img.tmm-pic-failed{outline:1px dashed var(--status-danger);outline-offset:-1px;color:var(--text2);font-size:var(--fs-meta)}',
   'audio{width:100%}',
   'progress,meter{accent-color:var(--accent);vertical-align:middle}',
   'input,select,textarea,button{font:inherit;color:inherit;background:var(--input-bg);border:1px solid var(--input-border);border-radius:var(--ui-radius-control)}',
@@ -176,5 +199,9 @@ const BASE_SHEET = [
  * element sheet. `read` is the app's computed style lookup. */
 export function pageSheet(read: (name: string) => string, dark: boolean): string {
   const vars = PAGE_TOKENS.map((name) => `${name}:${read(name).trim()}`).join(';');
-  return `:root{color-scheme:${dark ? 'dark' : 'light'};${vars}}${BASE_SHEET}`;
+  // Board #213 (ruling 213-1): the app's scheme WINS over an author's ordinary declaration. A page's
+  // own ':root{color-scheme: light dark}' made the document follow the SYSTEM while its text followed
+  // the APP's tokens: measured on revision 52, both engines, a white canvas under the dark theme's light
+  // text (and a near-black one under the light theme's dark text) whenever the two differed.
+  return `:root{color-scheme:${dark ? 'dark' : 'light'} !important;${vars}}${BASE_SHEET}`;
 }

@@ -88,7 +88,7 @@ fn a_publication_becomes_the_current_page_and_names_its_publisher() {
     let src = bundle(&w.join("work/page"), &[("style.css", "h1{}"), ("img/a.png", "png")]);
     assert_eq!(head(&w).unwrap(), None, "no page before the first publication");
     let p = publish(&w, &src, "leader", H, &clock(1_000)).unwrap();
-    assert_eq!(p, Published { rev: 1, files: 3, bytes: 15 + 4 + 3, warning: None });
+    assert_eq!(p, Published { rev: 1, files: 3, bytes: 15 + 4 + 3, warning: None, findings: Vec::new() });
     assert_eq!(head(&w).unwrap(), Some(Head { rev: 1, by: "leader".into(), at_ms: 1_000 }));
     assert_eq!(std::fs::read_to_string(store(&w).join("1/img/a.png")).unwrap(), "png", "the bundle is COPIED, folders included");
     let loaded = load(&w, &mut mint_ok).unwrap().unwrap();
@@ -671,4 +671,48 @@ fn a_collection_racing_a_revision_load_waits_for_its_mint() {
     assert!(matches!(got, LoadOf::Page(ref p) if p.rev == 1));
     assert_eq!(ttl_got, Some((2_000 + H) / 1000 - 1), "the cap ends at the collection instant: the last whole second before it (old: a 60 s lifetime; round 1: the collection second itself)");
     assert!(std::fs::metadata(store(&w).join("1")).is_err(), "then collected");
+}
+
+/// Board #213 on real directories (ruling 213-3): a picture the reader would not get is a finding by name and
+/// the publish goes through; a project file named through ../../../ resolves against the project root; --check
+/// (page::check) answers the same findings and makes nothing.
+#[test]
+fn the_authors_check_names_each_lost_picture_and_never_stops_a_publish() {
+    let w = ws("213-check");
+    std::fs::create_dir_all(w.join("docs")).unwrap();
+    std::fs::write(w.join("docs/shot.png"), b"png").unwrap();
+    let src = bundle(&w.join("src-bad"), &[("ok.png", "png"), ("sub/b.svg", "<svg/>"), ("scan.tiff", "x")]);
+    std::fs::write(src.join("index.html"), r#"<style>:root{color-scheme:light dark}</style><img src="ok.png"><img src="sub/b.svg"><img src="logo2/gone.png"><img src="scan.tiff"><img src="../../../docs/shot.png"><img src="../../../docs/none.png">"#).unwrap();
+    let before = snapshot(&w);
+    let checked = check(&w, &src).unwrap();
+    assert_eq!(snapshot(&w), before, "--check makes nothing");
+    let named = |f: &[author_check::Finding]| f.iter().map(|f| (f.lost, f.what.split(": ").next().unwrap().to_string())).collect::<Vec<_>>();
+    assert_eq!(named(&checked), [(true, "logo2/gone.png".to_string()), (true, "scan.tiff".into()), (true, "../../../docs/none.png".into()), (false, "the page sets color-scheme".into())], "what will show is not named");
+    let p = publish(&w, &src, "leader", H, &now_ms).unwrap();
+    assert_eq!(named(&p.findings), named(&checked), "the publish carries the same findings");
+    assert_eq!(manifest(&w).current, Some(p.rev), "and goes through");
+}
+
+/// Ruling 213-2 (1) on real directories: an encoded /, \ or NUL never reaches a filesystem call; each is
+/// refused by name, as the door refuses it. (2): a stylesheet where a picture goes is refused.
+#[test]
+fn a_segment_the_door_refuses_is_refused_by_the_check_before_any_filesystem_call() {
+    let w = ws("213-segments");
+    let src = bundle(&w.join("src"), &[("a/b.png", "png"), ("style.css", "p{}")]);
+    std::fs::write(src.join("index.html"), r#"<img src="a%2Fb.png"><img src="a%5Cb.png"><img src="a%00b.png"><img src="a//b.png"><img src="a/%2e%2e/a/b.png"><img src="style.css">"#).unwrap();
+    let f = check(&w, &src).unwrap();
+    let named: Vec<(bool, &str)> = f.iter().map(|f| (f.lost, f.what.split(": ").next().unwrap())).collect();
+    assert_eq!(named, [(true, "a%2Fb.png"), (true, "a%5Cb.png"), (true, "a%00b.png"), (true, "a//b.png"), (true, "style.css")], "{f:?}");
+    assert!(f[..4].iter().all(|x| x.what.contains("a name the page's door refuses")), "{f:?}");
+    assert!(f[4].what.contains("where the page shows a picture"), "{f:?}");
+}
+
+/// Ruling 213-4 (a), on real directories: `logo%2Epng` is the reader's `logo.png` (the door decodes the
+/// name before it types it, and the check types the leaf it opened), so no finding.
+#[test]
+fn a_percent_encoded_name_is_typed_as_the_reader_serves_it() {
+    let w = ws("213-encoded-name");
+    let src = bundle(&w.join("src"), &[("logo.png", "png")]);
+    std::fs::write(src.join("index.html"), r#"<img src="logo%2Epng">"#).unwrap();
+    assert_eq!(check(&w, &src).unwrap(), Vec::new());
 }

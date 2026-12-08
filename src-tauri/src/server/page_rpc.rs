@@ -68,8 +68,13 @@ pub(super) fn handle(method: &str, p: &Value, token: &str) -> Result<Value, RpcE
                 return Err(RpcError::InvalidParams(format!("{ws} is / or the home folder: too wide to share as a page's files; nothing was published")));
             }
             let dir = string(p, "dir")?.filter(|d| d.starts_with('/')).ok_or_else(|| RpcError::InvalidParams("dir: an absolute folder path".into()))?;
+            // Board #213: the author's check alone; nothing is published.
+            if p.get("check").and_then(Value::as_bool) == Some(true) {
+                let findings = page::check(ws_path, std::path::Path::new(dir)).map_err(RpcError::InvalidParams)?;
+                return Ok(json!({ "checked": true, "findings": findings }));
+            }
             let r = page::publish(ws_path, std::path::Path::new(dir), &who, KEEP_MS, &page::now_ms).map_err(|e| RpcError::InvalidParams(format!("{e}; nothing was published")))?;
-            Ok(json!({ "rev": r.rev, "files": r.files, "bytes": r.bytes, "by": who, "warning": r.warning }))
+            Ok(json!({ "rev": r.rev, "files": r.files, "bytes": r.bytes, "by": who, "warning": r.warning, "findings": r.findings }))
         }
         "page_unpublish" => {
             publisher(&session, &ws, p)?;

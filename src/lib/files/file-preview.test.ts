@@ -526,3 +526,12 @@ test('a hidden or inert action stays inert, a hidden or inert field gives no lin
   const f = new JSDOM(html).window.document.querySelector('form');
   assert.deepEqual(formLines(f), ['d: 4'], 'hidden and inert fields give nothing');
 });
+
+test('the project page drops an author\u2019s color-scheme meta; a Files preview keeps it (board #213)', () => {
+  const html = '<!doctype html><html><head><meta name="color-scheme" content="light dark"><meta name="Color-Scheme" content="light"></head><body>x</body></html>';
+  const page = preparePreview(html, SCOPE, new new JSDOM('').window.DOMParser(), ':root{color-scheme:dark !important}').html;
+  assert.doesNotMatch(page, /name="color-scheme"/iu, 'the base sheet alone names the scheme');
+  assert.match(page, /data-tmm-base/u);
+  const files = preparePreview(html, SCOPE, new new JSDOM('').window.DOMParser()).html;
+  assert.match(files, /name="color-scheme"/u, 'a Files preview is the author\u2019s own document');
+});

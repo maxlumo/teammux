@@ -541,6 +541,12 @@ pub(super) struct ScopeRequest {
     segs: Vec<String>,
 }
 
+/// One decoded target segment the door accepts: not empty, not `.` or `..`, holding no `/`, `\\` or
+/// NUL. THE rule: the page check (board #213) asks it of every segment before any filesystem call.
+pub(crate) fn scope_segment_ok(seg: &str) -> bool {
+    !(seg.is_empty() || seg == "." || seg == ".." || seg.contains(['/', '\\', '\0']))
+}
+
 /// Parse what follows `/dl/s/` in a request target. A query (a stylesheet's
 /// `?v=2`) is ignored. Each target segment is percent-decoded EXACTLY once;
 /// an empty segment, `.`, `..`, or a decoded segment holding `/`, `\` or NUL
@@ -559,7 +565,7 @@ pub(super) fn parse_scope(after: &str) -> Option<ScopeRequest> {
     let mut segs = Vec::new();
     for raw in parts {
         let seg = urlencoding::decode(raw).ok()?.into_owned();
-        if seg.is_empty() || seg == "." || seg == ".." || seg.contains(['/', '\\', '\0']) { return None; }
+        if !scope_segment_ok(&seg) { return None; }
         segs.push(seg);
     }
     if segs.is_empty() { return None; }
@@ -569,7 +575,7 @@ pub(super) fn parse_scope(after: &str) -> Option<ScopeRequest> {
 /// The types a preview's subresources may be served as: stylesheets, images,
 /// fonts, and the existing video/audio types. Everything else (html, js,
 /// json, …) is refused: no document or script ever leaves the scope door.
-fn scope_content_type(name: &str) -> Option<&'static str> {
+pub(crate) fn scope_content_type(name: &str) -> Option<&'static str> {
     let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
     Some(match ext.as_str() {
         "css" => "text/css",

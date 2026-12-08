@@ -137,9 +137,18 @@ that matter. It is not a place for questions (use `tmm ask`) or for chat.
 2. Publish it, and publish again whenever it changes:
 
 ```bash
+tmm dashboard publish --check ./status   # what the reader will get; nothing is published
 tmm dashboard publish ./status      # status/index.html and the files beside it
 tmm dashboard unpublish             # take it down
 ```
+
+Run `--check` first: it prints every finding with its fix and exits 1 if
+there is any. It names each picture a reader would not get (a missing file, a
+type the page is not served or that is not an image where a picture goes, a
+picture from the web, an absolute path) and warns on a `color-scheme` or a
+literal colour on `html`, `body` or `:root`. A publish goes through either
+way and prints the same findings. Pictures named only inside a linked
+stylesheet, and video and audio sources, are not checked.
 
 A minimal page:
 
@@ -154,6 +163,28 @@ A minimal page:
 </table>
 <details><summary>Decisions</summary><ul><li>48 kHz masters</li></ul></details>
 ```
+
+**Colours: use the app's tokens, set nothing on the page itself.** The app
+gives the page the person's theme. Never set `color-scheme`, and never a
+literal colour on `html`, `body` or `:root` (it stays the same in the other
+theme). Style your own parts with these tokens: `--bg` `--surface`
+`--surface2` `--text` `--text2` `--text3` `--accent` `--accent-ink` `--border`
+`--input-border` `--input-bg` `--code-bg` `--status-ok` `--status-warn`
+`--status-danger`; fonts `--font-ui` `--font-display` `--font-mono`; sizes
+`--fs-meta` `--fs-sub` `--fs-ui` `--fs-body` `--fs-title` `--fs-display`;
+corners `--ui-radius-control` `--ui-radius-panel`. For example:
+
+```html
+<style>
+  .card { background: var(--surface2); border: 1px solid var(--border);
+          border-radius: var(--ui-radius-panel); padding: 0.75em; }
+  .ok { color: var(--status-ok); } .late { color: var(--status-warn); }
+  .shot { width: 100%; }            /* a wide screenshot */
+</style>
+```
+
+A screenshot of a light app is light in the dark theme too; that is the
+picture, not the page.
 
 **What to know**
 

@@ -24,6 +24,10 @@
 //! in the store, or in a bundle being published, is never followed.
 
 use crate::safe_fs::{self, Dir};
+
+/// The author's check (board #213), in its own file.
+#[path = "page_check.rs"]
+pub mod author_check;
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
 use std::path::Path;
@@ -75,6 +79,8 @@ pub struct Published {
     pub bytes: u64,
     /// Published, but not known durable (the folder sync after the commit failed).
     pub warning: Option<String>,
+    /// Board #213: what the author's check found that does not stop a publish.
+    pub findings: Vec<author_check::Finding>,
 }
 
 /// One load: the current revision, its document, its absolute directory (a
@@ -452,6 +458,8 @@ pub fn publish(ws: &Path, src: &Path, by: &str, keep_ms: u64, now: &dyn Fn() -> 
     let from = Dir::open(src).map_err(|e| format!("{shown}: {e}"))?;
     index_ok(&from, &shown.to_string())?;
     copy_tree(&from, None, "", 0, &mut Budget { files: 0, bytes: 0 })?;
+    // Board #213: the author's check; its findings ride the answer and never stop the publish (ruling 213-3).
+    let findings = check_open(ws, &from)?;
     #[cfg(test)]
     tests::AFTER_VALIDATION.with(|h| if let Some(f) = h.borrow().as_ref() { f() });
     let (_, root) = root_of(ws)?;
@@ -515,7 +523,68 @@ pub fn publish(ws: &Path, src: &Path, by: &str, keep_ms: u64, now: &dyn Fn() -> 
         None => collect(&store, &mut m, keep_ms, t),
     };
     drop(held);
-    Ok(Published { rev, files: budget.files, bytes: budget.bytes, warning })
+    Ok(Published { rev, files: budget.files, bytes: budget.bytes, warning, findings })
+}
+
+/// Board #213, `tmm dashboard publish --check`: the same validation and the author's check as a
+/// publish, and nothing is made or changed.
+pub fn check(ws: &Path, src: &Path) -> Result<Vec<author_check::Finding>, String> {
+    let shown = src.display();
+    match std::fs::symlink_metadata(src) {
+        Ok(m) if m.file_type().is_symlink() => return Err(format!("{shown} is a symlink; publish the folder itself")),
+        Ok(m) if !m.is_dir() => return Err(format!("{shown} is not a folder")),
+        Ok(_) => {}
+        Err(e) => return Err(format!("{shown}: {e}")),
+    }
+    let from = Dir::open(src).map_err(|e| format!("{shown}: {e}"))?;
+    index_ok(&from, &shown.to_string())?;
+    copy_tree(&from, None, "", 0, &mut Budget { files: 0, bytes: 0 })?;
+    check_open(ws, &from)
+}
+
+/// The author's check on an opened, validated bundle: index.html's text, each named picture resolved
+/// against the bundle (or, by `../../../`, the project root, where a revision sits three folders below),
+/// nothing followed, and the door's own type rule.
+fn check_open(ws: &Path, from: &Dir) -> Result<Vec<author_check::Finding>, String> {
+    use author_check::{check as check_html, Reach};
+    let mut html = String::new();
+    from.open_file("index.html", libc::O_RDONLY | libc::O_NONBLOCK, 0).map_err(io("index.html"))?
+        .take(INDEX_MAX_BYTES).read_to_string(&mut html).map_err(|e| format!("index.html: {e}"))?;
+    let (_, root) = root_of(ws)?;
+    let reach = |rel: &str| -> Reach {
+        let (base, rest) = match rel.strip_prefix("../../../") { Some(r) => (&root, r), None => (from, rel) };
+        // As the browser sends it: dot segments (also percent-encoded ones) are resolved first; every
+        // other segment is decoded ONCE and must pass the door's own rule (server::scope_segment_ok)
+        // before any filesystem call; what the door refuses is refused here (ruling 213-2 (1)).
+        let mut segs: Vec<String> = Vec::new();
+        let parts: Vec<&str> = rest.split('/').collect();
+        for (i, raw) in parts.iter().enumerate() {
+            let dot = raw.to_ascii_lowercase().replace("%2e", ".");
+            match dot.as_str() {
+                "." => continue,
+                ".." => { if segs.pop().is_none() { return Reach::Outside } continue }
+                _ => {}
+            }
+            // A trailing empty segment is a folder, not a file: nothing there.
+            if raw.is_empty() && i == parts.len() - 1 { return Reach::Missing }
+            let Ok(seg) = urlencoding::decode(raw) else { return Reach::Refused };
+            if !crate::server::scope_segment_ok(&seg) { return Reach::Refused }
+            segs.push(seg.into_owned());
+        }
+        let Some((last, dirs)) = segs.split_last() else { return Reach::Missing };
+        let mut dir: Option<Dir> = None;
+        for d in dirs {
+            let next = dir.as_ref().unwrap_or(base).open_dir(d);
+            match next { Ok(n) => dir = Some(n), Err(_) => return Reach::Missing }
+        }
+        match dir.as_ref().unwrap_or(base).stat_at(last) {
+            Ok(Some(st)) if is_link(&st) => Reach::Outside,
+            Ok(Some(st)) if safe_fs::is_file(&st) => Reach::File(last.clone()),
+            _ => Reach::Missing,
+        }
+    };
+    let served = |name: &str| crate::server::scope_content_type(name);
+    Ok(check_html(&html, &reach, &served))
 }
 
 /// Take the page down (R6): no revision is current; the one that was is
@@ -601,6 +670,23 @@ pub mod cli {
     /// The durability warning of a publication that happened (#111 note 18), for stderr.
     pub fn warning_line(r: &Value) -> Option<String> {
         r["warning"].as_str().map(|w| format!("warning: {w}"))
+    }
+
+    /// Board #213: the author's check's findings, one line each with its fix, for stderr after a
+    /// publish and for `--check`.
+    pub fn finding_lines(r: &Value) -> Vec<String> {
+        r["findings"].as_array().map(|a| a.iter().map(|f| {
+            let kind = if f["lost"].as_bool() == Some(true) { "cannot show" } else { "warning" };
+            format!("{kind}: {} — fix: {}", f["what"].as_str().unwrap_or(""), f["fix"].as_str().unwrap_or(""))
+        }).collect()).unwrap_or_default()
+    }
+
+    /// `--check`'s verdict line (ruling 213-3: any finding fails the check).
+    pub fn checked_line(r: &Value, dir: &str) -> String {
+        let n = r["findings"].as_array().map_or(0, |a| a.len());
+        let lost = r["findings"].as_array().map_or(0, |a| a.iter().filter(|f| f["lost"].as_bool() == Some(true)).count());
+        if n == 0 { format!("✓ {dir}: nothing to fix; nothing was published") }
+        else { format!("✗ {dir}: {n} finding(s), {lost} of them a picture a reader would not get; a publish would go through and print them; nothing was published") }
     }
 
     pub fn unpublished_line(r: &Value, project: &str) -> String {

@@ -5,6 +5,7 @@ import { createServer } from 'node:http';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { extname, join, resolve } from 'node:path';
 import { launch } from './cdp.mjs';
+import { deflateSync, crc32 } from 'node:zlib';
 
 export const LAYOUTS = [
   { name: 'wide-1280', query: '', width: 1280, height: 900, touch: false },
@@ -137,11 +138,48 @@ async function runCase(browser, base, c, shots) {
   }
 }
 
+/** Board #213: the project page fixture's picture door, a stand-in for the gateway's scope door
+ * (`<origin>/dl/s/<exp>/…`): ok.png at once, held.png HELD until the test releases it (`release()`, after it
+ * has asserted the held state; ruling 213-4 (d): the case waits on facts, not on time), missing.png (and
+ * anything else) 404. The pictures are made here (a solid 240x120 PNG), so the fixture holds no binary file. */
+function png(w, h, rgb) {
+  const row = Buffer.concat([Buffer.from([0]), Buffer.alloc(w * 3, 0).map((_, i) => rgb[i % 3])]);
+  const chunk = (type, data) => { const t = Buffer.from(type); const len = Buffer.alloc(4); len.writeUInt32BE(data.length); const crc = Buffer.alloc(4); crc.writeUInt32BE(crc32(Buffer.concat([t, data]))); return Buffer.concat([len, t, data, crc]); };
+  const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(w, 0); ihdr.writeUInt32BE(h, 4); ihdr[8] = 8; ihdr[9] = 2;
+  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', deflateSync(Buffer.concat(Array(h).fill(row)))), chunk('IEND', Buffer.alloc(0))]);
+}
+const PICTURE = png(240, 120, [40, 120, 200]);
+const heldReplies = [];
+let heldArrived = null;
+/** Answer every held.png request, first waiting (at most `ms`) for one if none has come; how many there were
+ * (0: the page never asked for it). The bound is a failure's, never a pause: a request ends the wait. */
+async function release(ms = 10_000) {
+  if (!heldReplies.length) {
+    let timer;
+    await Promise.race([new Promise((r) => { heldArrived = r; }), new Promise((r) => { timer = setTimeout(r, ms); })]);
+    clearTimeout(timer); heldArrived = null;
+  }
+  const n = heldReplies.length;
+  for (const send of heldReplies.splice(0)) send();
+  return n;
+}
+function serveDoor(req, res) {
+  const path = new URL(req.url, 'http://fixture').pathname;
+  if (!path.startsWith('/dl/s/9999999999/pp/')) return false;
+  const name = path.slice('/dl/s/9999999999/pp/'.length);
+  const send = () => { res.writeHead(200, { 'Content-Type': 'image/png', 'Content-Length': PICTURE.length }); res.end(PICTURE); };
+  if (name === 'ok.png') send();
+  else if (name === 'held.png') { heldReplies.push(send); heldArrived?.(); }
+  else res.writeHead(404).end();
+  return true;
+}
+
 /** Serve `uiDir` on 127.0.0.1 at an OS-assigned port, start `binary`, run every case; one line per case. */
 export async function runCases({ binary, uiDir, pinned, log, shots = null, more = null }) {
   const root = resolve(uiDir);
   const types = { '.html': 'text/html', '.js': 'application/javascript', '.css': 'text/css', '.svg': 'image/svg+xml' };
   const server = createServer((req, res) => {
+    if (serveDoor(req, res)) return;
     let p = resolve(root, `.${new URL(req.url, 'http://fixture').pathname}`);
     if (p === root || req.url.split('?')[0].endsWith('/')) p = join(p, 'index.html');
     if (!p.startsWith(`${root}/`)) return res.writeHead(404).end();
@@ -167,10 +205,11 @@ export async function runCases({ binary, uiDir, pinned, log, shots = null, more 
       if (why.length) failed.push(c.id);
     }
     // Another fixture's cases in the same browser and page server (board #195: the reading filter).
-    if (more) failed.push(...await more({ browser, base }));
+    if (more) failed.push(...await more({ browser, base, release }));
     return failed;
   } finally {
     // The listener closes on every path, a launch that threw before the browser existed included.
-    try { await browser?.close(); } finally { await new Promise((r) => server.close(r)); }
+    // A reply still held would keep its connection, and so the server's close, open.
+    try { await release(0); await browser?.close(); } finally { await new Promise((r) => server.close(r)); }
   }
 }

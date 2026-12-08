@@ -405,6 +405,57 @@ rule), so an agent whose sandbox cannot write `.tmm/` still publishes.
   uploads; a page's pictures and media are the browser's subresource loads
   through the scope door, as in any Files HTML preview, and are not counted.
 
+### The author's check (board #213)
+
+The owner, 2026-12-07: "包括你的加载或者agent写dashboard的机制". A publish says what the reader will
+get before anything is made. `projects/page_check.rs` is the check (pure: index.html's text, and two
+questions of its caller); `page::publish` runs it after the bundle's validation, and `page::check` runs
+the same validation and check alone for `tmm dashboard publish --check <dir>` (the `page_publish` door
+with `check: true`; nothing is made: `the_authors_check_refuses_a_picture_that_cannot_show_and_carries_warnings`
+compares the store before and after).
+
+- **No finding stops a publish** (ruling 213-3, from validator-2's measurements on the first cut, which
+  refused three valid pages): a scanner that is not the browser's parser is sometimes wrong, a wrong
+  refusal stops an author with a valid page, and the reader already sees a lost picture as a marked place
+  (§ The section). `tmm dashboard publish` publishes and prints every finding on stderr after its ✓ line;
+  `--check` prints them, then one verdict, publishes nothing, and exits 1 on ANY finding.
+- **A picture a reader would not get is a finding, by name, with its fix** (`lost: true`): a name with no
+  file behind it (in the bundle, or a project file through `../../../`, resolved against the project root
+  with nothing followed), a type the scope door does not serve (`scope_content_type`, the door's ONE list),
+  a type that does not fit its PLACE (ruling 213-2 (2): an `<img>`, `srcset`, `poster` or image input needs
+  an `image/*` type by the door's own content type; a CSS `url()` may also be a font or a stylesheet), a
+  picture from the web (`http:`, `https:`, `//`: the page's policy loads its own files only), an absolute
+  path, a path out of the bundle that is not under the project, and a name the door refuses.
+- **The door's segment rule is the check's** (ruling 213-2 (1)): as the browser sends a reference, dot
+  segments (percent-encoded ones too) are resolved first, and every other segment is decoded ONCE and must
+  pass `server::scope_segment_ok` (the rule `parse_scope` applies: not empty, not `.`/`..`, no `/`, `\`
+  or NUL) BEFORE any filesystem call; `%2F`, `%5C`, `%00` and an empty segment are named findings
+  (`a_segment_the_door_refuses_is_refused_by_the_check_before_any_filesystem_call`).
+- **What the scanner reads** (a line scanner, not a parser), the picture places only (ruling 213-5):
+  `<img>` `src` and `srcset`, `<source>` `srcset`, an `<input>`'s `src`, a `<video>`'s `poster`, and CSS
+  `url()` in a `<style>` or a `style` attribute. Each attribute value's character references are decoded
+  first; a `srcset` is split by the HTML URL-token rule (a URL runs to whitespace, so a `data:` URL keeps
+  its commas; a trailing comma ends a candidate); HTML comments are blanked before anything is read, the
+  colour-scheme `<meta>` included (ruling 213-4 (b)); `data:` is never a file. A reference's type is judged
+  from the validated, decoded last segment the check opened, never the raw URL text: `logo%2Epng` is
+  `logo.png` (ruling 213-4 (a), `a_percent_encoded_name_is_typed_as_the_reader_serves_it`). **Named
+  limits, not built:** pictures named only inside a linked stylesheet, and `<video>`/`<audio>` sources,
+  are not checked, and a CSS background that fails has no marked place (rulings 213-3 (5), 213-5); the
+  character references decoded are the numeric ones and six names (`&amp;` `&lt;` `&gt;` `&quot;`
+  `&apos;` `&nbsp;`), so a file name written with another named one (`&period;`) gives a false finding,
+  one advisory line (ruling 213-4 (c): no dependency, no growing table); and an `<input>`'s `src` is read
+  as a picture whatever its `type`, a `<source>`'s `srcset` whether or not it sits in a `<picture>`, so such
+  an attribute the browser ignores gives a false finding when the file it names is missing or not an image
+  (ruling 213-6). What a script would build is not
+  seen (no script runs in the frame).
+- **A colour scheme or a literal root colour is a style finding** (`lost: false`, ruling 213-1 (2)):
+  `color-scheme` in the page's CSS or a `<meta name="color-scheme">`, which the base sheet overrides
+  (§ The app's look), and a literal `color`/`background` on `html`, `body` or `:root` (a rule or their
+  `style` attribute), which stays the same in the other theme; tokens, `inherit`, `transparent` and
+  `none` pass.
+- **Every finding says its fix.** The skill's project page section has the token template, the two things
+  not to set, and the linked-stylesheet limit.
+
 ### The status block folds to one line (board #150)
 
 The owner, 2026-11-17 03:13 and 03:14: "这部分内容可以不做在这个 board 里了，这个放在我们
@@ -541,16 +592,48 @@ wiring only.
   one `<style data-tmm-base>` inside the kept document (a MutationObserver on
   `<html data-theme>`); the srcdoc never changes. The frame ELEMENT's
   `color-scheme` follows the same switch: when it differs from its document's,
-  Chromium paints an opaque canvas behind the page (measured). The bundled
+  Chromium paints an opaque canvas behind the page (measured). **The app's
+  scheme wins over the author's** (board #213, ruling 213-1): the base sheet
+  declares it `!important`, and an author's `<meta name="color-scheme">` is
+  removed from a project page (a Files preview keeps it), so nothing the page
+  says moves the canvas. The incident: the leader's revision 52 set `:root {
+  color-scheme: light dark }` after the base sheet, the document followed the
+  SYSTEM while its text followed the APP's tokens, and the reader got a white
+  canvas under the dark theme's light text (app dark × system light) and a
+  near-black one under the light theme's dark text (app light × system dark),
+  measured in Chromium 1223 and WebKit 2287 on a copy of revision 52. An
+  author's own `!important` colour scheme, or literal colours on `html`/`body`,
+  can still disagree with the theme; `tmm dashboard publish` warns on those
+  (§ The author's check). Pinned by test:browser's four app × system cases (the
+  page's and the frame's scheme are the app's; red before: "light dark"). The bundled
   webfonts do not reach the frame (its policy admits fonts from the door and
   `data:` only), so each role falls back along the app's own stack, CJK
   included (leader, Q3); embedding the faces as `data:` fonts is the
   follow-up if the owner wants them.
 - **One scroll** (AC5): the frame's height is its document's block, measured
-  at load and by a ResizeObserver on the document and the frame; a document
-  being replaced reads 0 and keeps the last height, so the Dashboard's scroll
-  is never clamped. The kept Dashboard wrapper (`.dash-keep`) is the page's
-  ONE scroller.
+  by a ResizeObserver on the document and the frame from the moment the new
+  document is PARSED, and again at each picture's load or error and at the
+  frame's load; a document being replaced reads 0 and keeps the last height,
+  so the Dashboard's scroll is never clamped. The kept Dashboard wrapper
+  (`.dash-keep`) is the page's ONE scroller. Board #213 (the owner,
+  2026-12-07: "logo图案在dashboard显示不出来"): the measure was installed at the
+  frame's load event, which waits for EVERY picture, so a first load sat at the
+  browser's 150 px and an adopted revision at the previous one's height until
+  the slowest picture arrived; measured on a rig with revision 52's shape (the
+  new picture last, its response held 15 s): the adopted frame stayed 1217 px
+  for a 2372 px document, the picture outside it, until it arrived. Now the
+  frame watches each new srcdoc document each animation frame until it is no
+  longer loading (`watchHeight`), and `wire` at load does the rest (links,
+  fields, scroll). A picture on its way or one that failed keeps a visible
+  place: the parent marks it `tmm-pic-loading` / `tmm-pic-failed`
+  (`markPictures`, `markPicture`, the page runs no script) and the base sheet
+  draws a surface box (a failed one dashed, with its alt text); the mark goes
+  when the picture arrives. Not measured: the proxy path the owner's client
+  uses (CloudFront → Caddy → the tunnel), a real phone WebView, and whether the
+  picture ever arrived for him; a request that never ends now shows as a
+  marked place, it is not cured. Pinned by test:browser's project page cases
+  (a held last picture on a first load and on an adopted revision, desktop and
+  phone: red on the old wiring, 150 px and 334/463 px frames).
 - **Kept, never moved** (AC6, § 9): Board mounts the Dashboard whenever the
   server offers it and hides it (the `hidden` attribute on its wrapper) under
   the Kanban view, an issue or the create form; App hides the Board page on

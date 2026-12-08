@@ -30,7 +30,7 @@ fn fake(caps: bool) -> Fake {
                 let Ok(mut ws) = tokio_tungstenite::accept_async(stream).await else { continue };
                 let Some(Ok(Message::Text(_))) = ws.next().await else { continue };
                 let login = if caps {
-                    r#"{"id":1,"result":{"ok":true,"authenticated":true,"caps":["dashboard","dashboard_page"]}}"#
+                    r#"{"id":1,"result":{"ok":true,"authenticated":true,"caps":["dashboard","dashboard_page","dashboard_check"]}}"#
                 } else {
                     r#"{"id":1,"result":{"ok":true,"authenticated":true,"caps":["dashboard"]}}"#
                 };
@@ -40,7 +40,12 @@ fn fake(caps: bool) -> Fake {
                 let method = call["method"].as_str().unwrap_or_default().to_string();
                 seen.lock().unwrap().push((method.clone(), call["params"].clone()));
                 let result = match method.as_str() {
-                    "page_publish" => serde_json::json!({ "rev": 3, "files": 2, "bytes": 3 * 1024 * 1024 + 1, "by": "leader" }),
+                    // Board #213: the author's check answers its findings; a publish carries its warnings.
+                    "page_publish" if call["params"]["check"] == true => serde_json::json!({ "checked": true, "findings": [
+                        { "lost": true, "what": "logo2/gone.png: no such file in the page's folder", "fix": "add the file or correct the name" },
+                        { "lost": false, "what": "the page sets color-scheme", "fix": "remove color-scheme" } ] }),
+                    "page_publish" => serde_json::json!({ "rev": 3, "files": 2, "bytes": 3 * 1024 * 1024 + 1, "by": "leader",
+                        "findings": [{ "lost": false, "what": "the page sets color-scheme", "fix": "remove color-scheme" }] }),
                     "page_unpublish" => serde_json::json!({ "rev": 3 }),
                     _ => serde_json::json!({ "ok": true }),
                 };
@@ -114,4 +119,36 @@ fn unpublish_takes_it_down_and_an_older_server_is_refused_before_sending() {
         assert!(!ok, "{args:?} is a usage error");
     }
     assert_eq!(f.methods(), vec!["page_unpublish"], "no usage error reached the server");
+}
+
+/// Board #213: `--check` asks the server's author's check with the folder absolute, prints every finding
+/// with its fix and a verdict, publishes nothing, and fails on any finding (ruling 213-3); a publish
+/// prints its findings on stderr after the ✓ line.
+#[test]
+fn check_prints_each_finding_with_its_fix_and_a_publish_its_warnings() {
+    let f = fake(true);
+    let cwd = tmux_mobile::config::test_scratch("tmm-213-cli");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let (ok, out, err) = f.run(&cwd, &["dashboard", "publish", "--check", "page"]);
+    assert!(!ok, "any finding fails the check (ruling 213-3): {out:?} {err:?}");
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines.len(), 3, "{out:?} {err:?}");
+    assert_eq!(lines[0], "cannot show: logo2/gone.png: no such file in the page's folder — fix: add the file or correct the name");
+    assert_eq!(lines[1], "warning: the page sets color-scheme — fix: remove color-scheme");
+    assert!(lines[2].starts_with("✗ ") && lines[2].contains("2 finding(s), 1 of them a picture a reader would not get") && lines[2].ends_with("nothing was published"), "{out:?}");
+    {
+        let calls = f.calls.lock().unwrap();
+        assert_eq!(calls[0].1["check"], true);
+        assert_eq!(calls[0].1["dir"], format!("{}/page", cwd.display()));
+    }
+    let (ok, out, err) = f.run(&cwd, &["dashboard", "publish", "page"]);
+    assert!(ok, "{err:?}");
+    assert_eq!(out.trim(), "✓ published revision 3 of p's page (2 files, 3.0 MiB)");
+    assert_eq!(err.trim(), "warning: the page sets color-scheme — fix: remove color-scheme", "a warning never stops a publish");
+    assert!(f.calls.lock().unwrap()[1].1.get("check").is_none());
+    // A server without `dashboard_check` would ignore `check` and publish: refused before sending.
+    let old = fake(false);
+    let (ok, _, err) = old.run(&cwd, &["dashboard", "publish", "--check", "page"]);
+    assert!(!ok && err.contains("it would publish instead of checking"), "{err:?}");
+    assert!(old.methods().is_empty(), "{:?}", old.methods());
 }

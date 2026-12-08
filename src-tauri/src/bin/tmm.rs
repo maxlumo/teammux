@@ -26,6 +26,8 @@ use tokio_tungstenite::tungstenite::Message;
 
 #[path = "tmm/backends_text.rs"]
 mod backends_text;
+#[path = "tmm/dashboard_cmd.rs"]
+mod dashboard_cmd;
 #[cfg(test)]
 use backends_text::{backends_text, models_text};
 #[path = "tmm/backends_cmd.rs"]
@@ -77,6 +79,10 @@ USAGE (agent):
                                       scripts run). A project file is ../../../<path from the
                                       project root>, e.g. <audio src="../../../EP/out/mix.mp3">.
                                       The last publish wins; a page on screen keeps its own files
+  tmm dashboard publish --check <dir>  what a reader will get, said before publishing: every
+                                      picture that would not show, a colour scheme or root
+                                      colour that fights the theme, each with its fix; exits 1
+                                      on any; nothing is published (a publish prints them too)
   tmm dashboard unpublish             take the page down; the Dashboard shows no page
   tmm wake list [--all]               pending wakes (this project, or every project)
   tmm wake cancel <id>                cancel one you set (the human may cancel any)
@@ -835,32 +841,8 @@ async fn main() {
                 }
             }
         }
-        // The project page (board #111): the TARGET gateway reads <dir>, as
-        // `tmm review` leaves the file to it (#434 P1-D): the path is made
-        // absolute here, lexically, and nothing here opens or measures it.
-        ("dashboard", rest) => {
-            use tmux_mobile::projects::page::cli;
-            let session = need_project(&ctx);
-            let who = ctx.agent.clone().unwrap_or_else(|| "human".into());
-            match rest.first().map(String::as_str) {
-                Some("publish") => {
-                    let Some(dir) = rest.get(1) else { fail(EXIT_USAGE, "dashboard publish needs a folder: tmm dashboard publish <dir>") };
-                    let dir = match std::path::absolute(dir) {
-                        Ok(p) => p.to_string_lossy().to_string(),
-                        Err(e) => fail(EXIT_USAGE, &format!("{dir}: {e}")),
-                    };
-                    let r = rpc_needing(&ctx, "dashboard_page", "page_publish", json!({ "session": session, "dir": dir, "who": who })).await;
-                    if ctx.json { println!("{r}"); } else { println!("{}", cli::published_line(&r, &session)); }
-                    if let Some(w) = cli::warning_line(&r) { if !ctx.json { eprintln!("{w}"); } }
-                }
-                Some("unpublish") => {
-                    let r = rpc_needing(&ctx, "dashboard_page", "page_unpublish", json!({ "session": session, "who": who })).await;
-                    if ctx.json { println!("{r}"); } else { println!("{}", cli::unpublished_line(&r, &session)); }
-                    if let Some(w) = cli::warning_line(&r) { if !ctx.json { eprintln!("{w}"); } }
-                }
-                _ => fail(EXIT_USAGE, "tmm dashboard publish <dir> | tmm dashboard unpublish"),
-            }
-        }
+        // The project page (board #111, #213): tmm/dashboard_cmd.rs.
+        ("dashboard", rest) => dashboard_cmd::dashboard(&ctx, &rest, flags.contains_key("check")).await,
         // Scheduled wakes (board #275): list and cancel; `send --in/--at` adds.
         ("wake", rest) => {
             let session = need_project(&ctx);
@@ -3008,7 +2990,7 @@ const VERB_FLAGS: &[VerbFlags] = &[
     VerbFlags { key: "ask", ctx: true, flags: &["option", "recommend", "issue"] },
     VerbFlags { key: "ask list", ctx: true, flags: &["all"] },
     VerbFlags { key: "ask close", ctx: true, flags: &["re"] },
-    VerbFlags { key: "dashboard publish", ctx: true, flags: &[] },
+    VerbFlags { key: "dashboard publish", ctx: true, flags: &["check"] },
     VerbFlags { key: "dashboard unpublish", ctx: true, flags: &[] },
     VerbFlags { key: "wake", ctx: true, flags: &["all"] },
     VerbFlags { key: "wake list", ctx: true, flags: &["all"] },
@@ -3338,6 +3320,10 @@ fn cap_refusal(need: &str) -> String {
         ),
         "dashboard_page" => format!(
             "this server is older than project pages (its login answer lacks `{need}`) — update the server. Nothing was published or changed."
+        ),
+        // Board #213: an older server ignores `check` and would PUBLISH; refused before sending.
+        "dashboard_check" => format!(
+            "this server is older than the page check (its login answer lacks `{need}`): it would publish instead of checking — update the server. Nothing was checked or published."
         ),
         "board_blocks" => format!(
             "this server is older than blocking edges (its login answer lacks `{need}`): it neither keeps blockers nor says which issues are blocked — update the server. Nothing was read or saved."

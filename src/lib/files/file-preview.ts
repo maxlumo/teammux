@@ -248,6 +248,11 @@ export function preparePreview(content: string, scope: PreviewScope | null, pars
     + '::highlight(review-hot){background-color:color-mix(in srgb,Highlight 55%,transparent)}';
   (scopeUrl == null ? referrer : doc.head.children[2]!).after(review);
   if (baseStyle != null) {
+    // Board #213: on the project page the app's scheme is the page's; an author's color-scheme meta
+    // goes like the referrer one, so nothing but the base sheet names the scheme (ruling 213-1).
+    for (const el of doc.querySelectorAll('meta[name]')) {
+      if (el.getAttribute('name')?.trim().toLowerCase() === 'color-scheme') el.remove();
+    }
     const sheet = doc.createElement('style');
     sheet.setAttribute('data-tmm-base', '');
     sheet.textContent = baseStyle;

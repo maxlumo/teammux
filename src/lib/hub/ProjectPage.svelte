@@ -21,7 +21,7 @@
   import { agoShort } from './hub.ts';
   import ConfirmDialog from '../ui/ConfirmDialog.svelte';
   import { preparePreview, routePreviewHref, watchPreviewLinks, type PreviewLinks, type PreviewScope } from '../files/file-preview.ts';
-  import { capExpiry, contentHeight, controlsOf, decide, editedFields, fieldSnapshot, inProgress, namesOf, pageSheet, snapshotOf, staleness, writeSnapshot, type FieldSnapshot, type PageHead } from './project-page.ts';
+  import { capExpiry, contentHeight, controlsOf, decide, editedFields, fieldSnapshot, inProgress, markPicture, markPictures, namesOf, pageSheet, snapshotOf, staleness, writeSnapshot, type FieldSnapshot, type PageHead } from './project-page.ts';
   import { assemble, formFields, formLines } from './page-actions.ts';
   import { pageFields, pageFieldsKey } from './page-fields.ts';
   import { agentNames } from './names.ts';
@@ -211,7 +211,7 @@
       // server left then drops them (the discard confirm stood in front of that); the section's
       // end (the host no longer drawn) keeps them.
       keepFields(left);
-      gen++; loading = false; unwire(); unwire = () => {}; doc = null; srcdoc = null; height = 0; edited = false; snap = []; failed = ''; replaced = false; actLine = ''; liveControls = [];
+      gen++; loading = false; unwire(); unwire = () => {}; unheight(); doc = null; srcdoc = null; height = 0; edited = false; snap = []; failed = ''; replaced = false; actLine = ''; liveControls = [];
       queueMicrotask(() => { if (!ended) pageFields.delete(left); });
     };
   });
@@ -332,16 +332,9 @@
         routePreviewHref(doc, href, (ref) => open(resolvePathRef(dir, ref)));
       }, { active: () => visible, seen: (href, d) => { const k = /^tmm-act:(\d+)$/u.exec(href); if (k && mine === gen) seen(Number(k[1]), d); } })
       : () => {};
-    // A document being replaced reads 0: the last height stays until the new
-    // one is measured, so the Dashboard's scroll is never clamped meanwhile.
-    const measure = () => { if (!visible || !d.documentElement) return; const h = contentHeight(d); if (h > 0) height = h; };
-    // Chromium also delivers these to the parent's listeners; ResizeObserver
-    // is what re-measures in every engine.
-    for (const ev of ['load', 'loadedmetadata', 'toggle']) d.addEventListener(ev, measure, true);
-    const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(measure) : null;
-    ro?.observe(d.documentElement);
-    ro?.observe(frameEl);
-    measure();
+    // The height is already followed since the document was parsed (watchHeight, board #213);
+    // at the load event every picture has arrived or failed, so this is the last measure.
+    watchHeight(d);
     snap = fieldSnapshot(d);
     edited = false;
     liveControls = controlsOf(d);
@@ -361,10 +354,60 @@
     if (keep) void tick().then(() => { keep.el.scrollTop = keep.top; });
     unwire = () => {
       removeLinks();
-      for (const ev of ['load', 'loadedmetadata', 'toggle']) d.removeEventListener(ev, measure, true);
-      ro?.disconnect();
+      unheight();
     };
   }
+
+  // Board #213 (measured, the owner's revision 52): the frame's load event waits for EVERY
+  // picture, so a height installed there left an adopted revision at the previous one's height
+  // (and a first load at the browser's 150 px) until the slowest picture arrived: what lay below
+  // was cut off, the new last picture with it. The height is followed from the moment the new
+  // document is PARSED: each picture that arrives grows the frame. A picture still loading or one
+  // that failed is marked at its place (project-page.ts markPictures), never a blank.
+  let unheight = () => {};
+  let heightDoc: Document | null = null;
+  function watchHeight(d: Document) {
+    if (heightDoc === d) { measureNow(d); return; }
+    unheight();
+    heightDoc = d;
+    // A document being replaced reads 0: the last height stays until the new
+    // one is measured, so the Dashboard's scroll is never clamped meanwhile.
+    const measure = () => measureNow(d);
+    const picture = (e: Event) => { markPicture(e.target, e.type); measure(); };
+    // Chromium also delivers these to the parent's listeners; ResizeObserver
+    // is what re-measures in every engine.
+    for (const ev of ['load', 'error', 'loadedmetadata', 'toggle']) d.addEventListener(ev, picture, true);
+    const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(measure) : null;
+    ro?.observe(d.documentElement);
+    if (frameEl) ro?.observe(frameEl);
+    markPictures(d);
+    measure();
+    unheight = () => {
+      for (const ev of ['load', 'error', 'loadedmetadata', 'toggle']) d.removeEventListener(ev, picture, true);
+      ro?.disconnect();
+      if (heightDoc === d) heightDoc = null;
+    };
+  }
+  function measureNow(d: Document) { if (!visible || !d.documentElement) return; const h = contentHeight(d); if (h > 0) height = h; }
+  // The new document, as soon as the parser has built it: a srcdoc navigation replaces the
+  // frame's document; the frame is checked each animation frame until the new one (not the
+  // initial about:blank, not the one it replaces) is no longer loading. Its load event still
+  // runs wire() for the rest.
+  $effect(() => {
+    const html = srcdoc;
+    if (html == null) return;
+    let stop = false;
+    const before = untrack(() => frameDoc());
+    let tries = 0;
+    const look = () => {
+      if (stop) return;
+      const d = frameDoc();
+      if (d && d !== before && d.URL === 'about:srcdoc' && d.readyState !== 'loading' && d.documentElement) { untrack(() => watchHeight(d)); return; }
+      if (++tries < 600) requestAnimationFrame(look);
+    };
+    requestAnimationFrame(look);
+    return () => { stop = true; };
+  });
   $effect(() => () => unwire());
   // Shown again: measure what changed while hidden (a width, a late image).
   $effect(() => { if (visible) untrack(() => { const d = frameDoc(); const h = d?.documentElement ? contentHeight(d) : 0; if (h > 0) height = h; }); });

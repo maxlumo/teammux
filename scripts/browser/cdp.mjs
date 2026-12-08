@@ -82,6 +82,8 @@ export function launch(binary, { answerMs = 15_000 } = {}) {
     return {
       evaluate,
       goto: (url) => send('Page.navigate', { url }, s),
+      /** The system's colour preference as the page sees it (board #213: app theme × system theme). */
+      prefers: (scheme) => send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: scheme }] }, s),
       /** The page as it is drawn now, a PNG's bytes (a failed case's evidence). */
       screenshot: async () => Buffer.from((await send('Page.captureScreenshot', { format: 'png' }, s)).data, 'base64'),
       /** Poll `expression` until it is truthy (25 ms steps, `ms` at most); its value, or a named failure. */

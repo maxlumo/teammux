@@ -22,6 +22,8 @@ pub mod client_ip;
 mod local_socket;
 pub mod ui;
 pub use connection::{handle_connection, ConnContext, Peer};
+/// The scope door's type rule, which the page check asks too (board #213): one list.
+pub(crate) use download::{scope_content_type, scope_segment_ok};
 #[cfg(all(unix, not(any(target_os = "android", target_os = "ios"))))]
 pub use local_socket::{path_in as local_socket_path, peer_uid as local_peer_uid};
 use connection::enable_tcp_keepalive;
@@ -56,7 +58,7 @@ pub type NotificationHub = Arc<AgentNotificationHub>;
 /// needs one refuses the write instead of saving a label nobody acts on. The
 /// phone's server has no Hub, so it announces none.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-pub(crate) const LOGIN_CAPS: &[&str] = &["board_dispatch", "board_notify", "spawn_join", "agent_team", "hub_files", "mcp_masked", "backends_check", "board_blocks", "board_agreement", "command_when_idle", "omp_tools", "asks", "dashboard", "dashboard_page", "path_find", "page_actions", "team_rev", "backend_settings"];
+pub(crate) const LOGIN_CAPS: &[&str] = &["board_dispatch", "board_notify", "spawn_join", "agent_team", "hub_files", "mcp_masked", "backends_check", "board_blocks", "board_agreement", "command_when_idle", "omp_tools", "asks", "dashboard", "dashboard_page", "dashboard_check", "path_find", "page_actions", "team_rev", "backend_settings"];
 #[cfg(any(target_os = "android", target_os = "ios"))]
 pub(crate) const LOGIN_CAPS: &[&str] = &[];
 

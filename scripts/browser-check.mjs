@@ -92,6 +92,7 @@ async function buildPage(out, control) {
   if (control) plugins.unshift({ name: 'round2', enforce: 'pre', transform: (code, id) => (id.endsWith('/src/lib/hub/AgentsPage.svelte') ? round2Placement(code) : undefined) });
   await buildOne(out, join(out, 'page'), 'agents-save-entry.js', plugins);
   await buildOne(out, join(out, 'page', 'reading'), 'reading-filter-entry.js', [svelte({ configFile: false })]);
+  await buildOne(out, join(out, 'page', 'project'), 'project-page-entry.js', [svelte({ configFile: false })]);
   return join(out, 'page');
 }
 
@@ -135,10 +136,15 @@ async function inside(setDir, control) {
   // runCases closes the browser and its page server on every path, a throw included.
   const { READING_CASES, runReadingCases } = await import('./browser/reading-filter.mjs');
   say(`reading cases: ${READING_CASES.map((c) => c.id).join(', ')}`);
-  const reading = ({ browser, base }) => runReadingCases({ browser, url: `${base}/reading/`, log: (l) => say(l) });
+  const { PAGE_CASES, runProjectPageCases } = await import('./browser/project-page.mjs');
+  say(`project page cases: ${PAGE_CASES.map((c) => c.id).join(', ')}`);
+  const reading = async ({ browser, base, release }) => [
+    ...await runReadingCases({ browser, url: `${base}/reading/`, log: (l) => say(l) }),
+    ...await runProjectPageCases({ browser, base, release, log: (l) => say(l) }),
+  ];
   const failed = await runCases({ binary, uiDir: page, pinned: PINNED, log: (l) => say(l), shots: join(out, 'failed'), more: reading }).catch((e) => { say(`FAIL run: ${e.message}`); return ['run']; });
   say('the browser and the page server are closed');
-  say(failed.length ? `FAILED: ${failed.join(', ')}` : `all ${CASES.length + READING_CASES.length} cases passed in ${Date.now() - started} ms`);
+  say(failed.length ? `FAILED: ${failed.join(', ')}` : `all ${CASES.length + READING_CASES.length + PAGE_CASES.length} cases passed in ${Date.now() - started} ms`);
   return failed.length ? 1 : 0;
 }
 

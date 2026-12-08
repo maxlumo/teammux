@@ -170,3 +170,13 @@ test('the build step refuses outside the runner before any write, and takes no p
   assert.match(source, /if \(argv\[0\] === 'build'\) return buildStep\(argv\[1\] === 'round2'\);/u, 'the only argument is the control');
   assert.match(source, /async function buildStep\(control\) \{\s*if \(!insideRunner\(\)\) \{/u, 'the refusal comes first, before Vite is imported');
 });
+
+test('the project page cases: a held last picture (first load, adopted; desktop, phone) and an author colour scheme in four app x system themes (board #213)', async () => {
+  const { PAGE_CASES } = await import('./browser/project-page.mjs');
+  assert.deepEqual(PAGE_CASES.map((c: { id: string }) => c.id), ['desktop-1280/first-load-held', 'desktop-1280/adopted-held', 'phone-390/first-load-held', 'phone-390/adopted-held',
+    'desktop-1280/app-dark-system-light', 'desktop-1280/app-dark-system-dark', 'desktop-1280/app-light-system-dark', 'desktop-1280/app-light-system-light']);
+  // Ruling 213-4 (d): the door holds the picture until the case releases it; no hold time, no sleep.
+  const source = readFileSync(new URL('./browser/project-page.mjs', import.meta.url), 'utf8');
+  assert.doesNotMatch(source, /setTimeout|HELD_MS/u, 'the project page cases wait on facts, not on time');
+  assert.match(source, /release\(\) === 0/u, 'the held picture is released by the case, after the held state is read');
+});
