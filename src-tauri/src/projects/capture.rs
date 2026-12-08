@@ -11,7 +11,7 @@
 //! that disappears simply leaves the declaration.
 
 use super::agents;
-use super::{agent_sessions, auto_adopt_once, is_managed_in, now, recovery, restore, seed_builtin_skills, store, with_store};
+use super::{auto_adopt_once, is_managed_in, now, recovery, restore, seed_builtin_skills, store, with_store};
 use std::time::Duration;
 use super::store::{Slot, SlotKind};
 use crate::tmux::{self, TmuxPane};
@@ -337,7 +337,8 @@ pub fn capture_once() -> Result<Vec<String>, String> {
     // and publish the checkpoint IN THE SAME TRANSACTION as the folds it
     // describes (review P1-B): the checkpoint's windows are the very slots
     // this tick writes, and a refused fold rolls both back.
-    with_store(|store| {
+    // Board #211: after the lock, a same-boot loss this tick (or an earlier one) recorded is told once.
+    let folded = with_store(|store| {
         for id in &seen {
             store.mark_seen(id, ts)?;
         }
@@ -393,7 +394,9 @@ pub fn capture_once() -> Result<Vec<String>, String> {
             Some(_) => Ok(folds.into_iter().map(|(id, _)| id).collect()),
             None => Ok(Vec::new()),
         }
-    })
+    });
+    super::restore_loss::tell_if_due(&socket);
+    folded
 }
 
 /// Does `session` carry a restore batch in its environment? Asked only when
@@ -754,5 +757,22 @@ mod tests {
         let m = merge(&[], &observed, 100, SETTLE_SECS);
         assert_eq!(m.slots.len(), 1);
         assert_eq!(m.slots[0].window_name, "zsh");
+    }
+}
+
+/// Where agent conversation ids come from, installed once by the server (the
+/// notification hub). Unset in tests and on a server without hooks, in which
+/// case restored agents fall back to a directory-scoped resume.
+static SESSIONS: std::sync::OnceLock<std::sync::Arc<dyn AgentSessions + Send + Sync>> =
+    std::sync::OnceLock::new();
+
+pub fn set_agent_sessions(sessions: std::sync::Arc<dyn AgentSessions + Send + Sync>) {
+    let _ = SESSIONS.set(sessions);
+}
+
+pub fn agent_sessions() -> &'static (dyn AgentSessions + Send + Sync) {
+    match SESSIONS.get() {
+        Some(s) => s.as_ref(),
+        None => &NoSessions,
     }
 }

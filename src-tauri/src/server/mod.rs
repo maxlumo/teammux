@@ -693,6 +693,8 @@ mod ask_tests;
 
 #[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
 mod dashboard_tests;
+#[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
+mod server_loss_tests;
 
 #[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
 mod board_save_tests;

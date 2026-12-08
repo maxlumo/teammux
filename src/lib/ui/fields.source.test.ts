@@ -133,7 +133,7 @@ const PX_RADII = new Map<string, string>([
   ['sessions/Sessions.svelte .w-badge 5px', 'a badge'],
   ['terminal/Terminal.svelte .xterm-wrap :global(.slider) 4px !important', 'the terminal\u2019s scrollbar thumb'],
   ['ui/CheckboxGroup.svelte .check-box 4px', 'a checkbox square'],
-  ['ui/InstallPrompt.svelte .install-banner 16px', 'a banner card'],
+  ['ui/NoticeBar.svelte .notice-bar 16px', 'the one notice bar (the install banner\'s card, extracted unchanged, board #211)'],
   ['ui/InstallPrompt.svelte .install-icon 10px', 'an app icon tile'],
   ['ui/MediaRange.svelte .mr-track 2px', 'a media track'],
   ['ui/Select.svelte .so-ico 3px', 'a backend logo'],

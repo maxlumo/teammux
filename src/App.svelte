@@ -16,7 +16,7 @@
   import Board from './lib/hub/Board.svelte';
   import Icon from './lib/ui/Icon.svelte';
   import SideHandle from './lib/ui/SideHandle.svelte';
-  import InstallPrompt from './lib/ui/InstallPrompt.svelte';
+  import ShellNotice from './lib/app/ShellNotice.svelte';
   import Preferences from './lib/app/Preferences.svelte';
   import { applyTheme as applyThemeChoice, readThemeChoice, resolveTheme, saveThemeChoice } from './lib/app/theme.ts';
   import { copyText } from './lib/core/clipboard.ts';
@@ -4462,7 +4462,7 @@
     <!-- (the switch panel above sits over the kept trees) -->
   </div>
 
-  <InstallPrompt />
+  <ShellNotice runtime={bound} server={`${serverInfo.machineId}|${activeAddress}`} {connected} compact={layout.phone} />
   <HoverCard />
   {#if shell && layout.phone}
     <nav class="tabbar" inert={!!switching}>

@@ -1,6 +1,8 @@
 // Lightweight i18n with Svelte 5 reactivity — no dependencies
 
 import { backendsWords } from '../hub/backends-words.ts';
+import { serverLossWords } from '../app/server-loss-words.ts';
+import { installWords } from '../ui/install-words.ts';
 
 const i18n = $state({ lang: localStorage.getItem('tmux_locale') || (navigator.language?.startsWith('zh') ? 'zh' : 'en') });
 
@@ -661,6 +663,8 @@ const msgs: Record<string, Record<string, string>> = {
     skillsTitle: 'Skills',
     mcpTitle: 'MCP servers',
     ...backendsWords.en,
+    ...serverLossWords.en,
+    ...installWords.en,
     settingsBackendsHint: 'Whether each agent CLI is installed and set up on this server',
     skillsNew: 'New skill',
     skillsSource: 'Source',
@@ -1089,11 +1093,6 @@ const msgs: Record<string, Record<string, string>> = {
     collabPin: 'Pin to preview',
     teamSwap: 'Swap sides',
 
-    installTitle: 'Install TeamMux',
-    installDesc: 'Add it to your home screen for a fullscreen, app-like experience.',
-    installBtn: 'Install',
-    installLater: 'Not now',
-    installIosHint: 'Tap the Share button, then “Add to Home Screen”.',
   },
   zh: {
     sessions: '会 话',
@@ -1713,6 +1712,8 @@ const msgs: Record<string, Record<string, string>> = {
     skillsTitle: 'Skills',
     mcpTitle: 'MCP 服务器',
     ...backendsWords.zh,
+    ...serverLossWords.zh,
+    ...installWords.zh,
     settingsBackendsHint: '各 agent CLI 在这台服务器上是否已安装、已配置',
     skillsNew: '新建 skill',
     skillsSource: '来源',
@@ -2131,11 +2132,6 @@ const msgs: Record<string, Record<string, string>> = {
     collabPin: '固定到预览',
     teamSwap: '左右交换',
 
-    installTitle: '安装 TeamMux',
-    installDesc: '添加到主屏幕，获得全屏的原生 App 体验。',
-    installBtn: '安装',
-    installLater: '以后再说',
-    installIosHint: '点击分享按钮，然后选择"添加到主屏幕"。',
   },
 };
 

@@ -1446,6 +1446,86 @@ target showing that nothing is changed or probed; pure rows for an unset,
 empty, missing and existing `TMUX_TMPDIR`; no entry or an unsupported shell gives the minimal
 environment with its reason.
 
+### A same-boot loss of the tmux server is told, never restored by itself (2026-12-08, #211, incident #192)
+
+On 2026-12-03 the server was gone from 12:35 to 13:57 and nothing was said: the restore starts by
+itself only after a reboot, so a loss in the same boot reads as a person's act. Now:
+
+- **Recorded by the checkpoint's own edge** (`store/restore_loss.rs`, in `write_checkpoint`'s
+  transaction): the previous checkpoint of THIS boot saw a server with at least one project live,
+  and this tick sees no server or another instance → ONE record `restore_loss:<socket>` naming the
+  lost evidence's gen. A further empty tick records nothing. No new polling, no tmux command; only
+  tmux's three known "absent" wordings count as no server (`session_confirmed_absent`), anything
+  else is unknown: no checkpoint, no notice. Recorded within 30 s (the 20 s capture interval and
+  the tick).
+- **What was lost** is what `tmm project restore` would bring back now (the plan over the
+  evidence), so a person's down or Stop, including tmux exiting after the last project's down,
+  gives NO notice and leaves no record.
+- **The loss keeps its own evidence** (rulings 211-7, 211-9): the record carries the checkpoint
+  that last saw the lost server live, and while it stands `show` and a run's admission read THAT
+  (`restore_loss::checkpoints`), not the checkpoints ticks publish later. Before, any new server
+  (a person's bare `tmux`, an `up` of one lost project, the Terminal's Sessions) published a
+  checkpoint that dropped the kept one, so the plan and the notice ended without a word, and a
+  kill plus a new server between two ticks was recorded and never told (measured on 7eb4924b by
+  validator-2 and by the rows below). The lost projects shown are those still down; Restore
+  brings back exactly those and leaves the ones already up alone. THE PROPERTY (ruling 211-13):
+  while a loss of this boot stands, what was lost stays known and restorable until the person
+  restores it or nothing lost is still down; not a new server, not a Dismiss, not a second loss
+  ends it. A Dismiss only marks the loss dismissed (no bar; `show` says dismissed and still
+  restorable; a run still works). A second loss while one stands ADDS its projects to the standing
+  evidence, and for a project in both the NEWER entry wins (a project that came back, changed
+  and was lost again is restored as it was the second time, its agents' current conversations);
+  it is told once more, naming everything still down, only when it took a project that was not
+  the person's own down (the down of the last project while a loss stands merges silently and
+  keeps a dismiss). When nothing is left to restore
+  (brought up by hand, or taken down by the person), the loss ends with a non-ringing record line
+  ("nothing the lost tmux server held is left to restore") so every connected shell re-reads. The still-down test is ONE session listing per tick; an unreadable listing ends
+  nothing. A loss does NOT stand across a reboot: after one the reboot restore reads its own
+  evidence, unchanged.
+- **Told once** (`projects/restore_loss.rs`, after each tick, idempotent: the lines' message ids
+  are `loss:<socket>:<gen>:<project>`, written with the record's `told` in one transaction, so a
+  gateway that died between the record and the lines tells it at its next tick, never twice): ONE
+  `alert` line in the first lost project's room (by name), naming every lost project; it rings at
+  every level (the `alert` row of `rooms::news_kind`'s shared case table gains the head
+  `tmux server lost at `); a `[tmm]` record that does not ring in each other lost room. The words
+  state facts and the person's act, never an imperative (agents read them as room background).
+- **Shown** by the app shell's one bar, a STANDING notice at the top (design-language.md § One bar),
+  on whatever page the app opens, read from `project_restore {loss}`: the record's one row, and
+  the plan only when a loss stands, so a healthy server answers from one meta read. No timer: the
+  shell reads at connect, on a server switch, and when the server's own `[tmm]` line arrives (a
+  loss told, a restore reported, a dismiss, which leaves a record line so every connected app's bar
+  leaves too). The notice belongs to the server it was read from: an answer that arrives after a
+  switch is dropped (ruling 211-8, validator-2's trace on 7eb4924b).
+  A cold start rings nothing (the notification centre keeps alerts received while the app is open);
+  the bar is what tells the person then. With no server the Hub still lists the declared projects,
+  not live: the gateway answers the pane listing of a server tmux confirms absent as an EMPTY
+  listing, by the one definition (`tmux::session_confirmed_absent`), and the client matches no tmux
+  text (ruling 211-20; before, every project vanished from the sidebar, measured on the rig). Any
+  other failure of the pane listing still rejects the list read, visibly, as before.
+- **The ONE action** is the existing manual restore (`tmm project restore --run`, or the bar's
+  Restore behind the confirm naming every project); its admission clears the record. The bar's
+  confirm is PINNED to the server, the loss and the names it shows (ruling 211-11): any change
+  closes it and sends nothing, and its run carries the loss (`loss_gen`) and the names it showed
+  (`loss_names`); the server refuses a run for a loss that no longer stands, or whose names are not
+  exactly the projects still down (ruling 211-16: a project brought up elsewhere posts no line and
+  the app has no timer, so only the server can know), naming the current list; the client then
+  closes the confirm and re-reads. **Dismiss** (`--dismiss`, the bar's Dismiss, no confirm: it
+  costs nothing) hides the notice and deletes nothing. The bar's read is a READ
+  (`restoreLoss`), owned by one `core/poll.ts` loader keyed by the bound server (ruling 211-14). Nothing is restored
+  without the person's act: a same-boot loss may be their own `kill-server`.
+- **Not fixed here:** after the action, agents on pi, omp, kiro and codex come back HELD until a
+  person types into each pane (#220), and lines held during a hold are lost on a stop (#219).
+
+Pinned by `projects::restore_loss::tests` (the edge once per loss and boot; a killed server PROCESS
+rings once naming both projects with a record in the other room, by the bar and the CLI; a person's
+down gives no notice; a record not told is told by the next tick and never twice; a run clears the
+loss and a second run after it makes nothing new; a kill and a new server between two ticks is
+told; a bare server keeps what was lost and Restore brings both back; an `up` of one lost project
+leaves the other named and Restore brings only it; the notice ends when nothing lost is down; the
+bar's read answers no loss from the record; an earlier boot's loss is not standing), `server::server_loss_tests` (with no server the room, the Dashboard
+read and the restore's show answer), `rooms::tests::news_kind_is_one_rule`,
+`Hub.no-server.mount.test.ts` and `ShellNotice.mount.test.ts`.
+
 ### An adopted session's workspace is where it was made, not where a pane is now (2026-10-19, #421)
 
 `session_workspace` answers `#{session_path}` when that is an existing

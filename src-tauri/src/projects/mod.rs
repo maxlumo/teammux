@@ -41,6 +41,7 @@ pub mod registry;
 pub mod restore;
 pub mod restore_hold;
 pub mod restore_run;
+pub mod restore_loss;
 pub mod review;
 pub mod rooms;
 pub mod scratch;
@@ -62,7 +63,7 @@ pub use managed::{agent_remove, team_remove, team_remove_preview, deliver_chat_l
 #[cfg(unix)]
 pub use managed::tighten_existing;
 pub use skills::{managed_skills_dir, mcp_delete, mcp_list, mcp_save, seed_builtin_skills, skill_delete, skill_file, skill_files, skill_import, skill_load, skill_read, skill_refresh, skill_save, skills_list};
-pub use capture::{SESSION_SETTLE_SECS, capture_loop, capture_once};
+pub use capture::{SESSION_SETTLE_SECS, agent_sessions, capture_loop, capture_once, set_agent_sessions};
 pub use projects::{Refused, adopt, auto_adopt_once, create, delete, down, list, mark_agent_stopped, project_for_session, resolve_session, Resolved, close_window, record_session_kill, rename, set_archived, set_autostart, start_permit, up, up_agent, StartPermit};
 
 use std::path::PathBuf;
@@ -91,23 +92,6 @@ pub(super) fn db_path() -> PathBuf {
 }
 
 static STORE: OnceLock<Mutex<Store>> = OnceLock::new();
-
-/// Where agent conversation ids come from, installed once by the server (the
-/// notification hub). Unset in tests and on a server without hooks, in which
-/// case restored agents fall back to a directory-scoped resume.
-static SESSIONS: OnceLock<std::sync::Arc<dyn capture::AgentSessions + Send + Sync>> =
-    OnceLock::new();
-
-pub fn set_agent_sessions(sessions: std::sync::Arc<dyn capture::AgentSessions + Send + Sync>) {
-    let _ = SESSIONS.set(sessions);
-}
-
-fn agent_sessions() -> &'static (dyn capture::AgentSessions + Send + Sync) {
-    match SESSIONS.get() {
-        Some(s) => s.as_ref(),
-        None => &capture::NoSessions,
-    }
-}
 
 /// Run `f` against the process-wide store, opening it on first use. Errors are
 /// returned rather than panicking so a broken database degrades to "the
@@ -440,7 +424,7 @@ pub(crate) mod tests {
             .collect();
         assert_eq!(
             fns,
-            ["now", "db_path", "set_agent_sessions", "agent_sessions", "with_store", "open_once", "digest", "slug", "basename", "canonical"],
+            ["now", "db_path", "with_store", "open_once", "digest", "slug", "basename", "canonical"],
             "a family function is back in the facade"
         );
         let lines = body.lines().count();

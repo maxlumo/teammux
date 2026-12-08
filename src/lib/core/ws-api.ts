@@ -357,6 +357,13 @@ export function createWsApi(connection: Connection) {
    * `projectArchive` is the reversible "hide it" verb; this one is not. */
   const projectDelete = (id: string) => call('project_delete', { id });
   const projectAutostart = (id: string, autostart: boolean) => call('project_autostart', { id, autostart });
+  /** The restore's manual door (board #422 round 4; its UI door, board #211): `run` restores what the
+   * evidence names now, `dismiss` clears a same-boot loss notice and keeps the evidence, `show` reads. */
+  const projectRestore = (action: 'show' | 'run' | 'dismiss', lossGen?: number, lossNames?: string[]) =>
+    call<Record<string, unknown>>('project_restore', { action, ...(lossGen === undefined ? {} : { loss_gen: lossGen }), ...(lossNames ? { loss_names: lossNames } : {}) });
+  /** The app shell's bar reads a standing loss here (board #211): a READ, so a server frozen on its
+   * storage still shows it; one meta row when nothing is lost. */
+  const restoreLoss = () => call<Record<string, unknown>>('project_restore', { action: 'loss' });
   /** `re` (board #290): the id or seq of a message of this room to quote;
    * the server puts its quote token after the body's leading addresses. `expectTo` (board #112,
    * leader note 15 F4): a project page's post, delivered ONLY if the server resolves the body to
@@ -799,7 +806,7 @@ export function createWsApi(connection: Connection) {
     resizePane, setSocket, getBookmarks, saveBookmarks, getPrefs, setPref, fsCwd, fsList,
     fsStat, fsFindTail, fsRead, fsWrite, fsMkdir, fsDelete, fsRename, fsDownload, fsDownloadUrl,
     fsUploadBegin, fsUploadResume, fsUploadAbort, fsConvert, gitCmd, projectList, projectCreate, projectAdopt, projectUp,
-    projectDown, projectRename, projectArchive, projectDelete, projectAutostart, hubPost,
+    projectDown, projectRename, projectArchive, projectDelete, projectAutostart, projectRestore, restoreLoss, hubPost,
     hubCommand, hubLog, hubLogAround, hubSearch, hubFiles, hubMsgArchive, hubMsgRestore, hubMsgPurge, hubRooms,
     hubUnread, hubRead, systemStatus, hubArchive, hubAgents, boardList, boardCounts, askCounts, dashboard, hubAskList, hubAskAnswer, hubAskDismiss,
     boardGet, boardSave, boardNote, boardDelete, boardBlock, hubActivity, hubSpawn, hubSpawnTeam,
@@ -869,7 +876,7 @@ export const RPC_KIND = {
   fsUploadBegin: 'write', fsUploadResume: 'write', fsUploadAbort: 'write', fsConvert: 'read', gitCmd: 'write',
   projectList: 'read', projectCreate: 'write', projectAdopt: 'write', projectUp: 'write',
   projectDown: 'write', projectRename: 'write', projectArchive: 'write', projectDelete: 'write',
-  projectAutostart: 'write',
+  projectAutostart: 'write', projectRestore: 'write', restoreLoss: 'read',
   hubPost: 'write', hubCommand: 'write', hubLog: 'read', hubLogAround: 'read', hubSearch: 'read', hubFiles: 'read',
   hubMsgArchive: 'write', hubMsgRestore: 'write', hubMsgPurge: 'write',
   hubRooms: 'read', hubUnread: 'read', hubRead: 'write', systemStatus: 'read',

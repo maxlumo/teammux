@@ -99,6 +99,7 @@ const ROUND_ALLOWED: { file: string; match: string; why: string }[] = [
   { file: 'lib/projects/Projects.svelte', match: 'width: 7px; height: 7px', why: 'a dot' },
   { file: 'lib/terminal/Terminal.svelte', match: '.sel-handle::after', why: 'the selection handle dot' },
   { file: 'lib/ui/MediaRange.svelte', match: '.mr-thumb', why: 'the position bar\'s dot, painted from the fill\'s own --p (boards #453, #462)' },
+  { file: 'lib/app/ShellNotice.svelte', match: '.loss-dot', why: 'the standing loss notice\'s status dot (stateDotColor), a dot, not a button (board #211)' },
 ];
 
 test('no button is a circle or a capsule: full-round shapes are the listed non-buttons (board #218)', async () => {

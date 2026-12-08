@@ -1,4 +1,5 @@
 <script lang="ts">
+  import NoticeBar from './NoticeBar.svelte';
   // PWA install offer — browser-only banner inviting the user to install the
   // web UI as a standalone app.
   //
@@ -147,7 +148,7 @@
 </script>
 
 {#if visible}
-  <div class="install-banner" role="dialog" aria-label={t('installTitle')} bind:this={banner}>
+  <NoticeBar cls="install-banner" label={t('installTitle')} bind:element={banner}>
     <img class="install-icon" src="pwa-192.png" alt="" width="40" height="40" />
     <div class="install-body">
       <div class="install-title">{t('installTitle')}</div>
@@ -167,45 +168,12 @@
         {t('installLater')}
       </button>
     </div>
-  </div>
+  </NoticeBar>
 {/if}
 
 <style>
-  .install-banner {
-    position: fixed;
-    left: 50%;
-    transform: translateX(-50%);
-    bottom: calc(12px + var(--sab, 0px)); /* var(--sab): env() is 0 in the APK */
-    z-index: 200;
-    width: min(440px, calc(100vw / var(--ui-zoom, 1) - 24px));
-    box-sizing: border-box;
-    /* Its content WRAPS inside that width (board #387): the actions were a
-       fixed column beside the text, so a narrow banner (a phone at interface
-       scale 150%+, browser zoom 200%) squeezed the text to one word per line
-       and pushed Install / Not now past the window's edge. Now the text keeps
-       a readable measure and the actions move to their own line, at the end. */
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 12px;
-    padding: 12px 14px;
-    border-radius: 16px;
-    background: var(--nav-bg);
-    border: 1px solid var(--border);
-    box-shadow: 0 12px 40px rgba(0, 0, 0, 0.4);
-    backdrop-filter: blur(16px);
-    -webkit-backdrop-filter: blur(16px);
-    /* Its own keyframe rather than .appear-rise: the banner is centred BY a
-       translateX, so the rise has to carry that transform along. Tempo and
-       curve are the vocabulary's (motion.md: arrive decelerating on --t-move). */
-    animation: install-rise var(--t-move) ease-out;
-  }
-  @keyframes install-rise {
-    from { opacity: 0; transform: translateX(-50%) translateY(16px); }
-    to { opacity: 1; transform: translateX(-50%) translateY(0); }
-  }
+  /* The bar itself is ui/NoticeBar's (board #211): this file keeps only its content. */
   @media (prefers-reduced-motion: reduce) {
-    .install-banner { animation: none; }
     .install-btn, .install-dismiss { transition: none; }
   }
   .install-icon {

@@ -1825,6 +1825,27 @@ scope once and hands each tree its name through its scope (`ServerScope`
 `tag`, a live read). A page that computed its own "should I name the server"
 would drift from the others, which is the one thing a tag must not do.
 
+### One bar for a notice of the app or a server, two kinds (2026-12-08, board #211)
+
+The app has ONE bar for a notice that is not about one page: `ui/NoticeBar`, the PWA install
+banner's bar extracted unchanged (#387's width, wrap, surface, shadow and `--t-move` rise). It takes
+ONE property, its kind, and its role and place follow from it, so no other combination can be drawn:
+
+- an **offer** may be ignored and leaves by itself (the install offer): `role="dialog"`, at the
+  bottom. It may sit over the input, because it goes;
+- a **standing** notice stays until the person acts (a same-boot loss of the tmux server, #211;
+  #218's enrolment and clone notices): `role="alert"`, at the top, just under the page head
+  (`--sat + --page-head-h`), entering from the top edge with the same token mirrored. It covers no
+  page-head control and nothing at the bottom (composer, tab bar, the terminal's key bar), because
+  a notice that stays must not sit on what the person types into (measured at 390 on 4ece4313: the
+  bottom place lay on the composer and the tab bar).
+
+A standing notice always carries a dismiss that costs nothing, and it may lie over a page that
+has no head (the Terminal at 390: over a TUI's first rows, measured on 84b167bc), because a tap
+ends it and reserving its height would resize the pane and redraw every TUI under it. Never two
+bars at once: the app shell (`app/ShellNotice`) shows a standing notice and holds the offer back. Pinned by `ShellNotice.mount.test.ts` and `InstallPrompt.source.test.ts` (the bar's
+rules, read from `NoticeBar`).
+
 ### One back-to-tail control across scrolling records
 
 (board #49): Chat and Terminal both wear global `.to-tail` from app.css — 38px token-surface circle, quiet ink/accent hover, scale press, 44px `::before`, and the unread-ink (`--accent-ink`, board #322) `.news::after`; component-scoped `.to-bottom`/`.scroll-btn` rules may POSITION only (right/bottom/z), never redraw the box. The old Terminal glass square/span dot is retired.

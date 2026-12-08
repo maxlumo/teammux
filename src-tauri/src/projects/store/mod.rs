@@ -31,13 +31,16 @@ mod registry;
 mod restore;
 pub(crate) mod restore_batch;
 mod restore_hold;
+mod restore_loss;
 mod rooms;
+mod heal;
 mod schema; mod wakes;
 pub use activity::{person_paint_key, person_paint_prefix, ActivityRow, CommandHold, CommandLife, DeliveryRow, NewHeld, PromptRow, TurnFact, TurnFacts, GENERATION_REPLACED, REPLIED};
 pub use projects::{Project, Slot, SlotKind};
 pub use restore::{Checkpoint, CheckpointProject, CheckpointWindow, RestoreIntents, TmuxInstance};
 pub use restore_batch::{finished_word, settle, Batch, BatchOp, BatchProject, BatchRevision, BatchScan, BatchWindow, Finished, ProjectState, WindowState, NO_WINDOW, RELEASED};
 pub use restore_hold::{Hold, HoldPane, HoldStage, UNKNOWN_BOOT};
+pub use restore_loss::Loss;
 pub use registry::{RegAgent, RegMcp, RegSkill, RegTeam};
 pub use rooms::{FileRow, FilesPage, HubMsg, OnceLine, SearchPage, FILES_SCAN_CAP};
 pub use wakes::Wake; pub use backend_settings::{SaveRefused, SettingChange, SettingRow};
@@ -95,76 +98,6 @@ impl Store {
         Ok(store)
     }
 
-    /// Tables that must simply EXIST, created idempotently on every open.
-    ///
-    /// A version step is the right home for a schema change with data to carry
-    /// forward; `deliveries` has none — it holds only lines still waiting for
-    /// their echo, seconds to minutes old. What it does need is to be there even
-    /// when `user_version` LIES about it, which is not hypothetical: a binary
-    /// built from a tree where the version bump had landed and its migration
-    /// block had not stamps the database at the new version without the table,
-    /// and every later build then skips the step for ever (measured on this dev
-    /// host, 2026-08-29 — the watcher rebuilt in the seconds between the two
-    /// edits). The v13 step below still creates it for a database coming from
-    /// v12; this is the floor under both.
-    fn heal(&mut self) -> Result<(), String> {
-        // Additive Board state gets the same partial-build protection as
-        // deliveries below: never trust a version stamp more than the schema.
-        self.ensure_board_shape()?;
-        self.conn
-            .execute_batch(
-                "CREATE TABLE IF NOT EXISTS deliveries (
-                   id      INTEGER PRIMARY KEY AUTOINCREMENT,
-                   session TEXT NOT NULL,
-                   window  INTEGER NOT NULL,
-                   line    TEXT NOT NULL,
-                   ts      INTEGER NOT NULL,
-                   UNIQUE (session, window, line)
-                 );
-                 CREATE INDEX IF NOT EXISTS deliveries_session ON deliveries(session, window);
-                 CREATE TABLE IF NOT EXISTS hub_msgs (
-                   seq     INTEGER PRIMARY KEY AUTOINCREMENT,
-                   id      TEXT NOT NULL UNIQUE,
-                   ts      INTEGER NOT NULL,
-                   room    TEXT NOT NULL,
-                   sender  TEXT NOT NULL,
-                   to_json TEXT NOT NULL DEFAULT '[]',
-                   kind    TEXT NOT NULL DEFAULT 'msg',
-                   body    TEXT NOT NULL
-                 );
-                 CREATE INDEX IF NOT EXISTS hub_msgs_room_seq ON hub_msgs(room, seq);
-                 CREATE TABLE IF NOT EXISTS meta (
-                   key   TEXT PRIMARY KEY,
-                   value TEXT NOT NULL
-                 );",
-            )
-            .map_err(|e| format!("heal deliveries: {e}"))?;
-        // Board #120: a binary built between the v20 stamp and its migration
-        // block must still get the name columns (the v13 lesson, same floor).
-        self.ensure_activity_names()?;
-        self.ensure_delivery_names()?;
-        self.ensure_delivery_duplicates()?;
-        self.ensure_delivery_msg_ids()?;
-        self.ensure_input_mode()?;
-        self.ensure_delivery_held()?;
-        self.ensure_activity_requesters()?;
-        self.ensure_delivery_command()?;
-        self.ensure_delivery_ask_at()?;
-        self.ensure_delivery_verbatim()?; self.ensure_omp_tools()?; self.ensure_delivery_home()?; self.ensure_activity_answered_by()?;
-        self.ensure_wakes()?;
-        self.ensure_restore_holds()?;
-        self.ensure_hub_read()?; self.ensure_hub_asks()?; self.ensure_agent_names()?; self.ensure_backend_settings()?;
-        // Board #437: the capture tick asks which sessions hold a typed chat
-        // line not yet reported. Only those rows are in this index, so the
-        // tick never rescans warned, held or command rows. An index, not a
-        // shape: created idempotently on every open, no version step.
-        self.conn
-            .execute_batch(
-                "CREATE INDEX IF NOT EXISTS deliveries_unreported ON deliveries(session)
-                   WHERE warned = 0 AND held = 0 AND command = 0;",
-            )
-            .map_err(|e| format!("heal deliveries_unreported: {e}"))
-    }
 
     // ---- archived messages ----------------------------------------------
 
@@ -266,7 +199,7 @@ mod tests {
                 t.strip_prefix("fn ").map(|rest| rest.split('(').next().unwrap_or(rest))
             })
             .collect();
-        assert_eq!(fns, ["open", "open_memory", "init", "heal"], "a family method is back in the hub file");
+        assert_eq!(fns, ["open", "open_memory", "init"], "a family method is back in the hub file (heal lives in schema.rs, #211)");
         let lines = body.lines().count();
         assert!(lines <= 200, "store/mod.rs grew to {lines} lines; it holds the connection only");
     }

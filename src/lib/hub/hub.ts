@@ -1,5 +1,6 @@
 // Pure display logic for the Hub view — testable with node --test, no Svelte.
 import { PI_COMMANDS } from './pi-commands.ts';
+import { unconfirmedReport } from './alert-heads.ts';
 import type { HubAgent, HubActivityEvent } from '../core/ws.ts';
 import type { BackendCatalog } from '../core/agents.ts';
 import { ALL_TARGET, busyTargetsFor, targetMembers, targetTeam, teamRoot } from './hub-composer.ts';
@@ -431,14 +432,6 @@ export function newsKind(m: { from?: string; kind?: string; body?: string }): Ne
   const note = statusNote(m.body);
   if (note) return note.state === 'done' ? 'finished' : 'status';
   return 'reply';
-}
-
-/** `unconfirmed <name> — no confirmation was seen for …`: the exact head of
- * the server's own report (Rust `delivery::unconfirmed_line`, read by
- * `rooms::unconfirmed_report` with the same name class as `mentionTokens`),
- * never a line that merely mentions the word (board #437). */
-export function unconfirmedReport(line: string): boolean {
-  return /^unconfirmed [\p{Alphabetic}\p{N}_-]+ — no confirmation was seen for /u.test(line);
 }
 
 /** The read watermark of a room: the last read message's seq, and its ts (a

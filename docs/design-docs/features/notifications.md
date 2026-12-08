@@ -130,3 +130,10 @@ deduplication or cooldown. `hub/notifications.ts` is unchanged.
 **The LEVEL is three nested rungs**: Settings → Notifications → `done` (default since #333; board review/done and `[tmm done]`) ⊂ `replies` (every final reply addressed to you, #334) ⊂ `all` (plus `send --status` progress notes).
 
 **"谁完成了什么任务" is news**: `taskFinished()` — an agent's `[tmm] board #N … → review|done` line — passes the news gate alongside replies and `[tmm done]`, and `excerpt` renders it `#N → review · title`; a move to doing, a spawn, or the human's own move stay narration. The header lost the bell, and `.title-group` went from `flex: none` to `flex: 0 1 auto; min-width: 0` with `.path` at `flex-shrink: 1000` — the path yields first, the NAME second, the buttons never (a long name on a phone had pushed them off-screen). `systemNotify` prefers `ServiceWorkerRegistration.showNotification` (Android Chrome throws `Illegal constructor` on the page-level `new Notification`, so the PWA showed nothing), falls back to the constructor, tags per project so one room's burst replaces its tray card. Mute persists, one batch makes one cue + one Web Notification, and a rejected cue rolls back only its own cooldown claim (`lastCueAt === attemptTime`). This is running-page browser/PWA notification, not closed-app remote push; a backgrounded mobile webview receives no pushes; missing APIs fail soft.
+
+## A cold start rings nothing (board #211)
+
+The centre records alerts that arrive while the app is open (push or poll). An alert posted before
+the app opened (measured: the same-boot loss of the tmux server, on a cold start) is history, not
+news, so nothing rings. A notice that must reach the person on the next open is shown by the app
+shell's one bar as a STANDING notice instead (design-language.md § One bar).

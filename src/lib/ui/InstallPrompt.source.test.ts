@@ -14,7 +14,8 @@ const rule = (source: string, selector: string) =>
 
 test('the banner fits the window: its width comes from the viewport and its content wraps inside it (#387)', async () => {
   const source = await read('./InstallPrompt.svelte');
-  const banner = rule(source, '.install-banner');
+  // The bar is the shared atom since board #211 (ui/NoticeBar), unchanged.
+  const banner = rule(await read('./NoticeBar.svelte'), '.notice-bar');
   assert.match(banner, /width: min\(440px, calc\(100vw \/ var\(--ui-zoom, 1\) - 24px\)\);/u, 'never wider than the window, at any interface scale');
   assert.match(banner, /box-sizing: border-box;/u, 'the padding is inside that width');
   assert.match(banner, /flex-wrap: wrap;/u, 'a narrow banner wraps instead of pushing its actions out');

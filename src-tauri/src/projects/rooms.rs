@@ -221,7 +221,8 @@ pub fn room_latest() -> serde_json::Value {
 /// says is a reply (notifications.md's levels, unchanged). The server's own
 /// unconfirmed report (board #437) is an `Alert`: the one system line a
 /// person must hear about, because for a self-wake nobody else is told; it
-/// rings at every level, like a finished task.
+/// rings at every level, like a finished task. So is the one line of a
+/// same-boot server loss (`restore_loss::HEAD`, board #211): one ring per loss.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NewsKind {
     None,
@@ -258,7 +259,7 @@ pub fn news_kind(sender: &str, kind: &str, body: &str) -> NewsKind {
         return NewsKind::Ask;
     }
     if let Some(line) = SYS_MARKERS.iter().find_map(|m| body.strip_prefix(m)) {
-        if sender == crate::projects::delivery::NOTICE_SENDER && unconfirmed_report(line) {
+        if sender == crate::projects::delivery::NOTICE_SENDER && (unconfirmed_report(line) || line.starts_with(crate::projects::restore_loss::HEAD)) {
             return NewsKind::Alert;
         }
         return if board_finished(line.trim()) { NewsKind::Finished } else { NewsKind::None };
@@ -542,6 +543,9 @@ mod tests {
             ("tmm", "msg", "[tmm] unconfirmed — no confirmation was seen for nobody", "none"),
             ("tmm", "msg", "[tmm] unconfirmed dev, I think", "none"),
             ("tmm", "msg", "[tmm] restored after a host reboot", "none"),
+            ("tmm", "msg", "[tmm] tmux server lost at 12:35 (this boot): teammux (4 windows, 2 agents: builder, validator). Nothing was restarted; nothing is restored until a person asks, with Restore on the app's notice bar or `tmm project restore --run`.", "alert"),
+            ("tmm", "msg", "[tmm] the tmux server was lost at 12:35 (this boot); this project was not restarted (the notice is in teammux's room)", "none"),
+            ("lead", "msg", "[tmm] tmux server lost at 12:35 (this boot): quoted by an agent", "none"),
             ("lead", "ask", "@human [ask] Which layout?\nA · own row (recommended)", "ask"),
             ("lead", "ask", "@human [ask] a question with [tmm status running] in it", "ask"),
             ("human", "ask", "@human [ask] the person never asks", "none"),

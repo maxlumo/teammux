@@ -87,7 +87,7 @@ pub struct RestoreIntents {
 
 const CHECKPOINT: &str = "restore_checkpoint:";
 const CHECKPOINT_PREV: &str = "restore_checkpoint_prev:";
-const DOWN: &str = "project_down:";
+pub(super) const DOWN: &str = "project_down:";
 const STOPPED: &str = "slot_stopped:";
 const INTENT_SEQ: &str = "restore_intent_seq";
 
@@ -298,6 +298,8 @@ fn write_checkpoint(tx: &rusqlite::Transaction<'_>, socket: &str, mut cp: Checkp
     // (orchestrator's F4 decision): tmux dying in the last tick before a
     // reboot must not erase what was up. A tick that sees a server again
     // makes the kept one stale.
+    // Board #211: a same-boot loss of the server is decided here, from the checkpoint this one replaces.
+    super::restore_loss::record_if_lost(tx, socket, prev_cp.as_ref(), &cp)?;
     let kept = format!("{CHECKPOINT_PREV}{socket}");
     match (&cp.tmux, prev_cp) {
         (None, Some(last)) if last.tmux.is_some() => {

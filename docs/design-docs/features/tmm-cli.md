@@ -126,7 +126,7 @@ tmm spawn --team <team> [--brief <text>]     start a configured team (all member
 tmm project list                     ● live / ○ down, session + path
 tmm project create <path> [--name n] [--session s] [--with-agent <backend>]
 tmm project up|down|archive|unarchive|delete|rename <session>
-tmm project restore [--run|--abandon]   the reboot restore: show (reads only) |
+tmm project restore [--run|--abandon|--dismiss]   the restore: show (reads only; says a same-boot loss, #211) |
                                      run now (accepted, then background) | abandon
 
 # identity assets (central registry)

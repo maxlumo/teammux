@@ -667,7 +667,7 @@ pub fn admit_manual(socket: &str, boot_now: Option<&str>, include_autostart: boo
             return Ok(Admission { lease, batch: b, mode: "retry" });
         }
     }
-    let (latest, prev) = with_store(|s| Ok((s.checkpoint(socket)?, s.checkpoint_prev(socket)?)))?;
+    let (latest, prev) = super::restore_loss::checkpoints(socket)?; // #211: a standing loss's own evidence
     let Some(cp) = restore::evidence(latest.as_ref(), prev.as_ref()) else {
         return Err("no checkpoint for this tmux socket yet; nothing was run".into());
     };
@@ -889,7 +889,7 @@ pub fn show(socket: &str, boot_now: Option<&str>, enabled: bool, include_autosta
         out["source"] = "last".into();
         out["batch"] = batch_view(&b);
     } else {
-        let (latest, prev) = with_store(|s| Ok((s.checkpoint(socket)?, s.checkpoint_prev(socket)?)))?;
+        let (latest, prev) = super::restore_loss::checkpoints(socket)?;
         match restore::evidence(latest.as_ref(), prev.as_ref()) {
             Some(cp) => {
                 let plan = restore::plan(cp, &declared()?, &with_store(|s| s.restore_intents())?, include_autostart, &restore::LiveFacts);
@@ -929,9 +929,9 @@ pub fn restore_rpc(action: &str) -> Result<serde_json::Value, String> {
     let boot = restore::boot_id();
     let enabled = crate::config::restore_on_start();
     match action {
-        "show" => show(&socket, boot.as_deref(), enabled, true),
+        "show" => super::restore_loss::shown(show(&socket, boot.as_deref(), enabled, true), &socket),
         "run" => {
-            let a = admit_manual(&socket, boot.as_deref(), true)?;
+            let a = super::restore_loss::admitted(admit_manual(&socket, boot.as_deref(), true)?, &socket);
             let reply = serde_json::json!({ "accepted": true, "mode": a.mode, "batch": a.batch.batch, "attempt": a.batch.attempt, "items": batch_view(&a.batch) });
             let inputs = RunInputs { socket, enabled, boot_now: boot, include_autostart: true };
             spawn_schedule(inputs, Start::Pass(a.lease, a.batch));
@@ -941,7 +941,7 @@ pub fn restore_rpc(action: &str) -> Result<serde_json::Value, String> {
             Some(batch) => serde_json::json!({ "abandoned": true, "batch": batch }),
             None => serde_json::json!({ "abandoned": false, "reason": "no restore is open" }),
         }),
-        other => Err(format!("unknown restore action '{other}' (show, run or abandon)")),
+        other => super::restore_loss::rpc(other, &socket, || super::restore_loss::shown(show(&socket, boot.as_deref(), enabled, true), &socket)),
     }
 }
 
@@ -1122,7 +1122,7 @@ fn plan_batch(socket: &str, boot_now: Option<String>, cp: &super::store::Checkpo
     }))
 }
 
-fn declared() -> Result<Vec<restore::Declared>, String> {
+pub(crate) fn declared() -> Result<Vec<restore::Declared>, String> {
     with_store(|s| {
         let mut out = Vec::new();
         for project in s.list_projects(true)? {

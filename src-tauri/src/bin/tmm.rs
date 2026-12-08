@@ -28,6 +28,11 @@ use tokio_tungstenite::tungstenite::Message;
 mod backends_text;
 #[path = "tmm/dashboard_cmd.rs"]
 mod dashboard_cmd;
+#[path = "tmm/restore_loss_text.rs"]
+mod restore_loss_text;
+#[path = "tmm/restore_text.rs"]
+mod restore_text;
+use restore_text::restore_text;
 #[cfg(test)]
 use backends_text::{backends_text, models_text};
 #[path = "tmm/backends_cmd.rs"]
@@ -215,9 +220,9 @@ USAGE (human or agent — self-management):
   tmm project down <session>          kill the session, keep the declaration
   tmm project archive <session>       remove from projects (session survives)
   tmm project unarchive <session>     bring an archived project back to the list
-  tmm project restore [--run|--abandon]   after a host reboot: show what would come back and
-                                      why (reads only); --run starts it now (in the background);
-                                      --abandon closes an open restore, touching no window
+  tmm project restore [--run|--abandon|--dismiss]   show what would come back and why, and a
+                                      lost server (reads only); --run starts it now (background);
+                                      --abandon closes an open restore; --dismiss clears a loss notice
   tmm registry list                   centrally-defined agents
   tmm teams list                      configured agent teams (members + roles, and each rev)
   tmm teams save --name <n> --def '<members json>' [--description <text>] [--base <rev>]
@@ -1696,14 +1701,14 @@ async fn main() {
             // a flag it only reads; `--run` is accepted under the restore
             // lock and runs in the gateway's background; `--abandon` closes
             // the open batch and writes nothing in tmux.
-            let (run, abandon) = (flags.contains_key("run"), flags.contains_key("abandon"));
-            if run && abandon {
-                fail(EXIT_USAGE, "project restore takes --run or --abandon, not both");
+            let (run, abandon, dismiss) = (flags.contains_key("run"), flags.contains_key("abandon"), flags.contains_key("dismiss"));
+            if [run, abandon, dismiss].iter().filter(|f| **f).count() > 1 {
+                fail(EXIT_USAGE, "project restore takes one of --run, --abandon or --dismiss");
             }
             if rest.len() > 1 {
-                fail(EXIT_USAGE, "project restore takes no session: it restores what the last checkpoint saw (tmm project restore [--run|--abandon])");
+                fail(EXIT_USAGE, "project restore takes no session: it restores what the last checkpoint saw (tmm project restore [--run|--abandon|--dismiss])");
             }
-            let action = if run { "run" } else if abandon { "abandon" } else { "show" };
+            let action = if run { "run" } else if abandon { "abandon" } else if dismiss { "dismiss" } else { "show" };
             let r = rpc(&ctx, "project_restore", json!({ "action": action })).await;
             if ctx.json { println!("{r}"); } else { print!("{}", restore_text(action, &r)); }
         }
@@ -2302,71 +2307,6 @@ fn task_value(t: &tasks::Task) -> Value {
 /// one line per item (board #418 review P2-C). JSON keeps the original.
 fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-/// `tmm project restore`'s human text (board #422 round 4), from the RPC's
-/// answer: what a run starts from, each project and window with its state
-/// or plan and the reason, and what a `--run` / `--abandon` did.
-fn restore_text(action: &str, r: &Value) -> String {
-    let s = |v: &Value, k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
-    let why = |v: &Value| match v.get("reason").and_then(|x| x.as_str()) {
-        Some(w) if !w.is_empty() => format!(": {w}"),
-        _ => String::new(),
-    };
-    let mut out = String::new();
-    let batch_lines = |out: &mut String, b: &Value| {
-        for p in b.get("projects").and_then(|v| v.as_array()).into_iter().flatten() {
-            out.push_str(&format!("  {} ({}) — {}{}\n", s(p, "name"), s(p, "session"), s(p, "state"), why(p)));
-            for w in p.get("windows").and_then(|v| v.as_array()).into_iter().flatten() {
-                out.push_str(&format!("    {} — {}{}\n", s(w, "name"), s(w, "state"), why(w)));
-            }
-        }
-    };
-    match action {
-        "run" => {
-            out.push_str(&format!("✓ restore {} accepted ({}, attempt {}); it runs in the gateway's background — `tmm project restore` shows its progress\n", s(r, "batch"), s(r, "mode"), r["attempt"]));
-            batch_lines(&mut out, &r["items"]);
-        }
-        "abandon" => match r["abandoned"].as_bool() {
-            Some(true) => out.push_str(&format!("✓ restore {} abandoned; no window was touched\n", s(r, "batch"))),
-            _ => out.push_str(&format!("nothing to abandon: {}\n", s(r, "reason"))),
-        },
-        _ => {
-            let switch = if r["restore_on_start"].as_bool() == Some(true) { "on" } else { "off" };
-            out.push_str(&format!("restore on start: {switch} · boot {}\n", r["boot_id"].as_str().unwrap_or("unknown")));
-            match s(r, "source").as_str() {
-                source @ ("open" | "last") => {
-                    let b = &r["batch"];
-                    let which = if source == "open" { "open" } else { "last (closed)" };
-                    let closed = match b.get("closed").and_then(|x| x.as_str()) {
-                        Some(c) => format!(": {c}"),
-                        None => String::new(),
-                    };
-                    out.push_str(&format!("{which} restore {} (attempt {}){closed}\n", s(b, "batch"), b["attempt"]));
-                    batch_lines(&mut out, b);
-                }
-                "plan" => {
-                    let plan = &r["plan"];
-                    out.push_str("a --run would restore, from the latest checkpoint:\n");
-                    for p in plan.get("projects").and_then(|v| v.as_array()).into_iter().flatten() {
-                        let shells = if p["autostart_only"].as_bool() == Some(true) { " — shells only (autostart)" } else { "" };
-                        out.push_str(&format!("  {} ({}){shells}\n", s(p, "name"), s(p, "session")));
-                        for w in p.get("windows").and_then(|v| v.as_array()).into_iter().flatten() {
-                            out.push_str(&format!("    {} — {}\n", s(w, "name"), s(w, "kind")));
-                        }
-                        for w in p.get("skipped").and_then(|v| v.as_array()).into_iter().flatten() {
-                            out.push_str(&format!("    {} — not restored: {}\n", s(w, "name"), s(w, "text")));
-                        }
-                    }
-                    for p in plan.get("skipped").and_then(|v| v.as_array()).into_iter().flatten() {
-                        out.push_str(&format!("  {} — not restored: {}\n", s(p, "name"), s(p, "text")));
-                    }
-                }
-                _ => out.push_str(&format!("nothing to restore: {}\n", s(r, "reason"))),
-            }
-        }
-    }
-    out
 }
 
 /// `tmm skills load` as text (board #418): one header line (name ·
@@ -3040,7 +2980,7 @@ const VERB_FLAGS: &[VerbFlags] = &[
     VerbFlags { key: "project list", ctx: true, flags: &[] },
     VerbFlags { key: "project create", ctx: true, flags: &["name", "session", "with-agent"] },
     VerbFlags { key: "project rename", ctx: true, flags: &["name"] },
-    VerbFlags { key: "project restore", ctx: true, flags: &["run", "abandon"] },
+    VerbFlags { key: "project restore", ctx: true, flags: &["run", "abandon", "dismiss"] },
     VerbFlags { key: "project up", ctx: true, flags: &[] },
     VerbFlags { key: "project down", ctx: true, flags: &[] },
     VerbFlags { key: "project archive", ctx: true, flags: &[] },

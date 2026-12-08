@@ -279,14 +279,10 @@ fn dispatch(req: &Request, token: &str) -> Result<serde_json::Value, RpcError> {
         // when N grew beyond a handful. Single tmux call now returns
         // everything; client groups panes by session_name client-side.
         "list_sessions_with_panes" => {
-            let sessions = match tmux::list_sessions() {
-                Ok(v) => v,
-                Err(e) => return Err(RpcError::Internal(e)),
-            };
-            let panes = match tmux::list_all_panes() {
-                Ok(v) => v,
-                Err(e) => return Err(RpcError::Internal(e)),
-            };
+            // Board #211 (ruling 211-20): a server tmux confirms ABSENT is an empty listing, by the one
+            // definition (`tmux::session_confirmed_absent`); any other failure stays an error.
+            let sessions = absent_is_empty(tmux::list_sessions())?;
+            let panes = absent_is_empty(tmux::list_all_panes())?;
             let hidden = hidden_session();
             Ok(serde_json::json!({
                 "sessions": without_hidden(sessions, hidden.as_deref(), |s| &s.name),
@@ -748,7 +744,7 @@ fn handle_project_request(method: &str, p: &serde_json::Value) -> Result<serde_j
         "review_delete" => projects::review::delete(p),
         "review_feedback" => projects::review::feedback_rpc(p),
         // Board #422 round 4: the reboot restore's manual doors, one RPC.
-        "project_restore" => projects::restore_run::restore_rpc(p.get("action").and_then(|v| v.as_str()).unwrap_or("show")),
+        "project_restore" => projects::restore_loss::pinned_rpc(p.get("action").and_then(|v| v.as_str()).unwrap_or("show"), p.get("loss_gen").and_then(|v| v.as_u64()), p.get("loss_names").and_then(|v| serde_json::from_value(v.clone()).ok())),
         "project_down" => need_id("id").and_then(|id| projects::down(&id)),
         // The name is a label, so this touches nothing else: the session stays
         // the project's identity and the chat room keeps its key.
@@ -859,6 +855,17 @@ pub(super) fn handle_unsubscribe(params: &serde_json::Value, subs: &mut HashMap<
     };
     subs.remove(target);
     Response::ok(None, serde_json::json!({ "unsubscribed": target }))
+}
+
+
+/// A listing of a server tmux confirms absent is empty; any other failure is the RPC's error
+/// (board #211, ruling 211-20: the client matches no tmux text).
+fn absent_is_empty<T>(listed: Result<Vec<T>, String>) -> Result<Vec<T>, RpcError> {
+    match listed {
+        Ok(v) => Ok(v),
+        Err(e) if tmux::session_confirmed_absent(&e) => Ok(Vec::new()),
+        Err(e) => Err(RpcError::Internal(e)),
+    }
 }
 
 #[cfg(test)]
@@ -1217,5 +1224,23 @@ mod tests {
             let _ = crate::projects::teams_delete(&team);
         }
         assert!(call("teams_list", json!({})).error.is_none());
+    }
+}
+
+#[cfg(test)]
+mod absent_listing_tests {
+    use super::*;
+
+    #[test]
+    fn a_confirmed_absent_server_is_an_empty_listing_and_any_other_failure_stays_an_error() {
+        for absent in [
+            "tmux error: no server running on /tmp/tmux-1000/default",
+            "tmux error: error connecting to /tmp/tmux-1000/default (No such file or directory)",
+            "tmux error: can't find session: x",
+        ] {
+            assert_eq!(absent_is_empty::<u8>(Err(absent.into())).unwrap(), Vec::<u8>::new(), "{absent}");
+        }
+        assert!(absent_is_empty::<u8>(Err("tmux error: error connecting to /tmp/tmux-1000/default (Permission denied)".into())).is_err());
+        assert_eq!(absent_is_empty(Ok(vec![1u8])).unwrap(), vec![1]);
     }
 }
