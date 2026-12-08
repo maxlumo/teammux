@@ -14,6 +14,8 @@ mod hub_rpc;
 #[cfg(all(unix, not(any(target_os = "android", target_os = "ios"))))]
 mod page_rpc;
 mod rpc;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod backend_settings_rpc;
 mod connection;
 mod dispatch;
 pub mod client_ip;
@@ -54,9 +56,16 @@ pub type NotificationHub = Arc<AgentNotificationHub>;
 /// needs one refuses the write instead of saving a label nobody acts on. The
 /// phone's server has no Hub, so it announces none.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-pub(crate) const LOGIN_CAPS: &[&str] = &["board_dispatch", "board_notify", "spawn_join", "agent_team", "hub_files", "mcp_masked", "backends_check", "board_blocks", "board_agreement", "command_when_idle", "omp_tools", "asks", "dashboard", "dashboard_page", "path_find", "page_actions", "team_rev"];
+pub(crate) const LOGIN_CAPS: &[&str] = &["board_dispatch", "board_notify", "spawn_join", "agent_team", "hub_files", "mcp_masked", "backends_check", "board_blocks", "board_agreement", "command_when_idle", "omp_tools", "asks", "dashboard", "dashboard_page", "path_find", "page_actions", "team_rev", "backend_settings"];
 #[cfg(any(target_os = "android", target_os = "ios"))]
 pub(crate) const LOGIN_CAPS: &[&str] = &[];
+
+/// The caps a login answer announces (board #207, ruling 207-4): `backend_settings` only to a login that is
+/// encrypted (E2E) or came through the local socket, so a client on a plain connection never has a door to
+/// send a key through. The server's own refusal of such a write stays as the last guard.
+pub(crate) fn login_caps(confidential: bool) -> Vec<&'static str> {
+    LOGIN_CAPS.iter().copied().filter(|c| confidential || *c != "backend_settings").collect()
+}
 
 /// The capability a definition save needs (`tmm registry save`, `tmm teams save`): one whose
 /// JSON names `omp_tools` needs a server that keeps it (board #72), since an older one drops the

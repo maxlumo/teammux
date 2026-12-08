@@ -9,7 +9,7 @@ use super::registry::{DEFAULT_DSH_SYSTEM, DEFAULT_KIMI_SYSTEM, DEFAULT_OMP_SYSTE
 
 /// Bumped when the schema changes; `migrate` is the only place that knows the
 /// steps. Stored in SQLite's own `user_version` pragma.
-const SCHEMA_VERSION: i64 = 43;
+const SCHEMA_VERSION: i64 = 44;
 
 impl Store {
     /// Ensure the durable half of Board editability exists, then
@@ -829,6 +829,11 @@ impl Store {
             // from the hook's own envelope. One nullable column, added only when absent; every existing
             // row reads NULL and counts for nothing. Inside the ladder, foreign keys off (non-negotiable 9).
             self.ensure_activity_answered_by()?;
+        }
+        if version < 44 {
+            // v44 (board #207): the backend settings, their revisions, and the revision an answer ran under.
+            // Additive; inside the ladder, foreign keys off (non-negotiable 9).
+            self.ensure_backend_settings()?;
         }
         Ok(())
     }

@@ -219,7 +219,8 @@ function send(payload) {{
   try {{
     const seq = nextSeq()
     // One envelope shape for both producers: `{{"tmm_seq":<digits>,…}}`.
-    const line = JSON.stringify({{ tmm_seq: Number(seq), ...payload }})
+    // The settings revision of THIS incarnation rides the line (board #207): a resend by a later shell keeps it.
+    const line = JSON.stringify({{ tmm_seq: Number(seq), tmm_settings_rev: process.env.TMM_SETTINGS_REV ?? null, ...payload }})
     // Older envelopes still unsent: this one queues behind them, never ahead
     // — kept, so it WILL be published in order (true: the shell must not
     // report it a second time).
@@ -545,9 +546,14 @@ function resendUnsent() {{
   const left = []
   for (const line of lines) {{
     let seq = ''
-    try {{ seq = String(JSON.parse(line).tmm_seq ?? '') }} catch {{}}
+    let rev = null
+    try {{ const o = JSON.parse(line); seq = String(o.tmm_seq ?? ''); rev = typeof o.tmm_settings_rev === 'string' ? o.tmm_settings_rev : null }} catch {{}}
+    // Published under the revision it was PRODUCED with (board #207), never this incarnation's.
+    const env = {{ ...process.env, TMM_HOOK_SEQ: seq }}
+    if (rev === null) delete env.TMM_SETTINGS_REV
+    else env.TMM_SETTINGS_REV = rev
     const r = left.length || !/^[0-9]+$/.test(seq) ? null : spawnSync('/bin/sh', ['-c', NOTIFY], {{
-      input: line, env: {{ ...process.env, TMM_HOOK_SEQ: seq }}, stdio: ['pipe', 'ignore', 'ignore'], timeout: HOOK_TIMEOUT_MS, killSignal: 'SIGKILL',
+      input: line, env, stdio: ['pipe', 'ignore', 'ignore'], timeout: HOOK_TIMEOUT_MS, killSignal: 'SIGKILL',
     }})
     if (!r || r.error || r.status !== 0) left.push(line)
   }}
@@ -626,7 +632,7 @@ export function apply(ctx, config) {{
             // Marked only once it is published: otherwise the shell reports it.
             if (send({{ hook_event_name: 'UserPromptSubmit', prompt: textOf(d.content), session_id: sid }}) && first) put('prompted', '')
             if (first && required && !process.env[required]) {{
-              put('stop.json', JSON.stringify({{ hook_event_name: 'Stop', session_id: sid, last_assistant_message: '', dsh_reason: 'error' }}))
+              put('stop.json', JSON.stringify({{ tmm_settings_rev: process.env.TMM_SETTINGS_REV ?? null, hook_event_name: 'Stop', session_id: sid, last_assistant_message: '', dsh_reason: 'error' }}))
               process.stderr.write(`${{required}} is not set\n`)
               process.exit(1)
             }}
@@ -663,7 +669,7 @@ export function apply(ctx, config) {{
           break
         }}
         case 'turn/end':
-          put('stop.json', JSON.stringify({{ hook_event_name: 'Stop', session_id: sid, last_assistant_message: reply, dsh_reason: d?.reason?.kind ?? '' }}))
+          put('stop.json', JSON.stringify({{ tmm_settings_rev: process.env.TMM_SETTINGS_REV ?? null, hook_event_name: 'Stop', session_id: sid, last_assistant_message: reply, dsh_reason: d?.reason?.kind ?? '' }}))
           steer?.turnEnd()
           break
       }}
@@ -985,8 +991,12 @@ _tmm_json() {{
 # say so); still running after 3 s it is killed. Non-zero = not published.
 _tmm_publish() {{
   setopt local_options no_monitor no_notify
-  local json=$1 seq=$2 pid i
-  print -r -- $json | TMM_HOOK_SEQ=$seq /bin/sh -c $_tmm_notify >/dev/null 2>&1 &
+  local json=$1 seq=$2 pid i rev
+  # The settings revision the envelope was PRODUCED under rides it (board #207): published with that, never ours.
+  rev=${{${{json#*\"tmm_settings_rev\":\"}}%%\"*}}
+  [[ $json == *'"tmm_settings_rev":"'* ]] || rev=
+  ( if [[ -n $rev ]]; then export TMM_SETTINGS_REV=$rev; else unset TMM_SETTINGS_REV; fi
+    print -r -- $json | TMM_HOOK_SEQ=$seq /bin/sh -c $_tmm_notify ) >/dev/null 2>&1 &
   pid=$!
   for (( i = 0; i < 60; i++ )); do
     if ! kill -0 $pid 2>/dev/null; then
@@ -1023,6 +1033,7 @@ _tmm_resend() {{
 # continues the plugin's (tmm/seq) and only rises, and rides the payload as
 # tmm_seq (the inbox drops what is not above its high-water mark).
 _tmm_send() {{
+  setopt local_options extended_glob
   local now last=0 json
   printf -v now '%.0f' $(( EPOCHREALTIME * 1000000 ))
   [[ -r $_tmm_state/seq ]] && last=$(<$_tmm_state/seq)
@@ -1030,6 +1041,11 @@ _tmm_send() {{
   (( now > last )) || now=$(( last + 1 ))
   print -r -- $now >| $_tmm_state/seq
   json="{{\"tmm_seq\":$now,${{1#\{{}}"
+  # A payload the run's plugin wrote (stop.json) carries its own revision; anything else is this shell's (board #207).
+  if [[ $1 == *'"tmm_settings_rev":'* ]]; then :
+  elif [[ -n ${{TMM_SETTINGS_REV-}} && $TMM_SETTINGS_REV == [a-z]##:[0-9]## ]]; then json="{{\"tmm_seq\":$now,\"tmm_settings_rev\":\"$TMM_SETTINGS_REV\",${{1#\{{}}"
+  elif [[ -n ${{TMM_SETTINGS_REV-}} ]]; then json="{{\"tmm_seq\":$now,\"tmm_settings_rev\":\"?\",${{1#\{{}}"
+  fi
   if _tmm_resend && _tmm_publish $json $now; then return 0; fi
   print -r -- $json >> $_tmm_state/unsent
 }}

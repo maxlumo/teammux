@@ -87,19 +87,21 @@ pub(crate) fn take_release_lines_for_test() -> Vec<String> { RELEASED.with(|r| r
 /// recorded on its row (`answered_by`), from the hook envelope's own `backend`. It qualifies only when it is
 /// `completed`, its reply is real text (`EndQuality::Said`, the proof `note_answered` already reads), it owes the
 /// room that reply, and a prompt of its turn is not a `/command` (ruling 202-2). A mark that cannot be written is
-/// no credit, never an error: the end itself is recorded as before.
-pub fn record_owing_end_by(session: &str, window: &str, kind: &str, quality: EndQuality, failure: Option<&str>, owes: bool, backend: &str) -> Option<i64> {
+/// no credit, never an error: the end itself is recorded as before. Board #207: with the settings revision the
+/// answering incarnation was LAUNCHED with, from the envelope's own stamp (`settings_rev`), never today's recipe.
+pub fn record_owing_end_by(session: &str, window: &str, kind: &str, quality: EndQuality, failure: Option<&str>, owes: bool, backend: &str, settings_rev: Option<&str>) -> Option<i64> {
     let row = record_owing_end(session, window, kind, quality, failure, owes);
     if let (Some(end), Some(b)) = (row.filter(|r| *r > 0), crate::backends::Backend::parse(backend)) {
         if kind == "completed" && quality == EndQuality::Said && owes && persists() {
-            let _ = queue(|s| s.mark_answered_by(session, window, end, b.name()));
+            let rev = crate::backends::settings::launched_revision(settings_rev, b.name());
+            let _ = queue(|s| s.mark_answered_by(session, window, end, b.name(), rev));
         }
     }
     row
 }
 
-/// Board #202: each backend's last answer, `Store::last_answers`; an unreadable store gives none (no credit).
-pub fn last_answers() -> Vec<(String, i64, String)> {
+/// Board #202: each backend's last answer per settings revision, `Store::last_answers`; an unreadable store gives none (no credit).
+pub fn last_answers() -> Vec<(String, i64, String, i64)> {
     if !persists() {
         return Vec::new();
     }

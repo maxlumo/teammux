@@ -188,7 +188,10 @@ pub(super) fn state_line(b: &Value) -> String {
             format!("tested {}: signed in per the CLI ({}){models}", at(basis), st(basis, "via"))
         }
         "ready" if st(basis, "kind") == "cli" => format!("signed in per the CLI ({})", st(basis, "via")),
+        // Board #207: the app's key reaches the launch.
+        "ready" if st(basis, "kind") == "app" => format!("credential: set in the app ({})", st(basis, "via")),
         "ready" => format!("credential: {}", st(basis, "via")),
+        "unverified" if st(basis, "code") == "app_beside_own" => format!("sign-in not verified ({}: {})", st(basis, "via"), reason_text("app_beside_own")),
         "unverified" => {
             let why = if st(basis, "via").is_empty() { reason_text(st(basis, "code")).to_string() } else { st(basis, "via").to_string() };
             format!("sign-in not verified ({why})")
@@ -313,6 +316,20 @@ mod tests {
         }
         let pi = t.lines().find(|l| l.starts_with("pi ")).unwrap();
         assert!(pi.starts_with("pi      ready      · installed 1.7.0 · last answered 20") && pi.ends_with(" by leader"), "{pi}");
+    }
+
+    /// Board #207: a key set in the app is said as such, and one beside the CLI's own sign-in as not verified.
+    #[test]
+    fn a_key_set_in_the_app_is_named_as_the_credential() {
+        let mut dsh = row("dsh", present("0.2.0-rc.2"), up("present", None, Some("DEEPSEEK_API_KEY"), "app", &[]));
+        dsh["state"] = json!("ready");
+        dsh["basis"] = json!({ "kind": "app", "via": "DEEPSEEK_API_KEY" });
+        let mut kiro = row("kiro", present("3.8.2"), up("unknown", Some("app_beside_own"), Some("kiro-cli sign-in (data.sqlite3)"), "app", &[]));
+        kiro["state"] = json!("unverified");
+        kiro["basis"] = json!({ "kind": "unverified", "via": "kiro-cli sign-in (data.sqlite3)", "code": "app_beside_own" });
+        let t = super::backends_text(&json!({ "backends": [dsh, kiro], "summary": { "ready": 1, "total": 2, "unverified": ["kiro"], "next": [] } }));
+        assert!(t.contains("dsh     ready      · installed 0.2.0-rc.2 · credential: set in the app (DEEPSEEK_API_KEY)\n"), "{t}");
+        assert!(t.contains("kiro    unverified · installed 3.8.2 · sign-in not verified (kiro-cli sign-in (data.sqlite3): a key is set in the app, and the CLI's own sign-in beside it may be used first; which one it uses was not measured)\n"), "{t}");
     }
 
     /// A check that could not run says so, a line measured elsewhere says where, and an older server keeps its words.

@@ -259,7 +259,7 @@ fn a_kept_test_is_bound_to_the_program_it_ran() {
     let refresh = || at_path(&prog);
     assert_eq!(decided(refresh(), Backend::Kiro, None)["state"], "test", "no Test kept");
     // A Test of stub A: signed in per the CLI, 24 models.
-    keep_test("kiro", Some(&prog), identity(&prog), &up("present", None, Some("builder_id"), "cli", &[]), &json!({ "state": "yes", "count": 24, "reason": null }), 1_796_640_000);
+    keep_test("kiro", Some(&prog), identity(&prog), &up("present", None, Some("builder_id"), "cli", &[]), &json!({ "state": "yes", "count": 24, "reason": null }), 1_796_640_000, Some(0));
     let r = decided(refresh(), Backend::Kiro, None);
     assert_eq!(four(&r), ("ready".into(), true, json!({ "kind": "tested", "at": 1_796_640_000, "signed_in": true, "via": "builder_id", "models": 24 }), "new_agent".into()));
     assert_eq!(decided(refresh(), Backend::Kiro, None)["state"], "ready", "an unchanged program keeps it");
@@ -267,31 +267,31 @@ fn a_kept_test_is_bound_to_the_program_it_ran() {
     std::fs::write(&prog, "#!/bin/sh\n# stub B, signed out, a different file\n").unwrap();
     assert_eq!(decided(refresh(), Backend::Kiro, None)["state"], "test", "replaced before the Refresh: forgotten");
     // A Test of the measured signed-out shape, then a row at ANOTHER path.
-    keep_test("kiro", Some(&prog), identity(&prog), &up("missing", Some("not_signed_in"), None, "cli", &[]), &json!({ "state": "yes", "count": 1, "reason": null }), 1_796_640_100);
+    keep_test("kiro", Some(&prog), identity(&prog), &up("missing", Some("not_signed_in"), None, "cli", &[]), &json!({ "state": "yes", "count": 1, "reason": null }), 1_796_640_100, Some(0));
     let r = decided(refresh(), Backend::Kiro, None);
     assert_eq!(four(&r), ("sign_in".into(), false, json!({ "kind": "tested", "at": 1_796_640_100, "signed_in": false, "code": "not_signed_in" }), "sign_in".into()));
     assert_eq!(r["next"]["line"], "kiro-cli login --use-device-flow");
     assert_eq!(decided(at_path(&dir.join("other-kiro-cli")), Backend::Kiro, None)["state"], "test", "another path: forgotten");
     // Not installed is install, whatever was kept.
-    keep_test("kiro", Some(&prog), identity(&prog), &up("missing", Some("not_signed_in"), None, "cli", &[]), &json!({}), 3);
+    keep_test("kiro", Some(&prog), identity(&prog), &up("missing", Some("not_signed_in"), None, "cli", &[]), &json!({}), 3, Some(0));
     assert_eq!(decided(row("kiro", missing(), up("unknown", Some("test_only"), None, "presence", &[])), Backend::Kiro, None)["state"], "install");
     assert_eq!(decided(refresh(), Backend::Kiro, None)["state"], "test", "and the not-installed row forgot it");
     // A newer Test that decided nothing, or ran no program it could name, forgets the older one.
-    keep_test("kiro", Some(&prog), identity(&prog), &up("present", None, Some("builder_id"), "cli", &[]), &json!({}), 4);
-    keep_test("kiro", Some(&prog), identity(&prog), &up("unknown", Some("cli_timeout"), None, "cli", &[]), &json!({}), 5);
+    keep_test("kiro", Some(&prog), identity(&prog), &up("present", None, Some("builder_id"), "cli", &[]), &json!({}), 4, Some(0));
+    keep_test("kiro", Some(&prog), identity(&prog), &up("unknown", Some("cli_timeout"), None, "cli", &[]), &json!({}), 5, Some(0));
     assert_eq!(decided(refresh(), Backend::Kiro, None)["state"], "test");
-    keep_test("kiro", Some(&prog), identity(&prog), &up("present", None, Some("builder_id"), "cli", &[]), &json!({}), 6);
-    keep_test("kiro", None, None, &up("present", None, Some("builder_id"), "cli", &[]), &json!({}), 7);
+    keep_test("kiro", Some(&prog), identity(&prog), &up("present", None, Some("builder_id"), "cli", &[]), &json!({}), 6, Some(0));
+    keep_test("kiro", None, None, &up("present", None, Some("builder_id"), "cli", &[]), &json!({}), 7, Some(0));
     assert_eq!(decided(refresh(), Backend::Kiro, None)["state"], "test");
     // Replaced WHILE the Test ran (reviewer, b6a45f6c): the identity taken before the probe is A's, the file now
     // is B: nothing is kept, so A's answer is never B's.
     std::fs::write(&prog, "#!/bin/sh\n# stub A again\n").unwrap();
     let before_probe = identity(&prog);
     std::fs::write(&prog, "#!/bin/sh\n# stub B, written while A's whoami ran\n").unwrap();
-    keep_test("kiro", Some(&prog), before_probe, &up("present", None, Some("builder_id"), "cli", &[]), &json!({}), 8);
+    keep_test("kiro", Some(&prog), before_probe, &up("present", None, Some("builder_id"), "cli", &[]), &json!({}), 8, Some(0));
     assert_eq!(decided(refresh(), Backend::Kiro, None)["state"], "test", "replaced during the Test: nothing kept");
     // A program whose identity could not be read before the probe keeps nothing either.
-    keep_test("kiro", Some(&prog), None, &up("present", None, Some("builder_id"), "cli", &[]), &json!({}), 9);
+    keep_test("kiro", Some(&prog), None, &up("present", None, Some("builder_id"), "cli", &[]), &json!({}), 9, Some(0));
     assert_eq!(decided(refresh(), Backend::Kiro, None)["state"], "test");
     forget_tests();
     let _ = std::fs::remove_dir_all(&dir);
@@ -327,7 +327,7 @@ fn a_check_that_could_not_look_neither_uses_nor_drops_the_kept_test() {
     let prog = dir.join("kiro-cli");
     std::fs::write(&prog, "#!/bin/sh\n# signed in\n").unwrap();
     let healthy = || row("kiro", json!({ "state": "present", "version": "3.8.2", "path": prog.display().to_string(), "reason": null }), up("unknown", Some("test_only"), None, "presence", &[]));
-    keep_test("kiro", Some(&prog), identity(&prog), &up("present", None, Some("builder_id"), "cli", &[]), &json!({ "state": "yes", "count": 1, "reason": null }), 1_796_650_561);
+    keep_test("kiro", Some(&prog), identity(&prog), &up("present", None, Some("builder_id"), "cli", &[]), &json!({ "state": "yes", "count": 1, "reason": null }), 1_796_650_561, Some(0));
     let basis = decided(healthy(), Backend::Kiro, None)["basis"].clone();
     assert_eq!(basis["kind"], "tested");
     let timed_out = decided(row("kiro", json!({ "state": "unknown", "reason": "check_timeout" }), up("unknown", Some("check_timeout"), None, "presence", &[])), Backend::Kiro, None);
@@ -366,7 +366,7 @@ fn a_test_right_after_an_install_is_kept_and_the_next_refresh_agrees() {
     let stale = decided(row("kiro", missing(), up("unknown", Some("test_only"), None, "presence", &[])), Backend::Kiro, None);
     assert_eq!(stale["state"], "install", "the Refresh before the install");
     std::fs::write(&prog, "#!/bin/sh\n# installed now, signed in\n").unwrap();
-    keep_test("kiro", Some(&prog), identity(&prog), &up("present", None, Some("builder_id"), "cli", &[]), &json!({ "state": "yes", "count": 3, "reason": null }), 1_796_660_000);
+    keep_test("kiro", Some(&prog), identity(&prog), &up("present", None, Some("builder_id"), "cli", &[]), &json!({ "state": "yes", "count": 3, "reason": null }), 1_796_660_000, Some(0));
     let t = test_row(Backend::Kiro, &prog, Some(&stale), None);
     assert_eq!((t["state"].clone(), t["basis"]["kind"].clone(), t["installed"]["state"].clone()), (json!("ready"), json!("tested"), json!("present")), "{t}");
     let next = decided(row("kiro", json!({ "state": "present", "version": "3.8.2", "path": prog.display().to_string(), "reason": null }), up("unknown", Some("test_only"), None, "presence", &[])), Backend::Kiro, None);

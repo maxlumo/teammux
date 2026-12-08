@@ -28,6 +28,7 @@
   import { rebaseTeam } from './team-rebase.ts';
   import { ERR_TEAM_STALE } from '../core/rpc-codes.ts';
   import BackendsSection from './BackendsSection.svelte';
+  import BackendSettings from './BackendSettings.svelte';
   import { FAILED_MODELS, NO_MODELS, defaultLabel, readModels } from './models-view.ts';
   import { watchBackendsCap } from './backends-cap.svelte.ts';
   import { availabilityDot, customAgents, firstReport, harnessRows, isHarnessDefault, rowState, settleAvailability, stateDot, stateWordKey, unavailableText } from './backends-view.ts';
@@ -155,6 +156,7 @@
   const editingWhy = $derived(listedEditing && listedEditing.backend === editing.backend ? unavailableText(listedEditing, t) : '');
   // One editor at a time across the three kinds.
   let moreOpen = $state(false); // a harness editor's persona/skills/MCP fold (board #203)
+  let harnessCard = $state(null); // the harness card, for the one Refresh after a settings save (board #207)
   let editingSkill = $state(null);
   let skillIsNew = $state(false);
   let editingMcp = $state(null);
@@ -1455,8 +1457,11 @@
         {#if harnessDefault}
           <!-- Board #90: a harness is its readiness and its default definition,
                on one page: this harness's facts, then the definition. -->
-          <BackendsSection runtime={guardOwner} active={harnessActive} cap={backendsCap.state} head={false} only={editing.backend}
+          <BackendsSection bind:this={harnessCard} runtime={guardOwner} active={harnessActive} cap={backendsCap.state} head={false} only={editing.backend}
             onReport={(r) => { readiness = r; void reload(); }} icon={backendIcon} onNewAgent={(b) => startEdit(null, b)} />
+          <!-- Board #207: the keys set in the app, under the card and above the model fields. -->
+          <BackendSettings runtime={guardOwner} backend={editing.backend} compact={compactViewport}
+            row={readiness?.backends?.find((b) => b.name === editing.backend) ?? null} onSaved={() => harnessCard?.refresh()} />
         {/if}
 
         <label class="config-field"><span class="config-field-label">{t('agentsName')}</span>

@@ -95,6 +95,7 @@ const REASON_KEY: Record<string, string> = {
   cli_lost: 'backendsReasonCliLost',
   path_unreadable: 'backendsReasonPathUnreadable',
   env_unset: 'backendsReasonEnvUnset',
+  app_beside_own: 'backendsReasonAppBesideOwn',
   no_auth: 'backendsReasonNoAuth',
   no_auth_json: 'backendsReasonNoAuthJson',
   auth_unreadable: 'backendsReasonAuthUnreadable',
@@ -270,6 +271,7 @@ export type Basis =
   | { kind: 'none_found'; via: string | null }
   | { kind: 'cli'; via: string | null }
   | { kind: 'credential'; via: string | null }
+  | { kind: 'app'; via: string | null }
   | { kind: 'answered'; at: number; agent: string }
   | { kind: 'tested'; at: number; signed_in: boolean; via: string | null; models: number | null; code: string | null }
   | { kind: 'unverified'; via: string | null; code: string | null }
@@ -297,7 +299,7 @@ function readBasis(b: unknown): Basis | null {
   switch (o.kind) {
     case 'reason': case 'signed_out': return str(o.code) ? { kind: o.kind, code: o.code } : null;
     case 'env_missing': return strList(o.names) ? { kind: 'env_missing', names: o.names } : null;
-    case 'none_found': case 'cli': case 'credential': return via === undefined ? null : { kind: o.kind, via };
+    case 'none_found': case 'cli': case 'credential': case 'app': return via === undefined ? null : { kind: o.kind, via };
     case 'answered': return typeof o.at === 'number' && Number.isFinite(o.at) && str(o.agent) ? { kind: 'answered', at: o.at, agent: o.agent } : null;
     case 'tested': {
       // #202 ruling 202-3: the server's kept Test, dated.

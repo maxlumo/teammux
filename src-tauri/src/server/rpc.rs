@@ -247,6 +247,10 @@ fn dispatch(req: &Request, token: &str) -> Result<serde_json::Value, RpcError> {
             crate::backends::readiness::check(p.get("test").and_then(|t| t.as_str())).map_err(RpcError::InvalidParams)
         }
 
+        // ---- backend settings (board #207): names and revisions out, a value only in, never back.
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        m if super::backend_settings_rpc::METHODS.contains(&m) => super::backend_settings_rpc::dispatch(m, p),
+
         // ---- server system vitals (board #56) ------------------------------
         // Desktop-only like the project_* methods: the sampler is not
         // compiled for Android/iOS (a phone is a client of a desktop server),

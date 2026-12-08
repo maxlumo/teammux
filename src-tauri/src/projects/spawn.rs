@@ -282,7 +282,7 @@ fn launch_window(req: &SpawnRequest, workspace: &str, def: &RegAgent, window_nam
         super::restore_hold::Launch::NoHold => String::new(),
         super::restore_hold::Launch::Replaced(l) => format!("TMM_LAUNCH={l} "),
     };
-    let full = format!("{launch}{} {}", prefix, launch_cmd);
+    let full = format!("{launch}{} {}", prefix, crate::backends::settings::wrap(&launch_cmd, &def.backend, &home)?);
     // NEVER send the full line via send-keys — see team/launch.rs: tty shims
     // swallow bursts ≳2KB. Source a script instead.
     let script = shared::write_launch_script(&home, window_name, &full)?;
@@ -1575,6 +1575,7 @@ impl LaunchRecipe<'_> {
         if !self.from_member.is_empty() {
             fresh["from_member"] = json!(self.from_member);
         }
+        let settings_rev = crate::backends::settings::recipe_revision(self.backend)?; // board #207: the revision, never a value
         super::recipe::update_in(section, |slot| {
             let mut next = fresh;
             if let (Some(Value::Object(old)), Value::Object(new)) = (slot.as_ref(), &mut next) {
@@ -1587,7 +1588,7 @@ impl LaunchRecipe<'_> {
                     new.entry(k.clone()).or_insert_with(|| v.clone());
                 }
             }
-            *slot = Some(next);
+            *slot = Some(crate::backends::settings::stamp(next, settings_rev));
         })
     }
 
@@ -1619,11 +1620,8 @@ fn resume_command(cmd: &str, backend: &str, session_id: Option<&str>, home: Opti
 /// switch. `None` (never observed) reads the id as before.
 pub fn relaunch_line(project_path: &str, window_name: &str, session_id: Option<&str>, observed: Option<&str>) -> Result<Option<String>, String> {
     let Some((cmd, backend, env, home)) = recipe_parts(project_path, window_name)? else { return Ok(None) };
-    if observed.is_some_and(|o| o != backend) {
-        return Ok(Some(with_env(&env, &cmd)));
-    }
-    let cmd = resume_command(&cmd, &backend, session_id, Some(&home), window_name);
-    Ok(Some(with_env(&env, &cmd)))
+    let cmd = if observed.is_some_and(|o| o != backend) { cmd } else { resume_command(&cmd, &backend, session_id, Some(&home), window_name) };
+    Ok(Some(with_env(&env, &crate::backends::settings::wrap(&cmd, &backend, &home)?)))
 }
 
 /// The strict relaunch for a restore after a reboot (board #422): the
@@ -1641,7 +1639,7 @@ pub fn relaunch_line_exact(project_path: &str, window_name: &str, session_id: &s
     let cmd = b
         .resume_exact(&cmd, session_id, Some(&home), window_name)
         .ok_or_else(|| format!("{window_name}: {backend} cannot resume exactly {session_id}: not an id it resumes, or no such conversation in {}; `tmm agent restart {window_name}` starts it without that id", home.display()))?;
-    Ok(with_env(&env, &cmd))
+    Ok(with_env(&env, &crate::backends::settings::wrap(&cmd, &backend, &home)?))
 }
 
 /// A recipe's command, backend, `K=V` env prefix and home — the ONE reader

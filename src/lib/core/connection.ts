@@ -57,6 +57,11 @@ function notYet(): RpcClientError {
   return Object.assign(new Error('not connected yet'), { code: 'DISCONNECTED' });
 }
 
+/** A sealed call on a socket without E2E (board #207): nothing was sent. */
+function notSealed(): RpcClientError {
+  return Object.assign(new Error('this connection is not encrypted, so a key is not sent over it; nothing was sent'), { code: 'NOT_SEALED' });
+}
+
 // One key per direction. Under the v1 handshake both fields hold the same key
 // (kept for old servers); under v2 they are distinct HKDF outputs, so the two
 // directions can never seal two frames under one (key, nonce) pair.
@@ -308,7 +313,12 @@ export interface Connection {
    * replacement comes only from the registry. Idempotent, and it touches no
    * other connection. */
   dispose(): void;
-  call<T = any>(method: string, params?: Record<string, unknown>, timeoutMs?: number): Promise<T>;
+  /** `sealed` (board #207): the frame is sent ONLY on an encrypted (E2E) socket; on a plain one the call is
+   * refused before anything is written, re-checked in the send step, so a reconnect or a downgrade between the
+   * check and the write cannot send it in clear. */
+  call<T = any>(method: string, params?: Record<string, unknown>, timeoutMs?: number, opts?: { sealed?: boolean }): Promise<T>;
+  /** Whether the current socket is logged in with E2E (board #207): a key may be typed only then. */
+  isSealed(): boolean;
   isConnected(): boolean;
   getMachineId(): string | null | undefined;
   getHostname(): string | null | undefined;
@@ -432,11 +442,15 @@ export function createConnection(): Connection {
    * is asked twice (board #502): on entry, before a cipher counter is spent, and again right
    * before the write, because the socket may have closed while the frame was encrypted. The
    * dial's own auth frames do not come here: they write the socket directly. */
-  function sendOnSocket(socket: AppSocket, message: string): Promise<void> {
+  function sendOnSocket(socket: AppSocket, message: string, sealed = false): Promise<void> {
     if (!socket._authed) return Promise.reject(notYet());
+    if (sealed && !socket._cipher) return Promise.reject(notSealed());
     const send = socket._sendQueue.then(async () => {
       if (!socket._authed) throw notYet();
+      // Board #207: checked again in the step that writes, on this very socket.
+      if (sealed && !socket._cipher) throw notSealed();
       const out = await encryptMsg(message, socket._cipher);
+      if (sealed && typeof out === 'string') throw notSealed();
       if (!socket._authed) throw notYet();
       if (ws !== socket || socket.readyState !== WebSocket.OPEN) {
         const error: RpcClientError = new Error('connection changed before send');
@@ -929,7 +943,11 @@ export function createConnection(): Connection {
     notifyDisconnect(reason || 'forced disconnect');
   }
 
-  function call<T = any>(method: string, params: Record<string, unknown> = {}, timeoutMs = RPC_TIMEOUT_MS): Promise<T> {
+  function isSealed(): boolean {
+    return !!ws && ws._authed && !!ws._cipher;
+  }
+
+  function call<T = any>(method: string, params: Record<string, unknown> = {}, timeoutMs = RPC_TIMEOUT_MS, opts: { sealed?: boolean } = {}): Promise<T> {
     if (disposed) return rejectDisposed<T>();
     return new Promise<T>((resolve, reject) => {
       if (!ws || ws.readyState !== WebSocket.OPEN) {
@@ -972,10 +990,10 @@ export function createConnection(): Connection {
         reject: (e) => { clearTimeout(timer); reject(e); },
       });
       const msg = JSON.stringify({ id, method, params });
-      sendOnSocket(socket, msg).catch((error) => {
+      sendOnSocket(socket, msg, !!opts.sealed).catch((error) => {
         pending.delete(id);
         clearTimeout(timer);
-        notifyDisconnect('RPC send lost its socket');
+        if (error?.code !== 'NOT_SEALED') notifyDisconnect('RPC send lost its socket');
         reject(error);
       });
     });
@@ -1053,7 +1071,7 @@ export function createConnection(): Connection {
   }
 
   return {
-    connect, disconnect, dispose, call, isConnected, getMachineId, getHostname, getBuild, getCaps, onCaps, whenCaps, url,
+    connect, disconnect, dispose, call, isSealed, isConnected, getMachineId, getHostname, getBuild, getCaps, onCaps, whenCaps, url,
     setOnDisconnect,
     addPaneOutputListener, removePaneOutputListener,
     addPaneClosedListener, removePaneClosedListener,

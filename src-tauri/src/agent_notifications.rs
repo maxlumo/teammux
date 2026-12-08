@@ -53,19 +53,19 @@ struct InboxEnvelope {
     backend: String,
     pane_id: String,
     payload: Value,
-    /// The tmux server the producer was running under, `socket,pid,start_time`,
-    /// written by the notify helper at production time (board #425). A pane id
-    /// only means something to the server instance that issued it; this is what
-    /// the consumer verifies it against. Absent from an older helper's envelope
-    /// (the legacy path), and treated as absent if it is not plain path
-    /// characters and digits.
+    /// The tmux server the producer was running under, `socket,pid,start_time`, written by the notify helper at
+    /// production time (board #425). A pane id only means something to the server instance that issued it; this is
+    /// what the consumer verifies it against. Absent from an older helper's envelope (the legacy path), and treated
+    /// as absent if it is not plain path characters and digits.
     #[serde(default)]
     tmm_tmux: Option<String>,
-    /// The launch uuid (`TMM_LAUNCH`) of the window incarnation that produced it,
-    /// written by the helper only when it is exactly a 36-character `[0-9a-f-]`
-    /// uuid. Top level, next to `backend` and `pane_id`, never inside
-    /// `payload`. Read against the pane's restore hold (board #422,
-    /// `restore_hold::attribute`).
+    /// The settings revision of the incarnation that PRODUCED it (board #207, ruling 207-1): `TMM_SETTINGS_REV`
+    /// as the helper found it (`<backend>:<digits>`, or `?`), absent when unset; `settings::launched_revision` reads it.
+    #[serde(default)]
+    settings_rev: Option<String>,
+    /// The launch uuid (`TMM_LAUNCH`) of the window incarnation that produced it, written by the helper only when it
+    /// is exactly a 36-character `[0-9a-f-]` uuid. Top level, next to `backend` and `pane_id`, never inside
+    /// `payload`. Read against the pane's restore hold (board #422, `restore_hold::attribute`).
     #[serde(default)]
     #[cfg_attr(any(target_os = "android", target_os = "ios"), allow(dead_code))]
     launch: Option<String>,
@@ -779,7 +779,7 @@ impl AgentNotificationHub {
             let quality = if failure.is_some() { crate::backends::EndQuality::Unknown } else { normalized.quality };
             // An owing end is a REQUIRED write (#67): under the numbered scope a failed INSERT publishes nothing in
             // memory either (no end edge, no end_commands): the turn stays busy, kept for a retry.
-            let record = || crate::projects::telemetry::record_owing_end_by(&session, &window, kind, quality, failure.as_deref(), post.is_some(), &envelope.backend);
+            let record = || crate::projects::telemetry::record_owing_end_by(&session, &window, kind, quality, failure.as_deref(), post.is_some(), &envelope.backend, envelope.settings_rev.as_deref());
             // A replayed Stop for an end that still owes is THAT end's retry (#193): no second end; `retry_end` fences it.
             let retry = owed.map(|end| crate::projects::telemetry::retry_end(&session, &window, end, post.is_some())).transpose().map_err(|e| Consume::Retain(format!("its owed end could not be retried ({e})")))?;
             let row = if let Some(retried) = retry { retried } else if post.is_some() && crate::projects::telemetry::persists() { crate::projects::telemetry::with_numbered(Some((&session, &window)), record) } else { record() };
@@ -1008,9 +1008,7 @@ esac
 # earlier made the killed watchdog delete $tmp and $tmp.probe from under the helper (an
 # envelope lost, or its start time). SIGKILL never ran the trap anyway.
 trap 'rm -f "$tmp" "$tmp.probe"' EXIT
-# The launch uuid of the window this hook runs in (board #422 H2): only a
-# 36-character [0-9a-f-] uuid is written, so no escaping is ever needed; anything
-# else leaves the field out.
+# The launch uuid of the window this hook runs in (board #422 H2): only a 36-character [0-9a-f-] uuid is written, so no escaping is ever needed; anything else leaves the field out.
 launch=
 case "${{TMM_LAUNCH:-}}" in
   *[!0-9a-f-]*|"") ;;
@@ -1018,9 +1016,11 @@ case "${{TMM_LAUNCH:-}}" in
     case "${{#TMM_LAUNCH}}" in 36) launch="$TMM_LAUNCH" ;; esac
     ;;
 esac
+rev=; [ -n "${{TMM_SETTINGS_REV+x}}" ] && {{ rev='?'; case "$TMM_SETTINGS_REV" in [a-z]*:[0-9]*) case "${{TMM_SETTINGS_REV%%:*}}/${{TMM_SETTINGS_REV#*:}}" in *[!a-z]*/*|*/*[!0-9]*) ;; *) rev="$TMM_SETTINGS_REV" ;; esac ;; esac; }}  # board #207: the launch's settings revision, `<backend>:<digits>` as is, else `?`
 extra=
 [ -n "$tmm_tmux" ] && extra="$extra\"tmm_tmux\":\"$tmm_tmux\","
 [ -n "$launch" ] && extra="$extra\"launch\":\"$launch\","
+[ -n "$rev" ] && extra="$extra\"settings_rev\":\"$rev\","
 printf '{{"backend":"%s","pane_id":"%s",%s"payload":%s}}\n' "$backend" "$pane" "$extra" "$payload" > "$tmp" || exit $fail
 # The number also rides the file name, zero-padded, so two envelopes of one
 # pane written in the same second are consumed in the order they were made.
@@ -1781,7 +1781,7 @@ mod tests {
             pane_id: "%1".into(),
             payload,
             tmm_tmux: None,
-            launch: None,
+            launch: None, settings_rev: None,
             resolved: None,
             restore: None,
             produced: None, path: None,
@@ -1890,7 +1890,7 @@ mod tests {
             pane_id: "%1".into(),
             payload,
             tmm_tmux: None,
-            launch: None,
+            launch: None, settings_rev: None,
             resolved: None,
             restore: None,
             produced: None, path: None,
@@ -1923,7 +1923,7 @@ mod tests {
             pane_id: "%1".into(),
             payload,
             tmm_tmux: None,
-            launch: None,
+            launch: None, settings_rev: None,
             resolved: None,
             restore: None,
             produced: None, path: None,
@@ -1955,7 +1955,7 @@ mod tests {
     #[test]
     fn a_tool_event_names_its_call_by_tool_use_id() {
         let envelope = |backend: &str, payload: Value| InboxEnvelope {
-            backend: backend.into(), pane_id: "%1".into(), payload, tmm_tmux: None, launch: None, resolved: None, restore: None, produced: None, path: None, stamp: None,
+            backend: backend.into(), pane_id: "%1".into(), payload, tmm_tmux: None, launch: None, settings_rev: None, resolved: None, restore: None, produced: None, path: None, stamp: None,
         };
         let pre = envelope("dsh", json!({"hook_event_name":"PreToolUse","tool_name":"bash","tool_input":{"command":"ls"},"tool_use_id":"call_1"}));
         let post = envelope("dsh", json!({"hook_event_name":"PostToolUse","tool_name":"bash","tool_input":{"command":"ls"},"tool_use_id":"call_1"}));
@@ -2410,7 +2410,7 @@ mod tests {
     #[test]
     fn each_measured_backends_provider_failure_normalises_with_its_text() {
         let norm = |backend: &str, payload: Value| {
-            normalize(&InboxEnvelope { backend: backend.into(), pane_id: "%1".into(), payload, tmm_tmux: None, launch: None, resolved: None, restore: None, produced: None, path: None, stamp: None }).unwrap()
+            normalize(&InboxEnvelope { backend: backend.into(), pane_id: "%1".into(), payload, tmm_tmux: None, launch: None, settings_rev: None, resolved: None, restore: None, produced: None, path: None, stamp: None }).unwrap()
         };
         let fake = "sk-FAKE0123456789abcdefFAKE0123456789";
         let n = norm("claude", json!({"hook_event_name":"StopFailure","error":"authentication_failed","last_assistant_message":format!("Please run /login · API Error: 401 invalid API key {fake}")}));
@@ -3075,7 +3075,7 @@ mod tests {
         let (s, w) = (format!("quality-{}", uuid::Uuid::new_v4()), "dev");
         let stop = |payload: Value| {
             record_prompt(&s, w, "[tmm chat 2026-10-15 14:00] lead: @dev go on");
-            let envelope = InboxEnvelope { backend: "kiro".into(), pane_id: "%1".into(), payload, tmm_tmux: None, launch: None, resolved: None, restore: None, produced: None, path: None, stamp: None };
+            let envelope = InboxEnvelope { backend: "kiro".into(), pane_id: "%1".into(), payload, tmm_tmux: None, launch: None, settings_rev: None, resolved: None, restore: None, produced: None, path: None, stamp: None };
             let n = normalize_in(&envelope, Some(&home)).unwrap();
             record_notification_with(&s, w, &n.kind, n.quality);
             n.quality

@@ -1715,3 +1715,43 @@ test('#502 review P2-D: an ERR_AUTH with an arbitrary server text reaches no err
     assert.doesNotMatch(`${error.message} ${String(error)} ${JSON.stringify(error)}`, /SENTINEL/u, JSON.stringify(answer));
   }
 });
+
+// Board #207, ruling 207-4 (reviewer P0): a key is never SENT in clear. A sealed call on a socket without
+// E2E is refused before any frame is written, even when the login answer announced the door (a server that
+// should not have); on an E2E socket it goes, as ciphertext only.
+test('a sealed call is refused unsent on a plain socket and goes encrypted on an E2E one (#207)', async (t) => {
+  const SENTINEL = 'sk-SENTINEL-207-frame';
+  const conn = createConnection();
+  t.after(() => conn.dispose());
+  const api = runtimeOver(conn).api;
+  const connecting = conn.connect(A_URL, 'tok');
+  const socket = MockWebSocket.instances.at(-1)!;
+  socket.readyState = MockWebSocket.OPEN;
+  socket.message({ server_nonce: '00'.repeat(16) });
+  login(socket, ['backend_settings']);
+  await connecting;
+  assert.equal(conn.isSealed(), false, 'a plain-token login is not sealed');
+  const before = socket.sent.length;
+  await assert.rejects(api.backendSettingsSave('dsh', 0, 'x', [{ name: 'DEEPSEEK_API_KEY', value: SENTINEL }]), (e: any) => e.code === 'NOT_SEALED');
+  await settle();
+  assert.equal(socket.sent.length, before, 'nothing was written');
+  assert.ok(!socket.sent.some((f) => String(f).includes(SENTINEL)), 'no frame carries the value');
+  // An ordinary call on the same socket still goes: the refusal is not a disconnect.
+  const ping = conn.call('ping');
+  ping.catch(() => {});
+  await settle();
+  assert.equal(methodsSent(socket).at(-1), 'ping');
+});
+
+test('on an E2E socket the sealed call is written, as ciphertext only (#207)', (t) => withWebCrypto(async () => {
+  const SENTINEL = 'sk-SENTINEL-207-frame';
+  const { a, serverA, socketA } = await pair(t);
+  assert.equal(a.isSealed(), true);
+  const call = a.call('backend_settings_save', { changes: [{ name: 'DEEPSEEK_API_KEY', value: SENTINEL }] }, undefined, { sealed: true });
+  call.catch(() => {});
+  const req = await serverA.next(socketA);
+  assert.equal(req.method, 'backend_settings_save');
+  assert.equal(req.params.changes[0].value, SENTINEL, 'the server opens it');
+  const raw = socketA.sent.slice(1).map((f) => (f instanceof Uint8Array ? new TextDecoder('latin1').decode(f) : String(f)));
+  assert.ok(raw.every((f) => !f.includes(SENTINEL)), 'no written frame holds the value in clear');
+}));

@@ -26,7 +26,10 @@ use tokio_tungstenite::tungstenite::Message;
 
 #[path = "tmm/backends_text.rs"]
 mod backends_text;
+#[cfg(test)]
 use backends_text::{backends_text, models_text};
+#[path = "tmm/backends_cmd.rs"]
+mod backends_cmd;
 
 const EXIT_OK: i32 = 0;
 const EXIT_ERR: i32 = 1;
@@ -162,6 +165,12 @@ USAGE (human or agent — self-management):
                                       and the baseline default (the agent editor's own list)
   tmm agent backends --files <backend>  the files it reads (path, present, may hold a secret;
                                       never opened) and its variable names, set or not
+  tmm agent backends settings <backend>  the keys set in the app for dsh or kiro: name, set or
+                                      not, what each is for, and the running agents still on the old one
+  tmm agent backends set <backend> <NAME>  set or replace that key, over this server's local socket only;
+                                      the value is read from stdin (a terminal only with echo off), kept on
+                                      this server, never shown again
+  tmm agent backends unset <backend> <NAME>  remove it (running agents keep it until they restart)
   tmm agent backends [--test kiro]    which agent CLIs a NEW agent on this server could use:
                                       installed (on the managed PATH), set up (what its
                                       default provider needs), answers (kiro only, on --test:
@@ -338,12 +347,12 @@ fn init_config_root() {
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    // Backend readiness's helper (board #492), run by the gateway's fixed
-    // script inside a login shell. Answered BEFORE the flag parser: its
-    // arguments are the gateway's, positional, and never a person's. Local
-    // only — it never reads the config, dials the gateway or starts an agent.
-    if args.first().map(String::as_str) == Some("readiness-probe") {
-        std::process::exit(tmux_mobile::backends::readiness::helper_main(&args[1..]));
+    // Two helpers answered BEFORE the flag parser, their arguments positional and never a person's: readiness's probe (board #492,
+    // run by the gateway's fixed script in a login shell; it never reads the config, dials the gateway or starts an agent) and the
+    // launch door of a backend's stored key (board #207, `settings::exec`: only a launch the app assembled; no value in any argument).
+    match args.first().map(String::as_str) {
+        Some("readiness-probe") => std::process::exit(tmux_mobile::backends::readiness::helper_main(&args[1..])),
+        Some("secret-exec") => std::process::exit(tmux_mobile::backends::settings::exec::exec_main(&args[1..])), _ => {}
     }
     // `--help` is answered before anything else, even beside a flag that is refused or a value
     // that is missing: it is the one explicit exception to the unknown-flag check below.
@@ -1475,49 +1484,8 @@ async fn main() {
         // Board #492: the readiness the Agents page's Backends section shows,
         // for an agent choosing a backend before `tmm spawn`. No project:
         // it is a fact of the server host.
-        ("agent", rest) if rest.first().map(String::as_str) == Some("backends") && flags.contains_key("models") => {
-            // The model catalogue (board #511 P3): the SAME models_list the
-            // agent editor reads, one answer per spawnable backend, so an
-            // agent can see what a person picking a model sees.
-            if flags.contains_key("test") {
-                fail(EXIT_USAGE, "--models lists each CLI's declared models; --test runs one CLI's check. Give one of them");
-            }
-            let mut answers = Vec::new();
-            for backend in tmux_mobile::projects::agents::SPAWNABLE_BACKENDS {
-                answers.push(rpc(&ctx, "models_list", json!({ "backend": backend })).await);
-            }
-            if ctx.json {
-                println!("{}", json!({ "models": answers }));
-            } else {
-                print!("{}", models_text(&answers));
-            }
-        }
-        ("agent", rest) if rest.first().map(String::as_str) == Some("backends") => {
-            let test = flags.get("test").cloned().flatten();
-            // Board #202: what one backend reads, by path and presence, and its variable names.
-            // `--files` is a switch (`tmm log --files` is one too); the backend is the word after `backends`.
-            if flags.contains_key("files") {
-                let name = rest.get(1).cloned().unwrap_or_else(|| fail(EXIT_USAGE, "--files names a backend: tmm agent backends --files <backend>"));
-                if test.is_some() { fail(EXIT_USAGE, "--files lists what a CLI reads; --test runs one CLI's check. Give one of them"); }
-                let r = rpc(&ctx, "backends_check", json!({})).await;
-                match backends_text::files_text(&r, &name) {
-                    Some(text) if !ctx.json => print!("{text}"),
-                    Some(_) => println!("{}", r["backends"].as_array().and_then(|a| a.iter().find(|b| b["name"] == name.as_str())).map(|b| json!({ "name": name, "files": b["files"], "vars": b["vars"] })).unwrap_or_default()),
-                    None => fail(EXIT_USAGE, &format!("no files for '{name}': not a backend this server lists, or an older server")),
-                }
-                return;
-            }
-            let params = match &test {
-                Some(t) => json!({ "test": t }),
-                None => json!({}),
-            };
-            let r = rpc(&ctx, "backends_check", params).await;
-            if ctx.json {
-                println!("{r}");
-            } else {
-                print!("{}", backends_text(&r));
-            }
-        }
+        // Board #492, #202, #207: `tmm agent backends …`, in its own file.
+        ("agent", rest) if rest.first().map(String::as_str) == Some("backends") => backends_cmd::run(&ctx, &rest, &flags).await,
         ("agent", rest) if rest.first().map(String::as_str) == Some("list") => {
             let session = need_project(&ctx);
             let r = rpc(&ctx, "hub_agents", json!({ "session": session })).await;
@@ -3349,6 +3317,9 @@ fn cap_refusal(need: &str) -> String {
         MCP_MASKED => format!(
             "this gateway does not mask MCP secrets in definitions (its login answer lacks `{need}`; an older gateway prints env and header values, and would store \"{}\" as a literal) — update the gateway. Nothing was read or saved.",
             tmux_mobile::projects::mcp_mask::VALUE_SET
+        ),
+        "backend_settings" => format!(
+            "this server cannot keep a backend's key (its login answer lacks `{need}`) — update the server. Nothing was read or saved."
         ),
         "hub_files" => format!(
             "this gateway does not list files (its login answer lacks `{need}`; an older gateway refuses an empty search or answers with messages) — update the gateway. Nothing was read."
@@ -5453,14 +5424,21 @@ mod flags_contract {
 
     // ---- the table held to the code ----------------------------------------------------
 
+    /// tmm.rs before its tests, then the production part of the files its dispatch moved out (`backends_cmd.rs`,
+    /// board #207), so a flag read there is read by its arm.
     fn production() -> &'static str {
-        let all = include_str!("tmm.rs");
-        &all[..all.find("#[cfg(test)]\nmod tests {").expect("the unit tests start here")]
+        static ALL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        ALL.get_or_init(|| {
+            let all = include_str!("tmm.rs");
+            let cmd = include_str!("tmm/backends_cmd.rs");
+            format!("{}\n{}", &all[..all.find("#[cfg(test)]\nmod tests {").expect("the unit tests start here")], &cmd[..cmd.find("#[cfg(test)]").unwrap_or(cmd.len())])
+        })
     }
 
     /// The text of `fn name(`, from its signature to the closing brace at column 0.
     fn function<'a>(src: &'a str, name: &str) -> &'a str {
-        let head = [format!("\nfn {name}("), format!("\nasync fn {name}(")].iter().find_map(|h| src.find(h.as_str())).unwrap_or_else(|| panic!("fn {name}"));
+        let name = name.rsplit("::").next().unwrap_or(name);
+        let head = [format!("\nfn {name}("), format!("\nasync fn {name}("), format!("\npub(super) async fn {name}(")].iter().find_map(|h| src.find(h.as_str())).unwrap_or_else(|| panic!("fn {name}"));
         let rest = &src[head + 1..];
         &rest[..rest.find("\n}\n").expect("fn end") + 2]
     }
@@ -5472,7 +5450,7 @@ mod flags_contract {
         reads_seen(src, text, &mut BTreeSet::new())
     }
     fn reads_seen(src: &str, text: &str, seen: &mut BTreeSet<&'static str>) -> BTreeSet<String> {
-        const HELPERS: &[&str] = &["log_search_params", "log_from", "log_before", "search_flag_without_grep", "fork_as_flag", "only_flag", "spawn_params", "registry_def", "image_refs"];
+        const HELPERS: &[&str] = &["backends_cmd::run", "log_search_params", "log_from", "log_before", "search_flag_without_grep", "fork_as_flag", "only_flag", "spawn_params", "registry_def", "image_refs"];
         let mut found = BTreeSet::new();
         // A read may be wrapped over several lines (`flags\n    .get("limit")`): read it compacted.
         let compact = text.split_whitespace().collect::<Vec<_>>().join(" ").replace(" .get(", ".get(").replace(" .contains_key(", ".contains_key(");

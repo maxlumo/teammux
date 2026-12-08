@@ -643,7 +643,7 @@ where
                             // cipher ready. We enqueue it first, then the
                             // auth response.
                             let _ = out_tx.send(Outbound::InitCipher(HalfCipher::new(&send_key)));
-                            let mut result = serde_json::json!({"authenticated":true,"machine_id":*machine_id,"hostname":&hostname,"e2e":e2e_version,"build":crate::build_info::json(),"caps":super::LOGIN_CAPS,"lockout":trusted_proxies.describe()});
+                            let mut result = serde_json::json!({"authenticated":true,"machine_id":*machine_id,"hostname":&hostname,"e2e":e2e_version,"build":crate::build_info::json(),"caps":super::login_caps(true),"lockout":trusted_proxies.describe()});
                             if peer == Peer::Local { result["endpoint"] = (*endpoint).clone(); }
                             let resp = serde_json::to_string(&serde_json::json!({ "result": result })).unwrap();
                             let _ = out_tx.send(Outbound::Encrypted(resp));
@@ -674,7 +674,7 @@ where
                         // `lockout` (board #441): how THIS process keys the auth
                         // lockout, which `tmm gateway status` shows instead of
                         // guessing from a config file that may be newer.
-                        let mut answer = serde_json::json!({ "authenticated": true, "machine_id": *machine_id, "hostname": &hostname, "build": crate::build_info::json(), "caps": super::LOGIN_CAPS, "lockout": trusted_proxies.describe() });
+                        let mut answer = serde_json::json!({ "authenticated": true, "machine_id": *machine_id, "hostname": &hostname, "build": crate::build_info::json(), "caps": super::login_caps(peer == Peer::Local), "lockout": trusted_proxies.describe() });
                         // Only a LOCAL login, and only once it succeeded, is
                         // told which gateway it reached (board #440).
                         if peer == Peer::Local { answer["endpoint"] = (*endpoint).clone(); }
@@ -709,6 +709,9 @@ where
                 // the receive loop from reading / dispatching the next one.
                 // Responses are funneled through out_tx and the send task
                 // keeps their encrypt + ws.send in FIFO order.
+                // Board #207: a key is written only over an encrypted login or the 0600 local socket (design §7).
+                #[cfg_attr(any(target_os = "android", target_os = "ios"), allow(unused_variables))]
+                let confidential = recv_cipher.is_some() || peer == Peer::Local;
                 let subs_c = subs.clone();
                 let tracker_c = resize_tracker.clone();
                 let out_tx_c = out_tx.clone();
@@ -725,6 +728,8 @@ where
                     // mutex and do no I/O.
                     let method = req.method.clone();
                     let response = match method.as_str() {
+                        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                        super::backend_settings_rpc::WRITE if !confidential => Response::err(req.id, super::rpc::ERR_INVALID_PARAMS, super::backend_settings_rpc::NOT_CONFIDENTIAL.into()),
                         "subscribe" => {
                             let mut map = subs_c.lock().await;
                             handle_subscribe(&req.params, &mut map)
@@ -1141,6 +1146,17 @@ mod local_peer_tests {
         ws.send(Message::Text(auth.to_string().into())).await.unwrap();
         let _ = ws.next().await;
         assert_eq!(tracker.lock().await.get(&"10.4.4.4".parse().unwrap()).map(|e| e.0), Some(1));
+    }
+
+    /// Board #207, ruling 207-4: the write door is announced only to a login that cannot carry a key in clear.
+    #[tokio::test]
+    async fn the_key_door_is_announced_to_the_local_socket_and_never_to_a_plain_tcp_login() {
+        let tracker: AuthTracker = Arc::new(Mutex::new(HashMap::new()));
+        let caps = |reply: &str| serde_json::from_str::<serde_json::Value>(reply).unwrap()["result"]["caps"].clone();
+        let local = caps(&login(Peer::Local, &tracker, "tok-440").await);
+        assert!(local.as_array().unwrap().iter().any(|c| c == "backend_settings"), "{local}");
+        let tcp = caps(&login(Peer::Tcp("10.7.7.7:1".parse().unwrap()), &tracker, "tok-440").await);
+        assert!(tcp.as_array().unwrap().iter().all(|c| c != "backend_settings") && tcp.as_array().unwrap().iter().any(|c| c == "backends_check"), "{tcp}");
     }
 
     #[tokio::test]

@@ -1380,7 +1380,7 @@ mod tests {
         let first = telemetry::end_row(&rig.session, "dev").unwrap();
         assert_eq!(by(first).as_deref(), Some("claude"), "the envelope's backend, not launch.json's codex");
         let answers = telemetry::last_answers();
-        assert!(answers.iter().any(|(b, _, w)| b == "claude" && w == "dev"), "{answers:?}");
+        assert!(answers.iter().any(|(b, _, w, _)| b == "claude" && w == "dev"), "{answers:?}");
         rig.prompt("/compact");
         rig.stop("Compacted.");
         assert_eq!(rig.bodies().len(), 2, "control: the command turn's reply was posted too");

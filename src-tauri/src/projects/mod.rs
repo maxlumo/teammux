@@ -17,7 +17,7 @@
 //! lands here instead of in its family is what the guard test at the bottom
 //! rejects.
 
-pub mod agents;
+pub mod agents; #[cfg(not(any(target_os = "android", target_os = "ios")))] pub mod backend_settings; // board #207
 pub mod asks;
 pub mod board;
 pub mod capture;

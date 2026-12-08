@@ -202,7 +202,7 @@ impl Client {
         // Board #368: the login answer says which build this server is, in the
         // encrypted answer too, and a client parses it back whole.
         assert_eq!(resp["result"]["build"], tmux_mobile::build_info::json(), "the sealed login answer carries the build");
-        assert_eq!(resp["result"]["caps"], serde_json::json!(["board_dispatch", "board_notify", "spawn_join", "agent_team", "hub_files", "mcp_masked", "backends_check", "board_blocks", "board_agreement", "command_when_idle", "omp_tools", "asks", "dashboard", "dashboard_page", "path_find", "page_actions", "team_rev"]), "the sealed login answer announces what the server can do (board #377; spawn_join #382; agent_team #384; hub_files #432; mcp_masked #451; backends_check #492; board_notify #507; board_blocks #43; board_agreement #44; command_when_idle #45; omp_tools #72; asks #106; dashboard #108; dashboard_page #111; path_find #144; page_actions #112; team_rev #155)");
+        assert_eq!(resp["result"]["caps"], serde_json::json!(["board_dispatch", "board_notify", "spawn_join", "agent_team", "hub_files", "mcp_masked", "backends_check", "board_blocks", "board_agreement", "command_when_idle", "omp_tools", "asks", "dashboard", "dashboard_page", "path_find", "page_actions", "team_rev", "backend_settings"]), "the sealed login answer announces what the server can do (board #377; spawn_join #382; agent_team #384; hub_files #432; mcp_masked #451; backends_check #492; board_notify #507; board_blocks #43; board_agreement #44; command_when_idle #45; omp_tools #72; asks #106; dashboard #108; dashboard_page #111; path_find #144; page_actions #112; team_rev #155; backend_settings #207)");
         assert_eq!(tmux_mobile::build_info::parse(&resp["result"]), Some(tmux_mobile::build_info::Build::ours()));
 
         Self {
@@ -215,7 +215,11 @@ impl Client {
     }
 
     async fn send_rpc(&mut self, id: u64, method: &str) {
-        let req = serde_json::json!({"id": id, "method": method, "params": {}});
+        self.send_rpc_with(id, method, serde_json::json!({})).await
+    }
+
+    async fn send_rpc_with(&mut self, id: u64, method: &str, params: serde_json::Value) {
+        let req = serde_json::json!({"id": id, "method": method, "params": params});
         let json = serde_json::to_string(&req).unwrap();
         let nonce = make_nonce(self.send_counter);
         self.send_counter += 1;
@@ -669,13 +673,17 @@ impl PlainClient {
         let v: serde_json::Value = serde_json::from_str(&text).unwrap();
         assert_eq!(v["result"]["authenticated"].as_bool(), Some(true), "plain auth failed: {}", text);
         assert_eq!(v["result"]["build"], tmux_mobile::build_info::json(), "the plain login answer carries the build");
-        assert_eq!(v["result"]["caps"], serde_json::json!(["board_dispatch", "board_notify", "spawn_join", "agent_team", "hub_files", "mcp_masked", "backends_check", "board_blocks", "board_agreement", "command_when_idle", "omp_tools", "asks", "dashboard", "dashboard_page", "path_find", "page_actions", "team_rev"]), "the plain login answer announces what the server can do (board #377; spawn_join #382; agent_team #384; hub_files #432; mcp_masked #451; backends_check #492; board_notify #507; board_blocks #43; board_agreement #44; command_when_idle #45; omp_tools #72; asks #106; dashboard #108; dashboard_page #111; path_find #144; page_actions #112; team_rev #155)");
+        assert_eq!(v["result"]["caps"], serde_json::json!(["board_dispatch", "board_notify", "spawn_join", "agent_team", "hub_files", "mcp_masked", "backends_check", "board_blocks", "board_agreement", "command_when_idle", "omp_tools", "asks", "dashboard", "dashboard_page", "path_find", "page_actions", "team_rev"]), "the plain login answer announces what the server can do (board #377; spawn_join #382; agent_team #384; hub_files #432; mcp_masked #451; backends_check #492; board_notify #507; board_blocks #43; board_agreement #44; command_when_idle #45; omp_tools #72; asks #106; dashboard #108; dashboard_page #111; path_find #144; page_actions #112; team_rev #155; NOT backend_settings over plain TCP, #207 ruling 207-4)");
 
         Self { ws }
     }
 
     async fn send_rpc(&mut self, id: u64, method: &str) {
-        let req = serde_json::json!({"id": id, "method": method, "params": {}});
+        self.send_rpc_with(id, method, serde_json::json!({})).await
+    }
+
+    async fn send_rpc_with(&mut self, id: u64, method: &str, params: serde_json::Value) {
+        let req = serde_json::json!({"id": id, "method": method, "params": params});
         self.ws.send(Message::Text(serde_json::to_string(&req).unwrap().into()))
             .await.unwrap();
     }
@@ -740,4 +748,27 @@ async fn an_oversized_frame_before_auth_closes_the_connection() {
     let reply = tokio::time::timeout(Duration::from_secs(3), ws.next()).await.unwrap().unwrap().unwrap();
     let text = reply.into_text().unwrap();
     assert!(text.contains("error"), "small frame must reach the auth handler: {text}");
+}
+
+/// Board #207 (design §7): a key is written only over an encrypted login or the local socket. A plain-token
+/// TCP login's save is refused before it is read, naming why and repeating nothing; the same save over E2E
+/// reaches the settings door (here refused there for its own reason, a backend that takes no settings, so the
+/// test writes no store).
+#[tokio::test]
+async fn a_key_is_never_written_over_a_plain_connection() {
+    let save = serde_json::json!({ "backend": "claude", "expect_revision": 0, "destination": "x", "changes": [{ "name": "ANTHROPIC_API_KEY", "value": "sk-SENTINEL-207-wire" }] });
+    let addr = spawn_server_once("plain-207-token").await;
+    let mut plain = PlainClient::connect(addr, "plain-207-token").await;
+    plain.send_rpc_with(7, "backend_settings_save", save.clone()).await;
+    let r = tokio::time::timeout(Duration::from_secs(3), plain.recv()).await.expect("an answer");
+    let msg = r["error"]["message"].as_str().unwrap_or_default().to_string();
+    assert!(msg.contains("only over an encrypted connection"), "{r}");
+    assert!(!r.to_string().contains("SENTINEL"), "{r}");
+    let addr = spawn_server_once("e2e-207-token").await;
+    let mut sealed = Client::connect_with(addr, "e2e-207-token", E2E_VERSION).await;
+    sealed.send_rpc_with(8, "backend_settings_save", save).await;
+    let r = sealed.recv_response().await;
+    let msg = r["error"]["message"].as_str().unwrap_or_default().to_string();
+    assert!(msg.contains("takes no settings") && !msg.contains("encrypted connection"), "{r}");
+    assert!(!r.to_string().contains("SENTINEL"), "{r}");
 }

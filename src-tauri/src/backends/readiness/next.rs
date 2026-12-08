@@ -126,6 +126,17 @@ struct Kept {
     path: PathBuf,
     identity: Identity,
     tested: Tested,
+    /// The backend's settings revision the Test ran under (ruling 207-5): read only while it is current.
+    revision: i64,
+}
+
+/// A backend's current settings revision, the one place readiness asks it: 0 for a backend that takes none,
+/// `None` when the store cannot be read (no credit, nothing kept).
+pub fn current_revision(b: &str) -> Option<i64> {
+    match Backend::parse(b).and_then(crate::backends::settings::decl) {
+        None => Some(0),
+        Some(_) => crate::projects::backend_settings::revision(b).ok(),
+    }
 }
 
 pub type Identity = (u64, u64, u64, i64, i64);
@@ -144,8 +155,15 @@ static KEPT: std::sync::Mutex<BTreeMap<String, Kept>> = std::sync::Mutex::new(BT
 /// replaced while the Test ran (the two differ) keeps nothing, so one file's answer is never kept for another.
 /// Only a Test that decided the sign-in is kept; one that decided nothing, or ran no program it could name,
 /// forgets the older one. No file-system call is made under the lock.
-pub fn keep_test(b: &str, program: Option<&Path>, before: Option<Identity>, set_up: &Value, answers: &Value, at: i64) {
-    let decided = matches!(s(set_up, "state"), Some("present") | Some("missing"));
+///
+/// `started_under` (ruling 207-5) is the settings revision read when the Test STARTED: a Test that ran across a
+/// save (the revision now differs, or either could not be read) keeps nothing.
+pub fn keep_test(b: &str, program: Option<&Path>, before: Option<Identity>, set_up: &Value, answers: &Value, at: i64, started_under: Option<i64>) {
+    let revision = match (started_under, current_revision(b)) {
+        (Some(a), Some(now)) if a == now => Some(now),
+        _ => None,
+    };
+    let decided = matches!(s(set_up, "state"), Some("present") | Some("missing")) && revision.is_some();
     let after = program.and_then(identity);
     let bound = match (program, before, after) {
         (Some(p), Some(b4), Some(now)) if b4 == now => Some((p.to_path_buf(), now)),
@@ -154,7 +172,7 @@ pub fn keep_test(b: &str, program: Option<&Path>, before: Option<Identity>, set_
     let mut kept = KEPT.lock().unwrap_or_else(|p| p.into_inner());
     match bound {
         Some((path, identity)) if decided => {
-            kept.insert(b.to_string(), Kept { path, identity, tested: Tested { at, set_up: set_up.clone(), answers: answers.clone() } });
+            kept.insert(b.to_string(), Kept { path, identity, tested: Tested { at, set_up: set_up.clone(), answers: answers.clone() }, revision: revision.unwrap_or(0) });
         }
         _ => {
             kept.remove(b);
@@ -173,11 +191,15 @@ pub fn forget_test(b: &str) {
 /// The lock is held only to copy and to drop: the `stat` runs without it, so a stalled file system never holds a
 /// reader of the cache.
 pub fn kept_test(b: &str, installed: &Value) -> Option<Tested> {
-    let (path, id, tested) = {
+    let (path, id, tested, revision) = {
         let kept = KEPT.lock().unwrap_or_else(|p| p.into_inner());
         let e = kept.get(b)?;
-        (e.path.clone(), e.identity, e.tested.clone())
+        (e.path.clone(), e.identity, e.tested.clone(), e.revision)
     };
+    // Ruling 207-5: a Test taken under other settings describes no launch of these.
+    if current_revision(b) != Some(revision) {
+        return None;
+    }
     let changed = match s(installed, "state") {
         Some("missing") => true,
         Some("present") if s(installed, "path").map(Path::new) != Some(path.as_path()) => true,
@@ -291,7 +313,7 @@ pub fn decide(row: &Value, has_login: bool, testable: bool, last: Option<&LastAn
     }
     // 5. Signed in per the CLI, or a credential found.
     if u_state == "present" {
-        let kind = if s(&set_up, "basis") == Some("cli") { "cli" } else { "credential" };
+        let kind = match s(&set_up, "basis") { Some("cli") => "cli", Some("app") => "app", _ => "credential" }; // "app": set in the app (#207)
         return d("ready", true, json!({ "kind": kind, "via": via }), "new_agent");
     }
     // 5b. A kept Test said signed in per the CLI (ruling 202-3), with the model count when it answered.
@@ -427,8 +449,16 @@ pub fn summary(rows: &[Value]) -> Value {
 
 /// Every backend's last answer on this server, read from the store; an
 /// unreadable store gives none (no credit), never an error.
+/// Board #207: only an answer under the backend's CURRENT settings revision counts (§2b); one under an earlier
+/// or unknown revision is history. A backend whose revision cannot be read gets no credit.
 pub fn last_answers() -> BTreeMap<String, LastAnswer> {
-    crate::projects::telemetry::last_answers().into_iter().map(|(b, at, agent)| (b, LastAnswer { at, agent })).collect()
+    let mut out = BTreeMap::new();
+    for (b, at, agent, rev) in crate::projects::telemetry::last_answers() {
+        if current_revision(&b) == Some(rev) {
+            out.insert(b, LastAnswer { at, agent });
+        }
+    }
+    out
 }
 
 /// Annotate a whole Refresh answer: every row, then the summary.

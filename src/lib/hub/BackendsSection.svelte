@@ -165,6 +165,12 @@
     }
   }
 
+  /** Board #207: the ONE Refresh after a settings save (design §4); one already running is followed by it. */
+  export function refresh() {
+    if (running) { reread = true; return; }
+    void run('refresh');
+  }
+
   /** The rows shown: the last Refresh, with a later Test's facts on its row. */
   const rows = $derived((report?.backends ?? []).filter((b) => !only || b.name === only).map((b) => (tested && b.name === tested.name
     ? { ...b, ...(tested.row ? STATE_FIELDS(tested.row) : {}), set_up: tested.set_up, answers: tested.answers } : b)));
@@ -216,6 +222,7 @@
     const k = st.basis;
     if (k.kind === 'cli') return k.via ? fill('backendsBasisCli', { via: k.via }) : t('backendsBasisCliBare');
     if (k.kind === 'credential') return fill('backendsBasisCredential', { via: k.via ?? '' });
+    if (k.kind === 'app') return fill('backendsBasisApp', { via: k.via ?? '' });
     if (k.kind === 'tested') return fill('backendsBasisTested', { time: stamp(k.at), how: k.via ? fill('backendsBasisCli', { via: k.via }) : t('backendsBasisCliBare') });
     return '';
   }

@@ -15,7 +15,7 @@ import type { ProjectRow } from '../projects/projects.ts';
 import type { BackendInfo } from './agents.ts';
 import type { SystemStatus as SystemStatusReading } from '../system/system.ts';
 import type { Connection, TeamMessage } from './connection.ts';
-import { AGENT_TEAM, BOARD_AGREEMENT, BOARD_BLOCKS, BOARD_DISPATCH, CapError, HUB_FILES, MCP_MASKED, OMP_TOOLS, SPAWN_JOIN, holdForLogin, requireCap } from './login-caps.ts';
+import { AGENT_TEAM, BACKEND_SETTINGS, BOARD_AGREEMENT, BOARD_BLOCKS, BOARD_DISPATCH, CapError, HUB_FILES, MCP_MASKED, OMP_TOOLS, SPAWN_JOIN, holdForLogin, requireCap } from './login-caps.ts';
 
 // ─── Protocol types ──────────────────────────────────────────────────────
 
@@ -680,6 +680,22 @@ export function createWsApi(connection: Connection) {
     const test = typeof arg === 'string' ? arg : '';
     return call<unknown>('backends_check', test ? { test } : arg ? { first: true } : {}, test ? 35000 : 20000);
   };
+  /** A backend's keys set in the app (board #207): each declared NAME, set or not, what it is for, the
+   * revision, and how many running agents keep an older one. Never a value. */
+  const backendSettingsList = async (backend: string) => {
+    await holdForLogin(connection);
+    requireCap(connection, BACKEND_SETTINGS);
+    return call<BackendSettings>('backend_settings_list', { backend });
+  };
+  /** One revision of changes, typed for `expect_revision` and `destination`; answers the list. Sent only on an
+   * E2E socket (`sealed`); the server also refuses it on a connection that is neither encrypted nor its local
+   * socket. */
+  const backendSettingsSave = async (backend: string, expect_revision: number, destination: string, changes: ({ name: string; value: string } | { name: string; remove: true })[]) => {
+    await holdForLogin(connection);
+    requireCap(connection, BACKEND_SETTINGS);
+    // Board #207: sealed, so the key is never written on a socket without E2E (refused before the write).
+    return call<BackendSettings>('backend_settings_save', { backend, expect_revision, destination, changes }, undefined, { sealed: true });
+  };
   /** One backend's model catalogue (board #511): the declared ids with their
    * kind, and the baseline default, each with a fixed reason when absent. An
    * older server answers `{backend, models}` only (no `kind` key); the page
@@ -789,11 +805,17 @@ export function createWsApi(connection: Connection) {
     boardGet, boardSave, boardNote, boardDelete, boardBlock, hubActivity, hubSpawn, hubSpawnTeam,
     hubAgentStop, hubAgentRemove, hubAgentInterrupt, hubAgentInputMode, hubAgentSetTeam, hubAgentRestart, hubAgentFork, hubAgentRename,
     hubTeamRestart, hubTeamRemove, registryList, registrySave, registryDelete, globalPromptGet,
-    globalPromptSet, teamsList, teamsSave, teamsDelete, backendsList, backendsCheck, modelsList, skillsList,
+    globalPromptSet, teamsList, teamsSave, teamsDelete, backendsList, backendsCheck, backendSettingsList, backendSettingsSave, modelsList, skillsList,
     skillsSave, skillsDelete, skillsRefresh, skillsRead, skillsImport, skillsFiles,
     skillsFile, mcpList, mcpSave, mcpDelete, fsDownloadHttp, fsPreviewBase, pageLoad,
   };
 }
+
+/** Board #207: a backend's settings as the server lists them (websocket-rpc.md `backend_settings_list`). */
+export type BackendSettings = {
+  backend: string; revision: number; destination: string; running_old: number;
+  names: { name: string; kind: 'secret'; set: boolean; bound_to: string; set_at: number | null }[];
+};
 
 /** Board #106's ask row as the server answers it (websocket-rpc.md `hub_ask`). */
 export type AskOption = { key: string; label: string };
@@ -861,7 +883,7 @@ export const RPC_KIND = {
   registryList: 'read', registrySave: 'write', registryDelete: 'write',
   globalPromptGet: 'read', globalPromptSet: 'write',
   teamsList: 'read', teamsSave: 'write', teamsDelete: 'write',
-  backendsList: 'read', backendsCheck: 'read', modelsList: 'read',
+  backendsList: 'read', backendsCheck: 'read', backendSettingsList: 'read', backendSettingsSave: 'write', modelsList: 'read',
   skillsList: 'read', skillsSave: 'write', skillsDelete: 'write', skillsRefresh: 'write',
   skillsRead: 'read', skillsImport: 'write', skillsFiles: 'read', skillsFile: 'read',
   mcpList: 'read', mcpSave: 'write', mcpDelete: 'write',

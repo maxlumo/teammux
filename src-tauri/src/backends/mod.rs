@@ -19,6 +19,8 @@ pub(crate) mod pi_telemetry;
 /// `tmm readiness-probe` helper. Desktop-only, like the probe runner.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub mod readiness;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub mod settings;
 pub(crate) mod shared;
 
 /// What shows a reset command took effect (board #45), each a fact the CLI

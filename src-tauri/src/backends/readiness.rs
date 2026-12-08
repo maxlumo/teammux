@@ -819,6 +819,7 @@ pub fn reason_text(code: &str) -> &'static str {
         "config_not_regular" => "its config is not a regular file",
         "config_too_large" => "its config is larger than 1 MiB",
         "env_unset" => "not set in the login shell's environment",
+        "app_beside_own" => "a key is set in the app, and the CLI's own sign-in beside it may be used first; which one it uses was not measured",
         "no_auth" => "no auth.json and no config: run grok's login or add a [model.*] with env_key",
         "no_auth_json" => "no auth.json: codex is not signed in on this server",
         "auth_unreadable" => "its auth.json could not be looked at",
@@ -990,7 +991,7 @@ fn refresh_probe(needs: &[(Backend, Need)], claude_carry: Option<&Value>, deadli
     let names: Vec<String> = {
         let mut all: Vec<String> = needs.iter().flat_map(|(_, n)| match n { Need::Env { any_of } => any_of.clone(), _ => Vec::new() }).collect();
         // The names each backend declares it reads (#202), so the page can say set / not set.
-        all.extend(needs.iter().flat_map(|(b, _)| b.setup().vars.iter().map(|n| n.to_string())).filter(|n| env_name_ok(n)));
+        all.extend(needs.iter().flat_map(|(b, _)| b.setup().vars.iter().chain(super::settings::plan::env_names(*b)).map(|n| n.to_string())).filter(|n| env_name_ok(n)));
         all.sort();
         all.dedup();
         all
@@ -1077,11 +1078,34 @@ pub fn refresh(deadline: Instant) -> Value {
                 let env = match &probe { Ok(Frame::Refresh { env, .. }) => Some(env), _ => None };
                 r["files"] = next::files_json(&setup);
                 r["vars"] = next::vars_json(setup.vars, &asked, env);
+                settings_plan(*b, &mut r, env);
                 r
             })
             .collect();
         json!({ "backends": rows, "scope": "default", "baseline": probe.as_ref().err().copied() })
     })
+}
+
+/// Board #207 (§2b): the row read through the SAME plan a launch follows, from the app's stored names, the
+/// login shell's answer and the person's files. A store that cannot be read marks the row's settings unknown
+/// and leaves its facts as the person's own.
+fn settings_plan(b: Backend, r: &mut Value, env: Option<&BTreeMap<String, bool>>) {
+    if super::settings::decl(b).is_none() {
+        return;
+    }
+    let Ok((revision, stored)) = crate::projects::backend_settings::stored_names(b.name()) else {
+        r["settings"] = json!({ "revision": null, "reason": "store_unreadable" });
+        return;
+    };
+    let mut f = super::settings::plan::Facts { stored, env_set: env.cloned().unwrap_or_default(), ..Default::default() };
+    super::settings::plan::person_facts(b, &mut f);
+    let before = r["set_up"].clone();
+    super::settings::plan::apply_to_row(b, r, &f, revision);
+    // A login shell that did not answer cannot say whether it routes the CLI elsewhere: the row keeps the
+    // check's own (undecided) fact rather than "ready on the app's key".
+    if env.is_none() && !super::settings::plan::env_names(b).is_empty() {
+        r["set_up"] = before;
+    }
 }
 
 /// One explicit Test of `b` (in `TESTABLE`), running `program`, the absolute path its walk identified.
@@ -1363,10 +1387,12 @@ pub fn check(test_of: Option<&str>) -> Result<Value, String> {
                 let program = Some(program);
                 // The file's identity BEFORE the probe runs, so a program replaced during the Test is caught.
                 let before = program.as_deref().and_then(next::identity);
+                // And the settings revision it starts under (ruling 207-5).
+                let started_under = next::current_revision(b.name());
                 let mut answer = test(b, program.as_deref().unwrap_or(Path::new("")), deadline);
                 // The server keeps the Test (ruling 202-3), bound to the program this Test found and ran.
                 let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
-                next::keep_test(b.name(), program.as_deref(), before, &answer["test"]["set_up"], &answer["test"]["answers"], at);
+                next::keep_test(b.name(), program.as_deref(), before, &answer["test"]["set_up"], &answer["test"]["answers"], at, started_under);
                 // The row as this Test leaves it (ruling 202-8), built from what THIS Test observed: its program at the
                 // path its walk found, and the set up a Refresh leaves to a Test. A historical Refresh row never uses
                 // or drops the kept result (one that still said 'missing' before an install would drop it). A Test that

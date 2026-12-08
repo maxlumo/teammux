@@ -319,6 +319,18 @@ completion).
   model, effort and input mode, with persona, skills and MCP folded under one
   line. A state or shape the page cannot read is "Can't check" with no line
   offered; a server without these fields shows the page as before.
+  Since board #207 the card of dsh and kiro is followed by a Settings
+  block (zh 设置): each key the backend takes, by NAME, "Not set" with Set or
+  "Set" with Replace and Remove (zh 未设置 / 已设置; 设置 · 替换 · 移除). Set
+  and Replace open a dialog with one masked input; Remove asks first. A key
+  is kept on the server, given only to that backend's managed agents when
+  they start, and never shown again. After a save the block says how many
+  running agents keep the old setting until they restart, and the card checks
+  once more; the state then says "ready (set in the app: NAME)". The block
+  offers no write on a connection that is not encrypted, and says so. It
+  says when the person's own config or shell sends the CLI elsewhere, so the
+  key is not given, and, for dsh, that a command typed in its pane's shell
+  can read the key. Also `tmm agent backends settings|set|unset`.
   The agent editor's Model field offers the model ids this server's CLI
   declares, and any id can still be typed. The empty field reads
   "default: <id>" when the server knows what a new agent would start on, and

@@ -22,6 +22,7 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 
 mod activity;
+mod backend_settings;
 pub mod asks;
 mod agent_names;
 pub(crate) mod board;
@@ -31,8 +32,7 @@ mod restore;
 pub(crate) mod restore_batch;
 mod restore_hold;
 mod rooms;
-mod schema;
-mod wakes;
+mod schema; mod wakes;
 pub use activity::{person_paint_key, person_paint_prefix, ActivityRow, CommandHold, CommandLife, DeliveryRow, NewHeld, PromptRow, TurnFact, TurnFacts, GENERATION_REPLACED, REPLIED};
 pub use projects::{Project, Slot, SlotKind};
 pub use restore::{Checkpoint, CheckpointProject, CheckpointWindow, RestoreIntents, TmuxInstance};
@@ -40,7 +40,7 @@ pub use restore_batch::{finished_word, settle, Batch, BatchOp, BatchProject, Bat
 pub use restore_hold::{Hold, HoldPane, HoldStage, UNKNOWN_BOOT};
 pub use registry::{RegAgent, RegMcp, RegSkill, RegTeam};
 pub use rooms::{FileRow, FilesPage, HubMsg, OnceLine, SearchPage, FILES_SCAN_CAP};
-pub use wakes::Wake;
+pub use wakes::Wake; pub use backend_settings::{SaveRefused, SettingChange, SettingRow};
 
 pub struct Store {
     conn: Connection,
@@ -153,7 +153,7 @@ impl Store {
         self.ensure_delivery_verbatim()?; self.ensure_omp_tools()?; self.ensure_delivery_home()?; self.ensure_activity_answered_by()?;
         self.ensure_wakes()?;
         self.ensure_restore_holds()?;
-        self.ensure_hub_read()?; self.ensure_hub_asks()?; self.ensure_agent_names()?;
+        self.ensure_hub_read()?; self.ensure_hub_asks()?; self.ensure_agent_names()?; self.ensure_backend_settings()?;
         // Board #437: the capture tick asks which sessions hold a typed chat
         // line not yet reported. Only those rows are in this index, so the
         // tick never rescans warned, held or command rows. An index, not a

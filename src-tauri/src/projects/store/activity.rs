@@ -273,7 +273,9 @@ impl Store {
     /// (`kind` notif, `text` completed) still unmarked qualifies, and only when at least one prompt of the turn it
     /// closed does not start with `/` (a typed /command is not a model turn, ruling 202-2). Whether its reply was
     /// posted is the separate `via` = `REPLIED` the reader also asks. `Ok(true)` when it marked the row.
-    pub fn mark_answered_by(&self, session: &str, window: &str, end: i64, backend: &str) -> Result<bool, String> {
+    /// `revision` (board #207): the settings revision the answering agent was LAUNCHED with, from its envelope;
+    /// `None` = not known (an invalid or another backend's stamp), recorded as -1 and never credited.
+    pub fn mark_answered_by(&self, session: &str, window: &str, end: i64, backend: &str, revision: Option<i64>) -> Result<bool, String> {
         let mut model_turn = false;
         self.for_each_open_turn_prompt(session, window, None, Some(end), |text, _| model_turn |= !text.trim_start().starts_with('/'))?;
         if !model_turn {
@@ -281,8 +283,8 @@ impl Store {
         }
         self.conn
             .execute(
-                "UPDATE activity SET answered_by = ?2 WHERE id = ?1 AND kind = 'notif' AND text = 'completed' AND answered_by IS NULL",
-                rusqlite::params![end, backend],
+                "UPDATE activity SET answered_by = ?2, answered_revision = ?3 WHERE id = ?1 AND kind = 'notif' AND text = 'completed' AND answered_by IS NULL",
+                rusqlite::params![end, backend, revision.unwrap_or(-1)],
             )
             .map(|n| n == 1)
             .map_err(|e| format!("mark answered end: {e}"))
@@ -295,18 +297,20 @@ impl Store {
     }
 
     /// Board #202: each backend's LAST answer on this server: the newest end marked `answered_by` that backend
-    /// whose reply was posted (`via` = `REPLIED`), as (backend, unix seconds, the window's agent name).
-    pub fn last_answers(&self) -> Result<Vec<(String, i64, String)>, String> {
+    /// whose reply was posted (`via` = `REPLIED`), as (backend, unix seconds, the window's agent name, the settings
+    /// revision it ran under). One per (backend, revision) since board #207: an end before v44 reads revision 0,
+    /// an unknown one -1.
+    pub fn last_answers(&self) -> Result<Vec<(String, i64, String, i64)>, String> {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT answered_by, ts, COALESCE(NULLIF(win, ''), CAST(window AS TEXT)) FROM activity
-                 WHERE id IN (SELECT MAX(id) FROM activity WHERE answered_by IS NOT NULL AND via = ?1 GROUP BY answered_by)
-                 ORDER BY answered_by",
+                "SELECT answered_by, ts, COALESCE(NULLIF(win, ''), CAST(window AS TEXT)), COALESCE(answered_revision, 0) FROM activity
+                 WHERE id IN (SELECT MAX(id) FROM activity WHERE answered_by IS NOT NULL AND via = ?1 GROUP BY answered_by, COALESCE(answered_revision, 0))
+                 ORDER BY answered_by, id",
             )
             .map_err(|e| format!("prepare last answers: {e}"))?;
         let rows = stmt
-            .query_map(rusqlite::params![super::REPLIED], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? / 1000, r.get::<_, String>(2)?)))
+            .query_map(rusqlite::params![super::REPLIED], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? / 1000, r.get::<_, String>(2)?, r.get::<_, i64>(3)?)))
             .map_err(|e| format!("query last answers: {e}"))?;
         rows.collect::<Result<Vec<_>, _>>().map_err(|e| format!("read last answers: {e}"))
     }
