@@ -313,6 +313,32 @@ danger semantics.
   Android the shell is edge-to-edge, so the system bars show `--bg` through the
   WebView (inferred from `enableEdgeToEdge()`; the device check is the owner's).
 
+- **The brand's own colours and its animated mark** (board #197; owner, 2026-12-08). Outside the
+  app's themes the brand is ink `#0b0b0c` and a cream-to-gold sheen (`#fffaf0` … `#d2bf9c` …
+  `#fbf4e6`). The repository's head shows them: `assets/icon-animated.svg` (the mark drawing
+  itself, in the sheen, for a dark page) with `assets/icon-animated-light.svg` (in ink, for a
+  light page), over the wordmark `assets/logo.svg` / `assets/logo-light.svg` ("Team" + "Mux",
+  the second word in the sheen from the M on; Instrument Serif Regular, SIL OFL 1.1, written
+  out as outlines). The README picks each pair with `<picture>` and `prefers-color-scheme`.
+  **The animation draws the mark itself.** Its line follows the centre line traced from
+  `assets/icon.svg` and uncovers that same outline, so the line and the shape it settles into
+  cannot differ (the earlier file drew a geometric route, then cross-faded into the
+  hand-drawn glyph: two shapes; owner: "这个图的动画和最后生成的这两个形状不一致"). It
+  rises from the left strand with a flat front, no pen dot; each stroke uncovers only its
+  own piece of the mark (the mark is four woven pieces) and stops at its side of the gap the
+  mark leaves at a crossing; the last stroke runs over the starting point, so the mark is
+  whole the moment the line arrives (owner: no dot, no gap that is filled afterwards).
+  5.2 s: 0.2–2.0 s the line, settle, hold, fade; with reduced motion it rests. The four
+  files are generated, and the generator (the traced centre line and two scripts) is NOT in
+  the repository yet: it comes with #197's next step, which makes the icon set from the
+  same source. Until then `scripts/brand-assets.test.ts` pins what must hold (the animated
+  outline IS `assets/icon.svg`'s, no dot, the reduced-motion rule, the README's two pairs).
+  Checked in Chrome 148 with the animation paused at 23 times: nothing shows ahead of the
+  line, nothing behind it stays dark, and at arrival every pixel of the resting glyph is
+  lit. Not checked: Safari, GitHub's own rendering, a phone. **Not changed here:** the
+  app's mark (the mask above, in `--accent`), the app icons and the in-app wordmark, and
+  any loading indicator: that is #197's next step, with its own design note.
+
   | style | `--bg` | `--bg2` | `--bg3` | `--hub-tab-frame` | ink / other |
   |---|---|---|---|---|---|
   | dark brand (default) | #0a0a0f | #0f0f18 | #12121a | #06060a | — |

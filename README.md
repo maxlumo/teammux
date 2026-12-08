@@ -1,6 +1,12 @@
 <p align="center">
-  <img src="assets/icon.svg" width="128" alt="TeamMux"><br>
-  <img src="assets/logo.svg" width="220" alt="TeamMux">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/icon-animated.svg">
+    <img src="assets/icon-animated-light.svg" width="128" alt="">
+  </picture><br>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo.svg">
+    <img src="assets/logo-light.svg" width="220" alt="TeamMux">
+  </picture>
 </p>
 
 <p align="center">
