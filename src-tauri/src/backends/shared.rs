@@ -908,6 +908,10 @@ fn redact(text: &str) -> String {
     out
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[path = "shared/tmux_guard.rs"]
+pub(crate) mod tmux_guard;
+
 #[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
 #[path = "shared/watcher_socket_tests.rs"]
 mod watcher_socket_tests;

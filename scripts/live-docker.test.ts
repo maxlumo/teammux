@@ -7,7 +7,8 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync }
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { catalogueName, hostChanges, hostSnapshot, liveRunArgs, mountArg, stagedCatalogues, stagedCredentials, unmountable } from './live-docker.mjs';
 
 const fakeHome = (root: string) => {
@@ -232,5 +233,28 @@ test('the rule holds for every staged source: a catalogue, and a credential unde
     mkdirSync(join(comma, '.codex'), { recursive: true });
     writeFileSync(join(comma, '.codex', 'config.toml'), 'model = "x"\n');
     assert.throws(() => liveRunArgs({ image: 'i', env: {}, check: 'smoke', stage: stagedCredentials(comma) }), (e: Error) => e.message.includes(join(comma, '.codex/config.toml')));
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+// Board #209 (incident #192, P5): live-check.sh drives bare `tmux`, so outside its image it refuses
+// before anything runs. Run with a recording stand-in `tmux` first on PATH and a private HOME, so a
+// broken refusal reaches only the stand-in.
+test('live-check refuses to run outside its container, before any tmux call or write (#209)', (t) => {
+  if (existsSync('/etc/teammux-live-rig')) { t.skip('this is the live rig itself'); return; }
+  const root = mkdtempSync(join(tmpdir(), 'live-check-209-'));
+  try {
+    const bin = join(root, 'bin');
+    mkdirSync(bin);
+    const calls = join(root, 'tmux-calls');
+    writeFileSync(join(bin, 'tmux'), `#!/bin/sh\necho "$@" >> '${calls}'\nexit 1\n`);
+    chmodSync(join(bin, 'tmux'), 0o755);
+    const home = join(root, 'home');
+    mkdirSync(home);
+    const script = new URL('../docker/live/live-check.sh', import.meta.url).pathname;
+    const r = spawnSync('bash', [script, 'smoke'], { env: { PATH: `${bin}:/usr/bin:/bin`, HOME: home }, encoding: 'utf8', timeout: 20_000 });
+    assert.equal(r.status, 2, r.stderr);
+    assert.match(r.stderr, /^live-check: refused: it runs only inside the Docker live rig/u);
+    assert.equal(existsSync(calls), false, 'no tmux call');
+    assert.deepEqual(readdirSync(home), [], 'nothing written to HOME');
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

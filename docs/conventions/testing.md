@@ -229,6 +229,40 @@ correctly. Cleanup after the incident (2026-10-16) killed the leftover rig
 servers this way: three by `-S`, and four `tmm-test-own-a-*` servers from
 10-12 by pid, since their socket files were already gone.
 
+### In a pane TMUX wins over TMUX_TMPDIR (incident #192, board #209)
+
+Incident #4, 2026-12-03 12:35:12: the real server died a fourth time. An
+agent, in its own pane on the host, ran one chained line to see what tmux
+prints for "no server": `d=$(mktemp -d); TMUX_TMPDIR=$d tmux -f /dev/null
+list-sessions; … new-session -d -s x cat; … kill-session -t x; … TMUX_TMPDIR=$d
+tmux kill-server; rm -rf $d`. The list printed the owner's ten sessions, the
+line created `x` and `y` among them, and the kill ended the server every
+project's agents ran on (44 agents, about 80 minutes without a server).
+
+Measured in the isolated runner on tmux 3.2a, the host's binary: a pane has
+`TMUX=<socket>,<pid>,<index>`, and with `TMUX` set, `TMUX_TMPDIR=<dir> tmux …`
+addresses the server `TMUX` names (`display -p '#{socket_path}'` printed it).
+`TMUX_TMPDIR` is not consulted. Only a socket on the command line (`-S
+<path>`, `-L <name>`) or `TMUX` removed from the environment leaves that
+server. The section above measured `TMUX_TMPDIR` with `TMUX` unset; this is
+the other half. So in a pane `TMUX_TMPDIR` isolates nothing, and a destroy is
+never chained after a probe in one call: the probe's output, which would have
+shown the real sessions, arrives only after the kill has run.
+
+The mechanism for this path, an agent's own command in its pane, is the tmux
+guard first on every managed agent's PATH (agents-overview.md § The tmux guard
+is first on that PATH). It refuses a kill-server that names no socket or names
+the shared server (by file identity, links followed), and any call with
+`TMUX_TMPDIR` set while `TMUX` names a server outside that directory. Its own
+refusal rows run it in front of an inert recorder, never a live server: a
+row must stay harmless on the day its gate slips (ruling 209-4). **Its limit:** it stops a slip by PATH only. `/usr/bin/tmux
+kill-server`, `command -p`, a reset PATH, `run-shell`, a `source-file`, an
+alias or a pane that is not a managed agent's are not stopped, so the rules
+above still hold: a destroy names a socket the rig created with `-S`, inside
+the isolated runner. `docker/live/live-check.sh`, which calls bare `tmux`
+throughout, refuses to start unless its image's marker `/etc/teammux-live-rig`
+exists (pinned in `scripts/live-docker.test.ts`).
+
 ## No test runs on this host; live checks run in Docker (board #55)
 
 Owner, 2026-11-06 15:07: no test may change this machine's configuration, and

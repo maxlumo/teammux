@@ -77,6 +77,9 @@
 #                      open is held (the menu stays open, no worktree), and is typed and answered once
 #                      Escape closes it.
 set -euo pipefail
+# Board #209 (incident #192, P5): this script calls bare `tmux` throughout, so run on a host it would
+# act on that host's real server. It runs only inside its image, which carries the marker.
+[ -e /etc/teammux-live-rig ] || { echo "live-check: refused: it runs only inside the Docker live rig (no /etc/teammux-live-rig here); run it with pnpm run test:live:docker" >&2; exit 2; }
 check="${1:-smoke}"
 case "$check" in smoke|codex-models|codex-provider|codex-start|write-guard|pi|pi-tools|asks|pi-paste|pi-start|dsh-tools|omp-tools|omp-resume|codex-limit|codex-picker|page) ;; *) echo "live-check: unknown check '$check' (known: smoke, codex-models, codex-provider, codex-start, write-guard, pi, pi-tools, asks, pi-paste, pi-start, dsh-tools, omp-tools, omp-resume, codex-limit, codex-picker, page)" >&2; exit 2 ;; esac
 

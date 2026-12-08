@@ -318,7 +318,7 @@ fn launch_window(req: &SpawnRequest, workspace: &str, def: &RegAgent, window_nam
 
 /// Everything an agent IS on disk: its isolated home, rendered backend
 /// config, launch command, environment, and the recipe that replays them.
-struct Materialized {
+pub(crate) struct Materialized {
     home: PathBuf,
     cmd: String,
     env: Vec<(String, String)>,
@@ -331,7 +331,7 @@ struct Materialized {
 /// window; `refresh_agent` calls it again at restart, so a replayed recipe
 /// launches the CURRENT definition and app-wide instructions instead of the
 /// spawn-time snapshot.
-fn materialize(
+pub(crate) fn materialize(
     // Inside the home's recipe section (`recipe::recipe_section`): its
     // recipe write goes through the one door.
     section: &super::recipe::RecipeSection,
@@ -406,7 +406,7 @@ fn materialize(
     env.retain(|(key, _)| key != "PATH");
     env.push((
         "PATH".into(),
-        shared::agent_launch_path(tmm_dir().as_deref(), &inherited_path),
+        shared::tmux_guard::first_on(&shared::agent_launch_path(tmm_dir().as_deref(), &inherited_path)),
     ));
 
     // Record before acting: the recipe is what makes this window OURS on
@@ -1658,7 +1658,7 @@ fn recipe_parts(project_path: &str, window_name: &str) -> Result<Option<(String,
     let env = recipe.get("env").and_then(|e| e.as_array()).map(|arr| {
         arr.iter()
             .filter_map(|kv| Some((kv.get(0)?.as_str()?, kv.get(1)?.as_str()?)))
-            .map(|(k, v)| format!("{}={}", k, crate::shell::quote(v)))
+            .map(|(k, v)| format!("{}={}", k, crate::shell::quote(&shared::tmux_guard::replayed(k, v))))
             .collect::<Vec<_>>()
             .join(" ")
     }).unwrap_or_default();

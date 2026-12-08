@@ -931,7 +931,7 @@ node scripts/scratch-env.mjs run "$D" --port 19951 -- src-tauri/target/debug/ser
 node scripts/scratch-env.mjs check "$D" --gateway     # exit 0, or says what routes elsewhere
 node scripts/scratch-env.mjs check "$D"               # AGAIN before deleting: the user's CLI links
 kill "$(cat "$D/pid")"                                # by its own pid, never pkill -f
-env -u TMUX -u TMUX_PANE -u TMUX_SOCKET TMUX_TMPDIR="$D" tmux kill-server
+tmux -S "$D/tmux-$(id -u)/default" kill-server          # its socket, by name (the tmux guard refuses a bare kill-server, #209)
 ```
 
 - **Configured before the first launch.** `--port` writes
