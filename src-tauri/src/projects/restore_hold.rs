@@ -547,6 +547,50 @@ pub fn before_launch(session: &str, window: &str, target: &str) -> Result<Launch
     }
 }
 
+/// A person's Stop ended the slot's CLI (board #219): a restore hold
+/// of the slot whose pane is now CONFIRMED gone has nothing left to confirm,
+/// so it is retired here, by the prune's own conditional retire, and the next
+/// start is an ordinary one whose ready edge flushes. Measured before: a Start
+/// that came before the capture tick's prune found the armed row and re-armed
+/// it on the new pane, and the lines waited for evidence of a launch the
+/// person made by hand. A pane still alive or unreadable keeps its hold for
+/// the prune (the stopped agent's lifetime goes on), and so does one
+/// whose store cannot be read now (said on stderr).
+pub fn retire_ended(session: &str, window: &str) {
+    if let Err(e) = try_retire_ended(session, window) {
+        eprintln!("⚠️  {session}:{window}: its restore hold was left to the prune ({e})");
+    }
+}
+
+fn try_retire_ended(session: &str, window: &str) -> Result<(), String> {
+    let socket = restore::socket_key();
+    let Some(project) = super::project_for_session(session)? else { return Ok(()) };
+    let holds: Vec<Hold> = with_store(|s| s.project_holds(&socket, &project.id))?.into_iter().filter(|h| h.slot == window).collect();
+    if holds.is_empty() {
+        return Ok(());
+    }
+    let now = list(&socket);
+    for h in holds.iter().filter(|h| h.stage != HoldStage::Planned && observe(h, &now) == Seen::Ended) {
+        with_store(|s| s.retire_hold_as_seen(h))?;
+    }
+    Ok(())
+}
+
+/// A Remove ended the slot's lifetime (board #219, ruling 219-3): every hold
+/// of the slot is retired whatever its pane looks like now, so a listing
+/// that cannot be read never leaves an armed row for a same-name spawn to
+/// re-arm. A store that cannot be read is said on stderr.
+pub fn retire_removed(session: &str, window: &str) {
+    let socket = restore::socket_key();
+    let retired = super::project_for_session(session).and_then(|p| match p {
+        None => Ok(()),
+        Some(p) => with_store(|s| s.project_holds(&socket, &p.id)).and_then(|holds| holds.iter().filter(|h| h.slot == window).try_for_each(|h| with_store(|s| s.retire_hold_if(&h.launch)).map(|_| ()))),
+    });
+    if let Err(e) = retired {
+        eprintln!("⚠️  {session}:{window}: the removed agent's restore hold could not be retired ({e})");
+    }
+}
+
 /// Test seam: runs once between the door's read of a released hold and its retire.
 #[cfg(test)]
 pub(crate) static BEFORE_RETIRE: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>> = std::sync::Mutex::new(None);

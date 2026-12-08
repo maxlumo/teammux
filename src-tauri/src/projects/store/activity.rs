@@ -177,6 +177,9 @@ impl CommandHold {
 /// Test seam (#41 round 1): the next in-flight commits fail as a whole.
 #[cfg(test)]
 pub static IN_FLIGHT_FAILS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Test seam (board #219): the retire door's room line cannot be written.
+#[cfg(test)]
+pub static RETIRE_LINE_FAILS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 impl CommandLife {
     fn code(self) -> i64 {
@@ -959,6 +962,31 @@ impl Store {
         Ok(message)
     }
 
+    /// The retire door's commit (board #219, ruling 219-6), ONE transaction:
+    /// of `ids`, the rows still present are deleted and `line_for(those ids)`,
+    /// the room's line naming them, is inserted once by its id. A row is never
+    /// gone without the line, and the line never names a row that stays: a
+    /// failed write changes nothing. `(retired ids, Some(msg) when new)`.
+    pub fn retire_with_line(&mut self, ids: &[i64], line_for: impl FnOnce(&[i64]) -> super::OnceLine, ts: i64) -> Result<(Vec<i64>, Option<super::HubMsg>), String> {
+        let tx = self.conn.transaction().map_err(|e| format!("retire transaction: {e}"))?;
+        let mut retired = Vec::new();
+        for id in ids {
+            if tx.execute("DELETE FROM deliveries WHERE id = ?1", rusqlite::params![id]).map_err(|e| format!("retire delivery: {e}"))? == 1 {
+                retired.push(*id);
+            }
+        }
+        if retired.is_empty() {
+            return Ok((retired, None));
+        }
+        #[cfg(test)]
+        if RETIRE_LINE_FAILS.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err("the room line could not be written (test)".into());
+        }
+        let message = super::rooms::hub_append_once_in(&tx, &line_for(&retired), ts)?;
+        tx.commit().map_err(|e| format!("commit retire: {e}"))?;
+        Ok((retired, message))
+    }
+
     /// Delete a batch of HELD rows in one transaction (#276: steered into a
     /// running turn, owed no echo). Every id must still be held, else nothing
     /// changes.
@@ -1309,6 +1337,14 @@ impl Store {
                 .execute("DELETE FROM deliveries WHERE session = ?1", rusqlite::params![session]),
         }
         .map_err(|e| format!("clear deliveries: {e}"))
+    }
+
+    /// Forget a window's rows that are not HELD (board #219): its agent's
+    /// held lines wait for its next start.
+    pub fn clear_unheld_deliveries(&self, session: &str, window: &str) -> Result<usize, String> {
+        self.conn
+            .execute("DELETE FROM deliveries WHERE session = ?1 AND win = ?2 AND held = 0", rusqlite::params![session, window])
+            .map_err(|e| format!("clear deliveries: {e}"))
     }
 
     /// Drop lines typed before `cutoff`. A delivery nobody ever acked is not

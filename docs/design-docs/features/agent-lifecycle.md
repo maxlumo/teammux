@@ -169,6 +169,13 @@ detail, and the stop itself stays in the activity log and the feed.
 The asymmetry in the last three rows is the honest summary of this design: **the
 conversation is durable, the observation is not.**
 
+A **stopped** agent keeps the lines held for it until its next start, whoever
+reads the roster meanwhile, and the Stop ends a restore hold its CLI was under;
+only a remove (or its name passing to another agent) ends what it is owed, and
+then the room records which messages were not delivered, naming each sender,
+and a sender with a live pane is also typed a notice (board #219,
+agent-status.md § A held line is delivered once, or its sender is told).
+
 After a host reboot (#422): settled windows that were live at the last
 checkpoint come back; agents relaunch with their saved conversation id;
 processes, split layouts, plain shells' running commands and sessions created

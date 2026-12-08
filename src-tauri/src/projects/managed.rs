@@ -154,21 +154,35 @@ fn agent_remove_now(session: &str, agent: &str) -> Result<Value, String> {
     if home.is_none() && !declared && !window_killed {
         return Err(format!("'{agent}' is not an agent of project '{}'", project.name));
     }
-    // Its held and typed lines go with it, now (board #116): a same-name
-    // agent created after this is another lifetime and inherits none.
-    super::delivery::forget_removed(session, agent);
     // A process outside the window that still holds the home would write it
     // back after the delete (board #26: omp's text-predict worker, 5 min
     // later), so it is stopped first; one that will not exit refuses.
-    if let Some(h) = &home {
-        stop_home_workers(h).map_err(|e| format!("'{agent}' was not removed — {e}"))?;
-    }
-    let slot_removed = with_store(|store| store.delete_slot(&project.id, agent))?;
-    // A removed agent has no Stop left to honour (board #422).
-    with_store(|store| store.forget_slot_stopped(&project.id, agent))?;
-    // The identity is gone for good: so are its accepted person-needed paints
-    // (board #362 c). A stop or a restart keeps them; only a remove forgets.
-    with_store(|store| store.forget_person_paints(session, agent))?;
+    let refusable = || -> Result<bool, String> {
+        if let Some(h) = &home {
+            stop_home_workers(h).map_err(|e| format!("'{agent}' was not removed — {e}"))?;
+        }
+        let slot_removed = with_store(|store| store.delete_slot(&project.id, agent))?;
+        // A removed agent has no Stop left to honour (board #422).
+        with_store(|store| store.forget_slot_stopped(&project.id, agent))?;
+        // The identity is gone for good: so are its accepted person-needed paints
+        // (board #362 c). A stop or a restart keeps them; only a remove forgets.
+        with_store(|store| store.forget_person_paints(session, agent))?;
+        Ok(slot_removed)
+    };
+    // A remove refused after its kill leaves a stopped agent (board #219,
+    // ruling 219-5 (c)): its restore hold ends as a Stop's does.
+    let slot_removed = refusable().inspect_err(|_| {
+        if window_killed {
+            super::restore_hold::retire_ended(session, agent);
+        }
+    })?;
+    // Its held and typed lines go with it, now (board #116): a same-name
+    // agent created after this is another lifetime and inherits none. After
+    // the last step that can refuse (board #219): a refused remove tells no
+    // sender "removed", and its lines wait for its next start. Nor does it
+    // leave a restore hold for a same-name spawn.
+    super::delivery::forget_removed(session, agent);
+    super::restore_hold::retire_removed(session, agent);
     // The v3 workspace entry (a symlink into the home, board #207) goes with it.
     crate::backends::kiro::remove_workspace_entry(std::path::Path::new(&project.path), agent);
     let home_error = home.as_deref().and_then(|h| remove_home(h).err());
@@ -545,7 +559,7 @@ fn procargs2_env(buf: &[u8]) -> Option<Vec<Vec<u8>>> {
 /// Test-only faults at the observation boundary (board #26 round 2): a pid
 /// whose look answers Unknown, or a process list that cannot be read.
 #[cfg(test)]
-pub(super) mod fault {
+pub(crate) mod fault {
     use std::cell::RefCell;
     thread_local! {
         static OBSERVE: RefCell<Option<(libc::pid_t, u32, String)>> = const { RefCell::new(None) };

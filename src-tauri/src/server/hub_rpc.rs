@@ -1238,10 +1238,12 @@ fn agent_backend(session: &str, agent: &str) -> Option<crate::backends::Backend>
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn stop_agent_window(session: &str, agent: &str) -> Result<(), String> {
     crate::projects::mark_agent_stopped(session, agent).map_err(|e| format!("'{agent}' was not stopped — the stop could not be recorded: {e}"))?;
-    match window_of_agent(session, agent) {
-        Some(window) => crate::projects::delivery::stop_cli(session, agent, || kill_agent_cli(session, agent, window)),
-        None => Ok(()),
+    if let Some(window) = window_of_agent(session, agent) {
+        crate::projects::delivery::stop_cli(session, agent, || kill_agent_cli(session, agent, window))?;
     }
+    // The stopped CLI's restore hold ends with it (board #219).
+    crate::projects::restore_hold::retire_ended(session, agent);
+    Ok(())
 }
 
 /// Kill a managed agent's CLI, and end the turn it had open (board #38): the
@@ -9068,27 +9070,6 @@ while True:
         let _ = std::fs::remove_dir_all(&ws);
     }
 
-    /// Board #404 review: only a pane listing that SUCCEEDED retires windows.
-    /// A session tmux cannot list (here: none by that name) proves nothing
-    /// about its windows — their held lines stay held, nothing is reported
-    /// undelivered — while a listing that succeeds without the window
-    /// reports them once.
-    #[test]
-    fn a_failed_pane_read_is_not_proof_that_a_window_is_gone() {
-        crate::projects::tests::use_test_store();
-        let session = format!("tmm-404-read-{}", uuid::Uuid::new_v4().simple());
-        telemetry::record_held(&session, "dev", "[tmm chat 2026-10-16 12:30] lead: @dev held", 0, "").unwrap();
-        let undelivered = || {
-            telemetry::recent_events(&session, 0).into_iter().filter(|e| e.kind == "warn" && e.text.starts_with("undelivered")).count()
-        };
-        let _ = agent_states(&session);
-        assert_eq!(telemetry::held_rows(&session, "dev").len(), 1, "a failed read retired nothing");
-        assert_eq!(undelivered(), 0);
-        telemetry::retain_windows(&session, &["other".to_string()]);
-        assert_eq!(telemetry::held_rows(&session, "dev").len(), 0);
-        assert_eq!(undelivered(), 1, "a confirmed absence reports it once");
-    }
-
     /// Interrupt, against real tmux: the window SURVIVES (Escape cancels a
     /// turn, it does not kill a process), the derived state is reset to `idle`
     /// BEFORE the key is typed, and the room records the act — the feed row is
@@ -9402,6 +9383,10 @@ while True:
 
 #[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
 mod restart_tests;
+
+/// Board #219: a held line is delivered once, or its sender is told.
+#[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
+mod held_stop_tests;
 
 /// Board #118: a failed project read is an error at the door and inside every method.
 #[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]

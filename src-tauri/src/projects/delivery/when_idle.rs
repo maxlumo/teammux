@@ -214,7 +214,7 @@ pub(super) fn release_command(session: &str, window: &str, target: &str, row: &s
             typed_at().lock().unwrap().remove(&row.id);
             if e.starts_with(super::REPLACED) {
                 // Another lifetime by the keys (board #116): never typed, not kept.
-                telemetry::drop_held_rows(session, window, std::slice::from_ref(row), super::REPLACED_REASON);
+                super::retire_undelivered(session, window, std::slice::from_ref(row), super::REPLACED_REASON);
             } else if !kept_at_write(&e) {
                 telemetry::record_held_blocked(session, window, std::slice::from_ref(row), e.trim());
             }

@@ -919,8 +919,10 @@ fn replay_turn_facts(r: &mut Rec, facts: &super::store::TurnFacts) {
     }
 }
 
-fn forget_window_deliveries(session: &str, window: &str) {
-    let _ = queue(|s| s.clear_deliveries(session, Some(window)));
+/// A window's rows that are not held (board #219: a held row leaves only by
+/// being typed or through the retire door).
+pub(crate) fn forget_unheld_deliveries(session: &str, window: &str) {
+    let _ = queue(|s| s.clear_unheld_deliveries(session, window));
 }
 
 /// The ONE entry for a turn fact (board #249, validator 15:07). A prompt,
@@ -1129,6 +1131,11 @@ pub const OWES_REPLY: &str = "owes-reply";
 pub fn end_row(session: &str, window: &str) -> Option<i64> { store().lock().unwrap().get(&(session.to_string(), window.to_string())).and_then(|r| r.end.as_ref().map(|_| r.end_row)) }
 #[path = "telemetry/owed.rs"]
 mod owed;
+#[path = "telemetry/gone.rs"]
+mod gone;
+pub use gone::retain_windows;
+pub(crate) use gone::forget_kept_dead;
+use gone::kept_dead;
 pub use owed::*;
 
 /// The CLI's own id for the window's newest accepted prompt (board #39
@@ -1854,39 +1861,23 @@ pub fn record_held_blocked(session: &str, window: &str, rows: &[super::store::De
 /// the same way). Each is said once as `undelivered (interrupted)` — no row
 /// id, no retry, exactly like a copy-mode refusal (#250): senders resend.
 pub fn drop_held(session: &str, window: &str) {
-    drop_held_because(session, window, "interrupted");
-}
-
-/// An agent was REMOVED (board #116): its held lines are dropped, each said
-/// once as `undelivered (the agent was removed)`, and its typed lines no
-/// longer owe an echo, in the same call as the remove. A same-name agent
-/// created after it is another lifetime and inherits nothing; waiting for the
-/// roster poll (`retain_windows`) left the lines for it.
-pub fn forget_removed_window(session: &str, window: &str) {
-    drop_held_because(session, window, REMOVED);
-    forget_window_deliveries(session, window);
+    for row in held_rows(session, window) {
+        drop_held_row(session, window, &row, "interrupted");
+    }
 }
 
 /// Why a removed agent's held line was not typed (board #116).
 pub const REMOVED: &str = "the agent was removed";
 
-/// Retire held rows whose lifetime is not the window's any more (board
-/// #116), each said once as `undelivered (reason)`.
-pub fn drop_held_rows(session: &str, window: &str, rows: &[super::store::DeliveryRow], reason: &str) {
-    for row in rows {
-        if queue(|s| s.delete_delivery_id(row.id)).unwrap_or(false) {
-            record_undelivered(session, window, &row.shown(), reason);
-        }
+/// Retire one held row, said once as `undelivered (reason)`; false when it
+/// was already gone. The feed's half of `delivery::undelivered::retire`, the
+/// one door that also tells the senders (board #219).
+pub fn drop_held_row(session: &str, window: &str, row: &super::store::DeliveryRow, reason: &str) -> bool {
+    let gone = queue(|s| s.delete_delivery_id(row.id)).unwrap_or(false);
+    if gone {
+        record_undelivered(session, window, &row.shown(), reason);
     }
-}
-
-/// Retire the window's held lines, each said once as `undelivered (reason)`.
-fn drop_held_because(session: &str, window: &str, reason: &str) {
-    for row in held_rows(session, window) {
-        if queue(|s| s.delete_delivery_id(row.id)).unwrap_or(false) {
-            record_undelivered(session, window, &row.shown(), reason);
-        }
-    }
+    gone
 }
 
 /// A line `send_command` refused to type (board #250: the pane was in
@@ -2847,42 +2838,6 @@ pub fn prompt_seq(session: &str, window: &str) -> u64 {
     store().lock().unwrap().get(&(session.to_string(), window.to_string())).map_or(0, |r| r.prompt_seq)
 }
 
-/// Drop records for windows that no longer exist (called opportunistically
-/// with the live window set whenever someone lists a session's agents —
-/// only from a pane listing that SUCCEEDED: a failed read is not proof that
-/// a window is gone). Lines still HELD for a window that is gone are said
-/// `undelivered (its window closed)` before they go (board #404 review: they
-/// used to vanish silently, the sweep never reads held rows) — including a
-/// window this process holds no record for, found by its held rows.
-pub fn retain_windows(session: &str, live: &[String]) {
-    let mut dead: Vec<String> = {
-        let mut map = store().lock().unwrap();
-        let dead = map
-            .iter()
-            .filter(|((s, w), _)| s == session && !live.contains(w))
-            .map(|((_, w), _)| w.clone())
-            .collect();
-        map.retain(|(s, w), _| s != session || live.contains(w));
-        dead
-    };
-    for w in held_windows(session) {
-        if !live.contains(&w) && !dead.contains(&w) {
-            dead.push(w);
-        }
-    }
-    if dead.is_empty() {
-        return;
-    }
-    // A window that is gone can never echo, so its queue is dead weight.
-    // Windows this process never held a record for are left to the sweep,
-    // which reports them once and settles them — this path costs nothing on the
-    // roster poll that calls it several times a minute.
-    for w in &dead {
-        drop_held_because(session, w, "its window closed");
-        forget_window_deliveries(session, w);
-    }
-}
-
 /// Is a line typed into this window still on its way to a turn (board
 /// #281)? True while it owes an echo that has not come yet: a pending,
 /// unreported chat-line row younger than the ack window. Derived from the
@@ -2953,6 +2908,7 @@ pub fn test_exec_sql(sql: &str) {
 #[cfg(test)]
 pub fn forget_process_state(session: &str) {
     store().lock().unwrap().retain(|(s, _), _| s != session);
+    kept_dead().lock().unwrap().retain(|(s, _)| s != session);
     recovery_marks().lock().unwrap().remove(session);
     replays().lock().unwrap().remove(session);
 }

@@ -27,6 +27,8 @@ pub(crate) mod picker_hold;
 pub use picker_hold::release as release_closed_pickers;
 mod when_idle;
 mod lifetime;
+mod undelivered;
+pub(crate) use undelivered::{retire as retire_undelivered, WINDOW_CLOSED};
 pub use lifetime::{bind_lifetime, forget_removed, Unbound, UNCHECKED};
 #[cfg(test)]
 pub(crate) use lifetime::BEFORE_BIND;
@@ -1472,7 +1474,7 @@ fn flush_steered(session: &str, window: &str, target: &str, batch: &[super::stor
     let observed = match observe(session, window, target, expect) {
         Ok(o) => Ok(o),
         Err(e) if kept_at_write(&e) => return,
-        Err(e) if e == REPLACED => return telemetry::drop_held_rows(session, window, batch, REPLACED_REASON),
+        Err(e) if e == REPLACED => return retire_undelivered(session, window, batch, REPLACED_REASON),
         Err(e) => Err(e),
     };
     if let Err(e) = telemetry::retire_held(&ids) {
@@ -2729,29 +2731,6 @@ mod tests {
         assert!(!ok);
         assert!(typed().is_empty(), "nothing typed into the occupied pane");
         assert!(warns(&s).iter().any(|w| w.starts_with("undelivered (the agent is busy and the line could not be held)")), "{:?}", warns(&s));
-    }
-
-    /// Board #404 review, every backend: lines HELD for a window that is gone
-    /// are said undelivered, once each, instead of vanishing — including a
-    /// window this process holds no turn record for (only its rows).
-    #[test]
-    fn held_lines_of_a_window_that_is_gone_are_reported_undelivered() {
-        let s = setup("gone");
-        busy(&s, "dev");
-        deliver_as(&s, "dev", "t", "[tmm chat 03:40] lead: @dev one", "", true);
-        deliver_as(&s, "dev", "t", "[tmm chat 03:41] lead: @dev two", "", true);
-        crate::projects::with_store(|st| st.insert_dated_activity(&s, "ghost", crate::projects::now() * 1000, "prompt", "x", "", "app", "", "")).unwrap();
-        telemetry::record_held(&s, "ghost", "[tmm chat 03:42] lead: @ghost three", 0, "").unwrap();
-        assert_eq!((held(&s, "dev"), held(&s, "ghost")), (2, 1));
-        // As after a server restart: this process holds no record for either
-        // window — only their rows say they exist.
-        telemetry::forget_process_state(&s);
-        telemetry::retain_windows(&s, &["other".to_string()]);
-        assert_eq!((held(&s, "dev"), held(&s, "ghost")), (0, 0));
-        let gone: Vec<String> = warns(&s).into_iter().filter(|w| w.starts_with("undelivered (its window closed)")).collect();
-        assert_eq!(gone.len(), 3, "{gone:?}");
-        telemetry::retain_windows(&s, &["other".to_string()]);
-        assert_eq!(warns(&s).iter().filter(|w| w.starts_with("undelivered (its window closed)")).count(), 3, "once");
     }
 
     /// A non-dsh queue backend through the same production path is unchanged:

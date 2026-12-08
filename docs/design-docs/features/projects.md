@@ -1122,8 +1122,16 @@ was broken out to another window has not ended that pane), retires it in the sam
   - none confirmed: `NoHold`, a plain launch. A store or pane that cannot
     be read, or a lost CAS: `Err`, nothing typed.
 
-  A Stop needs no path of its own: its kill ends the pane, and the prune
-  retires the hold only once that end is confirmed. Every install of a
+  A Stop retires the slot's hold itself, right after its kill, once its
+  pane is confirmed ended (`restore_hold::retire_ended`, the prune's own
+  conditional retire; board #219); a pane not confirmed ended is left to
+  the prune. A Remove retires every hold of the slot whatever a listing
+  says (`restore_hold::retire_removed`), after its last step that can
+  refuse. Leaving both to the prune was measured wrong: a Start before the
+  next tick consumed the stopped pane's armed row and re-armed it on the
+  new pane, so the held lines waited for restore evidence of a launch the
+  person made by hand, and a same-name spawn after a remove did the same.
+  Every install of a
   generation retires the slot's OTHER rows (any batch, e.g. an earlier
   boot's) in the same transaction (`insert_hold`, `install_hold`): a slot
   has ONE current incarnation, the one the status reads. Pinned by
@@ -1514,7 +1522,7 @@ itself only after a reboot, so a loss in the same boot reads as a person's act. 
   (`restoreLoss`), owned by one `core/poll.ts` loader keyed by the bound server (ruling 211-14). Nothing is restored
   without the person's act: a same-boot loss may be their own `kill-server`.
 - **Not fixed here:** after the action, agents on pi, omp, kiro and codex come back HELD until a
-  person types into each pane (#220), and lines held during a hold are lost on a stop (#219).
+  person types into each pane (#220). Lines held during a hold were lost on a stop; #219 fixed that (agent-status.md § A held line is delivered once, or its sender is told).
 
 Pinned by `projects::restore_loss::tests` (the edge once per loss and boot; a killed server PROCESS
 rings once naming both projects with a record in the other room, by the bar and the CLI; a person's

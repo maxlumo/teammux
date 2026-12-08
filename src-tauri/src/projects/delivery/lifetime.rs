@@ -218,7 +218,7 @@ pub(super) fn bind_or_refuse(session: &str, window: &str, l: Pending<'_>) -> Opt
 pub(super) fn owed_rows(session: &str, window: &str, rows: Vec<DeliveryRow>) -> Option<(Vec<DeliveryRow>, Option<String>)> {
     let now = if rows.iter().any(|r| r.home.is_some()) { lifetime_of(session, window).ok()? } else { None };
     let (stale, rows): (Vec<_>, Vec<_>) = rows.into_iter().partition(|r| r.home.is_some() && r.home != now);
-    telemetry::drop_held_rows(session, window, &stale, REPLACED_REASON);
+    super::retire_undelivered(session, window, &stale, REPLACED_REASON);
     let expect = if rows.iter().any(|r| r.home.is_some()) { now } else { None };
     Some((rows, expect))
 }
@@ -226,20 +226,23 @@ pub(super) fn owed_rows(session: &str, window: &str, rows: Vec<DeliveryRow>) -> 
 /// A released batch whose write met another lifetime: nothing was typed, and
 /// the lines are not owed to it; each is said.
 pub(super) fn not_owed(session: &str, window: &str, batch: &[DeliveryRow]) {
-    for row in batch {
-        telemetry::forget_delivery(row.id);
-        telemetry::record_undelivered(session, window, &row.shown(), REPLACED_REASON);
-    }
+    super::retire_undelivered(session, window, batch, REPLACED_REASON);
 }
 
-/// An agent was REMOVED: its held lines are dropped and said, and its typed
-/// lines owe nothing, in the remove's own call, under the window lock so a
+/// An agent was REMOVED (board #116): its held lines are dropped through the
+/// one retire door (said, each agent sender told: #219), and its typed lines
+/// owe nothing, in the remove's own call — a same-name agent created after it
+/// is another lifetime and inherits nothing — under the window lock so a
 /// flush in progress finishes first (its keys went to the killed pane, or
 /// were refused by the lifetime check).
 pub fn forget_removed(session: &str, window: &str) {
     let lock = super::window_lock(session, window);
     let _guard = lock.lock().unwrap();
-    telemetry::forget_removed_window(session, window);
+    super::retire_undelivered(session, window, &telemetry::held_rows(session, window), telemetry::REMOVED);
+    // Rows the door could not retire stay held, and the roster's next poll
+    // retires them (no home now) rather than keeping them.
+    telemetry::forget_kept_dead(session, window);
+    telemetry::forget_unheld_deliveries(session, window);
 }
 
 #[cfg(test)]

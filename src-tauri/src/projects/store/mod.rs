@@ -207,6 +207,6 @@ mod tests {
 
 /// Test seam (#41 round 1), after the tests: the hub file's own source test reads up to them.
 #[cfg(test)]
-pub use activity::IN_FLIGHT_FAILS;
+pub use activity::{IN_FLIGHT_FAILS, RETIRE_LINE_FAILS};
 #[cfg(test)]
 pub use activity::refuse_next_read_for_test;
