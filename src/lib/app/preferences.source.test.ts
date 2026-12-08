@@ -30,8 +30,8 @@ test('the category exists only where Agents is not a page of its own', () => {
   // Four rows on the phone (owner, 2026-09-02: "把 team agent mcp skill 分开几个
   // 二级设置页面吧"), each the REAL page narrowed by `section` — since
   // 2026-09-05 as their own labelled AGENT group.
-  assert.match(source, /\.\.\.\(showAgents \? \[\{\s*id: 'agent', label: \(\) => t\('settingsGroupAgent'\), rows: \[\s*\{ id: 'agents', label: \(\) => t\('agentsTitle'\) \},\s*\{ id: 'teams', label: \(\) => t\('teamsTitle'\) \},\s*\{ id: 'skills', label: \(\) => t\('skillsTitle'\) \},\s*\{ id: 'mcp', label: \(\) => t\('mcpTitle'\) \},\s*\{ id: 'backends', label: \(\) => t\('backendsTitle'\) \},\s*\],\s*\}\] : \[\]\)/u,
-    'four rows, each labelled with its section’s own name, in one AGENT group, and a fifth, Backends, only where the server can run the check (board #492)');
+  assert.match(source, /\.\.\.\(showAgents \? \[\{\s*id: 'agent', label: \(\) => t\('settingsGroupAgent'\), rows: \[\s*\{ id: 'backends', label: \(\) => t\('backendsTitle'\) \},\s*\{ id: 'skills', label: \(\) => t\('skillsTitle'\) \},\s*\{ id: 'mcp', label: \(\) => t\('mcpTitle'\) \},\s*\{ id: 'agents', label: \(\) => t\('agentsTitle'\) \},\s*\{ id: 'teams', label: \(\) => t\('teamsTitle'\) \},\s*\],\s*\}\] : \[\]\)/u,
+    'five rows, each labelled with its section’s own name, in one AGENT group, ordered from the base upward: Backends, Skills, MCP, Agents, Teams (owner, 2026-12-08)');
   // ③a: one instance per MEMBER, each narrowed by its own last category.
   assert.match(source, /<AgentsPage\s+section=\{sectionOf\(g\.runtime\)\}/u, 'the one instance is narrowed by the category, never copied');
   // The two-group order (owner, 2026-09-05: "分成两组：1. 关于本身应用层面的
@@ -42,7 +42,7 @@ test('the category exists only where Agents is not a page of its own', () => {
   // Appearance with its font (owner, 2026-09-24). Connection ends the APP group as its way out; it no longer trails
   // the agent rows (the pre-group "Connection stays last" rule, superseded).
   const list = source.match(/const groups = \$derived\(\[[\s\S]*?\]\);/u)?.[0] ?? '';
-  const order = ['appearance', 'chat', 'notifications', 'shortcuts', 'connection', 'about', 'agents', 'teams', 'skills', 'mcp']
+  const order = ['appearance', 'chat', 'notifications', 'shortcuts', 'connection', 'about', 'backends', 'skills', 'mcp', 'agents', 'teams']
     .map((id) => list.indexOf(`id: '${id}'`));
   assert.ok(order.every((i) => i >= 0), 'every category sits in the grouped list');
   assert.deepEqual([...order].sort((a, b) => a - b), order, 'app group first, About closing it right after Connection, then the agent group');

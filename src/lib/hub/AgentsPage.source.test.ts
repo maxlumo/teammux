@@ -204,3 +204,11 @@ test('the Agents list groups use the shared atoms, and every spawn surface reads
     assert.equal(i18n.match(new RegExp(`\\b${key}:`, 'gu'))?.length, 2, key);
   }
 });
+
+test('the categories run from the base upward, Backends first, and the house rules are called AGENTS.md (owner, 2026-12-08)', () => {
+  const cats = source.match(/const CATS = \$derived\(\[[\s\S]*?\]\);/u)?.[0] ?? '';
+  const order = ['backends', 'global', 'skills', 'mcp', 'agents', 'teams'].map((id) => cats.indexOf(`id: '${id}'`));
+  assert.ok(order.every((i) => i >= 0), 'every category is in the list');
+  assert.deepEqual([...order].sort((a, b) => a - b), order, 'Backends, AGENTS.md, Skills, MCP, Agents, Teams');
+  assert.equal(i18n.match(/agentsGlobal: 'AGENTS\.md',/gu)?.length, 2, 'the row reads AGENTS.md in both languages');
+});

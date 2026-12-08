@@ -413,7 +413,7 @@ test('Settings shows Backends on every server; only where it can run the check d
   });
   try {
     for (let i = 0; i < 6; i++) await app.flush();
-    assert.deepEqual(rows(app).slice(-5), ['Agents', 'Teams', 'Skills', 'MCP servers', 'Backends'], 'the fifth row of the Agent group');
+    assert.deepEqual(rows(app).slice(-5), ['Backends', 'Skills', 'MCP servers', 'Agents', 'Teams'], 'the Agent group, from the base upward (owner, 2026-12-08)');
     assert.deepEqual(checks, [], 'listing the row is not entering it');
     category(app, 'Backends');
     for (let i = 0; i < 8; i++) await app.flush();

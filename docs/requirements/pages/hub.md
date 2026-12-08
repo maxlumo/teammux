@@ -250,9 +250,10 @@ completion).
   avatar is the drawn `bots` glyph, and an icon name that Icon.svelte does
   not draw fails a source test instead of rendering a blank box.
   On the desktop the Agents page is a category page like Settings: the
-  sidebar lists Instructions for every agent · Agents · Teams · Skills · MCP
-  servers (with counts) · Backends (on every server since board #90; only
-  its readiness check needs the `backends_check` cap, board #492), the main column shows the chosen category's rows
+  sidebar lists, from the base upward (owner, 2026-12-08: the more basic a
+  thing is, the higher it sits), Backends (on every server since board #90; only
+  its readiness check needs the `backends_check` cap, board #492) · AGENTS.md ·
+  Skills · MCP servers · Agents · Teams (with counts), the main column shows the chosen category's rows
   and a "+" in its head, and picking a row opens its editor there (the
   chosen category persists). On the phone each category is its own Settings
   page (`section`) whose list IS the screen.
@@ -274,7 +275,7 @@ completion).
   check, grey nothing. We install and configure nothing. A harness
   default keeps its backend: its editor shows the backend greyed, and the
   server refuses a save that moves it (board #84). Also
-  `tmm registry list`, in the same two groups. "Instructions for every agent"
+  `tmm registry list`, in the same two groups. "AGENTS.md"
   edits the app-wide `<config>/AGENTS.md` that leads every managed agent's
   system prompt (also `tmm prompt`).
   Backends (board #90) lists one row per harness, in the server's backend

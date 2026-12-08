@@ -1128,7 +1128,7 @@ test('desktop: Backends is a category on every server; the check runs only where
   let app = await (await compiled).mount(context, { props: { visible: true }, modules: [old.modules] });
   try {
     await settle(app);
-    assert.deepEqual(categories(app).slice(-2), ['MCP servers', 'Backends'], 'board #90: the harness defaults\u2019 page is there on any server');
+    assert.deepEqual(categories(app), ['Backends', 'AGENTS.md', 'Skills', 'MCP servers', 'Agents', 'Teams'], 'board #90: the harness defaults\u2019 page is there on any server, first since 2026-12-08 (the base upward)');
     const row = [...app.document.querySelectorAll<HTMLButtonElement>('.sidebar .side-row')].find((b) => b.textContent?.includes('Backends'))!;
     row.click(); await settle(app);
     assert.deepEqual(old.checks, [], 'a server known to lack the check is never asked');
@@ -1464,7 +1464,7 @@ for (const layout of ['desktop', 'compact'] as const) {
     }));
     let app = await mount(compact ? 'agents' : null);
     try {
-      assert.deepEqual(await listedRows(app, false, compact ? '.sidebar' : '.cat-rows'), compact ? ['Instructions for every agent', 'pentester'] : ['pentester'], 'custom agents only');
+      assert.deepEqual(await listedRows(app, false, compact ? '.sidebar' : '.cat-rows'), compact ? ['AGENTS.md', 'pentester'] : ['pentester'], 'custom agents only');
       assert.equal(app.document.querySelector('.side-h'), null, 'no group headings');
       if (!compact) assert.match(app.document.querySelector('.sidebar .side-row.open')?.textContent ?? '', /Agents\s*1/u, 'the count counts custom agents');
     } finally { await app.close(); }
@@ -1545,7 +1545,7 @@ test('an older server without groups: its harness defaults are the Backends rows
   } finally { await app.close(); }
   app = await (await compiled).mount(context, { props: { visible: true, section: 'agents' }, modules: [rpc({ registryList: async () => ({ agents: flat }) })] });
   try {
-    assert.deepEqual(await listedRows(app, false, '.sidebar'), ['Instructions for every agent', 'pentester'], 'the Agents list leaves the defaults out');
+    assert.deepEqual(await listedRows(app, false, '.sidebar'), ['AGENTS.md', 'pentester'], 'the Agents list leaves the defaults out');
   } finally { await app.close(); }
 });
 
@@ -1785,7 +1785,7 @@ for (const [from, to] of [['page', 'settings'], ['settings', 'page']] as const) 
     })] });
     try {
       if (from === 'settings') { hosts(app).host = 'settings'; await settleHosts(app); }
-      await openIn(app, 'Instructions for every agent');
+      await openIn(app, 'AGENTS.md');
       assert.equal(replies.length, 1, 'the first read is in flight');
       hosts(app).host = to; await settleHosts(app);
       for (const r of replies) r({ text: 'BACKEND-GLOBAL-SLOW-124', path: '/c/AGENTS.md', max_bytes: 24576 });
@@ -1802,7 +1802,7 @@ test('a loaded, edited global instructions draft crosses a switch as typed, stil
     globalPromptGet: async () => ({ text: 'stored', path: '/c/AGENTS.md', max_bytes: 24576 }),
   })] });
   try {
-    await openIn(app, 'Instructions for every agent');
+    await openIn(app, 'AGENTS.md');
     assert.equal(shownEditor(app)?.value, 'stored');
     await type(app, 'stored, then edited');
     hosts(app).host = 'settings'; await settleHosts(app);

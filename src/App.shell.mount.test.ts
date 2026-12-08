@@ -4197,7 +4197,7 @@ test('K on touch with a Hub: while blocked no new guest editor mounts, the reaso
   };
   const categories = () => [...h.app.document.querySelectorAll('.preferences .side-row')].map((r) => (r.textContent ?? '').trim());
   await openPrefs();
-  assert.ok(categories().some((c) => /^agents/iu.test(c)), `A hosts the Hub: the Agents category is offered: ${categories().join(' | ')}`);
+  assert.ok(categories().some((c) => /^agents(?!\.md)/iu.test(c)), `A hosts the Hub: the Agents category is offered: ${categories().join(' | ')}`);
   h.store.state.failing = true;
   await h.switchTo('beta');
   for (let i = 0; i < 4; i++) await h.settle();
@@ -4211,7 +4211,7 @@ test('K on touch with a Hub: while blocked no new guest editor mounts, the reaso
   // takes no input, a lazy mount included). A switch shows its panel in
   // place of Preferences, so A's guest is not mounted here; a guest that IS
   // mounted through a block is held — `touch: a dirty guest editor survives…`.
-  [...h.app.document.querySelectorAll<HTMLButtonElement>('.preferences .side-row')].find((b) => /^agents/iu.test((b.textContent ?? '').trim()))!.click();
+  [...h.app.document.querySelectorAll<HTMLButtonElement>('.preferences .side-row')].find((b) => /^agents(?!\.md)/iu.test((b.textContent ?? '').trim()))!.click();
   for (let i = 0; i < 3; i++) await h.settle();
   assert.equal(h.app.document.querySelector('.agents-embed .guest'), null, 'no guest editor mounts while blocked');
   assert.match(h.app.document.querySelector('.preferences [role=status]')?.textContent ?? '', /storage|retry/iu, 'the reason is shown');
@@ -4233,7 +4233,7 @@ test('K on touch with a Hub: while blocked no new guest editor mounts, the reaso
   await h.app.advance(1000);
   assert.ok(conn(h, 'b')?.isConnected(), 'Retry brought B up');
   await openPrefs();
-  assert.ok(categories().some((c) => /^agents/iu.test(c)), `and the Agents category is back, for B: ${categories().join(' | ')}`);
+  assert.ok(categories().some((c) => /^agents(?!\.md)/iu.test(c)), `and the Agents category is back, for B: ${categories().join(' | ')}`);
 });
 
 test('touch: a dirty guest editor survives an automatic block that moves the page away, through Retry (#335 ③a, reviewer P1-1(a))', async (context) => {
@@ -4270,7 +4270,7 @@ test('touch: a dirty guest editor survives an automatic block that moves the pag
   [...h.app.document.querySelectorAll<HTMLButtonElement>('.tabbar button, .gear-btn')]
     .find((b) => /settings/iu.test(`${b.getAttribute('aria-label') ?? ''} ${b.textContent ?? ''}`))!.click();
   for (let i = 0; i < 3; i++) await h.settle();
-  [...h.app.document.querySelectorAll<HTMLButtonElement>('.preferences .side-row')].find((b) => /^agents/iu.test((b.textContent ?? '').trim()))!.click();
+  [...h.app.document.querySelectorAll<HTMLButtonElement>('.preferences .side-row')].find((b) => /^agents(?!\.md)/iu.test((b.textContent ?? '').trim()))!.click();
   for (let i = 0; i < 6; i++) await h.settle();
   [...h.app.document.querySelectorAll<HTMLButtonElement>('.agents-embed .guest:not(.off) .side-row')].find((b) => /alpha/u.test(b.textContent ?? ''))!.click();
   for (let i = 0; i < 3; i++) await h.settle();
@@ -5095,7 +5095,7 @@ for (const answer of ['keep', 'discard', 'back'] as const) test(`P1-2: on touch,
   await settingsTab(h, /^connection/iu);
   await pickServer(h, 'beta');
   assert.equal(ls.getItem('tmux_server_current'), 'b');
-  await settingsTab(h, /^agents/iu);
+  await settingsTab(h, /^agents(?!\.md)/iu);
   [...h.app.document.querySelectorAll<HTMLButtonElement>('.agents-embed .guest:not(.off) .side-row')].find((b) => /alpha/u.test(b.textContent ?? ''))!.click();
   for (let i = 0; i < 3; i++) await h.settle();
   const prompt = h.app.document.querySelector<HTMLTextAreaElement>('.agents-embed .guest:not(.off) .editor textarea')!;
@@ -6179,9 +6179,9 @@ for (const change of ['mode', 'exclude'] as const) test(`P1-4 (${change}): a cha
   [...h.app.document.querySelectorAll<HTMLButtonElement>('.rail-btn')].find((b) => /^agents$/iu.test((b.getAttribute('aria-label') ?? '').trim()))!.click();
   for (let i = 0; i < 4; i++) await h.settle();
   const inB = (sel: string) => [...h.app.document.querySelectorAll<HTMLElement>('.scope-tree:not(.held) ' + sel)];
-  inB('.side-row').find((b) => /^agents/iu.test((b.textContent ?? '').trim()))?.click();
+  inB('.side-row').find((b) => /^agents(?!\.md)/iu.test((b.textContent ?? '').trim()))?.click();
   for (let i = 0; i < 4; i++) await h.settle();
-  inB('.side-row, button').find((b) => /alpha/u.test(b.textContent ?? '') && !/^agents/iu.test(b.textContent ?? ''))!.click();
+  inB('.side-row, button').find((b) => /alpha/u.test(b.textContent ?? '') && !/^agents(?!\.md)/iu.test(b.textContent ?? ''))!.click();
   for (let i = 0; i < 3; i++) await h.settle();
   const prompt = inB('.editor textarea')[0] as HTMLTextAreaElement;
   assert.ok(prompt, 'B s editor is open');
@@ -6257,9 +6257,9 @@ test('P1-4: a focus exclusion whose walk ends after a block moves nothing and wr
   [...h.app.document.querySelectorAll<HTMLButtonElement>('.rail-btn')].find((b) => /^agents$/iu.test((b.getAttribute('aria-label') ?? '').trim()))!.click();
   for (let i = 0; i < 4; i++) await h.settle();
   const inA = (sel: string) => [...h.app.document.querySelectorAll<HTMLElement>('.scope-tree:not(.held) ' + sel)];
-  inA('.side-row').find((b) => /^agents/iu.test((b.textContent ?? '').trim()))?.click();
+  inA('.side-row').find((b) => /^agents(?!\.md)/iu.test((b.textContent ?? '').trim()))?.click();
   for (let i = 0; i < 4; i++) await h.settle();
-  inA('.side-row, button').find((b) => /alpha/u.test(b.textContent ?? '') && !/^agents/iu.test(b.textContent ?? ''))!.click();
+  inA('.side-row, button').find((b) => /alpha/u.test(b.textContent ?? '') && !/^agents(?!\.md)/iu.test(b.textContent ?? ''))!.click();
   for (let i = 0; i < 3; i++) await h.settle();
   const prompt = inA('.editor textarea')[0] as HTMLTextAreaElement;
   prompt.value = 'Changed on A'; prompt.dispatchEvent(new h.app.window.Event('input', { bubbles: true }));
@@ -9214,14 +9214,14 @@ test('③c-5 (touch): the guest Agents editor names its server too — the same 
   }), undefined, { rpc: guestRpc(), setup(window) { window.Element.prototype.getAnimations = () => []; window.HTMLCanvasElement.prototype.getContext = () => null; } });
   for (let i = 0; i < 4; i++) { await h.app.advance(500); await h.settle(); }
   const ls = h.app.window.localStorage;
-  await settingsTab(h, /^agents/iu);
+  await settingsTab(h, /^agents(?!\.md)/iu);
   const shownTag = () => h.app.document.querySelector('.agents-embed .guest:not(.off) .mid .page-head .server-tag')?.textContent;
   assert.equal(shownTag(), 'alpha', 'A s guest head names A');
   // Focus B: its guest comes forward, named B.
   await settingsTab(h, /^connection/iu);
   await pickServer(h, 'beta');
   assert.equal(ls.getItem('tmux_server_current'), 'b');
-  await settingsTab(h, /^agents/iu);
+  await settingsTab(h, /^agents(?!\.md)/iu);
   assert.equal(shownTag(), 'beta', 'B s guest head names B');
   // Both guests are mounted; the hidden one still carries ITS name (not CURRENT s).
   const tags = [...h.app.document.querySelectorAll('.agents-embed .guest .mid .page-head .server-tag')].map((e) => e.textContent).sort();

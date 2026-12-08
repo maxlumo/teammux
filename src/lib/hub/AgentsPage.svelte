@@ -89,13 +89,16 @@
   // omp's own-tools switch (#72) only where the server keeps it; one known to lack it says so.
   let caps = $state(guardOwner?.connection?.getCaps?.());
   $effect(() => { const off = guardOwner?.connection?.onCaps?.((c) => { caps = c; }); return typeof off === 'function' ? off : undefined; });
+  // The order runs from the base upward (owner, 2026-12-08: "配置逻辑是自上而下，越底层（或者越常用）的
+  // 内容越往上放", Backends first): the CLIs, the text every agent is told first, the parts an agent is
+  // made of (skills, MCP servers), the agents, the teams made of agents.
   const CATS = $derived([
+    { id: 'backends', label: 'backendsTitle', hint: 'settingsBackendsHint', count: null },
     { id: 'global', label: 'agentsGlobal', hint: 'settingsGlobalHint', count: null },
-    { id: 'agents', label: 'agentsTitle', hint: 'settingsAgentsHint', count: () => String(customAgents(defs).length) },
-    { id: 'teams', label: 'teamsTitle', hint: 'settingsTeamsHint', count: () => String(teams.length) },
     { id: 'skills', label: 'skillsTitle', hint: 'settingsSkillsHint', count: () => String(skills.length) },
     { id: 'mcp', label: 'mcpTitle', hint: 'settingsMcpHint', count: () => String(mcps.length) },
-    { id: 'backends', label: 'backendsTitle', hint: 'settingsBackendsHint', count: null },
+    { id: 'agents', label: 'agentsTitle', hint: 'settingsAgentsHint', count: () => String(customAgents(defs).length) },
+    { id: 'teams', label: 'teamsTitle', hint: 'settingsTeamsHint', count: () => String(teams.length) },
   ]);
   const storedCat = typeof localStorage !== 'undefined' ? localStorage.getItem(CAT_KEY) : null;
   let cat = $state(storedCat && storedCat in CAT_META ? storedCat : 'agents');
@@ -1052,7 +1055,6 @@
       <button class="side-row" class:open={!!editingGlobal} onclick={startGlobal}>
         <span class="ava global"><Icon name="file" size={13} /></span>
         <span class="r-name">{t('agentsGlobal')}</span>
-        <span class="r-backend">AGENTS.md</span>
       </button>
       {/if}
       <!-- Board #90: custom agents only; the harness defaults are the

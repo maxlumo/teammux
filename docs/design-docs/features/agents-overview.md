@@ -384,8 +384,8 @@ An isolated home never reads the user's own `~/.claude/CLAUDE.md` /
 `~/.codex/AGENTS.md` / kiro global config — by design — so the software
 carries its own: `<config>/AGENTS.md` (`projects/global_prompt.rs`) is the
 FIRST block `spawn::build_prompt` writes, before the agent's persona, on every
-backend. Edited on the Agents page (the first row, "Instructions for every
-agent") or with `tmm prompt show|path|set|clear` (`global_prompt_get/set`);
+backend. Edited on the Agents page (the row "AGENTS.md", second after
+Backends since 2026-12-08) or with `tmm prompt show|path|set|clear` (`global_prompt_get/set`);
 read at spawn, so a running agent picks a change up on restart. Full rules:
 the entry above (the long-form history lived in tmm-cli.md until board #102).
 

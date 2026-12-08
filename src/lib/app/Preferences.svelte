@@ -324,11 +324,11 @@
     },
     ...(showAgents ? [{
       id: 'agent', label: () => t('settingsGroupAgent'), rows: [
-        { id: 'agents', label: () => t('agentsTitle') },
-        { id: 'teams', label: () => t('teamsTitle') },
+        { id: 'backends', label: () => t('backendsTitle') },
         { id: 'skills', label: () => t('skillsTitle') },
         { id: 'mcp', label: () => t('mcpTitle') },
-        { id: 'backends', label: () => t('backendsTitle') },
+        { id: 'agents', label: () => t('agentsTitle') },
+        { id: 'teams', label: () => t('teamsTitle') },
       ],
     }] : []),
   ]);
