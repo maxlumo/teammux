@@ -199,11 +199,19 @@ pub(super) fn state_line(b: &Value) -> String {
         "sign_in" => {
             let steps = if next.get("steps").is_some_and(|s| s.is_array()) { ", then follow its steps" } else { "" };
             let tested = if st(basis, "kind") == "tested" { format!("tested {}: not signed in · ", at(basis)) } else { String::new() };
-            format!("{tested}run: {line}{steps}")
+            // Board #214: a key the app can take leads; the CLI's own sign-in stays beside it.
+            match next.pointer("/app/cli").and_then(Value::as_str) {
+                Some(set) => format!("{tested}run: {set}, or: {line}{steps}"),
+                None => format!("{tested}run: {line}{steps}"),
+            }
         }
         "set_key" => {
             let wanted: Vec<String> = next["steps"].as_array().map(|a| a.iter().filter_map(|s| s.get("name").and_then(Value::as_str).map(String::from)).collect()).unwrap_or_default();
-            format!("add {} to the server's login shell startup file", wanted.join(" or "))
+            let shell = format!("add {} to the server's login shell startup file", wanted.join(" or "));
+            match next.pointer("/app/cli").and_then(Value::as_str) {
+                Some(set) => format!("run: {set} (or {shell})"),
+                None => shell,
+            }
         }
         "install" if line.is_empty() => "install zsh on the server".to_string(),
         "install" => {
@@ -330,6 +338,25 @@ mod tests {
         let t = super::backends_text(&json!({ "backends": [dsh, kiro], "summary": { "ready": 1, "total": 2, "unverified": ["kiro"], "next": [] } }));
         assert!(t.contains("dsh     ready      · installed 0.2.0-rc.2 · credential: set in the app (DEEPSEEK_API_KEY)\n"), "{t}");
         assert!(t.contains("kiro    unverified · installed 3.8.2 · sign-in not verified (kiro-cli sign-in (data.sqlite3): a key is set in the app, and the CLI's own sign-in beside it may be used first; which one it uses was not measured)\n"), "{t}");
+    }
+
+    /// Board #214 (d): where the app can take the key, the run line is `tmm agent backends set`, and the other way
+    /// stays on the line (the shell file for dsh, kiro's own login).
+    #[test]
+    fn a_key_the_app_can_take_leads_the_line() {
+        let mut dsh = row("dsh", present("0.2.0-rc.2"), up("missing", Some("env_unset"), None, "presence", &["DEEPSEEK_API_KEY"]));
+        dsh["state"] = json!("set_key");
+        dsh["basis"] = json!({ "kind": "env_missing", "names": ["DEEPSEEK_API_KEY"] });
+        dsh["next"] = json!({ "action": "set_key", "line": null, "install": null, "steps": [{ "step": "add_to_login_shell", "name": "DEEPSEEK_API_KEY" }, { "step": "return" }],
+            "app": { "names": ["DEEPSEEK_API_KEY"], "cli": "tmm agent backends set dsh DEEPSEEK_API_KEY" } });
+        let mut kiro = row("kiro", present("3.8.2"), up("unknown", Some("test_only"), None, "presence", &[]));
+        kiro["state"] = json!("sign_in");
+        kiro["basis"] = json!({ "kind": "signed_out", "code": "not_signed_in" });
+        kiro["next"] = json!({ "action": "sign_in", "line": "kiro-cli login --use-device-flow", "steps": null, "install": null,
+            "app": { "names": ["KIRO_API_KEY"], "cli": "tmm agent backends set kiro KIRO_API_KEY" } });
+        let t = super::backends_text(&json!({ "backends": [dsh, kiro], "summary": { "ready": 0, "total": 2, "unverified": [], "next": [] } }));
+        assert!(t.contains("dsh     set key    · installed 0.2.0-rc.2 · run: tmm agent backends set dsh DEEPSEEK_API_KEY (or add DEEPSEEK_API_KEY to the server's login shell startup file)\n"), "{t}");
+        assert!(t.contains("kiro    sign in    · installed 3.8.2 · run: tmm agent backends set kiro KIRO_API_KEY, or: kiro-cli login --use-device-flow\n"), "{t}");
     }
 
     /// A check that could not run says so, a line measured elsewhere says where, and an older server keeps its words.

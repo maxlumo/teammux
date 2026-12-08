@@ -223,8 +223,10 @@ pub fn kept_test(b: &str, installed: &Value) -> Option<Tested> {
 /// The row a Test's answer carries (ruling 202-8), from what THAT Test observed: its program `p` present at the path
 /// its walk found, and the set up a Refresh leaves to a Test; decided with the kept Test like any row. The last
 /// Refresh row `last` gives only what is not a state fact: its version word when it names the same path, and its
-/// files and vars. It is history, so it never uses or drops the kept result.
-pub fn test_row(b: Backend, p: &Path, last: Option<&Value>, answered: Option<&LastAnswer>) -> Value {
+/// files and vars. It is history, so it never uses or drops the kept result. `plan` puts the backend's settings
+/// plan on the row before it is decided, as on every Refresh row (board #214: without it a Test's row of kiro had
+/// no `settings`, so its card lost the Set here step until the next Refresh).
+pub fn test_row(b: Backend, p: &Path, last: Option<&Value>, answered: Option<&LastAnswer>, plan: &dyn Fn(&mut Value)) -> Value {
     let same_path = last.filter(|r| r.pointer("/installed/path").and_then(Value::as_str) == p.to_str());
     let version = same_path.and_then(|r| r.pointer("/installed/version").cloned()).unwrap_or(Value::Null);
     let mut row = json!({ "name": b.name(), "program": b.launch_program(),
@@ -235,6 +237,7 @@ pub fn test_row(b: Backend, p: &Path, last: Option<&Value>, answered: Option<&La
         row["files"] = r.get("files").cloned().unwrap_or(Value::Null);
         row["vars"] = r.get("vars").cloned().unwrap_or(Value::Null);
     }
+    plan(&mut row);
     annotate_row(&mut row, b, answered);
     row
 }
@@ -415,6 +418,27 @@ fn next_json(state: &str, action: &str, setup: &Setup, row: &Value) -> Value {
     }
 }
 
+/// Board #214: the key a person can set IN THE APP for this step, or null. Only for a backend that takes settings
+/// (`settings::decl`), on a step that asks for a key or a sign-in, when the store was read (`settings.revision` is a
+/// number) and a declared name is NOT set: a key that is set and still refused is not "set it here" (ruling 214-1
+/// (1)). That also covers a withheld key (the person's environment routes the CLI elsewhere): the plan withholds
+/// only a key the app holds (`settings::plan::effective`), so its row has no unset name and the person's own
+/// environment leads. Which of the two ways the page leads with (set here, or the CLI line) is the page's.
+fn app_json(b: Backend, state: &str, row: &Value) -> Value {
+    let settings = row.get("settings").unwrap_or(&Value::Null);
+    let usable = matches!(state, "set_key" | "sign_in")
+        && crate::backends::settings::decl(b).is_some()
+        && settings.get("revision").is_some_and(Value::is_i64);
+    let unset: Vec<&str> = settings.get("names").and_then(Value::as_array).into_iter().flatten()
+        .filter(|n| n.get("set") == Some(&Value::Bool(false)))
+        .filter_map(|n| n.get("name").and_then(Value::as_str))
+        .collect();
+    match unset.first() {
+        Some(first) if usable => json!({ "names": unset, "cli": format!("tmm agent backends set {} {first}", b.name()) }),
+        _ => Value::Null,
+    }
+}
+
 /// Put `state`, `counted`, `basis` and `next` on one row of `backend`.
 pub fn annotate_row(row: &mut Value, b: Backend, last: Option<&LastAnswer>) {
     let setup = b.setup();
@@ -422,7 +446,8 @@ pub fn annotate_row(row: &mut Value, b: Backend, last: Option<&LastAnswer>) {
     let installed = row.get("installed").cloned().unwrap_or(Value::Null);
     let tested = kept_test(b.name(), &installed);
     let d = decide(row, has_login, super::TESTABLE.contains(&b), last, tested.as_ref());
-    let next = next_json(d.state, d.action, &setup, row);
+    let mut next = next_json(d.state, d.action, &setup, row);
+    next["app"] = app_json(b, d.state, row);
     if let Value::Object(o) = row {
         o.insert("state".into(), json!(d.state));
         o.insert("counted".into(), json!(d.counted));

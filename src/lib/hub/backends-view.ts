@@ -285,7 +285,9 @@ export type InstallInfo = {
   dir: string | null; url: string; here: boolean;
   measured: { os: string; version: string; date: string } | null;
 };
-export type NextStep = { action: string; line: string | null; steps: Step[] | null; install: InstallInfo | null };
+/** Board #214: the key a person can set in the app for this step, and the server's own line for it. */
+export type AppKey = { names: string[]; cli: string };
+export type NextStep = { action: string; line: string | null; steps: Step[] | null; install: InstallInfo | null; app?: AppKey | null };
 export type RowState = { state: string; counted: boolean; basis: Basis; next: NextStep; unreadable: boolean };
 
 const str = (v: unknown): v is string => typeof v === 'string';
@@ -347,7 +349,16 @@ function readNext(n: unknown): NextStep | null {
   }
   const install = readInstall(o.install);
   if (install === undefined) return null;
-  return { action: o.action, line, steps, install };
+  const app = readApp(o.app);
+  return { action: o.action, line, steps, install, ...(app ? { app } : {}) };
+}
+
+/** `next.app` (board #214), or null: absent (an older server), or anything this page cannot read, which keeps
+ * today's step rather than making the row unreadable. Names are the server's, never this page's. */
+function readApp(a: unknown): AppKey | null {
+  const o = a as Record<string, unknown> | null;
+  if (!o || typeof o !== 'object' || !strList(o.names) || !o.names.length || !str(o.cli) || !o.cli) return null;
+  return { names: o.names, cli: o.cli };
 }
 
 const CANT: Omit<RowState, 'unreadable'> = {

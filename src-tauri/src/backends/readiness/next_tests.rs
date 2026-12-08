@@ -367,10 +367,58 @@ fn a_test_right_after_an_install_is_kept_and_the_next_refresh_agrees() {
     assert_eq!(stale["state"], "install", "the Refresh before the install");
     std::fs::write(&prog, "#!/bin/sh\n# installed now, signed in\n").unwrap();
     keep_test("kiro", Some(&prog), identity(&prog), &up("present", None, Some("builder_id"), "cli", &[]), &json!({ "state": "yes", "count": 3, "reason": null }), 1_796_660_000, Some(0));
-    let t = test_row(Backend::Kiro, &prog, Some(&stale), None);
+    let t = test_row(Backend::Kiro, &prog, Some(&stale), None, &|_| {});
     assert_eq!((t["state"].clone(), t["basis"]["kind"].clone(), t["installed"]["state"].clone()), (json!("ready"), json!("tested"), json!("present")), "{t}");
     let next = decided(row("kiro", json!({ "state": "present", "version": "3.8.2", "path": prog.display().to_string(), "reason": null }), up("unknown", Some("test_only"), None, "presence", &[])), Backend::Kiro, None);
     assert_eq!((next["state"].clone(), next["basis"].clone()), (json!("ready"), t["basis"].clone()), "the next Refresh agrees");
     forget_tests();
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Board #214 (ruling 214-1 (1)): `next.app` names the key a person can set IN THE APP, from the row's settings
+/// plan, only when a declared name is unset, the store was read and the plan does not withhold it. Expected
+/// values are the declared names written out.
+#[test]
+fn the_step_names_a_key_the_app_can_take_only_while_it_is_unset_and_not_withheld() {
+    let settings = |name: &str, set: bool, revision: Value, withheld: Value| json!({ "revision": revision, "names": [{ "name": name, "set": set, "bound_to": "x" }], "withheld": withheld, "beside": null });
+    let with = |mut r: Value, s: Value| { r["settings"] = s; r };
+    let dsh_row = || row("dsh", present("0.2.0-rc.2"), up("missing", Some("env_unset"), None, "presence", &["DEEPSEEK_API_KEY"]));
+    // dsh, no key anywhere: set_key, the app can take it; today's steps unchanged (208-1: an older app shows them).
+    let d = decided(with(dsh_row(), settings("DEEPSEEK_API_KEY", false, json!(3), Value::Null)), Backend::Dsh, None);
+    assert_eq!(d["state"], "set_key");
+    assert_eq!(d["next"]["app"], json!({ "names": ["DEEPSEEK_API_KEY"], "cli": "tmm agent backends set dsh DEEPSEEK_API_KEY" }));
+    assert_eq!(d["next"]["steps"], json!([{ "step": "add_to_login_shell", "name": "DEEPSEEK_API_KEY" }, { "step": "return" }]));
+    // Withheld (the person's DEEPSEEK_BASE_URL): only a key the app holds is withheld (plan::effective), so the
+    // name is set and no app step is offered; the person's environment leads.
+    let w = decided(with(dsh_row(), settings("DEEPSEEK_API_KEY", true, json!(3), json!({ "code": "env_base_url", "detail": "DEEPSEEK_BASE_URL" }))), Backend::Dsh, None);
+    assert_eq!((w["state"].as_str(), w["next"]["app"].clone()), (Some("set_key"), Value::Null));
+    // The store could not be read: nothing to offer.
+    let u = decided(with(dsh_row(), json!({ "revision": null, "reason": "store_unreadable" })), Backend::Dsh, None);
+    assert_eq!(u["next"]["app"], Value::Null);
+    // No settings on the row (an older server's shape): null.
+    assert_eq!(decided(dsh_row(), Backend::Dsh, None)["next"]["app"], Value::Null);
+
+    // kiro signed out by its kept Test, no key in the app: sign_in, its login line kept, and the app's key offered.
+    forget_tests();
+    let dir = crate::config::test_scratch("tmm-214-kiro");
+    std::fs::create_dir_all(&dir).unwrap();
+    let p = dir.join("kiro-cli");
+    std::fs::write(&p, "#!/bin/sh\n").unwrap();
+    let kiro = |set: bool| with(row("kiro", json!({ "state": "present", "version": "3.8.1", "path": p.to_str().unwrap(), "reason": null }), up("unknown", Some("test_only"), None, "presence", &[])), settings("KIRO_API_KEY", set, json!(0), Value::Null));
+    keep_test("kiro", Some(&p), identity(&p), &json!({ "state": "missing", "reason": "not_signed_in" }), &json!({ "state": "unknown" }), 1_796_700_000, Some(0));
+    let k = decided(kiro(false), Backend::Kiro, None);
+    assert_eq!((k["state"].as_str(), k["next"]["line"].as_str()), (Some("sign_in"), Some("kiro-cli login --use-device-flow")));
+    assert_eq!(k["next"]["app"], json!({ "names": ["KIRO_API_KEY"], "cli": "tmm agent backends set kiro KIRO_API_KEY" }));
+    // The Test's own row (what the page shows right after Test) carries the plan too, so it equals the next Refresh
+    // (found in the #214 frames: without it kiro's card showed only its login until a Refresh).
+    let t = test_row(Backend::Kiro, &p, None, None, &|r| r["settings"] = settings("KIRO_API_KEY", false, json!(0), Value::Null));
+    assert_eq!((t["state"].as_str(), t["next"]["app"].clone()), (Some("sign_in"), k["next"]["app"].clone()), "{t}");
+    // kiro with its key SET and a Test that still says signed out: the key was refused, so not "set it here".
+    let ks = decided(kiro(true), Backend::Kiro, None);
+    assert_eq!((ks["state"].as_str(), ks["next"]["app"].clone()), (Some("sign_in"), Value::Null));
+    forget_tests();
+
+    // A backend that takes no settings never offers one (codex keeps its own sign-in).
+    let c = decided(row("codex", present("0.174.0"), up("missing", Some("not_signed_in"), None, "cli", &[])), Backend::Codex, None);
+    assert_eq!((c["state"].as_str(), c["next"]["app"].clone()), (Some("sign_in"), Value::Null));
 }

@@ -345,3 +345,17 @@ test('an inherited key as the state is Can\u2019t check with only Refresh: no li
   assert.equal(card.querySelector('.b-act button'), null, 'no action of its own');
   assert.ok(app.document.querySelector('[aria-label="Refresh"]'), 'the one action is the Refresh above it');
 });
+
+// Ruling 214-2 (2): the FRONT PAGE has no Settings block; where the app can take the key its step points at the
+// card in words, and the shell way follows as "Or:".
+test('front page: a key the app can take is said first, pointing at the backend\u2019s card (#214)', async (context) => {
+  const s = server();
+  const app = await mount(context, { runtime: s.runtime, active: true, cap: 'present' });
+  const dshApp = { ...DSH, next: { ...DSH.next, app: { names: ['DEEPSEEK_API_KEY'], cli: 'tmm agent backends set dsh DEEPSEEK_API_KEY' } } };
+  s.waits[0]!.resolve(answer([dshApp, CLAUDE], { ready: 0, total: 2, unverified: [], next: [{ state: 'sign_in', names: ['claude'] }, { state: 'set_key', names: ['dsh'] }] })); await app.flush();
+  const text = app.step('dsh')!.textContent!;
+  assert.match(text, /Open dsh's card to set DEEPSEEK_API_KEY in the app\.\s*Or:/u);
+  assert.ok(text.indexOf("Open dsh's card") < text.indexOf('login shell'), 'the app leads, the shell file follows');
+  assert.doesNotMatch(text, /encrypted connection/u, 'no door here, so no cause is named');
+  assert.doesNotMatch(app.step('claude')!.textContent!, /card to set/u, 'a backend without next.app keeps its step');
+});

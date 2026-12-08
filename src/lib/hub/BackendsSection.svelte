@@ -34,7 +34,7 @@
   // desktop pane); that visit's one Refresh runs here. `onNewAgent(backend)`
   // opens a new custom agent on that backend: the card's action once a
   // backend can be used.
-  let { runtime, active = false, cap = 'unknown', head = true, tag = null, icon = () => '', onBack = null, onReport = null, only = null, summary = false, onNewAgent = null } = $props();
+  let { runtime, active = false, cap = 'unknown', head = true, tag = null, icon = () => '', onBack = null, onReport = null, only = null, summary = false, onNewAgent = null, keyDoor = null } = $props();
 
   let report = $state.raw(null);   // { backends, baseline, summary, at }: the last Refresh answer
   let tested = $state.raw(null);   // { name, set_up, answers, at }: a Test since that Refresh
@@ -336,6 +336,29 @@
   {/if}
 {/snippet}
 
+<!-- Board #214: a key the app can take leads the step (rulings 214-1, 214-2). On a harness card, which way leads
+     is the Settings block's (its door's state): (a) can: Set here, opening that block's own dialog; (b) cannot: the
+     encrypted connection or the server's tmm line, never a dead button; not known (the list pending or failed):
+     today's step, so no cause is named that may be wrong. On the front page (no door) the words point at the card. The CLI's own way follows as "Or", unfolded:
+     the shell file for a key backend, the CLI's login where it has one. -->
+{#snippet appStep(b, st)}
+  {@const app = st.next.app}
+  {@const name = app.names[0]}
+  {#if keyDoor?.state(name) === 'can'}
+    <p class="b-say-text">{fill('backendsStepSetHere', { name, b: b.name })}</p>
+    <div class="b-act"><CommandButton variant="primary" icon="key" label={fill('backendsStepSetButton', { name })} onclick={() => keyDoor.open(name)} /></div>
+  {:else if !keyDoor}
+    <!-- The front page has no Settings block (ruling 214-2 (2)): words only, pointing at the card. -->
+    <p class="b-say-text">{fill('backendsStepSetInCard', { name, b: b.name })}</p>
+  {:else}
+    <p class="b-say-text">{fill('backendsStepSetSealed', { name })}</p>
+    <code class="b-line">{app.cli}</code>
+    <div class="b-act"><CommandButton variant="primary" icon="copy" label={copied?.name === b.name ? t(copied.ok ? 'copied' : 'copyFailed') : t('copy')} onclick={() => copyLine(b.name, app.cli)} /></div>
+  {/if}
+  <p class="config-note">{st.next.line ? fill('backendsStepOrLogin', { b: b.name }) : t('backendsStepOrTerminal')}</p>
+  {@render howTo(st)}
+{/snippet}
+
 <!-- The ONE action. A line a person runs is copied (the primary until the
      terminal action, slice 3); Refresh is the bar's own button. -->
 {#snippet action(b, st)}
@@ -419,7 +442,7 @@
             {@const st = b ? states.get(name) : null}
             {#if b && st}
               <div class="preference-row b-step" aria-label={name}>
-                <div class="pref-label b-step-text"><span class="b-say-text">{say(b, st)}</span>{@render howTo(st)}{@render testFailure(b)}</div>
+                <div class="pref-label b-step-text"><span class="b-say-text">{say(b, st)}</span>{#if st.next.app}{@render appStep(b, st)}{:else}{@render howTo(st)}{/if}{@render testFailure(b)}</div>
                 <div class="pref-control b-step-act">{@render action(b, st)}</div>
               </div>
             {/if}
@@ -436,8 +459,12 @@
         <section class="config-section b-card" aria-label={b.name}>
           <p class="b-say"><span class="fact-dot" class:live-dot={stateIsLive(stateDot(st.state))} style:background={stateDotColor(stateDot(st.state))} aria-hidden="true"></span><span class="b-say-text">{say(b, st)}</span></p>
           {#if basisNote(st)}<p class="config-note">{basisNote(st)}</p>{/if}
-          {@render howTo(st)}
-          <div class="b-act">{@render action(b, st)}</div>
+          {#if st.next.app && keyDoor && keyDoor.state(st.next.app.names[0]) !== 'unknown'}
+            {@render appStep(b, st)}
+          {:else}
+            {@render howTo(st)}
+            <div class="b-act">{@render action(b, st)}</div>
+          {/if}
           {@render testFailure(b)}
           {@render reads(b)}
           <details class="fold" bind:open={detailsOpen}>

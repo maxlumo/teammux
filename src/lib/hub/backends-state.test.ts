@@ -158,3 +158,17 @@ test('an inherited object key is unknown, never a known word (ruling 203-4)', as
   }
   assert.equal(rowState({ ...claude, next: { ...claude.next, action: 'launch_rockets' } })?.unreadable, true, 'a known state with an unknown action');
 });
+
+// Board #214: `next.app`, the key the app can take, is read at the door; anything unreadable is no app step (the
+// row keeps today's step), never an unreadable row.
+test('a step\u2019s app key is read as sent, and a malformed one is dropped without spoiling the row (#214)', () => {
+  const dsh = (app: unknown) => ({ ...claude, name: 'dsh', state: 'set_key', basis: { kind: 'env_missing', names: ['DEEPSEEK_API_KEY'] },
+    next: { action: 'set_key', line: null, install: null, steps: [{ step: 'add_to_login_shell', name: 'DEEPSEEK_API_KEY' }, { step: 'return' }], app } });
+  assert.deepEqual(rowState(dsh({ names: ['DEEPSEEK_API_KEY'], cli: 'tmm agent backends set dsh DEEPSEEK_API_KEY' }))?.next.app,
+    { names: ['DEEPSEEK_API_KEY'], cli: 'tmm agent backends set dsh DEEPSEEK_API_KEY' });
+  for (const bad of [null, undefined, {}, { names: [], cli: 'x' }, { names: ['A'], cli: '' }, { names: [1], cli: 'x' }, 'x']) {
+    const r = rowState(dsh(bad));
+    assert.equal(r?.unreadable, false, JSON.stringify(bad));
+    assert.equal(r?.next.app, undefined, JSON.stringify(bad));
+  }
+});

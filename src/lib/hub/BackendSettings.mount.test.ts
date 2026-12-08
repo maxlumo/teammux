@@ -94,7 +94,8 @@ test('a stale dialog is refused: the server\u2019s words, the value cleared, not
 test('Remove asks first, then removes as one revision', async (context) => {
   const s = server(list(true, 4));
   let refreshed = 0;
-  const app = await mount(context, { runtime: s.runtime, backend: 'dsh', row: ROW, onSaved: () => { refreshed++; } });
+  // The card's row at the list's revision (a row behind it would ask one re-read of its own, #214 round 1).
+  const app = await mount(context, { runtime: s.runtime, backend: 'dsh', row: { ...ROW, settings: { ...ROW.settings, revision: 4 } }, onSaved: () => { refreshed++; } });
   await app.click('Remove');
   assert.match(app.text(), /Remove DEEPSEEK_API_KEY for dsh\?/u);
   assert.match(app.text(), /Running agents keep it until they restart\./u);
@@ -236,4 +237,34 @@ test('a newer revision on the same login closes an open Remove confirm too, and 
   assert.match(app.text(), /The settings changed while the dialog was open/u);
   assert.equal(listed, before + 1, 'the list was read again');
   assert.equal(s.saves.length, 0);
+});
+
+// Limit 207-10 (board #214): the list read again after a login change belongs to the card it was asked for. A
+// late answer for dsh, landing after the editor moved to kiro, must not show dsh's names on kiro's card.
+test('a list re-read for one card that answers after another card opened is dropped (limit 207-10)', async (context) => {
+  const s = server(list(false, 0));
+  const pending: { backend: string; resolve: (v: List) => void }[] = [];
+  const kiro: List = { backend: 'kiro', revision: 0, destination: 'kiro (built-in)', running_old: 0, names: [{ name: 'KIRO_API_KEY', kind: 'secret', set: false, bound_to: 'kiro (built-in)', set_at: null }] };
+  const app = await mount(context, { runtime: s.runtime, backend: 'dsh', row: ROW });
+  s.runtime.api.backendSettingsList = (backend?: unknown) => new Promise<List>((resolve) => { pending.push({ backend: String(backend), resolve }); });
+  s.relogin(['backend_settings'], true); await app.flush();
+  assert.deepEqual(pending.map((p) => p.backend), ['dsh'], 'the re-read is asked for dsh');
+  app.setProps({ backend: 'kiro', row: { ...ROW, name: 'kiro' } }); await app.flush();
+  pending.find((p) => p.backend === 'kiro')!.resolve(kiro); await app.flush(); await app.flush();
+  assert.match(app.text(), /KIRO_API_KEY/u);
+  pending.find((p) => p.backend === 'dsh')!.resolve(list(true, 9)); await app.flush(); await app.flush();
+  assert.match(app.text(), /KIRO_API_KEY/u, 'kiro\u2019s rows stay');
+  assert.doesNotMatch(app.text(), /DEEPSEEK_API_KEY/u, 'the late dsh answer lands nowhere');
+});
+
+// #214 round 1 (ruling 214-3 (3)): a list NEWER than the card's row asks the card's one Refresh, once per revision.
+test('a list newer than the card\u2019s readiness row asks one Refresh, and not again for the same revision', async (context) => {
+  const s = server(list(true, 3));
+  let refreshed = 0;
+  const app = await mount(context, { runtime: s.runtime, backend: 'dsh', row: { ...ROW, settings: { ...ROW.settings, revision: 2 } }, onSaved: () => { refreshed++; } });
+  assert.equal(refreshed, 1);
+  app.setProps({ row: { ...ROW, settings: { ...ROW.settings, revision: 2 }, vars: [] } }); await app.flush();
+  assert.equal(refreshed, 1, 'no loop while the row is still behind');
+  app.setProps({ row: { ...ROW, settings: { ...ROW.settings, revision: 3 } } }); await app.flush();
+  assert.equal(refreshed, 1, 'caught up: nothing more');
 });

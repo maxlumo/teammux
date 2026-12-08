@@ -1397,7 +1397,7 @@ pub fn check(test_of: Option<&str>) -> Result<Value, String> {
                 // or drops the kept result (one that still said 'missing' before an install would drop it). A Test that
                 // could not name its program states no row; the page reads the next Refresh.
                 if let Some(p) = &program {
-                    answer["test"]["row"] = next::test_row(b, p, LAST.row(b.name()).as_ref(), next::last_answers().get(b.name()));
+                    answer["test"]["row"] = next::test_row(b, p, LAST.row(b.name()).as_ref(), next::last_answers().get(b.name()), &|r| settings_plan(b, r, None));
                 }
                 answer
             });

@@ -160,6 +160,7 @@
   // One editor at a time across the three kinds.
   let moreOpen = $state(false); // a harness editor's persona/skills/MCP fold (board #203)
   let harnessCard = $state(null); // the harness card, for the one Refresh after a settings save (board #207)
+  let settingsBlock = $state(null); // its Settings block, whose door the card's key step opens (board #214)
   let editingSkill = $state(null);
   let skillIsNew = $state(false);
   let editingMcp = $state(null);
@@ -1460,9 +1461,9 @@
           <!-- Board #90: a harness is its readiness and its default definition,
                on one page: this harness's facts, then the definition. -->
           <BackendsSection bind:this={harnessCard} runtime={guardOwner} active={harnessActive} cap={backendsCap.state} head={false} only={editing.backend}
-            onReport={(r) => { readiness = r; void reload(); }} icon={backendIcon} onNewAgent={(b) => startEdit(null, b)} />
+            onReport={(r) => { readiness = r; void reload(); }} icon={backendIcon} onNewAgent={(b) => startEdit(null, b)} keyDoor={settingsBlock?.door} />
           <!-- Board #207: the keys set in the app, under the card and above the model fields. -->
-          <BackendSettings runtime={guardOwner} backend={editing.backend} compact={compactViewport}
+          <BackendSettings bind:this={settingsBlock} runtime={guardOwner} backend={editing.backend} compact={compactViewport}
             row={readiness?.backends?.find((b) => b.name === editing.backend) ?? null} onSaved={() => harnessCard?.refresh()} />
         {/if}
 

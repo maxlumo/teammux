@@ -66,3 +66,31 @@ test('the card never opens a file: no Files door, no open of a path (#203 accept
   assert.match(source, /<li><span class="b-text">\{f\.path\}<\/span> · \{t\(f\.present === true/u);
   assert.match(source, /<li><span class="b-text">\{v\.name\}<\/span> · \{t\(v\.set === true/u);
 });
+
+// Board #214: AgentsPage wires the card to its Settings block exactly as HarnessCard.test.svelte does (the fixture
+// the mount rows read), so the rows cover the page: the card's key step reads the block's door, never its own value.
+test('the harness card reads its Settings block\u2019s door, as the mount fixture wires it (#214)', async () => {
+  const page = await readFile(new URL('./AgentsPage.svelte', import.meta.url), 'utf8');
+  const fixture = await readFile(new URL('./HarnessCard.test.svelte', import.meta.url), 'utf8');
+  for (const src of [page, fixture]) {
+    const at = src.indexOf('keyDoor={settingsBlock?.door}');
+    assert.ok(at > 0 && src.lastIndexOf('<BackendsSection ', at) > src.lastIndexOf('/>', at), 'keyDoor sits on the card\u2019s own tag');
+    assert.match(src, /<BackendSettings bind:this=\{settingsBlock\}/u);
+    assert.match(src, /onSaved=\{\(\) => harnessCard\?\.refresh\(\)\}/u, 'the block\u2019s re-read asks the card\u2019s one Refresh');
+    assert.match(src, /row=\{readiness\?\.backends\?\.find\(\(b\) => b\.name === (editing\.)?backend\) \?\? null\}/u, 'the block reads the card\u2019s latest report');
+  }
+  assert.doesNotMatch(source, /isSealed|getCaps/u, 'the card never decides "can save" itself');
+});
+
+// Ruling 214-5 (1): every read of the settings list goes through ONE function, which alone sets "a read is
+// unanswered" and "the last read failed"; no caller sets them itself.
+test('the Settings block reads its list in one place, and only it sets the read flags (#214)', async () => {
+  const block = await readFile(new URL('./BackendSettings.svelte', import.meta.url), 'utf8');
+  const script = /<script>([\s\S]*?)<\/script>/u.exec(block)?.[1] ?? '';
+  assert.equal(script.match(/backendSettingsList/gu)?.length, 1, 'one call site');
+  const fn = /function readList\(r, b, mine\) \{([\s\S]*?)\n  \}/u.exec(script)?.[1] ?? '';
+  assert.match(fn, /backendSettingsList/u);
+  const outside = script.replace(fn, '');
+  assert.doesNotMatch(outside, /rereading = true|readFailed = true|loadError = String/u, 'no caller sets the flags');
+  assert.match(script, /const canSave = \$derived\([^)]*!readFailed\)/u, 'the save state reads the failure as a fact, not its words');
+});
