@@ -1329,6 +1329,123 @@ the report line by `the_room_line_counts_only_what_the_restore_confirmed`,
 
 Each entry is a decision with the reason it was made; treat them as normative. They lived in the root `CLAUDE.md` until 2026-09-02 (board #73), when that file became an index and the rules moved next to the design they belong to.
 
+### A tmux server the gateway starts gets the person's login environment, never the unit's (2026-12-08, #210, incident #192)
+
+tmux copies the environment of the client that STARTS its server into the
+server's global environment and takes `default-shell` from that client's
+`SHELL`. The gateway runs under a service unit (`gateway/service.rs` writes
+`XDG_CONFIG_HOME`, `HOME`, `PATH` and the locale), so when its call was the
+one that started the server (the restore after the loss of 12-03 13:57, or
+a first `project up`) every pane carried the unit's `XDG_CONFIG_HOME` and
+`PATH`, and the memory client `bmp` failed in every pane on this host.
+Measured on 7472e976 in the live image (rig `temp/210/measure.sh` in the
+builder's worktree: passwd shell zsh, the gateway under a unit-like `env -i`,
+every tmux call on the rig's `-S` socket): after both `project up` and
+`project restore --run`, `default-shell` was `/bin/bash` (the unit's
+`SHELL`), the global environment held the unit's `XDG_CONFIG_HOME`, `PATH`
+and a unit-only marker, and a pane saw them.
+
+The rule (`login_env.rs`, called from `tmux::run_tmux_raw`, the one door
+every gateway tmux call takes, the restore's claim included): for a command
+that can start a server (`new-session`, `start-server`, their aliases) when
+NO server answers on the ONE target socket (ruling 210-1: the configured
+`-S` socket, else `tmux::implicit_socket`'s answer, so a `$TMUX` left from a
+server that is gone is a target to connect to, never proof that one runs;
+the implicit socket is resolved as tmux does, in that one function:
+`TMUX_TMPDIR` when it is non-empty and names an existing directory, else
+`/tmp`, then `tmux-<uid>/default` (rulings 210-2, 210-3: the fallback for a
+missing directory is measured on tmux 3.2a, #209 note 14, and 3.6a, testing.md
+§ #406; other versions are not measured), the
+client runs with a cleared environment plus the LOGIN one: the real uid's
+passwd entry gives `HOME`, `USER`, `LOGNAME` and the shell, and that shell
+is run once through readiness's own login-shell definition
+(`login_env::login_shell`: `<shell> -l -i -c <script>`, cleared env, in
+HOME, `probe::run` in its own session with stdio on `/dev/null` and the
+answer on fd 3), bounded at 5 s, from those fields, `PATH=/usr/local/bin:/usr/bin:/bin`
+and the gateway's locale; it answers `env -0`. Its answer, minus what a
+shell sets for itself (`PWD`, `OLDPWD`, `_`, `SHLVL`, `TMUX`, `TMUX_PANE`),
+with `SHELL` = the passwd shell, plus the session manager's per-user
+variables, is the client's environment, so tmux makes
+it the server's and `default-shell` the login shell. The client still
+addresses the socket that was asked, whatever the rc exported: its
+`TMUX_TMPDIR` is exactly the gateway's (an rc's own is dropped; tmux makes
+its default directory itself, as before), and a target read from `$TMUX`
+is named with `-S`, since the login environment has no `$TMUX` (review on
+9a36e2e9: a stale `$TMUX` skipped the preparation, and an rc's
+`TMUX_TMPDIR` could move the start to another socket; both measured red by
+validator-2). THE SESSION MANAGER'S VARIABLES (ruling 210-4, reviewer's P1 on
+16bc7fb2): a session gets some per-user variables from its manager, not
+from a profile, so a login shell started from a cleared environment never
+has them, and panes of a server started without them lose the user bus.
+Measured by the leader, names only (#210 note 23): on this host the
+gateway's environment holds `XDG_RUNTIME_DIR` and `DBUS_SESSION_BUS_ADDRESS`
+(from the user manager) and the cleared-environment login answer (73
+variables) has neither, so `systemctl --user`, and with it `tmm gateway
+status` and `pnpm run gateway:update`, would fail in such a pane; on the Mac
+(macOS 27.0.1) the launchd gateway holds `TMPDIR` and `SSH_AUTH_SOCK` and
+the login answer neither. So `login_env::SESSION`, the one list, is Linux
+`XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS`; macOS `TMPDIR`,
+`SSH_AUTH_SOCK`. They are in the login probe's STARTING environment, from
+the gateway's own, so the profile runs with them as in a real session (ruling
+210-5, reviewer's P2 on 4ab94995: without them an rc's
+`DOCKER_HOST=unix://$XDG_RUNTIME_DIR/docker.sock` came out
+`unix:///docker.sock`, and a Mac rc could start an `ssh-agent` whose socket
+replaced launchd's); and each is added again after the answer when the
+answer lacks it (an rc's own value wins), for the minimal environment too.
+Readiness's own probe is untouched: it starts from the running server's
+global environment, which now holds them. Nothing else of the gateway's crosses: not what the unit
+writes (`XDG_CONFIG_HOME`, its `PATH`: the defect itself), not the unit's
+identity (`INVOCATION_ID`, `JOURNAL_STREAM`, `MANAGERPID`,
+`SYSTEMD_EXEC_PID`, `XPC_SERVICE_NAME`, `XPC_FLAGS`, `OSLogRateLimit`), and,
+a named limit, not `XDG_DATA_DIRS` or `QT_ACCESSIBILITY`, which nothing
+named needs. Another named limit: a gateway started by hand from an SSH or
+desktop session no longer hands a new server that session's `DISPLAY` or
+`SSH_AUTH_SOCK` (Linux); tmux's own `update-environment` gives a session
+those from the client that attaches to it. tmux itself still adds `PWD` (the client's
+directory), as for a server a person starts. During the probe `TMUX` names
+`/dev/null/tmm-login-probe`, a socket that cannot exist: an rc's
+`[ -z "$TMUX" ] && exec tmux` does nothing, and a tmux the rc runs anyway
+reaches no server and creates none, so nothing recurses (leader, #210 note
+3). When the entry, a supported shell (sh, bash, zsh, dash, ksh: readiness's
+list) or the probe's answer is missing, the server still starts, from the
+minimal environment above, and the gateway's log says `tmux: a server this
+gateway may start gets a minimal environment, not the login shell's
+(<reason word>)`; the environment itself is never logged or returned (it
+holds the person's keys). A server that already answers, the person's
+own included, is never touched and nothing is probed: a new session there
+only passes tmux's `update-environment` names, as before. Cost: one login
+shell start per server START, none otherwise. On macOS (27.0.1, measured
+by the leader on 2026-12-08, board #210 note 16): `/usr/bin/env` takes `-0`,
+and the login-shell line as built (`/bin/zsh -l -i -c "exec env -0 >&3"`
+from the cleared starting environment) answered 60 variables. Not measured
+there: the launchd gateway actually starting a server, and tmux 3.6.
+
+For the server that already runs on this host since 12-03, nothing here
+changes it: the owner's command is `tmux set-environment -g -u
+XDG_CONFIG_HOME` (and `tmux set-environment -g PATH "<the login PATH>"`
+if a pane's PATH matters), typed in a pane of that server.
+
+Pinned by `login_env::tests` (real tmux on private `-S` sockets in the
+isolated runner, a fake login shell): a started server's default-shell and
+environment are the login shell's and a variable of the gateway's own is
+absent; a server that answers keeps its environment and no shell runs; an rc
+that prints and reads `/dev/tty` still answers; one that hangs is cut at the
+bound and the server starts minimal (reason `timeout`); one that execs or
+starts tmux sends every call to an inert recorder first on its PATH (the
+209-4 rule), which shows the guarded `exec` never ran and each call saw the
+socket that cannot exist; a stale `$TMUX` with an rc exporting another
+`TMUX_TMPDIR` is prepared and named with `-S` on the `$TMUX` path, and on the
+implicit default the client keeps exactly the gateway's `TMUX_TMPDIR`; the
+session manager's two Linux variables, set to markers in the gateway's
+environment, reach the client, an rc's own value wins, and a unit-only
+variable, `XDG_CONFIG_HOME` and `INVOCATION_ID` do not, and an rc that
+derives `DOCKER_HOST` from `XDG_RUNTIME_DIR` records it whole; all
+asserted on an inert recorder CLIENT (ruling 210-2: a real server starts
+only on a socket the row names with `-S`), with an inert listener on the
+target showing that nothing is changed or probed; pure rows for an unset,
+empty, missing and existing `TMUX_TMPDIR`; no entry or an unsupported shell gives the minimal
+environment with its reason.
+
 ### An adopted session's workspace is where it was made, not where a pane is now (2026-10-19, #421)
 
 `session_workspace` answers `#{session_path}` when that is an existing

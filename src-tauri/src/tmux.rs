@@ -323,9 +323,8 @@ pub(crate) fn run_tmux_on(socket: Option<&str>, args: &[&str]) -> Result<String,
 
 /// ONE tmux execution, its whole answer kept (status, stdout AND stderr):
 /// the command `run_tmux_on` runs, built the same way (the same binary, the
-/// same `-S` choice, the inherited env). For a caller that must read what
-/// tmux said on a "success" (board #508: tmux 3.6a exits 0 when it cannot
-/// create an explicit `-S` socket).
+/// same `-S` choice; the inherited env, or the login one for a command that starts the server: login_env, #210).
+/// For a caller that must read what tmux said on a "success" (board #508: tmux 3.6a exits 0 when it cannot create an explicit `-S` socket).
 pub(crate) fn run_tmux_raw(socket: Option<&str>, args: &[&str]) -> std::io::Result<std::process::Output> {
     #[cfg(test)]
     if let Some(calls) = CALLS.lock().unwrap().as_mut() {
@@ -335,6 +334,7 @@ pub(crate) fn run_tmux_raw(socket: Option<&str>, args: &[&str]) -> std::io::Resu
     if let Some(socket) = socket {
         cmd.args(["-S", socket]);
     }
+    crate::login_env::prepare(&mut cmd, socket, args);
     cmd.args(args).output()
 }
 
@@ -456,14 +456,14 @@ pub(crate) fn ensure_socket_dir(socket: &str) -> Result<(), String> {
 /// server of the pane we are in (`$TMUX` = `path,pid,index`), else the
 /// per-user default socket under `$TMUX_TMPDIR` or `/tmp`. Read-only — it
 /// never asks tmux, which would start a server to answer.
-pub(crate) fn implicit_socket() -> std::path::PathBuf {
-    if let Some(path) = std::env::var("TMUX").ok().and_then(|t| t.split(',').next().map(str::to_string)).filter(|p| !p.is_empty()) {
+pub(crate) fn implicit_socket() -> std::path::PathBuf { implicit_socket_in(&|k| std::env::var_os(k)) }
+/// `implicit_socket` from the environment `own` (board #210: a server-starting client asks the same target).
+pub(crate) fn implicit_socket_in(own: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> std::path::PathBuf {
+    if let Some(path) = own("TMUX").and_then(|t| t.to_str()?.split(',').next().map(str::to_string)).filter(|p| !p.is_empty()) {
         return std::path::PathBuf::from(path);
     }
-    let dir = std::env::var_os("TMUX_TMPDIR").map(std::path::PathBuf::from).unwrap_or_else(|| std::path::PathBuf::from("/tmp"));
-    // SAFETY: getuid has no preconditions and cannot fail.
-    let uid = unsafe { libc::getuid() };
-    dir.join(format!("tmux-{uid}")).join("default")
+    let dir = own("TMUX_TMPDIR").map(std::path::PathBuf::from).filter(|d| d.is_dir()).unwrap_or_else(|| "/tmp".into()); // empty or absent = /tmp, as tmux falls back (#406, #210)
+    dir.join(format!("tmux-{}", unsafe { libc::getuid() })).join("default") // SAFETY: getuid has no preconditions and cannot fail.
 }
 
 /// A session NAME as an exact `-t` target: `=name:`. tmux resolves a bare
@@ -2421,10 +2421,10 @@ mod tests {
         std::env::set_var("TMUX", "/tmp/tmux-7/default,123,0");
         assert_eq!(implicit_socket(), std::path::PathBuf::from("/tmp/tmux-7/default"));
         std::env::remove_var("TMUX");
-        std::env::set_var("TMUX_TMPDIR", "/x");
+        std::env::set_var("TMUX_TMPDIR", "/usr"); // an EXISTING directory: a missing one falls back to /tmp (#210)
         // SAFETY: getuid has no preconditions and cannot fail.
         let uid = unsafe { libc::getuid() };
-        assert_eq!(implicit_socket(), std::path::PathBuf::from(format!("/x/tmux-{uid}/default")));
+        assert_eq!(implicit_socket(), std::path::PathBuf::from(format!("/usr/tmux-{uid}/default")));
         match saved.0 { Some(v) => std::env::set_var("TMUX", v), None => std::env::remove_var("TMUX") }
         match saved.1 { Some(v) => std::env::set_var("TMUX_TMPDIR", v), None => std::env::remove_var("TMUX_TMPDIR") }
     }

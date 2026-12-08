@@ -541,9 +541,8 @@ pub fn shell_probe(base: &Baseline, helper: &Path, overlay_path: &str, ask: &Ask
     }
     let helper_deadline = std::time::SystemTime::now() + remaining - HELPER_MARGIN;
     let helper_deadline_ms = helper_deadline.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
-    let mut cmd = std::process::Command::new(&base.shell);
-    cmd.env_clear().envs(base.env.iter().map(|(k, v)| (k, v))).current_dir(&base.home);
-    cmd.args(["-l", "-i", "-c", SCRIPT, "tmm-readiness"]).arg(helper).arg(&nonce).arg(helper_deadline_ms.to_string()).arg(overlay_path);
+    let mut cmd = crate::login_env::login_shell(&base.shell, &base.env, &base.home, SCRIPT);
+    cmd.arg("tmm-readiness").arg(helper).arg(&nonce).arg(helper_deadline_ms.to_string()).arg(overlay_path);
     match ask {
         Ask::Refresh { names, claude_dir } => {
             cmd.arg("refresh").arg(claude_dir.as_deref().map(Path::as_os_str).unwrap_or("-".as_ref()));

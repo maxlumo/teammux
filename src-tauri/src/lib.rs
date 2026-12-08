@@ -20,6 +20,14 @@ pub mod address;
 pub mod mcp_cli;
 pub mod tasks;
 pub mod tmux;
+/// The login environment of a tmux server the gateway starts (board #210). Desktop-gated like `probe`,
+/// which it runs; the phone starts no server, so there its one door leaves a command as it is.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub mod login_env;
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub mod login_env {
+    pub fn prepare(_: &mut std::process::Command, _: Option<&str>, _: &[&str]) {}
+}
 
 // Declarative projects (state.db). Desktop-only for the same reason as team:
 // the phone is a client of a desktop server, so it never needs SQLite. The gate
