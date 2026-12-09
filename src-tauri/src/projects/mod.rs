@@ -23,6 +23,7 @@ pub mod board;
 pub mod capture;
 pub mod delivery;
 pub mod exited;
+pub(crate) mod foreground;
 pub mod live_config;
 pub mod global_prompt;
 pub mod managed;
@@ -37,6 +38,8 @@ pub mod projects;
 pub(crate) mod recipe;
 pub mod reconcile;
 pub mod recovery;
+#[path = "recovery/drift.rs"]
+pub mod drift;
 pub mod registry;
 pub mod restore;
 pub mod restore_hold;

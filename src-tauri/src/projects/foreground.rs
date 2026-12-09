@@ -1,5 +1,9 @@
-//! The processes in a held pane's terminal FOREGROUND process group, each
-//! with its WHOLE argument list (board #220, rulings 220-8, 220-9, 220-11).
+//! The processes in a pane's terminal FOREGROUND process group, each with
+//! its WHOLE argument list (board #220, rulings 220-8, 220-9, 220-11), and
+//! the one definition of "this CLI takes typed text now" built on it (board
+//! #225, ruling 225-1: `takes_text`). Moved here from `restore_hold/` so the
+//! start hold, the spawn waiter, pi's SessionStart release and the restore
+//! all reach the same reader.
 //! The pane's own process (its shell) names its terminal's foreground group
 //! (`tpgid`); a member is a process of that group descending from it. A
 //! process in the background of the shell, or in another session (codex's
@@ -86,4 +90,68 @@ pub(crate) fn foreground_argvs(pane_pid: u32) -> Option<Vec<Vec<String>>> {
     let mut members: Vec<u32> = t.iter().filter(|(&pid, &(_, pgid, _))| pgid == tpgid && descends(&t, pid, pane_pid)).map(|(&pid, _)| pid).collect();
     members.sort_unstable();
     Some(members.into_iter().filter_map(argv).collect())
+}
+
+/// Is a process of `pane_pid`'s terminal foreground group running `b`'s CLI
+/// (its program by the product's one derivation, `agents::argv_agent`, on
+/// each whole argument list)? Unreadable is no.
+pub(crate) fn cli_in_foreground(pane_pid: u32, b: crate::backends::Backend) -> bool {
+    foreground_argvs(pane_pid).is_some_and(|fg| fg.iter().any(|argv| super::agents::argv_agent(argv).is_some_and(|a| a.backend == b.name())))
+}
+
+/// THE definition of "`b`'s CLI in pane `pane` takes typed text now" (board
+/// #225, rulings 225-1 and 225-2), for every caller: the CLI's own screen
+/// says so (`Backend::composer_ready`, read first), and only then its process
+/// door (`owns_input`). No process is read on a capture that is not ready.
+pub(crate) fn takes_text(b: crate::backends::Backend, pane: &str, screen: &str) -> bool {
+    b.composer_ready(screen) && owns_input(pane, b)
+}
+
+/// The process half, by `b`'s own door (`Backend::input_owner`, ruling
+/// 225-2) for `pane` on the current server: its CLI in the pane terminal's
+/// foreground group (by the pane's first process); dsh's pid-bound readiness
+/// file in its managed home; or, where the process was not yet observed on
+/// the real CLI, nothing more than the screen. A pane that cannot be read is
+/// no. pi's SessionStart release asks it too (its screen releases nothing).
+pub(crate) fn owns_input(pane: &str, b: crate::backends::Backend) -> bool {
+    use crate::backends::InputOwner;
+    let pane_pid = || crate::tmux::pane_format(pane, "#{pane_pid}").and_then(|p| p.parse::<u32>().ok());
+    match b.input_owner() {
+        InputOwner::NotYet => true,
+        InputOwner::Foreground => pane_pid().is_some_and(|pid| cli_in_foreground(pid, b)),
+        InputOwner::ReadyFile => pane_home(pane).zip(pane_pid()).is_some_and(|(home, pid)| b.input_ready(&home, Some(pid)) == Some(true)),
+    }
+}
+
+/// The managed home of the agent whose window holds `pane`: its project's
+/// folder by the session, the agent by the window's name.
+fn pane_home(pane: &str) -> Option<std::path::PathBuf> {
+    let names = crate::tmux::pane_format(pane, "#{session_name}\t#{window_name}")?;
+    let (session, window) = names.split_once('\t')?;
+    let ws = super::project_for_session(session).ok().flatten()?.path;
+    super::agents::home_dir(&ws, window)
+}
+
+#[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
+#[path = "foreground/takes_text_tests.rs"]
+mod takes_text_tests;
+
+/// Test seam (board #225): what a fake CLI paints to look ready to
+/// `composer_ready`: claude's input box and mode line around `ready`; the
+/// others' `ready` as given.
+#[cfg(test)]
+pub(crate) fn test_ready_paint(backend: &str, ready: &str) -> String {
+    if backend != "claude" {
+        return ready.to_string();
+    }
+    let rule = "\u{2500}".repeat(40);
+    format!("{rule}\r\n\u{276f} \r\n{rule}\r\n  \u{23f5}\u{23f5} {ready}")
+}
+
+/// Test seam (board #225): the program name a fake CLI runs under, the
+/// backend its home's recipe names (default codex), so the foreground half
+/// sees that backend's CLI.
+#[cfg(test)]
+pub(crate) fn test_argv0(ws: &std::path::Path) -> String {
+    std::fs::read_to_string(ws.join(".tmm/agents/dev/launch.json")).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).and_then(|v| v["backend"].as_str().map(str::to_string)).unwrap_or_else(|| "codex".into())
 }

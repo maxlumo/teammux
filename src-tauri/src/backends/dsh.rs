@@ -46,6 +46,12 @@
 //!   `~/.dsh/.credentials.yaml` and is NOT visible in an isolated home.
 //! * cold start ≈ 1.7 s before the request.
 
+/// Board #225 (ruling 225-2): a managed dsh's pane runs `exec zsh -i`, so at
+/// its prompt the foreground process is that zsh, never a program called
+/// dsh (validator-2, #225 note 22, measured on dsh 0.2.0-rc.2). Its own
+/// answer is the pid-bound readiness file (`input_ready`).
+pub(crate) const INPUT_OWNER: super::InputOwner = super::InputOwner::ReadyFile;
+
 /// queue|steer (board #410). A run owns the TTY in raw mode, so a line typed
 /// while it runs reaches nobody unless the run's own reader takes it
 /// (`LOSES_BUSY_INPUT`): in `queue` (the default) lines for a busy agent are
@@ -1286,6 +1292,13 @@ pub(crate) fn render_dsh(
     })
 }
 
+/// dsh's ready screen (board #225): its prompt ANYWHERE on the screen, as
+/// before; NOT structural yet (not measured against a shell line).
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn composer_ready(screen: &str) -> bool {
+    shared::marker_anywhere(screen, &[READY_MARKER])
+}
+
 /// No first-use dialog: the empty marker list is "accepted" at once with no
 /// keys; readiness is the shell's prompt. A spawn's waiter and a restart's
 /// ready edge (board #38) read it.
@@ -1293,8 +1306,8 @@ pub(crate) fn render_dsh(
 pub(crate) fn startup_confirmation() -> Option<shared::StartupConfirmation> {
     Some(shared::StartupConfirmation {
         markers: Vec::new(),
-        ready_markers: vec![READY_MARKER],
-        loading: None,
+        ready: composer_ready,
+        cli: super::Backend::Dsh,
         accept_keys: Vec::new(),
         timeout: std::time::Duration::from_secs(60),
     })

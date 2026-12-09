@@ -125,6 +125,22 @@ pub enum FirstPrompt {
     Typed,
 }
 
+
+/// The process half of "this CLI takes typed text now" (board #225, ruling
+/// 225-2), per backend: required only where it was OBSERVED on the real CLI,
+/// because a rule stricter than the real CLI holds every agent of that
+/// backend at every start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InputOwner {
+    /// A process of the pane terminal's foreground group runs this CLI, by
+    /// its program name (`agents::argv_agent`).
+    Foreground,
+    /// The CLI side's own pid-bound readiness fact (`Backend::input_ready`):
+    /// dsh, whose foreground process at its prompt is the managed `zsh -i`.
+    ReadyFile,
+    /// Not observed yet: the screen half alone decides, as before #225.
+    NotYet,
+}
 impl Backend {
     /// Every backend, in the one canonical order (seeds, pickers, caps).
     pub const ALL: [Backend; 8] =
@@ -381,6 +397,25 @@ impl Backend {
         }
     }
 
+    /// The version this backend's STRUCTURAL ready screen was measured on
+    /// (board #225, ruling 225-2 (3)): claude and codex. A rule stricter than
+    /// a repainted CLI holds every start, so the drift guard says a newer
+    /// installed CLI beside the recovery shapes. `None` where the screen rule
+    /// is the marker anywhere (kiro, kimi, dsh) or there is none.
+    pub fn ready_screen(self) -> Option<&'static Measured> {
+        match self {
+            Backend::Claude => Some(&claude::READY_SCREEN),
+            Backend::Codex => Some(&codex::READY_SCREEN),
+            _ => None,
+        }
+    }
+
+    /// Every painted shape the drift guard watches: the recovery shapes, then
+    /// the ready screen (board #225).
+    pub fn drift_shapes(self) -> impl Iterator<Item = &'static Measured> {
+        self.recovery_shapes().iter().chain(self.ready_screen())
+    }
+
     /// The NEWEST paint on this backend's screen, when it is one of its
     /// errors that only a person can clear (board #362 c): its shape (also
     /// the agent's status detail: `auth_expired`, `conversation_blocked`) and
@@ -462,16 +497,6 @@ impl Backend {
         }
     }
 
-    /// The CLI's own LOADED composer on `screen`, by structure (board #220,
-    /// ruling 220-15): the restore's `ResumedProcess` screen proof. Only codex.
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    pub fn composer_ready(self, screen: &str) -> bool {
-        match self {
-            Backend::Codex => codex::composer_ready(screen),
-            _ => false,
-        }
-    }
-
     /// Does the product already predict that this CLI refuses to resume `id`
     /// in `home` (codex's provider mismatch, board #74)? The restore's
     /// `ResumedProcess` proof withholds there (ruling 220-13).
@@ -508,6 +533,30 @@ impl Backend {
             // grok, none. Held until a person's prompt or `tmm agent release`.
             Backend::Kiro | Backend::Grok | Backend::Omp => None,
         }
+    }
+
+    /// How this CLI's pane proves its CLI is the one reading the keyboard
+    /// (board #225, ruling 225-2): the PROCESS door beside the screen door
+    /// (`composer_ready`), declared in the backend's own file with what it
+    /// rests on. `projects::foreground::owns_input` is its one reader.
+    pub fn input_owner(self) -> InputOwner {
+        match self {
+            Backend::Kiro => kiro::INPUT_OWNER,
+            Backend::Codex => codex::INPUT_OWNER,
+            Backend::Claude => claude::INPUT_OWNER,
+            Backend::Grok => grok::INPUT_OWNER,
+            Backend::Omp => omp::INPUT_OWNER,
+            Backend::Pi => pi::INPUT_OWNER,
+            Backend::Kimi => kimi::INPUT_OWNER,
+            Backend::Dsh => dsh::INPUT_OWNER,
+        }
+    }
+
+    /// The CLI's own screen says it takes typed text now (board #225): the
+    /// ONE screen door every caller asks (`StartupConfirmation::ready`).
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub fn composer_ready(self, screen: &str) -> bool {
+        self.startup_confirmation().is_some_and(|c| (c.ready)(screen))
     }
 
     /// The CLI's first-use dialog and ready furniture, from its own file: a

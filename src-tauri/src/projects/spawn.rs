@@ -2922,7 +2922,7 @@ mod tests {
         std::fs::create_dir_all(&home).unwrap();
         let r = crate::backends::pi::render_pi(&def("pi"), "pr", &home, "You are pr.", &[]).unwrap();
         let c = r.confirmation.expect("pi's render carries its ready edge");
-        assert!(c.ready_markers.is_empty() && crate::backends::Backend::Pi.ready_on_session_start(), "pi's edge is its SessionStart, never a screen");
+        assert!(!(c.ready)("anything at all") && crate::backends::Backend::Pi.ready_on_session_start(), "pi's edge is its SessionStart, never a screen");
         assert!(matches!(crate::backends::Backend::Pi.first_prompt(), crate::backends::FirstPrompt::LaunchLine), "a Typed first prompt would need ready markers");
         assert!(c.markers.is_empty() && c.accept_keys.is_empty(), "no trust prompt to answer: trust is pre-seeded");
         assert!(crate::backends::Backend::Pi.startup_confirmation().is_some());

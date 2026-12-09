@@ -20,7 +20,7 @@ const FAKE_CODEX: &str = "\
 import os, sys, time, tty
 tty.setraw(0)
 time.sleep(0.5)  # // grace: nothing may be typed before the ready line; the fake boots 0.5 s (unmeasured, chosen by hand on 2026-11-11, 1cbe9300)
-sys.stdout.write('Ask Codex to do anything\\r\\n'); sys.stdout.flush()
+sys.stdout.write('\\u203a Ask Codex to do anything\\r\\n'); sys.stdout.flush()
 buf = b''
 while True:
     c = os.read(0, 1)

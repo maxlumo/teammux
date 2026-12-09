@@ -1,6 +1,10 @@
 //! The codex backend's own knowledge (board #101/#127): every fact about how
 //! this CLI is driven lives here — one file to touch when it changes.
 
+/// Board #225 (ruling 225-2): observed on the real codex 0.166.0 in the rig
+/// (builder-2, #225): at its composer the foreground group runs `codex`.
+pub(crate) const INPUT_OWNER: super::InputOwner = super::InputOwner::Foreground;
+
 /// What releases a restored codex window (board #220, rulings 220-8 to
 /// 220-11): `RestoreEvidence::ResumedProcess`, only on the codex version the
 /// refusal was measured on (`RESTORE_REFUSAL_MEASURED`; any other: none).
@@ -40,8 +44,7 @@ pub(crate) fn restore_evidence() -> Option<super::RestoreEvidence> {
 pub(crate) fn composer_ready(screen: &str) -> bool {
     let lines: Vec<&str> = screen.lines().map(str::trim_end).collect();
     let Some(composer) = lines.iter().rposition(|l| is_composer_line(l)) else { return false };
-    let markers = startup_confirmation().map(|c| c.ready_markers).unwrap_or_default();
-    markers.iter().any(|m| lines[composer].contains(m)) && !loading(screen)
+    lines[composer].contains("Ask Codex to do anything") && !loading(screen)
 }
 
 /// The codex version whose refusal of an unknown resume id was measured
@@ -455,6 +458,12 @@ fn codex_content_line(line: &str) -> bool {
 pub(crate) const RECOVERY_SHAPES: &[super::Measured] = &[
     super::Measured { shape: "auth_expired", version: "0.154.0", at_most: false, screen_grammar: true, words: "auth expired" },
 ];
+
+/// The version codex's STRUCTURAL ready screen (`composer_ready`: the ready
+/// marker on its own last `›` composer line) was measured on (board #225,
+/// ruling 225-2 (3); #220's frames): a codex whose composer changed is never
+/// ready, so a newer installed codex joins the drift guard's line.
+pub(crate) const READY_SCREEN: super::Measured = super::Measured { shape: "ready_screen", version: "0.166.0", at_most: false, screen_grammar: true, words: "ready screen" };
 
 /// The program whose `--version` names the codex-cli a pane runs.
 pub(crate) const VERSION_PROGRAM: &str = "codex";
@@ -978,8 +987,8 @@ fn loading(screen: &str) -> bool {
 pub(crate) fn startup_confirmation() -> Option<shared::StartupConfirmation> {
     Some(shared::StartupConfirmation {
         markers: shared::CODEX_FOLDER_TRUST_MARKERS.to_vec(),
-        ready_markers: vec!["Ask Codex to do anything"],
-        loading: Some(loading),
+        ready: composer_ready,
+        cli: super::Backend::Codex,
         accept_keys: vec!["Enter"],
         timeout: std::time::Duration::from_secs(120),
     })

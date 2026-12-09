@@ -1,6 +1,11 @@
 //! The kiro backend's own knowledge (board #101/#127): every fact about how
 //! this CLI is driven lives here — one file to touch when it changes.
 
+/// Board #225 (ruling 225-2, note 25): NOT observed: the product's reader has
+/// not run on a real kiro, which cannot reach its prompt in a rig (#215).
+/// #226's measurement on this host applies it.
+pub(crate) const INPUT_OWNER: super::InputOwner = super::InputOwner::NotYet;
+
 /// queue|steer is kiro's own setting, `chat.defaultInterruptBehavior` in
 /// `settings/cli.json` (board #245, measured on kiro-cli 2.22.1): `queue` makes
 /// a line typed at a busy agent its own prompt after the turn (hook ack, reply
@@ -1016,11 +1021,19 @@ pub(crate) fn picker_open(screen: &str) -> bool {
 pub(crate) fn startup_confirmation() -> Option<super::shared::StartupConfirmation> {
     Some(super::shared::StartupConfirmation {
         markers: Vec::new(),
-        ready_markers: vec!["ask a question or describe a task"],
-        loading: None,
+        ready: composer_ready,
+        cli: super::Backend::Kiro,
         accept_keys: Vec::new(),
         timeout: std::time::Duration::from_secs(120),
     })
+}
+
+/// kiro's ready screen (board #225): its placeholder ANYWHERE on the
+/// screen, as before; NOT structural yet (no kiro CLI in the rig; #226
+/// measures its frames on this host).
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn composer_ready(screen: &str) -> bool {
+    super::shared::marker_anywhere(screen, &["ask a question or describe a task"])
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]

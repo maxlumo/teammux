@@ -43,7 +43,7 @@ fn a_watcher_never_follows_the_global_socket_to_another_servers_same_named_pane(
     *crate::tmux::CALLS.lock().unwrap() = Some(Vec::new());
     let (tx, rx) = std::sync::mpsc::channel::<&'static str>();
     let (ready, timeout) = (tx.clone(), tx);
-    let c = StartupConfirmation { markers: vec!["TRUST-THIS-140"], ready_markers: vec!["never-ready-140"], loading: None, accept_keys: vec!["x", "Enter"], timeout: Duration::from_millis(2500) };
+    let c = StartupConfirmation { markers: vec!["TRUST-THIS-140"], ready: |_| false, cli: crate::backends::Backend::Kimi, accept_keys: vec!["x", "Enter"], timeout: Duration::from_millis(2500) };
     confirm_startup_prompt_or(
         "w140:w".into(),
         c,

@@ -67,7 +67,7 @@ fn every_queue_mode_backend_has_a_ready_edge() {
     use crate::backends::Backend;
     for b in [Backend::Kiro, Backend::Codex, Backend::Dsh] {
         let c = b.startup_confirmation().unwrap_or_else(|| panic!("{b:?} has a ready edge"));
-        assert!(!c.ready_markers.is_empty(), "{b:?}");
+        assert_eq!(c.cli, b, "{b:?}: its own CLI is the foreground half");
     }
     let kiro = Backend::Kiro.startup_confirmation().unwrap();
     let settled = "kiro · claude-opus-5.5 · ◔ 1%    ~/b38-ws · (master)\n›  ask a question or describe a task ↵";

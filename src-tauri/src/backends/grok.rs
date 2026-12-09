@@ -1,6 +1,10 @@
 //! The grok backend's own knowledge (board #101/#127): every fact about how
 //! this CLI is driven lives here — one file to touch when it changes.
 
+/// Board #225 (ruling 225-2): NOT observed on a real grok (it has no ready
+/// screen either, `startup_confirmation` is `None`).
+pub(crate) const INPUT_OWNER: super::InputOwner = super::InputOwner::NotYet;
+
 /// No queue|steer choice (board #245): grok documents `[ui]
 /// follow_up_behavior = "queue" | "steer"` (default queue), but no managed
 /// grok turn completes on this host (every turn fails with a Bedrock 400,

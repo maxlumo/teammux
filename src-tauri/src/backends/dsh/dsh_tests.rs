@@ -693,7 +693,7 @@ if (at < 0) {
             assert!(!dsh_home.join("tmm").join("ready").exists(), "{tag}: no ready file");
             // dsh has no trust dialog to answer (no markers), so the waiter's only question is
             // ready-or-not: not, so #38's hold stays and #46's timeout line fires.
-            assert!(!crate::backends::shared::startup_already_ready(&shown, &startup_confirmation().unwrap()), "{tag}: not ready");
+            assert!(!(startup_confirmation().unwrap().ready)(&shown), "{tag}: not ready");
             assert_eq!(crate::backends::shared::startup_step(&shown, &startup_confirmation().unwrap(), true), crate::backends::shared::StartupStep::Wait, "{tag}");
             let _ = crate::tmux::run_tmux(&["kill-session", "-t", &session]);
             let _ = std::fs::remove_dir_all(&dir);

@@ -186,7 +186,16 @@ fn by_program(name: &str) -> Option<&'static KnownAgent> {
 /// something else (validator, board #260) — and never a directory, except
 /// a CLI's documented versioned layout (`versioned_binary`).
 fn process_agent(argv: &str) -> Option<&'static KnownAgent> {
-    let mut args = argv.split_whitespace();
+    program_agent(argv.split_whitespace())
+}
+
+/// `process_agent` on one process's WHOLE argument list, each argument as
+/// it is (board #225: the foreground half of `foreground::takes_text`).
+pub(crate) fn argv_agent(argv: &[String]) -> Option<&'static KnownAgent> {
+    program_agent(argv.iter().map(String::as_str))
+}
+
+fn program_agent<'a>(mut args: impl Iterator<Item = &'a str>) -> Option<&'static KnownAgent> {
     let exe = args.next()?;
     if let Some(agent) = versioned_binary(exe) {
         return Some(agent);

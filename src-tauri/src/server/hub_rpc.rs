@@ -7546,7 +7546,7 @@ while True:
 import os, sys, time, tty
 tty.setraw(0)
 time.sleep(1.0)  # // grace: nothing may be typed before the ready line; the fake boots 1 s, as the rig doc says
-sys.stdout.write({ready:?} + '\\r\\n'); sys.stdout.flush()
+sys.stdout.write({paint:?} + '\\r\\n'); sys.stdout.flush()
 buf = b''
 while True:
     c = os.read(0, 1)
@@ -7555,7 +7555,7 @@ while True:
         buf = b''
     else:
         buf += c
-")).unwrap();
+", paint = crate::projects::foreground::test_ready_paint(backend, ready))).unwrap();
         let cmd = format!("exec -a {backend} python3 {}", fake.display());
         crate::projects::spawn::LaunchRecipe {
             backend, env: &[], cmd: &cmd, spawned_by: "", team: None, agent_def: "", member: "", from_member: "", input_mode,
@@ -8017,7 +8017,7 @@ while True:
             crate::projects::adopt(&session, Some(tag)).expect("adopt project");
             Some(b)
         }
-        fn cmd(ws: &std::path::Path) -> String { format!("exec -a codex python3 {}", ws.join("cli.py").display()) }
+        fn cmd(ws: &std::path::Path) -> String { format!("exec -a {} python3 {}", crate::projects::foreground::test_argv0(ws), ws.join("cli.py").display()) }
         /// A fresh window `dev` running the fake (a new pane).
         fn window(&self) {
             let on = |args: &[&str]| crate::tmux::run_tmux_on(Some(&self.socket), args);

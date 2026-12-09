@@ -31,6 +31,10 @@
 //! * an Enter glued to the text burst is swallowed as paste — codex's beat
 //!   (tmux.rs) already covers it.
 
+/// Board #225 (ruling 225-2): NOT observed on a real kimi; its screen alone
+/// decides, as before #225.
+pub(crate) const INPUT_OWNER: super::InputOwner = super::InputOwner::NotYet;
+
 /// No queue|steer choice (board #245): kimi 2.0.2 always queues (Enter
 /// while a turn runs queues; `tui.toml` has no key for it) — measured: the
 /// queued line became its own turn with its own prompt hook and reply.
@@ -378,11 +382,18 @@ pub(crate) fn render_kimi(
 pub(crate) fn startup_confirmation() -> Option<shared::StartupConfirmation> {
     Some(shared::StartupConfirmation {
         markers: KIMI_FOLDER_TRUST_MARKERS.to_vec(),
-        ready_markers: vec!["Welcome to Kimi Code", "No session yet"],
-        loading: None,
+        ready: composer_ready,
+        cli: super::Backend::Kimi,
         accept_keys: vec!["Enter"],
         timeout: std::time::Duration::from_secs(120),
     })
+}
+
+/// kimi's ready screen (board #225): its welcome words ANYWHERE on the
+/// screen, as before; NOT structural yet (no kimi CLI in the rig).
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub(crate) fn composer_ready(screen: &str) -> bool {
+    shared::marker_anywhere(screen, &["Welcome to Kimi Code", "No session yet"])
 }
 
 /// kimi 2.0.2's trust screen (measured): the cursor rests on "Trust this
@@ -853,7 +864,7 @@ pattern = "Bash(rm -rf*)"
         let c = r.confirmation.expect("the trust screen has a confirmer");
         assert_eq!(c.markers, KIMI_FOLDER_TRUST_MARKERS.to_vec());
         assert_eq!(c.accept_keys, vec!["Enter"]);
-        assert!(!c.ready_markers.is_empty(), "a Typed first prompt needs ready markers to wait for");
+        assert!((c.ready)(" │  ▐█▛█▛█▌  Welcome to Kimi Code!  │\n"), "a Typed first prompt needs a ready screen to wait for");
         assert_eq!(std::fs::read_to_string(kimi.join("AGENTS.md")).unwrap(), "You are k1.");
         let cfg: toml::Table = std::fs::read_to_string(kimi.join("config.toml")).unwrap().parse().unwrap();
         assert_eq!(cfg["default_model"].as_str(), Some("bedrock-kimi-k3"));

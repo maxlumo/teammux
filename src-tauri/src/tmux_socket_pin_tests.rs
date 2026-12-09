@@ -34,6 +34,7 @@ const TABLE: &[(&str, &str, usize, &str)] = &[
     ("src-tauri/src/main.rs", "door", 3, "global #231: the bin target's TestSession kill_session (not moved by #229)"),
     ("src-tauri/src/projects/capture.rs", "verb", 2, "1 private (a test's run_tmux_on(Some(sock))), 1 a comment"),
     ("src-tauri/src/projects/delivery/lifetime.rs", "verb", 5, "global #231: tests' run_tmux kill-window and kill-session"),
+    ("src-tauri/src/projects/foreground/takes_text_tests.rs", "verb", 1, "private: server.run on the Road's own PrivateTmux (#225)"),
     ("src-tauri/src/projects/managed.rs", "door", 1, "product: removing an agent's window"),
     ("src-tauri/src/projects/projects.rs", "door", 4, "2 product (down's kill_window, a doc mention), 2 global #231 (test guards' kill_session)"),
     ("src-tauri/src/projects/projects.rs", "verb", 1, "a comment"),

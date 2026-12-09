@@ -1,6 +1,10 @@
 //! The omp backend's own knowledge (board #101/#127): every fact about how
 //! this CLI is driven lives here — one file to touch when it changes.
 
+/// Board #225 (ruling 225-2): observed on the real omp in the rig's
+/// write-guard check (builder-2, #225).
+pub(crate) const INPUT_OWNER: super::InputOwner = super::InputOwner::Foreground;
+
 /// No queue|steer choice (board #245, measured on omp 18.2.10): Enter
 /// steers, and `<home>/keybindings.yml` `app.message.followUp: enter` does
 /// queue the line in the pane — but a follow-up continues the same run with no

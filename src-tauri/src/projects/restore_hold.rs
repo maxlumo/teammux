@@ -64,8 +64,7 @@ fn ready(h: &Hold) -> bool {
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-#[path = "restore_hold/foreground.rs"]
-pub(crate) mod foreground;
+use super::foreground;
 
 /// `ResumedProcess` (board #220, rulings 220-8 to 220-11): (a) a process in
 /// the foreground process group of the hold's own pane (`foreground`) whose

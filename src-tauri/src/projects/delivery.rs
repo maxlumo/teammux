@@ -265,7 +265,7 @@ fn starting(session: &str, window: &str) -> bool {
     let ready = recipe_backend(session, window)
         .and_then(|b| b.startup_confirmation())
         .zip(capture_current(session, window))
-        .is_some_and(|(c, (pane, screen))| Some(&pane) != mark.old_pane.as_ref() && crate::backends::shared::startup_already_ready(&screen, &c));
+        .is_some_and(|(c, (pane, screen))| Some(&pane) != mark.old_pane.as_ref() && super::foreground::takes_text(c.cli, &pane, &screen));
     if !ready {
         return true;
     }
@@ -461,7 +461,7 @@ impl Produced {
 /// flushed. An envelope with no parseable stamp, and anything else, changes
 /// nothing. A backend whose edge is its screen is never released here.
 pub(crate) fn session_start_ready(session: &str, window: &str, pane_id: &str, produced: Option<Produced>) {
-    if !recipe_backend(session, window).is_some_and(|b| b.ready_on_session_start()) {
+    if !recipe_backend(session, window).is_some_and(|b| b.ready_on_session_start() && super::foreground::owns_input(pane_id, b)) {
         return;
     }
     let Some(path) = mark_path(session, window) else { return };

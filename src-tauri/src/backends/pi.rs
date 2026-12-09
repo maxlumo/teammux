@@ -3,6 +3,10 @@
 //! (@earendil-works/pi-coding-agent, the pi omp forks), measured in the
 //! Docker live rig (#71 notes 9 and 10) and read from its own docs.
 
+/// Board #225 (ruling 225-2): observed on the real pi (validator-2's restart
+/// on the #225 tip): its SessionStart release found `pi` in the foreground.
+pub(crate) const INPUT_OWNER: super::InputOwner = super::InputOwner::Foreground;
+
 /// What releases a restored pi window (board #220): its `SessionStart` of
 /// this launch naming the conversation the restore asked for. Measured on pi
 /// 1.5.0 in the live rig (`live-check restore-evidence`): resumed with
@@ -301,8 +305,8 @@ pub(crate) fn render_pi(
 pub(crate) fn startup_confirmation() -> Option<shared::StartupConfirmation> {
     Some(shared::StartupConfirmation {
         markers: Vec::new(),
-        ready_markers: Vec::new(),
-        loading: None,
+        ready: |_| false,
+        cli: super::Backend::Pi,
         accept_keys: Vec::new(),
         timeout: std::time::Duration::from_secs(180),
     })
@@ -539,7 +543,7 @@ mod tests {
     #[test]
     fn no_pi_screen_releases_its_start_hold() {
         let c = startup_confirmation().expect("pi has a start hold");
-        let ready = |screen: &str| crate::backends::shared::startup_already_ready(screen, &c);
+        let ready = |screen: &str| (c.ready)(screen);
         let rule = "─".repeat(41);
         let foot = format!("{rule}\n{rule}\n/work/live\n0.0%/128k (auto)                                          claude-haiku-5-5 • low");
         let head = " ▀▀█  v1.5.0\n █▀ █ escape interrupt · ctrl+c/ctrl+d clear/exit · / commands · ! bash ·\n ctrl+o more";

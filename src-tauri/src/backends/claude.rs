@@ -1,6 +1,10 @@
 //! The claude backend's own knowledge (board #101/#127): every fact about how
 //! this CLI is driven lives here — one file to touch when it changes.
 
+/// Board #225 (ruling 225-2): observed on the real Claude Code 2.1.319 in
+/// the rig (builder-2, #225): at its input box the foreground group runs `claude`.
+pub(crate) const INPUT_OWNER: super::InputOwner = super::InputOwner::Foreground;
+
 /// No queue|steer choice (board #245, measured on claude 2.1.283): a line
 /// typed while claude runs tools is passed into the SAME turn at the next tool
 /// boundary, and the documented `chat:queueSubmit` binding (`keybindings.json`
@@ -393,14 +397,32 @@ pub(crate) fn render_claude(
     })
 }
 
+/// claude's loaded composer by structure (board #225, measured on Claude
+/// Code 2.1.319 in the rig, the rig frames posted on #225: fresh, resumed, a
+/// folder named after the words, a refusal): its input box is the LAST `❯`
+/// line at column 0, between two `─` rules, and under the lower rule, in
+/// claude's footer, is its mode line, `⏵⏵ bypass permissions on …`. A
+/// managed claude paints its status line (`[CC] · <model> · effort …`)
+/// between the rule and the mode line (measured in the rig's write-guard
+/// check, #225), so the mode line is any footer line, not the first. A shell
+/// line, the header's folder or a transcript quoting the words is not it.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub(crate) fn composer_ready(screen: &str) -> bool {
+    let lines: Vec<&str> = screen.lines().map(str::trim_end).filter(|l| !l.trim().is_empty()).collect();
+    let Some(c) = lines.iter().rposition(|l| l.starts_with('\u{276f}')) else { return false };
+    let rule = |l: &&str| l.starts_with('\u{2500}');
+    c > 0 && lines.get(c - 1).is_some_and(rule) && lines.get(c + 1).is_some_and(rule)
+        && lines[c + 2..].iter().any(|l| l.trim_start().starts_with("\u{23f5}\u{23f5} bypass permissions on"))
+}
+
 /// claude's folder-trust dialog and its ready footer: a spawn's waiter and a
 /// restart's ready edge (board #38) read it.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub(crate) fn startup_confirmation() -> Option<shared::StartupConfirmation> {
     Some(shared::StartupConfirmation {
         markers: shared::CLAUDE_FOLDER_TRUST_MARKERS.to_vec(),
-        ready_markers: vec!["bypass permissions on"],
-        loading: None,
+        ready: composer_ready,
+        cli: super::Backend::Claude,
         accept_keys: vec!["Down", "Enter"],
         timeout: std::time::Duration::from_secs(120),
     })
@@ -774,6 +796,12 @@ pub(crate) fn transient_shape(_glued: &str, spaced: &str) -> Option<&'static str
 pub(crate) const RECOVERY_SHAPES: &[super::Measured] = &[
     super::Measured { shape: "bedrock_5xx", version: "2.1.284", at_most: false, screen_grammar: false, words: "Bedrock 5xx" },
 ];
+
+/// The version claude's STRUCTURAL ready screen (`composer_ready`: the last
+/// `❯` line between two `─` rules, the bypass mode line under them) was
+/// measured on (board #225, ruling 225-2 (3)): a claude whose box changed is
+/// never ready, so a newer installed claude joins the drift guard's line.
+pub(crate) const READY_SCREEN: super::Measured = super::Measured { shape: "ready_screen", version: "2.1.319", at_most: false, screen_grammar: true, words: "ready screen" };
 
 /// The program whose `--version` names the Claude Code a pane runs.
 pub(crate) const VERSION_PROGRAM: &str = "claude";

@@ -525,14 +525,15 @@ pub(crate) fn write_launch_script(home: &std::path::Path, name: &str, full_cmd: 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct StartupConfirmation {
     pub(crate) markers: Vec<&'static str>,
-    pub(crate) ready_markers: Vec<&'static str>,
-    /// The backend's own reading of a screen that is still LOADING even with
-    /// a ready marker on it (board #47: a resuming codex paints its composer
-    /// placeholder while `Resuming session…`, and drops an Enter typed then).
-    /// A structural reader in the backend's file, never a substring: words a
-    /// transcript quotes must not hold a loaded CLI (#47 round 1, reviewer
-    /// P1-R1). `None` for a backend with no such state.
-    pub(crate) loading: Option<fn(&str) -> bool>,
+    /// The ONE screen half of "this CLI takes typed text now" (board #225,
+    /// ruling 225-1): the backend's own `composer_ready`, in its own file
+    /// (`Backend::composer_ready` reads it). Structural where its frames were
+    /// measured (codex, claude); the ready marker anywhere where not yet
+    /// (kiro, kimi, dsh); never true for pi (its SessionStart releases it).
+    pub(crate) ready: fn(&str) -> bool,
+    /// The CLI whose process door (`Backend::input_owner`) must also say yes
+    /// before the screen counts (the other half, `foreground::owns_input`).
+    pub(crate) cli: super::Backend,
     /// Named tmux keys used to accept the detected prompt. Claude 2.1.258
     /// defaults its folder-trust cursor to "No, exit", so Enter alone exits;
     /// Codex still defaults to the affirmative row.
@@ -560,9 +561,11 @@ pub(crate) fn startup_prompt_visible(content: &str, confirmation: &StartupConfir
     prompt_markers_visible(content, &confirmation.markers)
 }
 
-pub(crate) fn startup_already_ready(content: &str, confirmation: &StartupConfirmation) -> bool {
-    confirmation.ready_markers.iter().any(|marker| content.contains(marker))
-        && !confirmation.loading.is_some_and(|loading| loading(content))
+/// A backend's ready markers ANYWHERE on a screen: the rule of the backends
+/// whose structure is not measured yet (kiro, kimi, dsh), each calling it
+/// from its own `composer_ready` (board #225: named in agents-overview.md).
+pub(crate) fn marker_anywhere(content: &str, markers: &[&str]) -> bool {
+    markers.iter().any(|marker| content.contains(marker))
 }
 
 /// What one pane capture tells the startup waiter to do next.
@@ -584,7 +587,7 @@ pub(crate) enum StartupStep {
 pub(crate) fn startup_step(content: &str, confirmation: &StartupConfirmation, accepted: bool) -> StartupStep {
     if !accepted && startup_prompt_visible(content, confirmation) {
         StartupStep::Accept
-    } else if startup_already_ready(content, confirmation) {
+    } else if (confirmation.ready)(content) {
         StartupStep::Ready
     } else {
         StartupStep::Wait
@@ -637,13 +640,14 @@ pub(crate) fn confirm_startup_prompt_or(
                             return;
                         }
                     }
-                    StartupStep::Ready => {
+                    // Board #225: the screen first, then the CLI in the foreground.
+                    StartupStep::Ready if takes_text(confirmation.cli, &pane, &content) => {
                         if let Some(f) = on_ready.take() {
                             f();
                         }
                         return;
                     }
-                    StartupStep::Wait => {}
+                    StartupStep::Ready | StartupStep::Wait => {}
                 }
             }
             std::thread::sleep(Duration::from_millis(500));  // wait: the pane shows its ready or trust markers, polled every 500 ms until the confirmation timeout
@@ -655,6 +659,18 @@ pub(crate) fn confirm_startup_prompt_or(
             }
         }
     });
+}
+
+/// The one definition (board #225, `projects::foreground::takes_text`); no
+/// agent CLI runs on the phone.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn takes_text(b: super::Backend, pane: &str, screen: &str) -> bool {
+    crate::projects::foreground::takes_text(b, pane, screen)
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn takes_text(_: super::Backend, _: &str, _: &str) -> bool {
+    false
 }
 
 /// The last `max` bytes of a file a CLI keeps appending to (board #39: a
@@ -1146,7 +1162,7 @@ mod tests {
     fn a_waiter_that_times_out_says_so_and_never_runs_on_ready() {
         let (tx, rx) = std::sync::mpsc::channel::<&'static str>();
         let (t1, t2) = (tx.clone(), tx);
-        let c = StartupConfirmation { markers: Vec::new(), ready_markers: vec!["never"], loading: None, accept_keys: Vec::new(), timeout: Duration::from_millis(700) };
+        let c = StartupConfirmation { markers: Vec::new(), ready: |_| false, cli: super::super::Backend::Kimi, accept_keys: Vec::new(), timeout: Duration::from_millis(700) };
         confirm_startup_prompt_or("no-such-session-38:0".into(), c, Some(Box::new(move || { let _ = t1.send("ready"); })), Some(Box::new(move || { let _ = t2.send("timeout"); })));
         assert_eq!(rx.recv_timeout(Duration::from_secs(5)).ok(), Some("timeout"));
         assert!(rx.recv_timeout(Duration::from_millis(300)).is_err(), "once, and on_ready never");
@@ -1170,8 +1186,8 @@ mod tests {
     fn startup_step_accepts_once_then_waits_for_ready() {
         let c = StartupConfirmation {
             markers: vec!["Trust this folder?", "Don't trust"],
-            ready_markers: vec!["Welcome to Kimi Code", "No session yet"],
-            loading: None,
+            ready: crate::backends::kimi::composer_ready,
+            cli: crate::backends::Backend::Kimi,
             accept_keys: vec!["Enter"],
             timeout: Duration::from_secs(1),
         };

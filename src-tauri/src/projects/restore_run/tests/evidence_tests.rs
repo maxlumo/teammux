@@ -140,7 +140,7 @@ fn a_restored_codex_is_released_only_by_its_foreground_process_resuming_the_aske
     std::fs::write(cp.join(format!("sessions/2026/12/09/rollout-2026-12-09T03-00-00-{ASKED}.jsonl")), format!("{meta}\n{{\"type\":\"event_msg\"}}\n")).unwrap();
     publish(&socket, &[&p]);
     run(&inputs(&socket)).unwrap();
-    use super::super::super::restore_hold::foreground::foreground_argvs;
+    use super::super::super::foreground::foreground_argvs;
     for (name, _, run, argv0) in &cases {
         as_backend(&p, name, "codex");
         let pane = hold_of(&socket, &p, name).unwrap().pane.unwrap();
@@ -188,13 +188,13 @@ fn codex_resumes_only_by_its_own_whole_argument_list() {
     assert!(!r(&["codex", "app-server"]), "the daemon");
     assert!(!r(&[]), "nothing read");
     // validator-2, note 63 (its bytes; red at 4a426f96): an EMPTY argument is an argument.
-    use super::super::super::restore_hold::foreground::argv_of_cmdline;
+    use super::super::super::foreground::argv_of_cmdline;
     let read = |raw: &[u8]| argv_of_cmdline(raw).map(|a| crate::backends::codex::argv_resumes(&a, id));
     assert_eq!(read(format!("codex\0resume\0{id}\0").as_bytes()), Some(true), "adjacent");
     assert_eq!(read(format!("codex\0resume\0\0{id}\0").as_bytes()), Some(false), "an empty argument between them");
     assert_eq!(read(format!("codex\0resume {id}\0").as_bytes()), Some(false), "one argument holding both words");
     assert_eq!(read(b""), None, "nothing read");
-    assert_eq!(super::super::super::restore_hold::foreground::foreground_argvs(u32::MAX - 7), None, "an unreadable pane process: no foreground, held");
+    assert_eq!(super::super::super::foreground::foreground_argvs(u32::MAX - 7), None, "an unreadable pane process: no foreground, held");
 }
 
 /// No evidence (omp, kiro): held, shown at once, never reported "not ready"

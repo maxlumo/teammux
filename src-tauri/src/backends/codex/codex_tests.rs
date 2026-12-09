@@ -120,7 +120,7 @@
     #[test]
     fn a_fresh_codex_is_not_ready_before_its_session_is_configured() {
         let c = super::startup_confirmation().unwrap();
-        let ready = |screen: &str| crate::backends::shared::startup_already_ready(screen, &c);
+        let ready = |screen: &str| (c.ready)(screen);
         assert!(!ready(FRESH_LOADING), "the placeholder under a loading header is not ready");
         assert!(!ready(FRESH_DIR), "nor once the header shows the folder, with no status line yet");
         let after_shell = format!("tmm@rig:/work/live$ . /work/live/.tmm/agents/cs1/launch-cs1.sh\n{FRESH_DIR}");
@@ -145,7 +145,7 @@
     #[test]
     fn a_resuming_codex_is_not_ready_only_while_its_native_loading_block_shows() {
         let c = super::startup_confirmation().unwrap();
-        let ready = |screen: &str| crate::backends::shared::startup_already_ready(screen, &c);
+        let ready = |screen: &str| (c.ready)(screen);
         assert!(!ready(RESUMING_LOADING), "the placeholder while loading is not ready");
         assert!(!ready(RESUMING_DIR), "nor once the header shows the folder");
         let after_shell = format!("ubuntu in ~/b47r1-ws\n\u{276f} codex resume 01a1\n{RESUMING_LOADING}");
@@ -398,4 +398,3 @@
             assert!(super::composer_ready(frame), "{what}");
         }
     }
-
