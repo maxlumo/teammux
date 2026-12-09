@@ -2,8 +2,13 @@
 // (Docker on Linux, cargo on a Mac) are measured on the issue, not run here.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { ASSETS, assetFor, leaks, refusals, releaseProblems, releaseTag, RELEASE_LINE, sourceTime, stampGuide, sumsText } from './release.mjs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { crc32, deflateRawSync, gunzipSync, gzipSync } from 'node:zlib';
+import { ASSETS, archiveProblems, assetFor, dirProblems, ENTRIES, GZIP_HEADER, leaks, packTar, tarBytes, refusals, releaseProblems, releaseTag, RELEASE_LINE, sourceTime, stampGuide, sumsText } from './release.mjs';
 
 const guide = readFileSync('INSTALL.md', 'utf8');
 const script = readFileSync('scripts/release.mjs', 'utf8');
@@ -144,4 +149,175 @@ test('every asset this host built is started once, aarch64 under qemu-user in a 
   assert.match(sh, /grep -q '\^gateway   not running' \|\| \{ echo "SMOKE FAILED: the port still answers"/u, 'the port proved free');
   assert.doesNotMatch(sh, /\$E\b/u, 'no unquoted environment string (a path with a space, 232-8 (3))');
   assert.match(sh, /\[ ! -e "\$d" \] \|\| \{ echo "SMOKE FAILED: \$d is still there"; exit 1; \}\necho SMOKE_OK$/mu, 'OK only after both');
+});
+
+// Ruling 232-10: the container itself. A commit time (2026-12-09 19:06:00 UTC) and three small files.
+const T = 1796843160;
+const FILES = { tmm: Buffer.from('#!/bin/sh\necho tmm\n'), LICENSE: Buffer.from('MIT\n'), 'teams/dev.json': Buffer.from('{"name":"dev"}\n') };
+/** The tar inside `gz` with header `n` (0-based) changed by `edit`, its checksum recomputed: a header another tar wrote. */
+function patched(gz: Buffer, n: number, edit: (h: Buffer) => void, gzipOpts = {}) {
+  const tar = Buffer.from(gunzipSync(gz));
+  let at = 0;
+  for (let i = 0; i < n; i++) at += 512 + Math.ceil(parseInt(tar.subarray(at + 124, at + 135).toString(), 8) / 512) * 512;
+  const h = tar.subarray(at, at + 512);
+  edit(h);
+  h.fill(32, 148, 156);
+  let sum = 0;
+  for (const b of h) sum += b;
+  h.write(`${sum.toString(8).padStart(6, '0')}\0 `, 148, 8, 'latin1');
+  return gzipSync(tar, gzipOpts);
+}
+const field = (h: Buffer, at: number, len: number, text: string) => { h.fill(0, at, at + len); h.write(text, at, len, 'latin1'); };
+
+test('the pack writes the three entries, owner 0:0 with no names, the commit\u2019s time, gzip with no name and time 0 (ruling 232-10; a Linux-runner row: GNU tar)', () => {
+  const gz = packTar(FILES, T);
+  assert.deepEqual(archiveProblems(gz, T), []);
+  assert.equal(gz[3] & 0x08, 0, 'no stored file name');
+  assert.equal(gz.readUInt32LE(4), 0, 'gzip time 0');
+  assert.deepEqual(ENTRIES.map(([n]) => n), ['tmm', 'LICENSE', 'teams/dev.json']);
+  // A LINUX-RUNNER row (GNU tar's flags; a Mac's bsdtar has none of them): another reader, GNU tar, sees the same: numeric owner 0/0, the time, the order; and unpacks the same bytes.
+  const d = mkdtempSync(join(tmpdir(), 'release-tar-'));
+  try {
+    writeFileSync(join(d, 'a.tar.gz'), gz);
+    const list = spawnSync('tar', ['-tvzf', join(d, 'a.tar.gz'), '--numeric-owner', '--full-time', '--utc'], { encoding: 'utf8' });
+    assert.equal(list.status, 0, list.stderr);
+    assert.deepEqual(list.stdout.trim().split('\n').map((l) => l.replace(/ +/gu, ' ')), [
+      '-rwxr-xr-x 0/0 19 2026-12-09 19:06:00 tmm',
+      '-rw-r--r-- 0/0 4 2026-12-09 19:06:00 LICENSE',
+      '-rw-r--r-- 0/0 15 2026-12-09 19:06:00 teams/dev.json',
+    ]);
+    mkdirSync(join(d, 'x'));
+    assert.equal(spawnSync('tar', ['-xzf', join(d, 'a.tar.gz'), '-C', join(d, 'x')]).status, 0);
+    for (const [n, b] of Object.entries(FILES)) assert.deepEqual(readFileSync(join(d, 'x', n)), b, n);
+    // What GNU tar writes by default (its own format, the building account) is refused by name.
+    const own = spawnSync('tar', ['-czf', join(d, 'own.tar.gz'), '-C', join(d, 'x'), 'tmm', 'LICENSE', 'teams/dev.json']);
+    assert.equal(own.status, 0);
+    const why = archiveProblems(readFileSync(join(d, 'own.tar.gz')), T).join('; ');
+    assert.match(why, /not a POSIX ustar header/u);
+    assert.match(why, /it names its owner \(\S+\/\S+\)|owner \d+:\d+, not 0:0/u, 'the building account');
+  } finally { rmSync(d, { recursive: true, force: true }); }
+});
+
+test('the reader refuses each thing a published tarball must not carry, by name (ruling 232-10 and its additions)', () => {
+  const gz = packTar(FILES, T);
+  const cases: [string, Buffer, RegExp][] = [
+    ['an owner id', patched(gz, 0, (h) => field(h, 108, 8, '0001750')), /owner 1000:0, not 0:0/u],
+    ['an owner name', patched(gz, 1, (h) => field(h, 265, 32, 'ubuntu')), /names its owner \(ubuntu\/\)/u],
+    ['a group name', patched(gz, 2, (h) => field(h, 297, 32, 'staff')), /names its owner \(\/staff\)/u],
+    ['another time', patched(gz, 0, (h) => field(h, 136, 12, (T + 60).toString(8))), /its time is \d+, not the commit's/u],
+    ['a symlink', patched(gz, 0, (h) => field(h, 156, 1, '2')), /not a regular file \(type "2"\)/u],
+    ['a hard link', patched(gz, 1, (h) => field(h, 156, 1, '1')), /not a regular file \(type "1"\)/u],
+    ['a device', patched(gz, 1, (h) => field(h, 156, 1, '3')), /not a regular file \(type "3"\)/u],
+    ['a directory', patched(gz, 1, (h) => field(h, 156, 1, '5')), /not a regular file \(type "5"\)/u],
+    ['a pax header', patched(gz, 0, (h) => field(h, 156, 1, 'x')), /a pax extended header/u],
+    ['a global pax header', patched(gz, 0, (h) => field(h, 156, 1, 'g')), /a pax extended header/u],
+    ['a GNU long name', patched(gz, 0, (h) => field(h, 156, 1, 'L')), /a GNU long-name header/u],
+    ['an absolute path', patched(gz, 0, (h) => field(h, 0, 100, '/tmm')), /an absolute path or one with '\.\.'/u],
+    ['a .. path', patched(gz, 2, (h) => field(h, 0, 100, '../teams/dev.json')), /an absolute path or one with '\.\.'/u],
+    ['an AppleDouble file', patched(gz, 1, (h) => field(h, 0, 100, '._LICENSE')), /an AppleDouble file/u],
+    ['a GNU magic', patched(gz, 0, (h) => field(h, 257, 8, 'ustar  ')), /not a POSIX ustar header/u],
+    ['another mode', patched(gz, 0, (h) => field(h, 100, 8, '0000644')), /it holds tmm 644, LICENSE 644/u],
+    ['another order', patched(patched(gz, 0, (h) => field(h, 0, 100, 'LICENSE')), 1, (h) => field(h, 0, 100, 'tmm')), /not exactly tmm 755, LICENSE 644, teams\/dev\.json 644/u],
+  ];
+  for (const [what, bad, why] of cases) assert.match(archiveProblems(bad, T).join('; '), why, what);
+  // The gzip header: a stored name (gzip run on a file writes one) and a time.
+  const named = Buffer.from(gz);
+  const withName = Buffer.concat([named.subarray(0, 3), Buffer.from([named[3] | 0x08]), named.subarray(4, 10), Buffer.from('tmm.tar\0'), named.subarray(10)]);
+  assert.match(archiveProblems(withName, T).join('; '), /the gzip header stores a file name/u);
+  const timed = Buffer.from(gz);
+  timed.writeUInt32LE(T, 4);
+  assert.match(archiveProblems(timed, T).join('; '), /the gzip header's time is \d+, not 0/u);
+  assert.deepEqual(archiveProblems(Buffer.from('not gzip'), T), ['not a gzip file']);
+  // A fourth entry, as the Mac's six were: refused.
+  const tar = gunzipSync(gz);
+  const extra = Buffer.concat([tar.subarray(0, tar.length - 1024), gunzipSync(packTar(FILES, T)).subarray(0, 1024), Buffer.alloc(1024)]);
+  assert.match(archiveProblems(gzipSync(extra), T).join('; '), /it holds tmm 755, LICENSE 644, teams\/dev\.json 644, tmm 755, not exactly/u);
+});
+
+test('the reader runs at build, --sums and --check, and the host\u2019s tar no longer packs (ruling 232-10)', () => {
+  assert.doesNotMatch(script, /run\('tar'/u, 'no tar of the host writes an asset');
+  assert.match(script, /pack\(src, dir, asset, binary, mtime\);\n\s+const bad = archiveProblems\(/u, 'after each pack');
+  assert.match(script, /\.\.\.\(existsSync\(dir\) \? assetProblems\(dir, mtime\) : \[\]\)/u, 'in dirProblems');
+  assert.match(script, /const problems = dirProblems\(\{ dir, tag, commit, mtime,[^\n]*sumsOnly \}\);/u, '--sums and --check decide by dirProblems');
+});
+
+// Ruling 232-12: the decision is an EQUALITY. A tar with `edit` applied to its bytes, framed as the pack frames it
+// (so only the tar differs), and gzip containers the pack never writes.
+const frame = (tar: Buffer) => { const t = Buffer.alloc(8); t.writeUInt32LE(crc32(tar), 0); t.writeUInt32LE(tar.length, 4); return Buffer.concat([GZIP_HEADER, deflateRawSync(tar), t]); };
+const tarOf = (edit: (t: Buffer) => Buffer) => frame(edit(Buffer.from(tarBytes(FILES, T))));
+const at = (n: number) => { const t = tarBytes(FILES, T); let o = 0; for (let i = 0; i < n; i++) o += 512 + Math.ceil(parseInt(t.subarray(o + 124, o + 135).toString(), 8) / 512) * 512; return o; };
+
+test('the pack is one gzip member the script frames itself: fixed header, one raw deflate stream, its trailer (ruling 232-12)', () => {
+  const gz = packTar(FILES, T);
+  assert.equal(gz.subarray(0, 10).toString('hex'), '1f8b0800000000000203', 'no flag, time 0, XFL 2, OS 3: written by the script');
+  assert.deepEqual(gunzipSync(gz), tarBytes(FILES, T), 'any gunzip reads it');
+  assert.deepEqual(archiveProblems(gz, T), []);
+  // Node's gunzip (node 26, measured here) JOINS a second member and THROWS on trailing bytes that are not gzip: it
+  // does not by itself enforce one member and nothing after it, so it may not decide.
+  const second = Buffer.concat([gz, gzipSync(Buffer.from('more'))]);
+  assert.equal(gunzipSync(second).length, tarBytes(FILES, T).length + 4, 'gunzip joins the second member');
+  const junk = Buffer.concat([gz, Buffer.from('ubuntu')]);
+  assert.throws(() => gunzipSync(junk));
+  assert.match(archiveProblems(second, T).join('; '), /\d+ bytes follow the gzip member/u);
+  assert.match(archiveProblems(junk, T).join('; '), /^6 bytes follow the gzip member/u);
+  // zlib's own gzip header (its level and OS bytes), a wrong trailer, a cut trailer.
+  assert.match(archiveProblems(gzipSync(tarBytes(FILES, T)), T).join('; '), /the gzip header is 1f8b08000000000000\w\w, not the pack's 1f8b0800000000000203/u);
+  const bad = Buffer.from(gz); bad.writeUInt32LE(0, bad.length - 8);
+  assert.match(archiveProblems(bad, T).join('; '), /CRC-32 or length does not match/u);
+  assert.match(archiveProblems(gz.subarray(0, gz.length - 3), T).join('; '), /the gzip trailer is cut off/u);
+});
+
+test('an asset is accepted only if its tar bytes ARE the canonical archive of its three files (ruling 232-12, validator note 66)', () => {
+  const refused = (gz: Buffer, what: string) => assert.match(archiveProblems(gz, T).join('; '), /its tar bytes are not the canonical archive/u, what);
+  const end = tarBytes(FILES, T).length;
+  // Validator's five controls.
+  refused(tarOf((t) => t.subarray(0, end - 512)), 'a missing second end block');
+  refused(tarOf((t) => { t.write('ubuntu', at(0) + 265 + 1, 'latin1'); const h = t.subarray(at(0), at(0) + 512); h.fill(32, 148, 156); let s = 0; for (const b of h) s += b; h.write(`${s.toString(8).padStart(6, '0')}\0 `, 148, 8, 'latin1'); return t; }), 'an owner slot with bytes after its NUL');
+  refused(tarOf((t) => Buffer.concat([t, Buffer.from('user=ubuntu\n')])), 'bytes after the end blocks');
+  const named = gzipSync(Buffer.from('x')); // a second member with a stored name
+  const withName = Buffer.concat([named.subarray(0, 3), Buffer.from([8]), named.subarray(4, 10), Buffer.from('host.txt\0'), named.subarray(10)]);
+  assert.match(archiveProblems(Buffer.concat([packTar(FILES, T), withName]), T).join('; '), /bytes follow the gzip member/u, 'a second gzip member with a stored name');
+  refused(tarOf((t) => Buffer.concat([t, t.subarray(0, 1024), Buffer.alloc(1024)])), 'a fourth header after the end blocks');
+  // The places the reviewer named (note 68): the link-name field, a device field, the header's last bytes, a body's padding.
+  for (const [what, off] of [['link name', 157], ['device', 329], ['last bytes', 500]] as const) {
+    refused(tarOf((t) => { t[at(1) + off] = 0x41; const h = t.subarray(at(1), at(1) + 512); h.fill(32, 148, 156); let s = 0; for (const b of h) s += b; h.write(`${s.toString(8).padStart(6, '0')}\0 `, 148, 8, 'latin1'); return t; }), what);
+  }
+  refused(tarOf((t) => { t[at(1) - 1] = 0x41; return t; }), "a body's padding");
+});
+
+test('--sums and --check refuse each of validator\u2019s controls in a release directory (ruling 232-12)', () => {
+  const tag = 'v2.0.0-r20261209.5d12acb5', commit = '5d12acb5'.padEnd(40, '0');
+  const d = mkdtempSync(join(tmpdir(), 'release-dir-'));
+  try {
+    const hash = (b: Buffer) => createHash('sha256').update(b).digest('hex');
+    const write = (assets: Record<string, Buffer>) => {
+      const sums: Record<string, string> = {};
+      for (const [a, b] of Object.entries(assets)) { writeFileSync(join(d, a), b); sums[a] = hash(b); writeFileSync(join(d, `${a}.json`), JSON.stringify({ asset: a, tag, commit, sha256: sums[a], local: false })); }
+      const stamped = stampGuide(guide, `https://github.com/maxlumo/teammux/releases/download/${tag}`);
+      writeFileSync(join(d, 'INSTALL.md'), stamped); sums['INSTALL.md'] = hash(Buffer.from(stamped));
+      writeFileSync(join(d, 'SHA256SUMS'), sumsText(sums));
+      writeFileSync(join(d, 'manifest.json'), JSON.stringify({ tag, commit, local: false }));
+    };
+    const good = packTar(FILES, T);
+    const both = (what: string, expect: RegExp | null) => {
+      for (const sumsOnly of [true, false]) {
+        const p = dirProblems({ dir: d, tag, commit, mtime: T, committedGuide: guide, sumsOnly }).join('; ');
+        if (expect) assert.match(p, expect, `${what} at ${sumsOnly ? '--sums' : '--check'}`);
+        else assert.equal(p, '', `${what} at ${sumsOnly ? '--sums' : '--check'}`);
+      }
+    };
+    write(Object.fromEntries(ASSETS.map((a) => [a, good])));
+    both('a whole release', null);
+    const controls: [string, Buffer][] = [
+      ['a missing second end block', tarOf((t) => t.subarray(0, t.length - 512))],
+      ['bytes after the end blocks', tarOf((t) => Buffer.concat([t, Buffer.from('user=ubuntu\n')]))],
+      ['a fourth header after the end blocks', tarOf((t) => Buffer.concat([t, t.subarray(0, 1024), Buffer.alloc(1024)]))],
+      ['a second gzip member', Buffer.concat([good, gzipSync(Buffer.from('host'))])],
+      ['trailing bytes', Buffer.concat([good, Buffer.from('ubuntu')])],
+    ];
+    for (const [what, bad] of controls) {
+      write({ ...Object.fromEntries(ASSETS.map((a) => [a, good])), 'tmm-linux-x86_64.tar.gz': bad });
+      both(what, /^tmm-linux-x86_64\.tar\.gz: /mu);
+    }
+  } finally { rmSync(d, { recursive: true, force: true }); }
 });

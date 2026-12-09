@@ -628,7 +628,11 @@ again (`TEAMMUX_DEV_WITH_SERVER=1`).
 `v<version>-r<YYYYMMDD>.<sha8>` (the version stays as it is; the date is the
 commit's, UTC), so every commit has its own name. It refuses a dirty tree and a
 commit that is not on `origin/main`, and prints the commit, the tag, each
-asset's SHA-256 and how each asset was started.
+asset's SHA-256 and how each asset was started. A dirty tree includes an
+UNTRACKED file (`git status --porcelain` lists it): remove or commit it first.
+Where `pnpm` rewrites `pnpm-lock.yaml` on every run (the Mac host, measured
+2026-12-09), the tree is dirty the moment `pnpm run release` starts: run
+`node scripts/release.mjs` (with the same options) there instead.
 
 - **What it builds from:** a copy of the commit (`git archive HEAD` into
   `temp/release/work/src`, the checkout's `node_modules` linked in), so the web
@@ -640,7 +644,9 @@ asset's SHA-256 and how each asset was started.
   `docker/release/Dockerfile`: rustc pinned by the image digest, zig and
   cargo-zigbuild by version (they compile the C of aws-lc-rs and SQLite for
   both targets), run as the host's own user with the checkout read-only.
-- **On a Mac** it builds `tmm` for arm64 macOS with the cargo that is there.
+- **On a Mac** it builds `tmm` for arm64 macOS with the cargo that is there:
+  the HOST's rustc (Homebrew's 1.97.1 on 2026-12-09), not the Linux
+  container's pinned one; its identity file names it (`builder`).
   This is the LEADER's step at publish time, on the Mac host, from the same
   commit (an Intel Mac has no asset: the guide builds from source there).
 - Everything it writes is under `temp/release/` (the copy, the target dir, a
@@ -660,6 +666,30 @@ asset's SHA-256 and how each asset was started.
   `docker/release/smoke.Dockerfile` (debian by digest) with no network; the
   aarch64 asset there runs under qemu-user, which is EMULATION, not arm
   hardware, and its identity file says so. On a Mac it runs natively.
+- **The container is written by the script, not by the host's tar**
+  (ruling 232-10: GNU tar put the building account `ubuntu/ubuntu` and the
+  build's times in the headers, and the Mac's bsdtar added AppleDouble `._`
+  entries with an ACL that its own listing hid): POSIX ustar, exactly `tmm`
+  (0755), `LICENSE` and `teams/dev.json` (0644) in that order, owner 0:0 with
+  empty names, every time the commit's, no extended header, then the two end
+  blocks; framed by the script as ONE gzip member: its own fixed ten-byte
+  header (no name, time 0, `XFL 2`, `OS 3`, whatever the host's zlib would
+  pick), zlib's raw deflate stream, and the CRC-32 and length it computes.
+- **An asset is accepted only if it IS that archive** (ruling 232-12), after
+  packing, at `--sums` and at `--check` (`archiveProblems`): the first ten
+  bytes are the fixed header; the raw inflate of the rest reports how many
+  bytes its one stream used (`inflateRawSync(…, { info: true })`,
+  `engine.bytesWritten`; node's `gunzip` alone does not enforce one member
+  and nothing after it: on node 26 it joins a second member and throws on
+  trailing bytes that are not gzip); exactly eight bytes
+  follow, the tar's CRC-32 and length; and the decompressed bytes EQUAL, as a
+  whole buffer, the script's own tar of the three files found inside at the
+  commit's time. So no byte anywhere (a field's slack, padding, a header after
+  the end blocks, a second member) can differ and pass. The equality is on the
+  DECOMPRESSED bytes, never the compressed ones: two hosts' zlib builds may
+  deflate the same bytes differently, and that is not a difference in what is
+  published. The field reader only words the refusal (an owner, a time, a
+  link, a pax header, an AppleDouble entry, …); it decides nothing.
 - The assets: `tmm-linux-x86_64.tar.gz`, `tmm-linux-aarch64.tar.gz`,
   `tmm-macos-arm64.tar.gz` (each holds `tmm`, `LICENSE` and `teams/dev.json`,
   and has an identity file `<asset>.json` beside it: tag, commit, SHA-256, how

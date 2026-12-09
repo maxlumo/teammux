@@ -18,7 +18,10 @@
 // the commit and two builds of one commit stamp the same minute.
 //
 // Each asset is tmm-<os>-<arch>.tar.gz holding tmm, LICENSE and teams/dev.json
-// (the team the guide saves with 'tmm teams save --file'); beside them
+// (the team the guide saves with 'tmm teams save --file'), written by packTar
+// (no host tar: owner 0:0 unnamed, the commit's time, nothing else, in one gzip
+// member the script frames) and accepted by archiveProblems at build, --sums and
+// --check only if its tar bytes ARE that archive (rulings 232-10, 232-12); beside them
 // INSTALL.md with its ONE release line stamped with this release's own
 // download address (ruling 232-2: never 'latest', never an environment
 // variable), SHA256SUMS over every asset in the directory, and manifest.json.
@@ -39,7 +42,8 @@
 // file names this commit and tag. `--sums` obeys the same refusals.
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { crc32, deflateRawSync, inflateRawSync } from 'node:zlib';
 import { homedir, userInfo } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -100,14 +104,139 @@ function run(cmd, args, opts = {}) {
 }
 const git = (...a) => run('git', a, { capture: true });
 
-function pack(src, dir, asset, binary) {
-  const stage = join(dir, `.stage-${asset}`);
-  mkdirSync(join(stage, 'teams'), { recursive: true });
-  copyFileSync(binary, join(stage, 'tmm'));
-  copyFileSync(join(src, 'LICENSE'), join(stage, 'LICENSE'));
-  copyFileSync(join(src, 'assets/teams/dev.json'), join(stage, 'teams/dev.json'));
-  run('tar', ['-czf', join(dir, asset), '-C', stage, 'tmm', 'LICENSE', 'teams/dev.json']);
-  run('rm', ['-rf', stage]);
+/** What every asset holds, in this order, with these modes (ruling 232-10). */
+export const ENTRIES = [['tmm', 0o755], ['LICENSE', 0o644], ['teams/dev.json', 0o644]];
+
+/** One POSIX ustar header: owner 0:0 with no names, the given time, a regular file. */
+function ustarHeader(name, mode, size, mtime) {
+  const h = Buffer.alloc(512);
+  const put = (at, len, text) => h.write(text, at, len, 'utf8');
+  const octal = (at, len, n) => put(at, len, `${n.toString(8).padStart(len - 1, '0')}\0`);
+  if (Buffer.byteLength(name) > 100) throw new Error(`${name}: a name over 100 bytes`);
+  put(0, 100, name);
+  octal(100, 8, mode); octal(108, 8, 0); octal(116, 8, 0); octal(124, 12, size); octal(136, 12, mtime);
+  put(148, 8, '        ');
+  put(156, 1, '0');
+  put(257, 6, 'ustar\0'); put(263, 2, '00');
+  octal(329, 8, 0); octal(337, 8, 0);
+  let sum = 0;
+  for (const b of h) sum += b;
+  put(148, 8, `${sum.toString(8).padStart(6, '0')}\0 `);
+  return h;
+}
+
+/** The uncompressed archive of `files` (each entry's name to its bytes) at `mtime`: POSIX ustar, the three ENTRIES in
+ * order, owner 0:0 with empty names, every time the commit's, no extended header, then the two end blocks. The ONE
+ * canonical form: the reader accepts an asset only if its tar bytes equal this (ruling 232-12). */
+export function tarBytes(files, mtime) {
+  const parts = [];
+  for (const [name, mode] of ENTRIES) {
+    const body = files[name];
+    parts.push(ustarHeader(name, mode, body.length, mtime), body, Buffer.alloc((512 - (body.length % 512)) % 512));
+  }
+  parts.push(Buffer.alloc(1024));
+  return Buffer.concat(parts);
+}
+
+/** The gzip header the pack writes, fixed: deflate, no flag (no name, comment or extra), time 0, XFL 2 (level 9),
+ * OS 3 (Unix). Written here rather than by zlib's gzip, so it is the same ten bytes on every host. */
+export const GZIP_HEADER = Buffer.from([0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 2, 3]);
+
+/**
+ * The asset's bytes (rulings 232-10, 232-12): written here, not by the host's tar, so both roads (GNU tar in
+ * Linux, bsdtar on the Mac) give the same container: tarBytes, in ONE gzip member framed here (GZIP_HEADER, zlib's
+ * raw deflate stream, the CRC-32 and the length) with nothing after it.
+ */
+export function packTar(files, mtime) {
+  const tar = tarBytes(files, mtime);
+  const trailer = Buffer.alloc(8);
+  trailer.writeUInt32LE(crc32(tar), 0);
+  trailer.writeUInt32LE(tar.length % 2 ** 32, 4);
+  return Buffer.concat([GZIP_HEADER, deflateRawSync(tar, { level: 9 }), trailer]);
+}
+
+/**
+ * Why `gz` is not an asset as packTar writes it; [] when it is. The decision is an EQUALITY (ruling 232-12): the
+ * file is exactly one gzip member (GZIP_HEADER, one deflate stream, its trailer, nothing after), and its
+ * decompressed bytes equal tarBytes of the three files found inside, at the commit's time, as a whole buffer, so no
+ * byte anywhere (a field's slack after its NUL, padding, a header or data after the end blocks, a missing end
+ * block, a second member) can differ and pass. The compressed stream itself is not compared: another host's zlib
+ * may compress the same bytes differently. The field reader below decides nothing; it only says WHAT differs.
+ */
+export function archiveProblems(gz, mtime) {
+  if (gz.length < 18 || gz[0] !== 0x1f || gz[1] !== 0x8b || gz[2] !== 8) return ['not a gzip file'];
+  const p = [];
+  if (!gz.subarray(0, 10).equals(GZIP_HEADER)) {
+    const flags = gz[3];
+    if (flags & 0x08) p.push('the gzip header stores a file name');
+    if (flags & 0x10) p.push('the gzip header stores a comment');
+    if (flags & 0x04) p.push('the gzip header has an extra field');
+    if (gz.readUInt32LE(4) !== 0) p.push(`the gzip header's time is ${gz.readUInt32LE(4)}, not 0`);
+    p.push(`the gzip header is ${gz.subarray(0, 10).toString('hex')}, not the pack's ${GZIP_HEADER.toString('hex')}`);
+    if (flags !== 0) return p; // the stream's start is not known past optional fields
+  }
+  // Where the one deflate stream ends: inflateRaw stops at the stream's last block and reports how many input
+  // bytes it consumed (engine.bytesWritten; measured on node 26: trailing bytes or a second member are not read).
+  let tar, used;
+  try { const r = inflateRawSync(gz.subarray(10), { info: true }); tar = r.buffer; used = r.engine.bytesWritten; } catch (e) { return [...p, `it does not unzip: ${e.message}`]; }
+  const end = 10 + used + 8;
+  if (end > gz.length) return [...p, 'the gzip trailer is cut off'];
+  if (gz.readUInt32LE(10 + used) !== crc32(tar) || gz.readUInt32LE(14 + used) !== tar.length % 2 ** 32) p.push("the gzip trailer's CRC-32 or length does not match its contents");
+  if (end !== gz.length) p.push(`${gz.length - end} bytes follow the gzip member (a second member or anything else)`);
+  // The field reader: what the archive holds, for the message, and the three files' contents for the equality.
+  const field = (h, at, len) => h.subarray(at, at + len).toString('utf8').replace(/\0[\s\S]*$/u, '');
+  const num = (h, at, len) => (h[at] & 0x80 ? NaN : parseInt(field(h, at, len).trim() || '0', 8));
+  const seen = [];
+  const found = {};
+  let at = 0, ended = false;
+  while (at + 512 <= tar.length) {
+    const h = tar.subarray(at, at + 512);
+    if (h.every((b) => b === 0)) { ended = true; break; }
+    let sum = 0;
+    for (let i = 0; i < 512; i++) sum += i >= 148 && i < 156 ? 32 : h[i];
+    const name = [field(h, 345, 155), field(h, 0, 100)].filter(Boolean).join('/');
+    const at_ = `entry ${seen.length + 1} (${JSON.stringify(name)})`;
+    if (num(h, 148, 8) !== sum) { p.push(`${at_}: its header checksum is wrong`); break; }
+    if (h.subarray(257, 265).toString('latin1') !== 'ustar\x0000') p.push(`${at_}: not a POSIX ustar header`);
+    const type = String.fromCharCode(h[156] || 0x30);
+    if (type === 'x' || type === 'g') p.push(`${at_}: a pax extended header (it carries attributes or long names)`);
+    else if (type === 'L' || type === 'K') p.push(`${at_}: a GNU long-name header`);
+    else if (type !== '0') p.push(`${at_}: not a regular file (type ${JSON.stringify(type)})`);
+    if (name.startsWith('/') || name.split('/').includes('..')) p.push(`${at_}: an absolute path or one with '..'`);
+    if (name.split('/').pop().startsWith('._')) p.push(`${at_}: an AppleDouble file (a Mac's extended attributes)`);
+    if (num(h, 108, 8) !== 0 || num(h, 116, 8) !== 0) p.push(`${at_}: owner ${num(h, 108, 8)}:${num(h, 116, 8)}, not 0:0`);
+    if (field(h, 265, 32) || field(h, 297, 32)) p.push(`${at_}: it names its owner (${field(h, 265, 32)}/${field(h, 297, 32)})`);
+    if (num(h, 136, 12) !== mtime) p.push(`${at_}: its time is ${num(h, 136, 12)}, not the commit's ${mtime}`);
+    seen.push([name, num(h, 100, 8) & 0o7777]);
+    const size = num(h, 124, 12);
+    if (!Number.isFinite(size)) { p.push(`${at_}: a size this reader does not take`); break; }
+    if (!(name in found)) found[name] = tar.subarray(at + 512, at + 512 + size);
+    at += 512 + Math.ceil(size / 512) * 512;
+  }
+  if (!ended) p.push('the archive does not end with its end blocks');
+  const want = ENTRIES.map(([n, m]) => `${n} ${m.toString(8)}`).join(', ');
+  const got = seen.map(([n, m]) => `${n} ${m.toString(8)}`).join(', ');
+  if (got !== want) p.push(`it holds ${got || 'nothing'}, not exactly ${want}`);
+  // THE decision: byte for byte the canonical archive of what it holds.
+  const canonical = ENTRIES.every(([n]) => found[n]) ? tarBytes(found, mtime) : null;
+  if (!canonical || !canonical.equals(tar)) {
+    const first = canonical ? [...tar].findIndex((b, i) => b !== canonical[i]) : -1;
+    const where = !canonical ? 'it lacks one of the three files'
+      : first === -1 ? `it is ${tar.length - canonical.length > 0 ? `${tar.length - canonical.length} bytes longer` : `${canonical.length - tar.length} bytes shorter`}`
+      : `the first differing byte is at offset ${first}`;
+    p.push(`its tar bytes are not the canonical archive of its three files at the commit's time (${where})`);
+  }
+  return p;
+}
+
+/** archiveProblems for every asset in `dir`, each named. */
+function assetProblems(dir, mtime) {
+  return readdirSync(dir).filter((f) => f.endsWith('.tar.gz')).flatMap((f) => archiveProblems(readFileSync(join(dir, f)), mtime).map((w) => `${f}: ${w}`));
+}
+
+function pack(src, dir, asset, binary, mtime) {
+  const files = { tmm: readFileSync(binary), LICENSE: readFileSync(join(src, 'LICENSE')), 'teams/dev.json': readFileSync(join(src, 'assets/teams/dev.json')) };
+  writeFileSync(join(dir, asset), packTar(files, mtime));
 }
 
 /** Each asset's identity, written beside it and copied with it from another host: which release it belongs to. */
@@ -192,6 +321,12 @@ function factsOf(dir) {
   return { manifest: read('manifest.json') ? JSON.parse(read('manifest.json')) : null, files, identities, sums: read('SHA256SUMS'), guide: read('INSTALL.md'), names };
 }
 
+/** What --sums (`sumsOnly`) and --check refuse in the release directory `dir`: releaseProblems over its files, and
+ * every asset's own bytes (archiveProblems). [] when it may go on. */
+export function dirProblems({ dir, tag, commit, mtime, committedGuide, sumsOnly }) {
+  return [...releaseProblems({ tag, commit, ...factsOf(dir), committedGuide, sumsOnly }), ...(existsSync(dir) ? assetProblems(dir, mtime) : [])];
+}
+
 /** SHA256SUMS and the manifest over every asset now in `dir`. */
 function writeSums(dir, manifest) {
   const sums = {};
@@ -219,6 +354,7 @@ function main(argv) {
   const sha8 = git('rev-parse', '--short=8', 'HEAD');
   const commit = git('rev-parse', 'HEAD');
   const commitIso = git('log', '-1', '--format=%cI', 'HEAD');
+  const mtime = Number(git('log', '-1', '--format=%ct', 'HEAD'));
   const version = /^version = "([^"]+)"/mu.exec(readFileSync(join(root, 'src-tauri/Cargo.toml'), 'utf8'))[1];
   const tag = releaseTag(version, commitIso, sha8);
   const local = base !== null && !base.startsWith('https://github.com/');
@@ -232,7 +368,7 @@ function main(argv) {
   if (why.length) { for (const w of why) console.error(`[release] REFUSED: ${w}`); process.exit(2); }
   if (argv.includes('--sums') || argv.includes('--check')) {
     const sumsOnly = argv.includes('--sums');
-    const problems = releaseProblems({ tag, commit, ...factsOf(dir), committedGuide: spawnSync('git', ['show', 'HEAD:INSTALL.md'], { cwd: root, encoding: 'utf8' }).stdout, sumsOnly }); // untrimmed: byte for byte
+    const problems = dirProblems({ dir, tag, commit, mtime, committedGuide: spawnSync('git', ['show', 'HEAD:INSTALL.md'], { cwd: root, encoding: 'utf8' }).stdout, sumsOnly }); // untrimmed: byte for byte
     if (problems.length) { for (const w of problems) console.error(`[release] REFUSED: ${w}`); process.exit(2); }
     if (sumsOnly) for (const [n, h] of Object.entries(writeSums(dir, {}))) console.log(`${h}  ${n}`);
     else {
@@ -266,7 +402,9 @@ function main(argv) {
   for (const [asset, binary] of Object.entries(out)) {
     const found = leaks(readFileSync(binary), needles);
     if (found.length) { console.error(`[release] REFUSED: ${binary} holds ${found.join(', ')}`); process.exit(3); }
-    pack(src, dir, asset, binary);
+    pack(src, dir, asset, binary, mtime);
+    const bad = archiveProblems(readFileSync(join(dir, asset)), mtime);
+    if (bad.length) { for (const w of bad) console.error(`[release] REFUSED: ${asset}: ${w}`); process.exit(3); }
     // Every asset this host built is started once (scripts/release-smoke.sh): aarch64 under qemu-user (232-6 (4)).
     smoke(dir, asset, work);
     ran[asset] = asset === assetFor('Linux', 'aarch64') ? 'started under emulation (qemu-user), not on arm hardware' : 'started natively';
