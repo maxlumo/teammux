@@ -97,7 +97,10 @@ src-tauri/target/release/tmm gateway   # the backend, as a background service
 pnpm run dev:all       # Vite on 127.0.0.1:5173 — open http://localhost:5173 (TEAMMUX_DEV_HOST=0.0.0.0 to reach it from another device)
 ```
 
-Install it, or have your coding agent install it and set up a team: [INSTALL.md](INSTALL.md).
+Have your coding agent install it and set up a team: give it this one file and ask it to follow it:
+<https://github.com/maxlumo/teammux/releases/latest/download/INSTALL.md> (the guide of the latest release; it
+downloads `tmm` for the machine and checks it, or builds from source where there is no binary). To read the guide
+here, or to install by hand: [INSTALL.md](INSTALL.md).
 
 The first launch writes a token to `config.toml` in `~/.config/teammux/` (an install made before the rename keeps `~/.config/tmux-mobile/`); see [the configuration reference](docs/reference/config.md#where-the-configuration-lives-board-472).
 Prerequisites, the desktop and Android builds and remote access are in
