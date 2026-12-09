@@ -80,7 +80,7 @@ mod tests {
         std::fs::create_dir_all(&day).unwrap();
         let cmd = "command codex -c a=b --dangerously-bypass-approvals-and-sandbox";
         LaunchRecipe { backend: "codex", env: &[], cmd, spawned_by: "", team: None, agent_def: "", member: "", from_member: "", input_mode: "" }.write(&home).unwrap();
-        let line = |id: &str| relaunch_line(wss, "cx", Some(id), None).unwrap().unwrap();
+        let line = |id: &str| relaunch_line(wss, "cx", Some(id), None, wss).unwrap().unwrap();
         let resume = |id: &str| format!("command codex resume {id} -c a=b --dangerously-bypass-approvals-and-sandbox");
         let id = "01a1b6a1-7c52-7461-96ad-2b987988a3f6";
         let rollout = |first: &str| std::fs::write(day.join(format!("rollout-2026-11-07T15-29-58-{id}.jsonl")), format!("{first}\n{{\"type\":\"event_msg\"}}\n")).unwrap();
@@ -199,7 +199,7 @@ mod tests {
         LaunchRecipe { backend: "omp", env: &[], cmd: "omp --x", spawned_by: "", team: None, agent_def: "", member: "", from_member: "", input_mode: "" }.write(&home).unwrap();
         let own = "01a1b6ad-a3a9-707b-a614-b533f530c85d";
         let gone = "01a206c6-c8ae-7208-8e95-051215c0d80c";
-        let line = |id: &str| relaunch_line(wss, "ex", Some(id), Some("omp")).unwrap().unwrap();
+        let line = |id: &str| relaunch_line(wss, "ex", Some(id), Some("omp"), wss).unwrap().unwrap();
         let notice = |id: &str| resume_notice(wss, "ex", Some(id), Some("omp"));
         let fresh = "fresh conversation: 01a206c6 is not in its home, which holds none for this directory";
         let conversation = |dir: &str, stamp: &str, id: &str, cwd: &std::path::Path| {
@@ -253,13 +253,13 @@ mod tests {
         assert_eq!(line(own), format!("omp --x --resume {own}"));
         assert_eq!(notice(own), None);
         // No id recorded: omp's own --continue, as before, and no line.
-        assert_eq!(relaunch_line(wss, "ex", None, Some("omp")).unwrap().unwrap(), "omp --x --continue");
+        assert_eq!(relaunch_line(wss, "ex", None, Some("omp"), wss).unwrap().unwrap(), "omp --x --continue");
         assert_eq!(resume_notice(wss, "ex", None, Some("omp")), None);
 
         // R3: the strict restore after a reboot refuses the missing id.
-        let err = crate::projects::spawn::relaunch_line_exact(wss, "ex", gone, Some("omp")).unwrap_err();
+        let err = crate::projects::spawn::relaunch_line_exact(wss, "ex", gone, Some("omp"), wss).unwrap_err();
         assert!(err.contains(gone) && err.contains(&home.to_string_lossy().to_string()), "names the id and the home: {err}");
-        assert_eq!(crate::projects::spawn::relaunch_line_exact(wss, "ex", own, Some("omp")).unwrap(), format!("omp --x --resume {own}"));
+        assert_eq!(crate::projects::spawn::relaunch_line_exact(wss, "ex", own, Some("omp"), wss).unwrap(), format!("omp --x --resume {own}"));
         std::fs::remove_dir_all(&scratch).ok();
     }
 }

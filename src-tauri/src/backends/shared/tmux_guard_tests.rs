@@ -427,7 +427,7 @@ fn every_launch_path_of_every_backend_carries_the_guard_first() {
         let name = format!("tg{backend}");
         crate::projects::registry_save(&serde_json::json!({ "name": name, "backend": backend, "system": "x", "skills": "[]", "mcp": "[]" })).unwrap();
         let def = crate::projects::registry_get(&name).unwrap().unwrap();
-        crate::projects::spawn::materialize(&crate::projects::recipe::recipe_section(&home_of(&name)), &def, &name, "proj", &ws_str, "", "human", None, &name, "", "")
+        crate::projects::spawn::materialize(&crate::projects::recipe::recipe_section(&home_of(&name)), &def, &name, "proj", &ws_str, "", "human", None, &name, "", "", None)
             .unwrap_or_else(|e| panic!("{backend}: {e}"));
         let recipe: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(home_of(&name).join("launch.json")).unwrap()).unwrap();
         let path = recipe["env"].as_array().unwrap().iter().rev().find(|kv| kv[0] == "PATH").map(|kv| kv[1].as_str().unwrap().to_string()).unwrap();
@@ -446,7 +446,7 @@ fn every_launch_path_of_every_backend_carries_the_guard_first() {
     .write(&home)
     .unwrap();
     let _ = std::fs::remove_file(super::dir().join("tmux"));
-    let line = crate::projects::spawn::relaunch_line(&ws_str, old, None, None).unwrap().unwrap();
+    let line = crate::projects::spawn::relaunch_line(&ws_str, old, None, None, &ws_str).unwrap().unwrap();
     assert!(line.starts_with(&format!("PATH={} ", crate::shell::quote(&format!("{guard}:/usr/bin:/bin")))), "{line}");
     assert!(super::dir().join("tmux").is_file(), "the relaunch wrote the guard, no gateway start");
 }

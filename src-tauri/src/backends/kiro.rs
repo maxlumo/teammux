@@ -586,92 +586,11 @@ fn profile_model(config: &Path) -> String {
         .unwrap_or_default()
 }
 
-/// The v3 engine's answer to its launch-time "Trust this workspace?" menu
-/// (board #487, kiro-cli 2.34.0: "Skip the prompt for this launch only (V3
-/// only)"). A managed pane is unattended, so the menu parked every relaunched
-/// agent whose isolated home had never answered it.
-pub(crate) const TRUST_WORKSPACE: &str = "--trust-workspace";
-
-/// ` --agent-engine v3 --trust-workspace` when the app-wide engine door is
-/// open, else nothing — the v2 launch line is byte-for-byte what it was, so
-/// flipping the door back leaves no trace (board #207). The door is
-/// `kiro_engine` in config.toml (`KIRO_ENGINE` overrides), read at spawn and at
-/// refresh: an agent takes the new engine at its next restart, so one scratch
-/// agent can be flipped alone before the owner restarts the real ones. The
-/// trust flag rides with the engine because the prompt it answers is the v3
-/// engine's (board #487).
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-pub(crate) fn engine_flag() -> String {
-    engine_segment(&crate::config::kiro_engine())
-}
-
-/// The pure half of `engine_flag`: the launch-line segment for an engine name.
-pub(crate) fn engine_segment(engine: &str) -> String {
-    match engine {
-        "v3" => format!(" --agent-engine v3 {TRUST_WORKSPACE}"),
-        _ => String::new(),
-    }
-}
-
-/// Bring a launch recipe's engine segment in line with the door: when it is
-/// open, the line gets ` --agent-engine v3` (at the end when absent, or just
-/// before a trailing `kick`; the value replaced when another engine is named) and `--trust-workspace` right after
-/// the engine value when missing — so a recipe written before board #487
-/// gains the trust flag at its next start; when the door is closed, any
-/// ` --agent-engine <x>` and `--trust-workspace` go. Exact token surgery on
-/// the recorded line, like `migrate_launch_model`.
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-pub(crate) fn reconcile_recipe_engine(home: &Path) -> Result<bool, String> {
-    // Through the recipe's one door (board #384): the read is inside the
-    // home's section and only `cmd` changes, so a team move is never undone.
-    let flag = engine_flag();
-    crate::projects::recipe::update_recipe(home, |slot| {
-        let Some(recipe) = slot.as_mut() else { return false };
-        let Some(cmd) = recipe.get("cmd").and_then(Value::as_str) else { return false };
-        let Some(next) = reconcile_engine_in(cmd, &flag) else { return false };
-        recipe["cmd"] = json!(next);
-        true
-    })
-}
-
-/// The pure half: `Some(new line)` when the engine segment has to change.
-pub(crate) fn reconcile_engine_in(cmd: &str, flag: &str) -> Option<String> {
-    let before: Vec<&str> = cmd.split_whitespace().collect();
-    let mut tokens = before.clone();
-    let want: Vec<&str> = flag.split_whitespace().collect();
-    let engine = want.windows(2).find(|w| w[0] == "--agent-engine").map(|w| w[1]);
-    let trust = want.contains(&TRUST_WORKSPACE);
-    // The engine pair.
-    match (tokens.iter().position(|t| *t == "--agent-engine"), engine) {
-        (Some(at), None) => {
-            tokens.drain(at..(at + 2).min(tokens.len()));
-        }
-        (Some(at), Some(e)) => {
-            if at + 1 < tokens.len() {
-                tokens[at + 1] = e;
-            } else {
-                tokens.push(e);
-            }
-        }
-        // Before a trailing `kick` (the backfill's first input), so every
-        // generated shape keeps its flags ahead of the positional (#487 P2-A).
-        (None, Some(e)) => {
-            let at = if tokens.last() == Some(&"kick") { tokens.len() - 1 } else { tokens.len() };
-            tokens.splice(at..at, ["--agent-engine", e]);
-        }
-        (None, None) => {}
-    }
-    // The trust flag, right after the engine value (board #487).
-    match (tokens.iter().position(|t| *t == TRUST_WORKSPACE), trust) {
-        (Some(_), false) => tokens.retain(|t| *t != TRUST_WORKSPACE),
-        (None, true) => {
-            let at = tokens.iter().position(|t| *t == "--agent-engine").map_or(tokens.len(), |a| (a + 2).min(tokens.len()));
-            tokens.insert(at, TRUST_WORKSPACE);
-        }
-        _ => {}
-    }
-    (tokens != before).then(|| tokens.join(" "))
-}
+// The engine door, its launch-line segment and the replay of stored lines (board #207, #487, #215) live in
+// kiro/engine.rs: the #207/#487 code moved out as it was (this file is near 2000 lines), beside what #215 wrote new.
+#[path = "kiro/engine.rs"]
+mod engine;
+pub(crate) use engine::*;
 
 /// The v3 engine's Stop payload carries no reply text; the final response of
 /// the turn is the last `assistant` entry of the GLOBAL session file
@@ -1107,7 +1026,7 @@ pub(crate) fn startup_confirmation() -> Option<super::shared::StartupConfirmatio
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub(crate) fn render_kiro(
     def: &RegAgent, name: &str, home: &Path, workspace: &Path, system_prompt: &str,
-    skills: &[crate::projects::skills::ResolvedSkill],
+    skills: &[crate::projects::skills::ResolvedSkill], kiro_major: Option<u64>,
 ) -> Result<Rendered, String> {
     std::fs::create_dir_all(home.join("agents")).map_err(|e| e.to_string())?;
     std::fs::create_dir_all(home.join("settings")).map_err(|e| e.to_string())?;
@@ -1181,7 +1100,7 @@ pub(crate) fn render_kiro(
             "command kiro-cli chat --agent {} --trust-all-tools{}{}",
             crate::shell::quote(name),
             effort_flag(def),
-            engine_flag(),
+            engine_flag(kiro_major),
         ),
         confirmation: startup_confirmation(),
     })
@@ -1194,6 +1113,8 @@ pub(crate) fn render_kiro(
 /// whose restart identity is reconstructible from the isolated home itself.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub(crate) fn refresh(home: &Path, window_name: &str, workspace: &Path, notify: &str) -> Result<bool, String> {
+    // The major is read ONCE here, before any section (ruling 215-12), for the reconcile and the backfill below.
+    let major = home_major(home, workspace);
     let mut changed = false;
     let config = home.join("agents").join(format!("{window_name}.json"));
     if config.is_file() {
@@ -1210,7 +1131,7 @@ pub(crate) fn refresh(home: &Path, window_name: &str, workspace: &Path, notify: 
         // next start, same as hooks; the v3 model mirror follows the profile.
         changed |= ensure_kiro_settings(home, &profile_model(&config))?;
         // The engine door is read at every start (board #207).
-        changed |= reconcile_recipe_engine(home)?;
+        changed |= reconcile_recipe_engine(home, major)?;
         // The pre-recipe backfill, decided INSIDE the home's recipe section
         // (board #384): "no recipe yet" is read and acted on in one step, so
         // a spawn writing one meanwhile is never overwritten.
@@ -1224,7 +1145,7 @@ pub(crate) fn refresh(home: &Path, window_name: &str, workspace: &Path, notify: 
                 cmd: &format!(
                     "command kiro-cli chat --agent {} --trust-all-tools{} kick",
                     crate::shell::quote(window_name),
-                    engine_flag(),
+                    engine_flag(major),
                 ),
                 // A backfilled recipe cannot know who spawned the agent — the
                 // provenance does not exist for pre-recipe spawns; refresh

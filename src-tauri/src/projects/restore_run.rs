@@ -1754,7 +1754,7 @@ fn launch(b: &mut Batch, pi: usize, wi: usize) -> Result<(), String> {
     halt_check(mangle(&Step { op: "door", project: p.id.clone(), ord: Some(w.ord) }))?;
     let line = match &row {
         Err(why) => Err(why.clone()),
-        Ok(row) => super::reconcile::slot_command_exact(&row.path, &slot, w.managed),
+        Ok(row) => super::reconcile::slot_command_exact(&row.path, &slot, w.managed, &super::reconcile::absolute_cwd(&row.path, &w.cwd)),
     };
     let line = match line {
         Ok(line) => line,
@@ -5326,7 +5326,7 @@ mod tests {
         let ws = crate::config::test_scratch("tmm-r2-door");
         let ws_s = ws.to_string_lossy().to_string();
         fake_agent(&ws, "dev");
-        let door = |slot: &Slot, managed| super::super::reconcile::slot_command_exact(&ws_s, slot, managed);
+        let door = |slot: &Slot, managed| super::super::reconcile::slot_command_exact(&ws_s, slot, managed, &ws_s);
         assert!(door(&agent_slot("dev"), true).unwrap().unwrap().contains("--resume conv-dev"), "control");
         let mut no_id = agent_slot("dev");
         no_id.agent_session_id = Some("  ".into());

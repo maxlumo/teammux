@@ -50,7 +50,7 @@ fn the_restart_notice_is_the_launch_decision_after_the_refresh() {
     let _ = resume_slot(&project, &session, "cx", None, Some(&notice));
     let said = notice.into_inner().expect("the launch's own reason");
     assert!(said.contains("started on a") && said.contains("now on b"), "{said}");
-    let line = crate::projects::spawn::relaunch_line(&wss, "cx", Some(id), Some("codex")).unwrap().unwrap();
+    let line = crate::projects::spawn::relaunch_line(&wss, "cx", Some(id), Some("codex"), &wss).unwrap().unwrap();
     assert!(!line.contains(" resume "), "the launch is fresh, as the room says: {line}");
     crate::backends::codex::set_test_version(None);
     crate::projects::restore_hold::with_store_for_test(|st| st.delete_project(&session)).ok();

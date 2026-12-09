@@ -871,9 +871,11 @@ impl Backend {
         workspace: &std::path::Path,
         system_prompt: &str,
         skills: &[crate::projects::skills::ResolvedSkill],
+        // The installed kiro-cli's major, read by the caller before any section (board #215, ruling 215-12).
+        kiro_major: Option<u64>,
     ) -> Result<crate::projects::spawn::Rendered, String> {
         match self {
-            Backend::Kiro => kiro::render_kiro(def, window_name, home, workspace, system_prompt, skills),
+            Backend::Kiro => kiro::render_kiro(def, window_name, home, workspace, system_prompt, skills, kiro_major),
             Backend::Claude => claude::render_claude(def, window_name, home, workspace, system_prompt, skills),
             Backend::Codex => codex::render_codex(def, window_name, home, workspace, system_prompt, skills),
             Backend::Grok => grok::render_grok(def, window_name, home, system_prompt, skills),
@@ -1199,6 +1201,30 @@ impl Measured {
 /// The version `shape` of `backend` was measured on (board #362 a).
 pub fn measured_version(backend: Backend, shape: &str) -> Option<&'static Measured> {
     backend.recovery_shapes().iter().find(|m| m.shape == shape)
+}
+
+/// A STORED line of `home` (in `workspace`) as it is replayed (board #215, ruling 215-12): kiro's is spelled for the
+/// kiro its pane runs, the major read HERE, once, before anything else and under no section, and handed to the pure
+/// `kiro::replay_line_for`; every other backend's as stored.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub fn replayed(b: Backend, cmd: &str, home: &std::path::Path, workspace: &std::path::Path) -> String {
+    match b {
+        Backend::Kiro => kiro::replay_line_for(cmd, kiro::home_major(home, workspace)),
+        _ => cmd.to_string(),
+    }
+}
+
+/// `spawn::relaunch_line`'s choice for a stored line (board #215, ruling 215-8 (S1)): the stored line replayed
+/// (`replayed`), then a conversation another backend recorded (`other_conversation`) starts it fresh; otherwise the
+/// backend's resume of `session_id` (an empty id is none).
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub fn relaunch_command(backend: &str, cmd: &str, session_id: Option<&str>, home: &std::path::Path, workspace: &std::path::Path, agent: &str, other_conversation: bool) -> String {
+    let Some(b) = Backend::parse(backend) else { return cmd.to_string() };
+    let cmd = replayed(b, cmd, home, workspace);
+    if other_conversation {
+        return cmd;
+    }
+    b.resume_command(&cmd, session_id.filter(|s| !s.is_empty()), Some(home), agent)
 }
 
 /// The first dotted number in a `--version` answer: `kiro-cli 2.31.0`,

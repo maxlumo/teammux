@@ -138,9 +138,9 @@
         assert_eq!(after["team"], "squad", "the move survives the model migration");
         assert!(!after["cmd"].as_str().unwrap().contains("--model"), "{after}");
         // The engine line: whichever way the door is set, make it change.
-        let flag = engine_flag();
+        let flag = engine_flag(None);
         let start = if flag.is_empty() { "command kiro-cli chat --agent dev --trust-all-tools --agent-engine v3" } else { "command kiro-cli chat --agent dev --trust-all-tools" };
-        let after = race(start, |h, _| reconcile_recipe_engine(h).unwrap());
+        let after = race(start, |h, _| reconcile_recipe_engine(h, None).unwrap());
         assert_eq!(after["team"], "squad", "the move survives the engine reconcile");
         assert_eq!(after["cmd"].as_str(), reconcile_engine_in(start, &flag).as_deref());
         let _ = std::fs::remove_dir_all(home.parent().unwrap().parent().unwrap().parent().unwrap());
@@ -299,37 +299,205 @@
         assert!(!is_housekeeping_tool(&json!({"hook_event_name":"stop"})));
     }
 
-    /// Board #207: the engine door edits the recorded launch line exactly.
+    /// Board #215 (ruling 215-1 (1)): every managed launch line NAMES its harness on kiro-cli 3+, kiro's documented
+    /// skip for its V3 notice ("Kiro CLI skips the prompt when the launch already names a harness",
+    /// kiro.dev/docs/cli/agent-harness; cited, not measured: the notice cannot be reached here). '--v2'/'--v3' cannot be
+    /// combined with --agent-engine, so every older spelling is replaced. Expected lines are literals.
     #[test]
-    fn engine_segment_is_added_replaced_or_removed_exactly() {
+    fn engine_segment_names_the_harness_and_every_older_line_is_brought_to_it() {
+        let three = Some(3);
+        assert_eq!(engine_segment_for("v2", three), " --v2", "the default door: V2, named");
+        assert_eq!(engine_segment_for("v3", three), " --v3 --trust-workspace");
+        assert_eq!(engine_segment_for("anything", three), " --v2", "an unknown engine is v2, named");
+        assert_eq!(engine_segment_for("v2", Some(4)), " --v2", "a newer major too");
+        let (v2, v3) = (engine_segment_for("v2", three), engine_segment_for("v3", three));
         let base = "command kiro-cli chat --agent dev --trust-all-tools";
-        assert_eq!(reconcile_engine_in(base, ""), None, "closed door, no segment: nothing to do");
-        assert_eq!(reconcile_engine_in(base, " --agent-engine v3").as_deref(), Some("command kiro-cli chat --agent dev --trust-all-tools --agent-engine v3"));
-        let v3 = "command kiro-cli chat --agent dev --trust-all-tools --agent-engine v3";
-        assert_eq!(reconcile_engine_in(v3, " --agent-engine v3"), None, "already open: idempotent");
-        assert_eq!(reconcile_engine_in(v3, "").as_deref(), Some(base), "door closed: the segment goes, the line is what it was");
-        let kick = "command kiro-cli chat --agent dev --trust-all-tools --agent-engine v3 kick";
-        assert_eq!(reconcile_engine_in(kick, "").as_deref(), Some("command kiro-cli chat --agent dev --trust-all-tools kick"));
-        assert_eq!(reconcile_engine_in("x --agent-engine v2", " --agent-engine v3").as_deref(), Some("x --agent-engine v3"));
-        // Board #487: the open door carries --trust-workspace right after the
-        // engine value; a recipe written before #487 gains it, kick and all.
-        let v3t = &engine_segment("v3");
-        assert_eq!(v3t, " --agent-engine v3 --trust-workspace", "the open door's segment");
-        assert_eq!(engine_segment("v2"), "", "the closed door's: nothing");
-        assert_eq!(reconcile_engine_in(base, v3t).as_deref(), Some("command kiro-cli chat --agent dev --trust-all-tools --agent-engine v3 --trust-workspace"));
-        assert_eq!(reconcile_engine_in(v3, v3t).as_deref(), Some("command kiro-cli chat --agent dev --trust-all-tools --agent-engine v3 --trust-workspace"), "an old v3 recipe is upgraded");
-        assert_eq!(reconcile_engine_in(kick, v3t).as_deref(), Some("command kiro-cli chat --agent dev --trust-all-tools --agent-engine v3 --trust-workspace kick"));
-        // P2-A: a v2 kick line (the pre-recipe backfill under v2) opened to v3
-        // keeps the flags before kick, and closing the door restores it.
-        let v2_kick = "command kiro-cli chat --agent dev --trust-all-tools kick";
-        let opened = reconcile_engine_in(v2_kick, v3t).unwrap();
-        assert_eq!(opened, "command kiro-cli chat --agent dev --trust-all-tools --agent-engine v3 --trust-workspace kick");
-        assert_eq!(reconcile_engine_in(&opened, v3t), None, "idempotent");
-        assert_eq!(reconcile_engine_in(&opened, "").as_deref(), Some(v2_kick), "and back to v2");
-        assert_eq!(reconcile_engine_in(v2_kick, " --agent-engine v3").as_deref(), Some("command kiro-cli chat --agent dev --trust-all-tools --agent-engine v3 kick"), "the engine pair alone, too");
-        let v3_trusted = "command kiro-cli chat --agent dev --trust-all-tools --agent-engine v3 --trust-workspace";
-        assert_eq!(reconcile_engine_in(v3_trusted, v3t), None, "already trusted: idempotent");
-        assert_eq!(reconcile_engine_in(v3_trusted, "").as_deref(), Some(base), "door closed: both flags go, the v2 line is what it was");
+        // A line from before #215 that names no harness (the leader's pane): gains it.
+        assert_eq!(reconcile_engine_in(base, &v2).as_deref(), Some("command kiro-cli chat --agent dev --trust-all-tools --v2"));
+        assert_eq!(reconcile_engine_in(&format!("{base} --effort high"), &v2).as_deref(), Some("command kiro-cli chat --agent dev --trust-all-tools --effort high --v2"));
+        assert_eq!(reconcile_engine_in(&format!("{base} --v2"), &v2), None, "already named: idempotent");
+        // A #207/#487 v3 line: the documented flag replaces --agent-engine.
+        let old_v3 = "command kiro-cli chat --agent dev --trust-all-tools --agent-engine v3 --trust-workspace";
+        assert_eq!(reconcile_engine_in(old_v3, &v3).as_deref(), Some("command kiro-cli chat --agent dev --trust-all-tools --v3 --trust-workspace"));
+        assert_eq!(reconcile_engine_in("command kiro-cli chat --agent dev --trust-all-tools --agent-engine v3", &v3).as_deref(), Some("command kiro-cli chat --agent dev --trust-all-tools --v3 --trust-workspace"), "a pre-#487 v3 line");
+        assert_eq!(reconcile_engine_in(old_v3, &v2).as_deref(), Some("command kiro-cli chat --agent dev --trust-all-tools --v2"), "back to v2: the trust flag goes too");
+        assert_eq!(reconcile_engine_in("x --agent-engine v2", &v2).as_deref(), Some("x --v2"));
+        // Before a trailing kick (the pre-recipe backfill's first input), both ways, and idempotent.
+        let kick = "command kiro-cli chat --agent dev --trust-all-tools kick";
+        let k2 = reconcile_engine_in(kick, &v2).unwrap();
+        assert_eq!(k2, "command kiro-cli chat --agent dev --trust-all-tools --v2 kick");
+        let k3 = reconcile_engine_in(&k2, &v3).unwrap();
+        assert_eq!(k3, "command kiro-cli chat --agent dev --trust-all-tools --v3 --trust-workspace kick");
+        assert_eq!(reconcile_engine_in(&k3, &v3), None);
+        assert_eq!(reconcile_engine_in(&k3, &v2).as_deref(), Some(k2.as_str()));
+        assert!(launch_engine_is_v3(&k3) && !launch_engine_is_v3(&k2));
+    }
+
+    /// Rulings 215-8, 215-9 (validator notes 33, 36): ONE reader, the system's own lookup on the pane's PATH, no memory.
+    /// Stand-in scripts answer `--version`; nothing here runs the machine's kiro.
+    #[test]
+    fn the_version_is_the_one_the_panes_path_runs_and_is_never_remembered() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = crate::config::test_scratch("kiro-215-reader");
+        let _ = std::fs::remove_dir_all(&dir);
+        let (decoy, real, first) = (dir.join("decoy"), dir.join("real"), dir.join("first"));
+        for d in [&decoy, &real, &first] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let script = |at: &std::path::Path, body: &str, mode: u32| {
+            std::fs::write(at.join("kiro-cli"), format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(at.join("kiro-cli"), std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        let on = |dirs: &[&std::path::Path]| std::env::join_paths(dirs.iter().copied().chain([std::path::Path::new("/usr/bin"), std::path::Path::new("/bin")])).unwrap().to_string_lossy().to_string();
+        // validator note 33 (1): a NON-executable kiro-cli earlier on the PATH is passed over, as the pane's shell does.
+        script(&decoy, "echo 'kiro-cli 2.0.0'", 0o644);
+        script(&real, "echo 'kiro-cli 3.8.1'", 0o755);
+        assert_eq!(crate::backends::shared::installed_version_on("kiro-cli", &on(&[&decoy, &real]), None).as_deref(), Some("3.8.1"));
+        // validator note 36: a kiro-cli earlier on the pane's PATH (beside tmm) is the one read, not a later one.
+        script(&first, "echo 'kiro-cli 2.31.0'", 0o755);
+        assert_eq!(crate::backends::shared::installed_version_on("kiro-cli", &on(&[&first, &real]), None).as_deref(), Some("2.31.0"));
+        // validator note 33 (2): a first refusal is not remembered: the next read asks again and gets the answer.
+        let count = dir.join("count");
+        script(&first, &format!("n=$(cat '{0}' 2>/dev/null || echo 0); echo $((n+1)) > '{0}'; [ \"$n\" = 0 ] && exit 1; echo 'kiro-cli 3.8.1'", count.display()), 0o755);
+        assert_eq!(crate::backends::shared::installed_version_on("kiro-cli", &on(&[&first]), None), None, "the first probe refuses");
+        assert_eq!(crate::backends::shared::installed_version_on("kiro-cli", &on(&[&first]), None).as_deref(), Some("3.8.1"), "and the next asks again");
+        // The pane's PATH: the launch path puts tmm's own directory before the managed bins and the inherited PATH.
+        let lp = crate::backends::shared::launch_path("/usr/bin:/bin");
+        let tmm = crate::projects::spawn::tmm_dir().unwrap();
+        let parts: Vec<_> = std::env::split_paths(&lp).collect();
+        let at = |p: &std::path::Path| parts.iter().position(|x| x == p);
+        assert!(at(&tmm).is_some() && at(&tmm) < at(std::path::Path::new("/usr/bin")), "{lp}");
+        // A stored line replays under ITS recorded PATH (the very PATH its pane runs with).
+        let home = dir.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(home.join("launch.json"), serde_json::json!({ "backend": "kiro", "cmd": "kiro-cli chat", "env": [["KIRO_HOME", "/h"], ["PATH", on(&[&real])]] }).to_string()).unwrap();
+        assert_eq!(replay_path(Some(&home)), on(&[&real]));
+        assert_eq!(crate::backends::shared::installed_version_on("kiro-cli", &replay_path(Some(&home)), None).as_deref(), Some("3.8.1"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn fn_body<'a>(src: &'a str, name: &str) -> &'a str {
+        let at = src.find(&format!("fn {name}(")).unwrap();
+        let rest = &src[at..];
+        &rest[..rest.find("\n}\n").unwrap()]
+    }
+
+    /// Rulings 215-10 (B), 215-12 (validator note 46): the probe runs in the directory the PANE starts in, so a relative
+    /// PATH entry names the pane's own kiro; a stored line's major is read on its recipe's PATH in its workspace and
+    /// handed to the pure replay. Stand-in scripts; the machine's kiro is never run.
+    #[test]
+    fn the_probe_runs_where_the_pane_starts_and_a_replay_is_spelled_for_that_kiro() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = crate::config::test_scratch("kiro-215-cwd");
+        let _ = std::fs::remove_dir_all(&root);
+        let (ws, other) = (root.join("ws"), root.join("gatewaycwd"));
+        let put = |dir: &std::path::Path, version: &str| {
+            std::fs::create_dir_all(dir.join("relbin")).unwrap();
+            let f = dir.join("relbin/kiro-cli");
+            std::fs::write(&f, format!("#!/bin/sh\necho 'kiro-cli {version}'\n")).unwrap();
+            std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        put(&ws, "2.31.0");
+        put(&other, "3.8.1");
+        // validator's fixture: one PATH string with a relative entry, two directories, two kiros.
+        let path = "relbin:/usr/bin:/bin";
+        assert_eq!(crate::backends::shared::installed_version_on("kiro-cli", path, Some(&ws)).as_deref(), Some("2.31.0"), "the pane's own kiro");
+        assert_eq!(crate::backends::shared::installed_version_on("kiro-cli", path, Some(&other)).as_deref(), Some("3.8.1"), "another directory, another kiro");
+        // A stored kiro line in that workspace, its recipe recording that PATH: read there, spelled for 2.31.0.
+        let home = ws.join(".tmm/agents/dev");
+        std::fs::create_dir_all(&home).unwrap();
+        let v2_named = "command kiro-cli chat --agent dev --trust-all-tools --v2";
+        std::fs::write(home.join("launch.json"), serde_json::json!({ "backend": "kiro", "cmd": v2_named, "env": [["PATH", path]] }).to_string()).unwrap();
+        assert_eq!(home_major(&home, &ws), Some(2));
+        assert_eq!(crate::backends::replayed(crate::backends::Backend::Kiro, v2_named, &home, &ws), "command kiro-cli chat --agent dev --trust-all-tools", "no --v2 for the 2.31.0 the pane runs");
+        assert_eq!(crate::backends::relaunch_command("kiro", v2_named, None, &home, &ws, "dev", true), "command kiro-cli chat --agent dev --trust-all-tools", "project up's fresh start too");
+        assert_eq!(crate::backends::relaunch_command("codex", v2_named, None, &home, &ws, "dev", true), v2_named, "only kiro is replayed");
+        // The same recipe in the other directory names the 3.8.1 there.
+        assert_eq!(home_major(&home, &other), Some(3));
+        // A recipe of another backend is not probed at all.
+        std::fs::write(home.join("launch.json"), r#"{"backend":"codex","cmd":"codex"}"#).unwrap();
+        assert_eq!(home_major(&home, &ws), None);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Ruling 215-12 (validator note 47): the version is an INPUT of the render and of the replay, never fetched by
+    /// them; the callers read it before the recipe's section. Literal lines, and the source of the roads.
+    #[test]
+    fn the_render_takes_the_major_as_an_argument_and_every_caller_reads_it_before_the_section() {
+        let def = RegAgent { name: "t".into(), backend: "kiro".into(), model: String::new(), effort: String::new(), input_mode: "queue".into(), omp_tools: false, system: "p".into(), skills: "[]".into(), mcp: "[]".into() };
+        let dir = crate::config::test_scratch("kiro-215-render");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(render_kiro(&def, "t", &dir, &dir, "p", &[], Some(3)).unwrap().cmd.ends_with("--trust-all-tools --v2"));
+        assert!(render_kiro(&def, "t", &dir, &dir, "p", &[], Some(2)).unwrap().cmd.ends_with("--trust-all-tools"));
+        let _ = std::fs::remove_dir_all(&dir);
+        // Neither the render nor the pure halves observe anything.
+        let kiro = include_str!("../kiro.rs");
+        let render = &kiro[kiro.find("pub(crate) fn render_kiro(").unwrap()..];
+        let render = &render[..render.find("\n}\n").unwrap()];
+        let engine = include_str!("engine.rs");
+        for (name, body) in [("render_kiro", render), ("engine_flag", fn_body(engine, "engine_flag")), ("replay_line_for", fn_body(engine, "replay_line_for")), ("reconcile_recipe_engine", fn_body(engine, "reconcile_recipe_engine"))] {
+            assert!(!body.contains("installed_major(") && !body.contains("_major(home") && !body.contains("launch_major("), "{name} observes the version itself");
+        }
+        // Every materialize road reads the major BEFORE it takes the section.
+        let spawn = include_str!("../../projects/spawn.rs");
+        let spawn = &spawn[..spawn.find("#[cfg(test)]").unwrap()];
+        let mut roads = 0;
+        for (at, _) in spawn.match_indices("materialize(&section,") {
+            let before = &spawn[..at];
+            let section = before.rfind("recipe_section(").unwrap();
+            let read = before[..section].rfind("let kiro_major = crate::backends::kiro::").expect("a read before the section");
+            assert!(before[read..section].lines().count() <= 3, "the read sits right before the section");
+            roads += 1;
+        }
+        assert_eq!(roads, 3, "spawn, refresh, respawn");
+    }
+
+    /// Ruling 215-4 (the reviewer's P2-4): the flags are named only on kiro-cli 3 or newer; an older or unreadable
+    /// version keeps the line it had before #215, and a named line is brought back to it.
+    #[test]
+    fn an_older_or_unreadable_kiro_keeps_the_line_it_had() {
+        for major in [None, Some(2)] {
+            assert_eq!(engine_segment_for("v2", major), "", "{major:?}: no segment for v2, as before #215");
+            assert_eq!(engine_segment_for("v3", major), " --agent-engine v3 --trust-workspace", "{major:?}: the #487 v3 spelling");
+            let named = "command kiro-cli chat --agent dev --trust-all-tools --v2";
+            assert_eq!(reconcile_engine_in(named, &engine_segment_for("v2", major)).as_deref(), Some("command kiro-cli chat --agent dev --trust-all-tools"), "{major:?}");
+        }
+    }
+
+    /// Ruling 215-5 (validator note 16): a STORED line replayed by the restore's exact resume or by `project up`
+    /// (`resume_exact`, `resume_command`) keeps the engine it recorded and is spelled for the installed kiro; the
+    /// resume flags follow the named harness.
+    #[test]
+    fn a_replayed_stored_line_names_the_harness_it_recorded() {
+        let v2_old = "command kiro-cli chat --agent dev --trust-all-tools";
+        let v3_old = "command kiro-cli chat --agent dev --trust-all-tools --agent-engine v3 --trust-workspace";
+        assert_eq!(replay_line_for(v2_old, Some(3)), "command kiro-cli chat --agent dev --trust-all-tools --v2", "a no-flag v2 recipe on kiro 3 gains --v2");
+        assert_eq!(replay_line_for(v2_old, Some(2)), v2_old, "unchanged on an older kiro");
+        assert_eq!(replay_line_for(v2_old, None), v2_old, "unchanged when the version is unknown");
+        // Ruling 215-7 (a): a line THIS build named, replayed on a kiro known to be below 3 (a downgrade), goes back to
+        // that kiro's spelling of the same engine; with the major unknown it is replayed as stored.
+        let v2_named = "command kiro-cli chat --agent dev --trust-all-tools --v2";
+        let v3_named = "command kiro-cli chat --agent dev --trust-all-tools --v3 --trust-workspace";
+        assert_eq!(replay_line_for(v2_named, Some(2)), v2_old, "downgrade: --v2 goes");
+        assert_eq!(replay_line_for(v3_named, Some(2)), "command kiro-cli chat --agent dev --trust-all-tools --agent-engine v3 --trust-workspace", "downgrade: v3 in the old spelling");
+        assert_eq!(replay_line_for(&format!("{v2_named} --effort high kick"), Some(2)), "command kiro-cli chat --agent dev --trust-all-tools --effort high kick");
+        assert_eq!(replay_line_for(v2_named, None), v2_named, "unknown: as stored");
+        assert_eq!(replay_line_for(v3_named, None), v3_named, "unknown: as stored");
+        assert_eq!(replay_line_for(v3_named, Some(3)), v3_named, "kiro 3: idempotent");
+        assert_eq!(replay_line_for(v3_old, Some(3)), "command kiro-cli chat --agent dev --trust-all-tools --v3 --trust-workspace", "a v3 recipe stays v3, never crossed to today's door");
+        assert_eq!(replay_line_for(v3_old, Some(2)), v3_old);
+        assert_eq!(replay_line_for(&format!("{v2_old} kick"), Some(3)), "command kiro-cli chat --agent dev --trust-all-tools --v2 kick");
+        // Both resume roads take the replayed line (kiro's resume is pure; the caller replays first, #215 215-12).
+        let want = "command kiro-cli chat --agent dev --trust-all-tools --v2";
+        assert_eq!(resume_command(&replay_line_for(v2_old, Some(3)), None, None, "dev"), format!("{want} --resume"));
+        let home = crate::config::test_scratch("kiro-215-exact");
+        std::fs::create_dir_all(home.join("sessions/cli")).unwrap();
+        let id = "0d5e2b9c-6c1f-4c3e-9f7a-215215215215";
+        std::fs::write(home.join(format!("sessions/cli/{id}.json")), format!(r#"{{"session_id":"{id}","session_state":{{"agent_name":"dev"}}}}"#)).unwrap();
+        assert_eq!(resume_exact(&replay_line_for(v2_old, Some(3)), id, Some(&home), "dev"), Some(format!("{want} --resume-id {id}")));
+        assert_eq!(resume_exact(v2_old, id, Some(&home), "dev"), Some(format!("{v2_old} --resume-id {id}")), "pure: no replay inside");
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     /// Board #207: v3 keeps the reply in the global session file. Real row

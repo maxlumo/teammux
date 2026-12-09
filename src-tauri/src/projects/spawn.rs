@@ -191,8 +191,9 @@ pub fn spawn(req: &SpawnRequest) -> Result<Value, String> {
     // records team+member instead and its def is re-derived on refresh.
     let agent_def = if req.def.is_none() { def.name.as_str() } else { "" };
     let m = {
+        let kiro_major = crate::backends::kiro::launch_major(&def.backend, Path::new(&workspace));
         let section = super::recipe::recipe_section(&agent_home(&workspace, &window_name));
-        materialize(&section, &def, &window_name, req.session, &workspace, req.brief, req.by, req.team.as_deref(), agent_def, req.member, req.from_member)?
+        materialize(&section, &def, &window_name, req.session, &workspace, req.brief, req.by, req.team.as_deref(), agent_def, req.member, req.from_member, kiro_major)?
     };
     // A start is a start (board #88): a fresh spawn holds its window's lines
     // until the CLI's ready furniture shows, as a restart does
@@ -348,6 +349,8 @@ pub(crate) fn materialize(
     agent_def: &str,
     member: &str,
     from_member: &str,
+    // The installed kiro-cli's major, read by the caller BEFORE the section (board #215, ruling 215-12).
+    kiro_major: Option<u64>,
 ) -> Result<Materialized, String> {
     let home = agent_home(workspace, window_name);
     if !section.is_for(&home) {
@@ -381,7 +384,7 @@ pub(crate) fn materialize(
 
     let backend = crate::backends::Backend::parse(&def.backend)
         .ok_or_else(|| format!("unknown backend '{}'", def.backend))?;
-    let prepared = backend.render(def, window_name, &home, Path::new(workspace), &system_prompt, &skills)?;
+    let prepared = backend.render(def, window_name, &home, Path::new(workspace), &system_prompt, &skills, kiro_major)?;
 
     // Env every spawned agent gets: its identity for tmm.
     let mut env = prepared.env;
@@ -397,17 +400,9 @@ pub(crate) fn materialize(
     // MCP runners commonly sit in ~/.local/bin or ~/.cargo/bin. The server is
     // often supervised with a minimal PATH, so make the recipe self-sufficient
     // instead of relying on the interactive shell to repair it later.
-    let inherited_path = env
-        .iter()
-        .rev()
-        .find(|(key, _)| key == "PATH")
-        .map(|(_, value)| value.clone())
-        .unwrap_or_else(|| std::env::var("PATH").unwrap_or_default());
+    let path = shared::pane_path(&env);
     env.retain(|(key, _)| key != "PATH");
-    env.push((
-        "PATH".into(),
-        shared::tmux_guard::first_on(&shared::agent_launch_path(tmm_dir().as_deref(), &inherited_path)),
-    ));
+    env.push(("PATH".into(), path));
 
     // Record before acting: the recipe is what makes this window OURS on
     // restart (`agents::detect_pane` reads the backend off it, `relaunch_line`
@@ -462,7 +457,8 @@ pub fn refresh_agent_for(project_path: &str, session: &str, window_name: &str, e
     let home = agent_home(project_path, window_name);
     // The recipe's section from this read to materialize's write: the whole
     // read-modify-write, registry/team resolution and the backend's render
-    // included, so a team move cannot land in between and be undone.
+    // included, so a team move cannot land in between and be undone. The kiro major is read BEFORE it (#215).
+    let kiro_major = crate::backends::kiro::home_major(&home, Path::new(project_path));
     let section = super::recipe::recipe_section(&home);
     // ABSENT stays "nothing to refresh"; PRESENT but unreadable REFUSES (board
     // #452 (a)): a recipe that exists and cannot be read or parsed used to be
@@ -479,7 +475,7 @@ pub fn refresh_agent_for(project_path: &str, session: &str, window_name: &str, e
     }
     let Some((def, p)) = target else { return Ok(false) };
     let team_opt = (!p.team.is_empty()).then_some(p.team.as_str());
-    materialize(&section, &def, window_name, session, project_path, "", &p.by, team_opt, &p.agent_def, &p.member, &p.from_member)
+    materialize(&section, &def, window_name, session, project_path, "", &p.by, team_opt, &p.agent_def, &p.member, &p.from_member, kiro_major)
         .map(|_| true)
         .map_err(|e| format!("{window_name}: its materials could not be brought up to date, so it is not started: {e}"))
 }
@@ -575,6 +571,7 @@ pub fn respawn_for(session: &str, window_name: &str, expect: Option<crate::backe
 /// missing one: it refuses before anything is rendered or written.
 fn respawn_materialize(workspace: &str, session: &str, window_name: &str, panes: &[tmux::TmuxPane], expect: Option<crate::backends::Backend>) -> Result<(Respawn, RegAgent, Materialized), String> {
     check_cap(workspace, panes)?;
+    let kiro_major = crate::backends::kiro::home_major(&agent_home(workspace, window_name), Path::new(workspace));
     let section = super::recipe::recipe_section(&agent_home(workspace, window_name));
     let recipe = section.read().map_err(|e| format!("'{window_name}' cannot be started again: {e}; nothing was changed"))?;
     let plan = plan_respawn(workspace, window_name, recipe.as_ref())?;
@@ -587,7 +584,7 @@ fn respawn_materialize(workspace: &str, session: &str, window_name: &str, panes:
             check_join(workspace, team)?;
         }
         let agent_def = if req.def.is_none() { def.name.as_str() } else { "" };
-        let m = materialize(&section, &def, window_name, session, workspace, req.brief, req.by, req.team.as_deref(), agent_def, req.member, req.from_member)?;
+        let m = materialize(&section, &def, window_name, session, workspace, req.brief, req.by, req.team.as_deref(), agent_def, req.member, req.from_member, kiro_major)?;
         (def, m)
     };
     Ok((plan, def, m))
@@ -1617,10 +1614,10 @@ fn resume_command(cmd: &str, backend: &str, session_id: Option<&str>, home: Opti
 /// belongs to (board #46): when the recipe is another backend's, the start
 /// is fresh, the recipe's plain line, because a conversation id never
 /// crosses backends and the recent dialect could reach back past an earlier
-/// switch. `None` (never observed) reads the id as before.
-pub fn relaunch_line(project_path: &str, window_name: &str, session_id: Option<&str>, observed: Option<&str>) -> Result<Option<String>, String> {
+/// switch. `None` (never observed) reads the id as before. `pane_dir`: the directory the window opens in (#215).
+pub fn relaunch_line(project_path: &str, window_name: &str, session_id: Option<&str>, observed: Option<&str>, pane_dir: &str) -> Result<Option<String>, String> {
     let Some((cmd, backend, env, home)) = recipe_parts(project_path, window_name)? else { return Ok(None) };
-    let cmd = if observed.is_some_and(|o| o != backend) { cmd } else { resume_command(&cmd, &backend, session_id, Some(&home), window_name) };
+    let cmd = crate::backends::relaunch_command(&backend, &cmd, session_id, &home, Path::new(pane_dir), window_name, observed.is_some_and(|o| o != backend));
     Ok(Some(with_env(&env, &crate::backends::settings::wrap(&cmd, &backend, &home)?)))
 }
 
@@ -1629,15 +1626,15 @@ pub fn relaunch_line(project_path: &str, window_name: &str, session_id: Option<&
 /// cannot be read, an unknown backend, or a resume the backend cannot prove
 /// is exact is refused, never relaunched recent or blank.
 /// `observed` as in `relaunch_line`: an id another backend recorded is
-/// refused here, since a strict restore never starts blank (board #46).
-pub fn relaunch_line_exact(project_path: &str, window_name: &str, session_id: &str, observed: Option<&str>) -> Result<String, String> {
+/// refused here, since a strict restore never starts blank (board #46). `pane_dir` as in `relaunch_line`.
+pub fn relaunch_line_exact(project_path: &str, window_name: &str, session_id: &str, observed: Option<&str>, pane_dir: &str) -> Result<String, String> {
     let (cmd, backend, env, home) = recipe_parts(project_path, window_name)?.ok_or_else(|| format!("{window_name}: no readable launch recipe"))?;
     if let Some(o) = observed.filter(|o| *o != backend) {
         return Err(format!("{window_name}: its saved conversation is {o}'s and it is now defined as {backend}, so there is no exact conversation to resume"));
     }
     let b = crate::backends::Backend::parse(&backend).ok_or_else(|| format!("{window_name}: unknown backend '{backend}'"))?;
     let cmd = b
-        .resume_exact(&cmd, session_id, Some(&home), window_name)
+        .resume_exact(&crate::backends::replayed(b, &cmd, &home, Path::new(pane_dir)), session_id, Some(&home), window_name)
         .ok_or_else(|| format!("{window_name}: {backend} cannot resume exactly {session_id}: not an id it resumes, or no such conversation in {}; `tmm agent restart {window_name}` starts it without that id", home.display()))?;
     Ok(with_env(&env, &crate::backends::settings::wrap(&cmd, &backend, &home)?))
 }
@@ -1753,7 +1750,7 @@ mod relaunch_tests {
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::write(dir.join("session.json"), format!(r#"{{"id":"{id}","agentMode":"{mode}"}}"#)).unwrap();
         };
-        let line = || relaunch_line(ws.to_str().unwrap(), "lead", Some(id), None).unwrap().unwrap();
+        let line = || relaunch_line(ws.to_str().unwrap(), "lead", Some(id), None, ws.to_str().unwrap()).unwrap().unwrap();
 
         // Recorded id, nothing in the home (the id lives only in ~/.kiro): fresh.
         assert!(!line().contains("--resume"), "global-only id must not resume: {}", line());
@@ -1791,9 +1788,9 @@ mod relaunch_tests {
             skills: "[]".into(),
             mcp: "[]".into(),
         };
-        let r = render_kiro(&d, window_name, &home, &ws, "p", &[]).unwrap();
+        let r = render_kiro(&d, window_name, &home, &ws, "p", &[], None).unwrap();
         // The same step spawn runs next: the v3 engine on the recorded line.
-        let cmd = crate::backends::kiro::reconcile_engine_in(&r.cmd, " --agent-engine v3").unwrap_or(r.cmd.clone());
+        let cmd = crate::backends::kiro::reconcile_engine_in(&r.cmd, &crate::backends::kiro::engine_segment_for("v3", Some(3))).unwrap_or(r.cmd.clone());
         // A solo spawn records the registry def's name beside the (possibly
         // uniquified) window name, exactly as `spawn` does — so a comparison
         // against the DEF name would genuinely differ from the window name here.
@@ -1818,12 +1815,12 @@ mod relaunch_tests {
     #[test]
     fn a_restart_resumes_a_quoted_non_ascii_agent_name() {
         let (ws, id) = v3_agent_with_session("翻译", "翻译", "翻译");
-        let line = relaunch_line(ws.to_str().unwrap(), "翻译", Some(&id), None).unwrap().unwrap();
+        let line = relaunch_line(ws.to_str().unwrap(), "翻译", Some(&id), None, ws.to_str().unwrap()).unwrap().unwrap();
         assert!(line.contains("--agent '翻译'"), "the fixture really is quoted: {line}");
         assert!(line.ends_with(&format!("--resume-id {id}")), "its own session resumes despite the quotes: {line}");
         // And a vibe session under the same quoted name is still the incident.
         let (ws2, id2) = v3_agent_with_session("翻译", "翻译", "vibe");
-        let vibe = relaunch_line(ws2.to_str().unwrap(), "翻译", Some(&id2), None).unwrap().unwrap();
+        let vibe = relaunch_line(ws2.to_str().unwrap(), "翻译", Some(&id2), None, ws2.to_str().unwrap()).unwrap().unwrap();
         assert!(vibe.contains("--agent '翻译'") && !vibe.contains("--resume"), "vibe stays fresh: {vibe}");
         std::fs::remove_dir_all(&ws).ok();
         std::fs::remove_dir_all(&ws2).ok();
@@ -1838,13 +1835,13 @@ mod relaunch_tests {
     #[test]
     fn the_name_compared_is_the_window_name_not_the_registry_def_name() {
         let (ws, id) = v3_agent_with_session("builder-2", "builder", "builder-2");
-        let line = relaunch_line(ws.to_str().unwrap(), "builder-2", Some(&id), None).unwrap().unwrap();
+        let line = relaunch_line(ws.to_str().unwrap(), "builder-2", Some(&id), None, ws.to_str().unwrap()).unwrap().unwrap();
         assert!(line.contains("--agent builder-2"), "the window name is what --agent carries: {line}");
         assert!(line.ends_with(&format!("--resume-id {id}")), "agentMode builder-2 resumes as builder-2: {line}");
         // A session whose mode is the BASE def's name belongs to `builder`, not
         // to this window: fresh, even though the registry def is `builder`.
         let (ws2, id2) = v3_agent_with_session("builder-2", "builder", "builder");
-        let other = relaunch_line(ws2.to_str().unwrap(), "builder-2", Some(&id2), None).unwrap().unwrap();
+        let other = relaunch_line(ws2.to_str().unwrap(), "builder-2", Some(&id2), None, ws2.to_str().unwrap()).unwrap().unwrap();
         assert!(!other.contains("--resume"), "a session of the def name is not this window's: {other}");
         std::fs::remove_dir_all(&ws).ok();
         std::fs::remove_dir_all(&ws2).ok();
@@ -1905,19 +1902,19 @@ mod relaunch_tests {
         let cmd = "command codex -c a=b --dangerously-bypass-approvals-and-sandbox";
         LaunchRecipe { backend: "codex", env: &[], cmd, spawned_by: "", team: None, agent_def: "", member: "", from_member: "", input_mode: "" }.write(&home).unwrap();
         let omp_id = Some("01a1b041-96d7-73f0-8ef6-840fadf8f1ef");
-        assert_eq!(relaunch_line(wss, "val", omp_id, Some("omp")).unwrap().unwrap(), cmd, "omp's id is not codex's to resume");
-        assert_eq!(relaunch_line(wss, "val", None, Some("omp")).unwrap().unwrap(), cmd, "no codex conversation yet: fresh, not --last");
+        assert_eq!(relaunch_line(wss, "val", omp_id, Some("omp"), wss).unwrap().unwrap(), cmd, "omp's id is not codex's to resume");
+        assert_eq!(relaunch_line(wss, "val", None, Some("omp"), wss).unwrap().unwrap(), cmd, "no codex conversation yet: fresh, not --last");
         assert!(
-            relaunch_line(wss, "val", Some("01a0-abc"), Some("codex")).unwrap().unwrap().contains("command codex resume 01a0-abc -c a=b"),
+            relaunch_line(wss, "val", Some("01a0-abc"), Some("codex"), wss).unwrap().unwrap().contains("command codex resume 01a0-abc -c a=b"),
             "codex's own id resumes exactly"
         );
         assert!(
-            relaunch_line(wss, "val", Some("01a0-abc"), None).unwrap().unwrap().contains("command codex resume 01a0-abc -c a=b"),
+            relaunch_line(wss, "val", Some("01a0-abc"), None, wss).unwrap().unwrap().contains("command codex resume 01a0-abc -c a=b"),
             "an id whose backend was never observed is read as before"
         );
         // The reboot restore is strict (#422): a foreign id is refused with
         // its reason, never relaunched blank.
-        let err = relaunch_line_exact(wss, "val", omp_id.unwrap(), Some("omp")).unwrap_err();
+        let err = relaunch_line_exact(wss, "val", omp_id.unwrap(), Some("omp"), wss).unwrap_err();
         assert!(err.contains("omp") && err.contains("codex"), "{err}");
         std::fs::remove_dir_all(&ws).ok();
     }
@@ -1930,7 +1927,7 @@ mod relaunch_tests {
         LaunchRecipe { backend: "kiro", env: &[("KIRO_HOME".to_string(), home.to_string_lossy().to_string())], cmd: "command kiro-cli chat --agent lead --model m --trust-all-tools", spawned_by: "", team: None, agent_def: "", member: "", from_member: "", input_mode: "" }
             .write(&home)
             .unwrap();
-        let line = relaunch_line(ws.to_str().unwrap(), "lead", Some("id-1"), None).unwrap().unwrap();
+        let line = relaunch_line(ws.to_str().unwrap(), "lead", Some("id-1"), None, ws.to_str().unwrap()).unwrap().unwrap();
         assert!(line.starts_with("KIRO_HOME="), "isolated home first: {line}");
         assert!(line.contains("--agent lead"), "identity: {line}");
         assert!(line.ends_with("--resume-id id-1"), "conversation resumes: {line}");
@@ -1947,11 +1944,11 @@ mod relaunch_tests {
         // No recorded conversation yet: the managed home is isolated to this
         // one agent, so relaunch the newest conversation instead of opening a
         // blank prompt while the 20s capture tick catches up.
-        let recent = relaunch_line(ws.to_str().unwrap(), "lead", None, None).unwrap().unwrap();
+        let recent = relaunch_line(ws.to_str().unwrap(), "lead", None, None, ws.to_str().unwrap()).unwrap().unwrap();
         assert!(recent.ends_with("--resume"), "managed kiro resumes recent: {recent}");
         // A window with no recipe (hand-started) stays None — the caller falls
         // back to the generic backend line.
-        assert!(relaunch_line(ws.to_str().unwrap(), "byhand", None, None).unwrap().is_none());
+        assert!(relaunch_line(ws.to_str().unwrap(), "byhand", None, None, ws.to_str().unwrap()).unwrap().is_none());
 
         // claude is absent here: its resume depends on the transcripts its
         // home holds (`a_claude_restart_resumes_only_a_conversation_that_exists`).
@@ -1961,9 +1958,9 @@ mod relaunch_tests {
             let ahome = agent_home(ws.to_str().unwrap(), name);
             std::fs::create_dir_all(&ahome).unwrap();
             LaunchRecipe { backend: backend, env: &[], cmd: cmd, spawned_by: "", team: None, agent_def: "", member: "", from_member: "", input_mode: "" }.write(&ahome).unwrap();
-            let exact = relaunch_line(ws.to_str().unwrap(), name, Some("conv-1"), None).unwrap().unwrap();
+            let exact = relaunch_line(ws.to_str().unwrap(), name, Some("conv-1"), None, ws.to_str().unwrap()).unwrap().unwrap();
             assert!(exact.ends_with("--resume conv-1"), "{backend} exact resume: {exact}");
-            let recent = relaunch_line(ws.to_str().unwrap(), name, None, None).unwrap().unwrap();
+            let recent = relaunch_line(ws.to_str().unwrap(), name, None, None, ws.to_str().unwrap()).unwrap().unwrap();
             assert!(recent.ends_with(flag), "{backend} recent resume: {recent}");
         }
 
@@ -1976,12 +1973,12 @@ mod relaunch_tests {
         LaunchRecipe { backend: "codex", env: &[("CODEX_HOME".to_string(), chome.to_string_lossy().to_string())], cmd: "command codex -c a=b --dangerously-bypass-approvals-and-sandbox", spawned_by: "", team: None, agent_def: "", member: "", from_member: "", input_mode: "" }
             .write(&chome)
             .unwrap();
-        let cx = relaunch_line(ws.to_str().unwrap(), "cx", Some("01a0-abc"), None).unwrap().unwrap();
+        let cx = relaunch_line(ws.to_str().unwrap(), "cx", Some("01a0-abc"), None, ws.to_str().unwrap()).unwrap().unwrap();
         assert!(
             cx.contains("command codex resume 01a0-abc -c a=b --dangerously-bypass-approvals-and-sandbox"),
             "subcommand splice: {cx}"
         );
-        let cx_recent = relaunch_line(ws.to_str().unwrap(), "cx", None, None).unwrap().unwrap();
+        let cx_recent = relaunch_line(ws.to_str().unwrap(), "cx", None, None, ws.to_str().unwrap()).unwrap().unwrap();
         assert!(
             cx_recent.contains("command codex resume --last -c a=b --dangerously-bypass-approvals-and-sandbox"),
             "isolated CODEX_HOME can safely resume its last cwd session: {cx_recent}"
@@ -2007,7 +2004,7 @@ mod relaunch_tests {
         std::fs::create_dir_all(codex.join("thread-writer-locks")).unwrap();
         let cmd = "command codex -c a=b --dangerously-bypass-approvals-and-sandbox";
         LaunchRecipe { backend: "codex", env: &[], cmd, spawned_by: "", team: None, agent_def: "", member: "", from_member: "", input_mode: "" }.write(&home).unwrap();
-        let line = |id: Option<&str>| relaunch_line(wss, "cx", id, None).unwrap().unwrap();
+        let line = |id: Option<&str>| relaunch_line(wss, "cx", id, None, wss).unwrap().unwrap();
         // Review round 1 P1: spawned, no turn yet. codex has a thread lock but
         // no sessions/ directory at all, and nothing was recorded: a fresh
         // start (`resume <lock id>` printed "No saved session found" and left
@@ -2115,8 +2112,8 @@ mod relaunch_tests {
 
         // Spawned, restarted before any turn: with or without the id its
         // SessionStart recorded, the agent comes up fresh.
-        assert_eq!(relaunch_line(wss, "cl", None, None).unwrap().unwrap(), cmd, "no conversation yet: a fresh start");
-        assert_eq!(relaunch_line(wss, "cl", Some(id), None).unwrap().unwrap(), cmd, "a recorded id without its transcript: a fresh start");
+        assert_eq!(relaunch_line(wss, "cl", None, None, wss).unwrap().unwrap(), cmd, "no conversation yet: a fresh start");
+        assert_eq!(relaunch_line(wss, "cl", Some(id), None, wss).unwrap().unwrap(), cmd, "a recorded id without its transcript: a fresh start");
 
         // After a turn: claude filed the transcript under its encoding of the
         // launch cwd (every non-alphanumeric character becomes '-').
@@ -2125,13 +2122,13 @@ mod relaunch_tests {
         let transcripts = home.join("projects").join(&dir);
         std::fs::create_dir_all(&transcripts).unwrap();
         std::fs::write(transcripts.join(format!("{id}.jsonl")), "{}\n").unwrap();
-        assert_eq!(relaunch_line(wss, "cl", Some(id), None).unwrap().unwrap(), format!("{cmd} --resume {id}"), "the same conversation, exactly");
-        assert_eq!(relaunch_line(wss, "cl", None, None).unwrap().unwrap(), format!("{cmd} --continue"), "no id recorded: the newest of this cwd");
+        assert_eq!(relaunch_line(wss, "cl", Some(id), None, wss).unwrap().unwrap(), format!("{cmd} --resume {id}"), "the same conversation, exactly");
+        assert_eq!(relaunch_line(wss, "cl", None, None, wss).unwrap().unwrap(), format!("{cmd} --continue"), "no id recorded: the newest of this cwd");
         // Review P1-R1: the recorded conversation's transcript is gone while an
         // older one remains. Resuming the older one would hand the agent the
         // wrong history, so a recorded id without its transcript starts fresh.
         assert_eq!(
-            relaunch_line(wss, "cl", Some("11111111-2222-3333-4444-555555555555"), None).unwrap().unwrap(),
+            relaunch_line(wss, "cl", Some("11111111-2222-3333-4444-555555555555"), None, wss).unwrap().unwrap(),
             cmd,
             "a recorded id this home does not hold: fresh, never the older conversation"
         );
@@ -2576,7 +2573,7 @@ mod tests {
                 assert_eq!(mode(&home), 0o700, "{} {stage}", b.name());
                 copies
             };
-            let r = b.render(&d, "sec", &home, &ws, &prompt, &[]).unwrap();
+            let r = b.render(&d, "sec", &home, &ws, &prompt, &[], None).unwrap();
             // The workspace's own MCP file (P1-C) holds the values too: private.
             let seeded = seed_mcp_config(&ws, &mcp_defs(&d)).unwrap();
             assert_eq!(mode(&seeded), 0o600, "{}: the workspace mcp.json", b.name());
@@ -2589,7 +2586,7 @@ mod tests {
             check("refresh", &r);
             // Revoke both servers: the re-render leaves no copy of either value.
             d.mcp = "[]".into();
-            let r = b.render(&d, "sec", &home, &ws, &prompt, &[]).unwrap();
+            let r = b.render(&d, "sec", &home, &ws, &prompt, &[], None).unwrap();
             let left = check("revoked re-render", &r);
             assert!(left.is_empty(), "{}: a revoked secret survived in {left:?}", b.name());
             std::fs::remove_dir_all(&ws).ok();
@@ -2690,7 +2687,7 @@ mod tests {
         let dir = crate::config::test_scratch("tmm-spawn-kiro");
         let mut d = def("kiro");
         d.model = "claude-haiku-4.5".into();
-        let r = render_kiro(&d, "tester", &dir, &dir, &build_prompt(&d, "tester", "proj", "fix the bug", "lead", ""), &[]).unwrap();
+        let r = render_kiro(&d, "tester", &dir, &dir, &build_prompt(&d, "tester", "proj", "fix the bug", "lead", ""), &[], None).unwrap();
         assert!(r.env.iter().any(|(k, v)| k == "KIRO_HOME" && v.contains("tmm-spawn-kiro")), "home must be the isolated dir");
         // Board #183: a managed pane is unattended — kiro-cli's launch-time
         // "Refresh it now with mwinit? [y/N]" would park the agent until a
@@ -2775,7 +2772,7 @@ mod tests {
         LaunchRecipe { backend: "kiro", env: &r.env, cmd: &r.cmd, spawned_by: "", team: None, agent_def: "", member: "", from_member: "", input_mode: "" }.write(&dir).unwrap();
         let line = relaunch_line(
             dir.parent().unwrap().parent().unwrap().to_str().unwrap(),
-            "tester", Some("abc-123"), None,
+            "tester", Some("abc-123"), None, dir.parent().unwrap().parent().unwrap().to_str().unwrap(),
         );
         // agent_home(workspace, name) = <ws>/.tmm/agents/<name>; our temp dir is
         // not that shape, so call the parts directly instead:
@@ -3216,7 +3213,7 @@ hooks = [ { type = "command", command = "/opt/guard.sh" } ]
         let dir = crate::config::test_scratch("tmm-spawn-nomodel");
         let mut d = def("kiro");
         d.model = "   ".into();
-        let r = render_kiro(&d, "tester", &dir, &dir, "p", &[]).unwrap();
+        let r = render_kiro(&d, "tester", &dir, &dir, "p", &[], None).unwrap();
         let conf: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(dir.join("agents/tester.json")).unwrap()).unwrap();
         assert!(conf.get("model").is_none(), "no key at all, not \"\" (kiro rejects that): {conf}");
@@ -3557,10 +3554,10 @@ hooks = [ { type = "command", command = "/opt/guard.sh" } ]
         };
         let mut d = def("kiro");
         let prompt = build_prompt(&d, "tester", "proj", "", "", "");
-        render_kiro(&d, "tester", &dir, &dir, &prompt, &[]).unwrap();
+        render_kiro(&d, "tester", &dir, &dir, &prompt, &[], None).unwrap();
         assert_eq!(cli()["chat.defaultInterruptBehavior"], "queue");
         d.input_mode = "steer".into();
-        render_kiro(&d, "tester", &dir, &dir, &prompt, &[]).unwrap();
+        render_kiro(&d, "tester", &dir, &dir, &prompt, &[], None).unwrap();
         assert_eq!(cli()["chat.defaultInterruptBehavior"], "steer", "a restart re-renders the def's mode");
         // The repair path (project up, no def) keeps a valid mode and only
         // backfills a home that predates the key.
@@ -3718,7 +3715,8 @@ hooks = [ { type = "command", command = "/opt/guard.sh" } ]
         let mut d = def("kiro");
         d.effort = "high".into();
         let prompt = build_prompt(&d, "t", "p", "", "", "");
-        assert!(render_kiro(&d, "t", &dir, &dir, &prompt, &[]).unwrap().cmd.ends_with("--effort high"));
+        let line = render_kiro(&d, "t", &dir, &dir, &prompt, &[], Some(3)).unwrap().cmd;
+        assert!(line.ends_with("--effort high --v2"), "the effort, then the named harness on kiro 3 (#215): {line}");
         d.backend = "claude".into();
         assert!(render_claude(&d, "t", &dir, &dir, &prompt, &[]).unwrap().cmd.contains(" --effort high "));
         d.backend = "grok".into();
@@ -3743,7 +3741,7 @@ hooks = [ { type = "command", command = "/opt/guard.sh" } ]
         assert!(!p.contains_key("model") && !p.contains_key("model_reasoning_effort"), "not set at this layer: {p:?}");
         // Empty effort leaves every line clean.
         d.backend = "kiro".into();
-        assert!(!render_kiro(&d, "t", &dir, &dir, &prompt, &[]).unwrap().cmd.contains("--effort"));
+        assert!(!render_kiro(&d, "t", &dir, &dir, &prompt, &[], None).unwrap().cmd.contains("--effort"));
         // Validation is a fixed enum per backend; empty always passes.
         assert!(super::super::models::validate_effort("kiro", "xhigh").is_ok());
         assert!(super::super::models::validate_effort("codex", "minimal").is_ok());
@@ -3892,7 +3890,7 @@ hooks = [ { type = "command", command = "/opt/guard.sh" } ]
         let base = super::super::registry_get("jnbase").unwrap();
         for (f, w) in flat.iter().zip(["lead", "dev"]) {
             let d = super::super::teams::effective_def(f, base.as_ref(), w, &roster).unwrap();
-            materialize(&super::super::recipe::recipe_section(&agent_home(&ws_str, w)), &d, w, "proj", &ws_str, "", "", Some("jnteam"), "", f.member.name.trim(), "").unwrap();
+            materialize(&super::super::recipe::recipe_section(&agent_home(&ws_str, w)), &d, w, "proj", &ws_str, "", "", Some("jnteam"), "", f.member.name.trim(), "", None).unwrap();
         }
         check_join(&ws_str, "jnteam").unwrap();
         assert!(check_join(&ws_str, "other").is_err(), "a team with nobody here");
@@ -3900,7 +3898,7 @@ hooks = [ { type = "command", command = "/opt/guard.sh" } ]
 
         // The join: a registry def, the team, no member — what hub_spawn hands spawn.
         let helper = super::super::registry_get("jnhelper").unwrap().unwrap();
-        materialize(&super::super::recipe::recipe_section(&agent_home(&ws_str, "jnhelper")), &helper, "jnhelper", "proj", &ws_str, "", "lead", Some("jnteam"), "jnhelper", "", "").unwrap();
+        materialize(&super::super::recipe::recipe_section(&agent_home(&ws_str, "jnhelper")), &helper, "jnhelper", "proj", &ws_str, "", "lead", Some("jnteam"), "jnhelper", "", "", None).unwrap();
         let recipe = read(&agent_home(&ws_str, "jnhelper").join("launch.json"));
         assert_eq!((recipe["team"].as_str(), recipe["member"].as_str(), recipe["agent_def"].as_str()), (Some("jnteam"), Some(""), Some("jnhelper")));
         assert_eq!(super::super::team_of(Some(&ws_str), "jnhelper").as_deref(), Some("jnteam"), "Hub's team tabs and team context read it as in the team");
@@ -3975,9 +3973,9 @@ hooks = [ { type = "command", command = "/opt/guard.sh" } ]
         let base = super::super::registry_get("mvbase").unwrap();
         let roster: Vec<super::super::teams::RosterEntry> = vec![("lead".into(), "leads".into(), "mvteam".into(), "lead".into())];
         let d = super::super::teams::effective_def(&flat[0], base.as_ref(), "lead", &roster).unwrap();
-        materialize(&super::super::recipe::recipe_section(&agent_home(&ws_str, "lead")), &d, "lead", "proj", &ws_str, "", "", Some("mvteam"), "", "lead", "").unwrap();
+        materialize(&super::super::recipe::recipe_section(&agent_home(&ws_str, "lead")), &d, "lead", "proj", &ws_str, "", "", Some("mvteam"), "", "lead", "", None).unwrap();
         let solo = super::super::registry_get("mvsolo").unwrap().unwrap();
-        materialize(&super::super::recipe::recipe_section(&agent_home(&ws_str, "mvsolo")), &solo, "mvsolo", "proj", &ws_str, "", "human", None, "mvsolo", "", "").unwrap();
+        materialize(&super::super::recipe::recipe_section(&agent_home(&ws_str, "mvsolo")), &solo, "mvsolo", "proj", &ws_str, "", "human", None, "mvsolo", "", "", None).unwrap();
         let recipe = || read(&agent_home(&ws_str, "mvsolo").join("launch.json"));
         let before = recipe();
         // Board #440: the recipe carries TMM_SOCKET, the socket this gateway
@@ -4096,7 +4094,7 @@ hooks = [ { type = "command", command = "/opt/guard.sh" } ]
         let save = |backend: &str| super::super::registry_save(&json!({ "name": name, "backend": backend, "model": "", "effort": "", "system": "x", "skills": "[]", "mcp": "[]" })).unwrap();
         save("kiro");
         let def = super::super::registry_get(name).unwrap().expect("saved def");
-        materialize(&super::super::recipe::recipe_section(&agent_home(&ws_str, name)), &def, name, "proj", &ws_str, "", "lead", None, name, "", "").unwrap();
+        materialize(&super::super::recipe::recipe_section(&agent_home(&ws_str, name)), &def, name, "proj", &ws_str, "", "lead", None, name, "", "", None).unwrap();
         let recipe = std::fs::read_to_string(agent_home(&ws_str, name).join("launch.json")).unwrap();
         save("codex");
         let err = respawn_materialize(&ws_str, "proj", name, &[], Some(crate::backends::Backend::Kiro)).err().expect("refused");
@@ -4119,7 +4117,7 @@ hooks = [ { type = "command", command = "/opt/guard.sh" } ]
         };
         save("kiro");
         let def = super::super::registry_get(name).unwrap().expect("saved def");
-        materialize(&super::super::recipe::recipe_section(&agent_home(&ws_str, name)), &def, name, "proj", &ws_str, "", "lead", None, name, "", "").unwrap();
+        materialize(&super::super::recipe::recipe_section(&agent_home(&ws_str, name)), &def, name, "proj", &ws_str, "", "lead", None, name, "", "", None).unwrap();
         assert_eq!(launch_backend(&ws_str, name), Some(crate::backends::Backend::Kiro));
         save("codex");
         let recipe = std::fs::read_to_string(agent_home(&ws_str, name).join("launch.json")).unwrap();
@@ -4150,7 +4148,7 @@ hooks = [ { type = "command", command = "/opt/guard.sh" } ]
         };
         save("Old persona.");
         let def = super::super::registry_get(name).unwrap().expect("saved def");
-        materialize(&super::super::recipe::recipe_section(&agent_home(&ws_str, name)), &def, name, "proj", &ws_str, "fix the login bug", "lead", None, name, "", "").unwrap();
+        materialize(&super::super::recipe::recipe_section(&agent_home(&ws_str, name)), &def, name, "proj", &ws_str, "fix the login bug", "lead", None, name, "", "", None).unwrap();
         let cfg = agent_home(&ws_str, name).join("agents").join(format!("{name}.json"));
         let read = |p: &Path| -> Value { serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap() };
         assert!(read(&cfg)["prompt"].as_str().unwrap().contains("Old persona."));
@@ -4222,7 +4220,7 @@ hooks = [ { type = "command", command = "/opt/guard.sh" } ]
             ];
             for (f, w) in flat.iter().zip(["st", "in"]) {
                 let d = super::super::teams::effective_def(f, base.as_ref(), w, &roster).unwrap();
-                materialize(&super::super::recipe::recipe_section(&agent_home(&ws_str, w)), &d, w, "proj", &ws_str, "", "", Some("mmteam"), "", f.member.name.trim(), "").unwrap();
+                materialize(&super::super::recipe::recipe_section(&agent_home(&ws_str, w)), &d, w, "proj", &ws_str, "", "", Some("mmteam"), "", f.member.name.trim(), "", None).unwrap();
             }
         };
         let mode = |w: &str| -> String {
@@ -4265,7 +4263,7 @@ hooks = [ { type = "command", command = "/opt/guard.sh" } ]
         let ws = crate::config::test_scratch("tmm-default-mode");
         let ws_str = ws.to_string_lossy().to_string();
         let d = super::super::registry_get("dmkiro").unwrap().unwrap();
-        materialize(&super::super::recipe::recipe_section(&agent_home(&ws_str, "dmkiro")), &d, "dmkiro", "proj", &ws_str, "", "", None, "dmkiro", "", "").unwrap();
+        materialize(&super::super::recipe::recipe_section(&agent_home(&ws_str, "dmkiro")), &d, "dmkiro", "proj", &ws_str, "", "", None, "dmkiro", "", "", None).unwrap();
         let cli: Value = serde_json::from_str(&std::fs::read_to_string(agent_home(&ws_str, "dmkiro").join("settings/cli.json")).unwrap()).unwrap();
         assert_eq!(cli["chat.defaultInterruptBehavior"], "steer", "and it spawns steering");
         let _ = std::fs::remove_dir_all(&ws);
@@ -4342,7 +4340,7 @@ hooks = [ { type = "command", command = "/opt/guard.sh" } ]
         };
         save("gpt-6-luna", "high");
         let def = super::super::registry_get(&name).unwrap().expect("saved def");
-        materialize(&super::super::recipe::recipe_section(&agent_home(&ws_str, &name)), &def, &name, "proj", &ws_str, "", "", None, &name, "", "").unwrap();
+        materialize(&super::super::recipe::recipe_section(&agent_home(&ws_str, &name)), &def, &name, "proj", &ws_str, "", "", None, &name, "", "", None).unwrap();
         let home = agent_home(&ws_str, &name);
         let profile = || -> toml::Table { std::fs::read_to_string(home.join("codex").join(shared::codex_profile_file())).unwrap().parse().unwrap() };
         let line = || -> String { serde_json::from_str::<Value>(&std::fs::read_to_string(home.join("launch.json")).unwrap()).unwrap()["cmd"].as_str().unwrap().to_string() };
@@ -4487,7 +4485,7 @@ hooks = [ { type = "command", command = "/opt/guard.sh" } ]
         // recipe's agent_def is what finds it.
         save("rfuniq", "Uniq old.");
         let def = super::super::registry_get("rfuniq").unwrap().unwrap();
-        materialize(&super::super::recipe::recipe_section(&agent_home(&ws_str, "rfuniq-2")), &def, "rfuniq-2", "proj", &ws_str, "", "", None, "rfuniq", "", "").unwrap();
+        materialize(&super::super::recipe::recipe_section(&agent_home(&ws_str, "rfuniq-2")), &def, "rfuniq-2", "proj", &ws_str, "", "", None, "rfuniq", "", "", None).unwrap();
         save("rfuniq", "Uniq new.");
         assert!(refresh_agent(&ws_str, "proj", "rfuniq-2").unwrap(), "the uniquified window refreshes via agent_def");
         let cfg = agent_home(&ws_str, "rfuniq-2").join("agents").join("rfuniq-2.json");
@@ -4513,7 +4511,7 @@ hooks = [ { type = "command", command = "/opt/guard.sh" } ]
         let base = super::super::registry_get("rfbase").unwrap();
         for (f, w) in flat.iter().zip(["dev-2", "rev"]) {
             let d = super::super::teams::effective_def(f, base.as_ref(), w, &roster).unwrap();
-            materialize(&super::super::recipe::recipe_section(&agent_home(&ws_str, w)), &d, w, "proj", &ws_str, "", "lead", Some("rfteam"), "", f.member.name.trim(), "").unwrap();
+            materialize(&super::super::recipe::recipe_section(&agent_home(&ws_str, w)), &d, w, "proj", &ws_str, "", "lead", Some("rfteam"), "", f.member.name.trim(), "", None).unwrap();
         }
         save("rfbase", "Base new.");
         assert!(refresh_agent(&ws_str, "proj", "dev-2").unwrap(), "the team member refreshes via team+member");
@@ -4568,7 +4566,7 @@ hooks = [ { type = "command", command = "/opt/guard.sh" } ]
         let base = super::super::registry_get("tpbase").unwrap();
         for f in &flat {
             let d = super::super::teams::effective_def(f, base.as_ref(), &f.member.name, &roster).unwrap();
-            materialize(&super::super::recipe::recipe_section(&agent_home(&ws_str, &f.member.name)), &d, &f.member.name, &session, &ws_str, "", "", Some("tpteam"), "", &f.member.name, "").unwrap();
+            materialize(&super::super::recipe::recipe_section(&agent_home(&ws_str, &f.member.name)), &d, &f.member.name, &session, &ws_str, "", "", Some("tpteam"), "", &f.member.name, "", None).unwrap();
         }
         save_team(r#"[{"name":"dev","base":"tpbase","role":"implement"},{"name":"rev","base":"tpbase","role":"review"}]"#);
 
@@ -4657,7 +4655,7 @@ hooks = [ { type = "command", command = "/opt/guard.sh" } ]
         };
         let agent_def = if req.def.is_none() { def.name.as_str() } else { "" };
         let name = req.window_name.clone().unwrap();
-        materialize(&super::super::recipe::recipe_section(&agent_home(ws, &name)), &def, &name, "proj", ws, req.brief, req.by, req.team.as_deref(), agent_def, req.member, req.from_member).unwrap();
+        materialize(&super::super::recipe::recipe_section(&agent_home(ws, &name)), &def, &name, "proj", ws, req.brief, req.by, req.team.as_deref(), agent_def, req.member, req.from_member, None).unwrap();
         serde_json::from_str(&std::fs::read_to_string(agent_home(ws, &name).join("launch.json")).unwrap()).unwrap()
     }
 
@@ -4670,7 +4668,7 @@ hooks = [ { type = "command", command = "/opt/guard.sh" } ]
         let ws_str = ws.to_string_lossy().to_string();
         fk_save("fksolo", "Fork persona.", "steer");
         let def = super::super::registry_get("fksolo").unwrap().unwrap();
-        materialize(&super::super::recipe::recipe_section(&agent_home(&ws_str, "fksolo")), &def, "fksolo", "proj", &ws_str, "", "lead", None, "fksolo", "", "").unwrap();
+        materialize(&super::super::recipe::recipe_section(&agent_home(&ws_str, "fksolo")), &def, "fksolo", "proj", &ws_str, "", "lead", None, "fksolo", "", "", None).unwrap();
         // The source's own conversation and files: none of it may travel.
         let source_home = agent_home(&ws_str, "fksolo");
         std::fs::create_dir_all(source_home.join("sessions")).unwrap();
@@ -4679,7 +4677,7 @@ hooks = [ { type = "command", command = "/opt/guard.sh" } ]
         // same home (materialize again, refresh_hooks) keeps it; the fork's
         // fresh home gets its own.
         let source_id = super::super::asks::home_id_at(&source_home).unwrap();
-        materialize(&super::super::recipe::recipe_section(&agent_home(&ws_str, "fksolo")), &def, "fksolo", "proj", &ws_str, "", "lead", None, "fksolo", "", "").unwrap();
+        materialize(&super::super::recipe::recipe_section(&agent_home(&ws_str, "fksolo")), &def, "fksolo", "proj", &ws_str, "", "lead", None, "fksolo", "", "", None).unwrap();
         let _ = refresh_hooks(&ws_str, "fksolo");
         assert_eq!(super::super::asks::home_id_at(&source_home).unwrap(), source_id, "a refresh keeps the home's id");
         let recipe_before = std::fs::read(source_home.join("launch.json")).unwrap();
@@ -4735,7 +4733,7 @@ hooks = [ { type = "command", command = "/opt/guard.sh" } ]
         for f in &flat {
             let w = f.member.name.trim();
             let d = super::super::teams::effective_def(f, base.as_ref(), w, &roster).unwrap();
-            materialize(&super::super::recipe::recipe_section(&agent_home(&ws_str, w)), &d, w, "proj", &ws_str, "", "lead", Some("fkteam"), "", w, "").unwrap();
+            materialize(&super::super::recipe::recipe_section(&agent_home(&ws_str, w)), &d, w, "proj", &ws_str, "", "lead", Some("fkteam"), "", w, "", None).unwrap();
         }
         let roster_before = team_windows_from_recipes(&ws_str, "fkteam");
 
@@ -4782,7 +4780,7 @@ hooks = [ { type = "command", command = "/opt/guard.sh" } ]
         let ws_str = ws.to_string_lossy().to_string();
         fk_save("fkref", "Persona.", "queue");
         let def = super::super::registry_get("fkref").unwrap().unwrap();
-        materialize(&super::super::recipe::recipe_section(&agent_home(&ws_str, "fkref")), &def, "fkref", "proj", &ws_str, "", "", None, "fkref", "", "").unwrap();
+        materialize(&super::super::recipe::recipe_section(&agent_home(&ws_str, "fkref")), &def, "fkref", "proj", &ws_str, "", "", None, "fkref", "", "", None).unwrap();
         let err = |live: &[&str], source: &str, as_name: Option<&str>| {
             let live: Vec<String> = live.iter().map(|s| s.to_string()).collect();
             plan_fork(&ws_str, &live, source, as_name).err().unwrap_or_else(|| "NO ERROR".into())
@@ -4826,7 +4824,7 @@ hooks = [ { type = "command", command = "/opt/guard.sh" } ]
         let roster: Vec<super::super::teams::RosterEntry> = vec![("rev".into(), "review the diff".into(), f.path.clone(), "rev".into())];
         let base = super::super::registry_get("fnbase").unwrap();
         let d = super::super::teams::effective_def(f, base.as_ref(), "rev", &roster).unwrap();
-        materialize(&super::super::recipe::recipe_section(&agent_home(&ws_str, "rev")), &d, "rev", "proj", &ws_str, "", "lead", Some(&f.path), "", "rev", "").unwrap();
+        materialize(&super::super::recipe::recipe_section(&agent_home(&ws_str, "rev")), &d, "rev", "proj", &ws_str, "", "lead", Some(&f.path), "", "rev", "", None).unwrap();
 
         let plan = plan_fork(&ws_str, &["rev".to_string()], "rev", None).unwrap();
         assert_eq!((plan.team.as_deref(), plan.from_member.as_str()), (Some("fnouter"), "fnouter/fninner/rev"));
@@ -5092,7 +5090,7 @@ hooks = [ { type = "command", command = "/opt/guard.sh" } ]
         let ws_str = ws.to_string_lossy().to_string();
         fk_save("fkold", "Old persona.", "queue");
         let def = super::super::registry_get("fkold").unwrap().unwrap();
-        materialize(&super::super::recipe::recipe_section(&agent_home(&ws_str, "fkold")), &def, "fkold", "proj", &ws_str, "", "", None, "fkold", "", "").unwrap();
+        materialize(&super::super::recipe::recipe_section(&agent_home(&ws_str, "fkold")), &def, "fkold", "proj", &ws_str, "", "", None, "fkold", "", "", None).unwrap();
         // Strip the provenance the way a recipe from before #113 never had it.
         let recipe_path = agent_home(&ws_str, "fkold").join("launch.json");
         let mut recipe: Value = serde_json::from_str(&std::fs::read_to_string(&recipe_path).unwrap()).unwrap();
@@ -5134,7 +5132,7 @@ hooks = [ { type = "command", command = "/opt/guard.sh" } ]
         let roster: Vec<super::super::teams::RosterEntry> = vec![("rev".into(), "review the diff".into(), f.path.clone(), "rev".into())];
         let base = super::super::registry_get("fgbase").unwrap();
         let d = super::super::teams::effective_def(f, base.as_ref(), "rev", &roster).unwrap();
-        materialize(&super::super::recipe::recipe_section(&agent_home(&ws_str, "rev")), &d, "rev", "proj", &ws_str, "", "lead", Some(&f.path), "", "rev", "").unwrap();
+        materialize(&super::super::recipe::recipe_section(&agent_home(&ws_str, "rev")), &d, "rev", "proj", &ws_str, "", "lead", Some(&f.path), "", "rev", "", None).unwrap();
         let source_prompt = serde_json::from_str::<Value>(&std::fs::read_to_string(agent_home(&ws_str, "rev").join("agents").join("rev.json")).unwrap()).unwrap()["prompt"].as_str().unwrap().to_string();
         assert!(source_prompt.contains("Review only: never edit files."), "the source carries its sub-team rules: {source_prompt}");
 
@@ -5463,7 +5461,7 @@ hooks = [ { type = "command", command = "/opt/guard.sh" } ]
         let ws_str = ws.to_string_lossy().to_string();
         fk_save("fkread", "Fork persona.", "steer");
         let def = super::super::registry_get("fkread").unwrap().unwrap();
-        materialize(&super::super::recipe::recipe_section(&agent_home(&ws_str, "fkread")), &def, "fkread", "proj", &ws_str, "", "lead", None, "fkread", "", "").unwrap();
+        materialize(&super::super::recipe::recipe_section(&agent_home(&ws_str, "fkread")), &def, "fkread", "proj", &ws_str, "", "lead", None, "fkread", "", "", None).unwrap();
         let calls = std::cell::Cell::new(0);
         let second_fails = || -> Result<Vec<String>, String> {
             calls.set(calls.get() + 1);
@@ -5510,7 +5508,7 @@ hooks = [ { type = "command", command = "/opt/guard.sh" } ]
         let def = super::super::registry_get("rpsolo").unwrap().unwrap();
 
         // A fork of a solo agent: window "rpsolo-2", definition "rpsolo", started by "lead".
-        materialize(&super::super::recipe::recipe_section(&agent_home(&ws_str, "rpsolo-2")), &def, "rpsolo-2", "proj", &ws_str, "", "lead", None, "rpsolo", "", "").unwrap();
+        materialize(&super::super::recipe::recipe_section(&agent_home(&ws_str, "rpsolo-2")), &def, "rpsolo-2", "proj", &ws_str, "", "lead", None, "rpsolo", "", "", None).unwrap();
         // What the fallback used to ask for: the window name, as a registry name.
         let old = spawn(&SpawnRequest { session: "proj", agent: "rpsolo-2", resume: true, ..Default::default() }).unwrap_err();
         assert!(old.contains("no agent named 'rpsolo-2' in the registry"), "the failure the validator saw: {old}");
@@ -5520,7 +5518,7 @@ hooks = [ { type = "command", command = "/opt/guard.sh" } ]
         assert!(req.def.is_none() && req.team.is_none() && req.member.is_empty() && req.from_member.is_empty(), "a solo agent stays a registry launch");
 
         // A solo agent that JOINED a team keeps it.
-        materialize(&super::super::recipe::recipe_section(&agent_home(&ws_str, "rpjoin")), &def, "rpjoin", "proj", &ws_str, "", "", Some("rpteam"), "rpsolo", "", "").unwrap();
+        materialize(&super::super::recipe::recipe_section(&agent_home(&ws_str, "rpjoin")), &def, "rpjoin", "proj", &ws_str, "", "", Some("rpteam"), "rpsolo", "", "", None).unwrap();
         let plan = plan_respawn(&ws_str, "rpjoin", on_disk(&ws_str, "rpjoin").as_ref()).unwrap();
         assert_eq!((plan.agent.as_str(), plan.team.as_deref(), plan.member.as_str()), ("rpsolo", Some("rpteam"), ""));
 
@@ -5538,7 +5536,7 @@ hooks = [ { type = "command", command = "/opt/guard.sh" } ]
         let base = super::super::registry_get("rpbase").unwrap();
         for (f, w) in flat.iter().zip(["dev-2", "rev"]) {
             let d = super::super::teams::effective_def(f, base.as_ref(), w, &roster).unwrap();
-            materialize(&super::super::recipe::recipe_section(&agent_home(&ws_str, w)), &d, w, "proj", &ws_str, "", "lead", Some("rpteam"), "", f.member.name.trim(), "").unwrap();
+            materialize(&super::super::recipe::recipe_section(&agent_home(&ws_str, w)), &d, w, "proj", &ws_str, "", "lead", Some("rpteam"), "", f.member.name.trim(), "", None).unwrap();
         }
         let plan = plan_respawn(&ws_str, "dev-2", on_disk(&ws_str, "dev-2").as_ref()).unwrap();
         let req = plan.request("proj");
@@ -5548,7 +5546,7 @@ hooks = [ { type = "command", command = "/opt/guard.sh" } ]
 
         // A fork of that member: a joined agent in the team ROOT, the member's definition, no slot.
         let fork_def = fork_member_def("rpteam", "dev", "rpteam-fork").unwrap();
-        materialize(&super::super::recipe::recipe_section(&agent_home(&ws_str, "dev-3")), &fork_def, "dev-3", "proj", &ws_str, "", "lead", Some("rpteam"), "", "", "rpteam/dev").unwrap();
+        materialize(&super::super::recipe::recipe_section(&agent_home(&ws_str, "dev-3")), &fork_def, "dev-3", "proj", &ws_str, "", "lead", Some("rpteam"), "", "", "rpteam/dev", None).unwrap();
         let plan = plan_respawn(&ws_str, "dev-3", on_disk(&ws_str, "dev-3").as_ref()).unwrap();
         let req = plan.request("proj");
         assert_eq!((req.team.as_deref(), req.member, req.from_member, req.window_name.as_deref()), (Some("rpteam"), "", "rpteam/dev", Some("dev-3")));
@@ -5616,9 +5614,9 @@ hooks = [ { type = "command", command = "/opt/guard.sh" } ]
         let base = super::super::registry_get("rbbase").unwrap();
         let roster: Vec<super::super::teams::RosterEntry> = vec![("lead".into(), "leads".into(), "rbteam".into(), "lead".into())];
         let d = super::super::teams::effective_def(&flat[0], base.as_ref(), "lead", &roster).unwrap();
-        materialize(&super::super::recipe::recipe_section(&agent_home(&ws_str, "lead")), &d, "lead", "proj", &ws_str, "", "", Some("rbteam"), "", "lead", "").unwrap();
+        materialize(&super::super::recipe::recipe_section(&agent_home(&ws_str, "lead")), &d, "lead", "proj", &ws_str, "", "", Some("rbteam"), "", "lead", "", None).unwrap();
         let solo = super::super::registry_get("rbsolo").unwrap().unwrap();
-        materialize(&super::super::recipe::recipe_section(&agent_home(&ws_str, "rbsolo-2")), &solo, "rbsolo-2", "proj", &ws_str, "", "human", None, "rbsolo", "", "").unwrap();
+        materialize(&super::super::recipe::recipe_section(&agent_home(&ws_str, "rbsolo-2")), &solo, "rbsolo-2", "proj", &ws_str, "", "human", None, "rbsolo", "", "", None).unwrap();
         let home = agent_home(&ws_str, "rbsolo-2");
 
         let hold = super::super::recipe::recipe_section(&home);

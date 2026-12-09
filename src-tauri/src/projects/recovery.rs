@@ -1123,18 +1123,14 @@ pub fn drift_warning(backend: crate::backends::Backend, installed: &str) -> Opti
 }
 
 /// The version of `backend`'s CLI a NEW pane would run: its `--version`
-/// answer, with the PATH managed agents launch with (`agent_launch_path`). A
+/// answer, with the PATH managed agents launch with (`shared::launch_path`). A
 /// pane started before an upgrade may still run the old binary; this is the
 /// one the next start gets, so it is said as "installed".
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn installed_version(backend: crate::backends::Backend) -> Option<String> {
-    let program = backend.version_program()?;
-    let path = crate::backends::shared::agent_launch_path(None, &std::env::var("PATH").unwrap_or_default());
-    let mut cmd = std::process::Command::new(program);
-    cmd.arg("--version").env("PATH", path);
-    let out = crate::probe::output(cmd, std::time::Duration::from_secs(10))?;
-    let v = crate::backends::parse_version(&out)?;
-    Some(v.iter().map(u64::to_string).collect::<Vec<_>>().join("."))
+    // The pane's own PATH, tmm's directory included (board #215, ruling 215-9).
+    let path = crate::backends::shared::launch_path(&std::env::var("PATH").unwrap_or_default());
+    crate::backends::shared::installed_version_on(backend.version_program()?, &path, None)
 }
 
 /// The drift guard (board #362 b): for each backend recovery has shapes for,

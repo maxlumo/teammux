@@ -575,13 +575,81 @@ was touched.
   is always the door's (§ A managed kiro forks the user's settings, 2026-11-04).
 - **The engine door is one app-wide key**: `kiro_engine = "v2" | "v3"` in
   `config.toml` (`KIRO_ENGINE` overrides; default v2; anything else is v2 with
-  a note). `render_kiro` appends ` --agent-engine v3 --trust-workspace` to the
-  launch line only when the door is open — v2 is byte-for-byte what it was —
-  and `refresh` reconciles the recorded `launch.json` at every start
-  (`reconcile_engine_in`: add / replace / drop the segment), so an agent takes
+  a note). `render_kiro` ends every launch line with the segment that NAMES the
+  harness on kiro-cli 3+, ` --v2`, or ` --v3 --trust-workspace` when the door is
+  open (board #215, below; before #215, and on an older kiro, the v2 line names
+  none and v3 is spelled `--agent-engine v3`), and `refresh` reconciles the recorded `launch.json` at
+  every start (`reconcile_engine_in`: every older spelling goes, the door's
+  segment is put at the end or before a trailing `kick`), so an agent takes
   the new engine at its NEXT restart and one scratch agent can be flipped by
   restarting it alone. No per-agent field: that would be a schema and editor
   change nobody asked for.
+- **Every managed launch names its harness on kiro-cli 3+** (board #215,
+  2026-12-09, kiro-cli 3.8.1). The leader's probe spawn stopped at "Kiro CLI
+  3.0 is here … V2 no longer receives new features and will be removed in
+  January. ❯ Switch to V3 / Keep V2", showed `idle`, and its brief never ran.
+  CITED, not measured (kiro.dev/docs/cli/agent-harness, read 2026-12-09): a
+  user who saved `chat.agentEngine = v2` gets a one-time notice with those two
+  answers (every managed home saves the door's engine, so a v2 home is such a
+  user), and "Kiro CLI skips the prompt when the launch already names a
+  harness"; `--v2`/`--v3` cannot be combined with `--agent-engine`. So the
+  segment is ` --v2` / ` --v3 --trust-workspace` (`engine_segment_for`), the
+  home's own pin stays (outranked by the flag) and nothing is written to the
+  person's kiro settings or data db. ONLY ON kiro-cli 3 OR NEWER (ruling 215-4).
+  What "3" rests on: `--v2` and `--v3` are in `kiro-cli chat --help` at 3.8.1
+  on this host (the reviewer, 12-09); since which version they exist is NOT
+  known; 3 is kiro's own boundary ("Kiro CLI 3.0 is here", the notice itself,
+  and the docs' "In Kiro CLI 3.0.0 or later"). The major is an INPUT of the
+  render and of the replay, never fetched by them (ruling 215-12; validator
+  notes 33, 36, 46 and 47 measured four ways a fetching render went wrong: a
+  hand-made PATH walk took a non-executable decoy for kiro, a remembered failed
+  probe, a PATH without tmm's own directory, and a relative PATH entry read
+  from the gateway's directory, and the probe ran under the home's recipe
+  section). The operation that builds the line reads it ONCE, before any
+  section, with ONE reader, `shared::installed_version_on` (`kiro-cli
+  --version` by the system's own lookup on the pane's PATH, FROM the directory
+  the pane starts in, 10 s): a spawn on the PATH a new pane gets
+  (`shared::pane_path`, the very function the spawn sets on the pane) in the
+  workspace (`kiro::launch_major`); a refresh, a re-render and a replay on the
+  PATH the recipe recorded (`kiro::home_major`; `backends::replayed` for
+  `project up` and the restore's exact resume, in the slot's own resolved
+  directory, the value the window is created with, ruling 215-14). NAMED
+  LIMIT: the version is read on the PATH and in the directory the product
+  starts the pane with; what the person's shell does after that (a profile
+  that changes directory or PATH) is outside what the product knows.
+  `recovery::installed_version`, the drift guard's reader, uses the same
+  reader on the same PATH. No memory: a failed probe is unknown for that
+  operation (one probe per kiro start, under 10 ms on this host for 3.8.1). An older
+  version keeps the line it had before #215 (no
+  segment for v2, `--agent-engine v3 --trust-workspace` for v3), so a kiro that
+  does not know the flags is never handed them; an unknown one builds a new
+  line the same way. A REPLAYED stored line (the restore's exact resume,
+  `resume_exact`; `project up`, `resume_command`, and its fresh start with
+  another backend's conversation, `backends::relaunch_command`; rulings 215-5,
+  215-6: none of them runs a refresh) goes through the same reconcile with the
+  engine THAT line recorded (`replay_line_for`; never today's door, so a
+  replay never crosses engines), in both directions: a line this build named,
+  replayed on a kiro known to be below 3, goes back to that kiro's spelling;
+  with the version unknown it is replayed as stored. Why the effect is not measured: in a
+  no-network rig kiro 3.8.1 asks "You are not logged in. Login now?" before
+  anything else, even with copies of the login files, and on this host the
+  notice's memory is MACHINE-WIDE and already reads dismissed (read-only:
+  `~/.local/share/kiro-cli/data.sqlite3` `state` holds `v3Launch.existingUser`
+  and `v3Prompt.dismissed`; the binary names `v3Launch.noticeShown`; a managed
+  `KIRO_HOME` has no data db), so answering it in a managed pane would write the
+  PERSON's db. A copy of the person's login in a networked rig is refused (a
+  token refresh there can rotate their refresh token); the real-CLI check is
+  one scratch spawn after the deploy, by the leader. A state for a kiro that
+  asks anyway is board #228 (not built here: kiro offers a door). The default
+  stays V2 (ruling 215-1 (2): no running agent changes harness by a deploy);
+  the move to V3 is board #226, to land before kiro removes V2 in January (an
+  organisation can switch V2 off, and then a launch that names V2 EXITS).
+  Pinned by `engine_segment_names_the_harness_and_every_older_line_is_brought_to_it`,
+  `an_older_or_unreadable_kiro_keeps_the_line_it_had`,
+  `a_replayed_stored_line_names_the_harness_it_recorded`,
+  `the_version_is_the_one_the_panes_path_runs_and_is_never_remembered`,
+  `the_probe_runs_where_the_pane_starts_and_a_replay_is_spelled_for_that_kiro`
+  and `the_render_takes_the_major_as_an_argument_and_every_caller_reads_it_before_the_section`.
 - **The v3 trust menu is answered on the launch line** (board #487, owner
   2026-11-01: "好多session重启遇到问题了"). kiro-cli 2.34.0's v3 engine opens
   with "Trust this workspace? ❯ Trust, continue / Don't trust, exit" whenever
@@ -732,7 +800,7 @@ was touched.
 **Rollout** (the owner's move, not the app's): 1) set `kiro_engine = "v3"` in
 `config.toml` (the running server reads it at the next spawn/refresh; the
 server binary must carry #207 + #213), 2) `tmm agent restart <one scratch
-agent>` — its recipe gains ` --agent-engine v3` at refresh, its workspace
+agent>` — its recipe gains ` --v3 --trust-workspace` at refresh on kiro-cli 3+ (` --agent-engine v3` before #215 and on an older kiro), its workspace
 gains the link, and its FIRST v3 start is a fresh conversation (the v2 thread
 stays in the home's store) — 3) check `tmm agent list` vitals (model =
 display name, context, effort) and one reply edge (`tmm log --grep

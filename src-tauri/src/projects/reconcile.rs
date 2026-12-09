@@ -98,7 +98,7 @@ fn create_or_keep(project: &Project, slot: &Slot) -> SlotResult {
     // A home that cannot be made private, or a saved line that may not be
     // replayed, refuses the start BEFORE a window exists (board #448 P1-B).
     if slot.kind == SlotKind::Agent {
-        if let Err(e) = super::spawn::refresh_hooks(&project.path, &slot.window_name).and_then(|_| slot_command_in(slot, Some(&project.path))) {
+        if let Err(e) = super::spawn::refresh_hooks(&project.path, &slot.window_name).and_then(|_| slot_command_in(slot, Some(&project.path), &cwd)) {
             return SlotResult { window_name: slot.window_name.clone(), status: "failed", error: Some(e) };
         }
     }
@@ -111,7 +111,7 @@ fn create_or_keep(project: &Project, slot: &Slot) -> SlotResult {
                 status: "created",
                 error: None,
             };
-            if let Err(e) = run_slot_command(project, slot, &pane) {
+            if let Err(e) = run_slot_command(project, slot, &pane, &cwd) {
                 result.error = Some(e);
             }
             result
@@ -139,7 +139,7 @@ fn start_in_existing(project: &Project, slot: &Slot, target: &str) -> SlotResult
             return result;
         }
     }
-    if let Err(e) = run_slot_command(project, slot, target) {
+    if let Err(e) = run_slot_command(project, slot, target, &cwd) {
         result.error = Some(e);
     }
     result
@@ -151,7 +151,7 @@ fn start_in_existing(project: &Project, slot: &Slot, target: &str) -> SlotResult
 /// it was in, not to a blank prompt — see `agents::launch_line`.
 #[cfg(test)]
 pub(super) fn slot_command(slot: &Slot) -> Option<String> {
-    slot_command_in(slot, None).unwrap()
+    slot_command_in(slot, None, "").unwrap()
 }
 
 /// `project_path` enables the managed-agent path: a spawned agent restarts
@@ -161,14 +161,16 @@ pub(super) fn slot_command(slot: &Slot) -> Option<String> {
 /// the restarted agent kept answering but went observably deaf: no tool rows,
 /// no delivery receipts, every message "unconfirmed" (owner report 2026-08-18).
 /// `Err` when the agent's saved recipe may not be replayed (board #448 P1-B).
-pub(super) fn slot_command_in(slot: &Slot, project_path: Option<&str>) -> Result<Option<String>, String> {
+/// `cwd`: the directory the slot's window opens in, the SAME value the caller hands tmux (board #215: the kiro
+/// version is read there).
+pub(super) fn slot_command_in(slot: &Slot, project_path: Option<&str>, cwd: &str) -> Result<Option<String>, String> {
     if !slot.auto_run {
         return Ok(None);
     }
     let command = match slot.kind {
         SlotKind::Agent => {
             let recipe = match project_path {
-                Some(p) => super::spawn::relaunch_line(p, &slot.window_name, slot.agent_session_id.as_deref(), slot.command.as_deref())?,
+                Some(p) => super::spawn::relaunch_line(p, &slot.window_name, slot.agent_session_id.as_deref(), slot.command.as_deref(), cwd)?,
                 None => None,
             };
             match recipe {
@@ -194,7 +196,8 @@ pub(super) fn slot_command_in(slot: &Slot, project_path: Option<&str>) -> Result
 /// its CLI's `resume_id` — and `Err` otherwise. Never `resume_recent`,
 /// `--resume` or a blank launch; `slot_command_in` keeps manual `up`'s
 /// behaviour unchanged.
-pub(crate) fn slot_command_exact(project_path: &str, slot: &Slot, managed: bool) -> Result<Option<String>, String> {
+/// `cwd` as in `slot_command_in`.
+pub(crate) fn slot_command_exact(project_path: &str, slot: &Slot, managed: bool, cwd: &str) -> Result<Option<String>, String> {
     if slot.kind == SlotKind::Shell {
         return Ok(None);
     }
@@ -205,7 +208,7 @@ pub(crate) fn slot_command_exact(project_path: &str, slot: &Slot, managed: bool)
             super::managed::ManagedState::Plain => return Err(format!("{}: the managed home is missing", slot.window_name)),
             super::managed::ManagedState::Unknown(e) => return Err(format!("{}: the managed home cannot be read: {e}", slot.window_name)),
         }
-        return super::spawn::relaunch_line_exact(project_path, &slot.window_name, id, slot.command.as_deref()).map(Some);
+        return super::spawn::relaunch_line_exact(project_path, &slot.window_name, id, slot.command.as_deref(), cwd).map(Some);
     }
     let backend = slot.command.as_deref().unwrap_or("");
     agents::launch_line_exact(backend, id).map(Some).ok_or_else(|| format!("{}: {backend} cannot resume an exact conversation", slot.window_name))
@@ -238,8 +241,8 @@ pub(crate) fn launch_text(project: &Project, slot: &Slot, cmd: &str, launch: Opt
     Ok(stage_relaunch_script(&project.path, &slot.window_name, &prefixed)?.unwrap_or(prefixed))
 }
 
-fn run_slot_command(project: &Project, slot: &Slot, target: &str) -> Result<(), String> {
-    match slot_command_in(slot, Some(&project.path))? {
+fn run_slot_command(project: &Project, slot: &Slot, target: &str, cwd: &str) -> Result<(), String> {
+    match slot_command_in(slot, Some(&project.path), cwd)? {
         // Agents get their tmm identity: the project is the session, the agent
         // name is the window. Resumed agents keep the user's own config (no
         // isolated home — that is spawn's job), but tmm works in their window
@@ -419,11 +422,47 @@ mod tests {
         agent.auto_run = true;
         agent.command = Some("omp".into());
         agent.agent_session_id = Some("01a1b041-96d7-73f0-8ef6-840fadf8f1ef".into());
-        assert_eq!(slot_command_in(&agent, Some(wss)).unwrap().as_deref(), Some(cmd), "omp's id is not resumed by codex");
+        assert_eq!(slot_command_in(&agent, Some(wss), wss).unwrap().as_deref(), Some(cmd), "omp's id is not resumed by codex");
         agent.command = Some("codex".into());
         agent.agent_session_id = Some("01a0-abc".into());
-        let own = slot_command_in(&agent, Some(wss)).unwrap().unwrap();
+        let own = slot_command_in(&agent, Some(wss), wss).unwrap().unwrap();
         assert!(own.contains("command codex resume 01a0-abc"), "codex's own id resumes: {own}");
+        std::fs::remove_dir_all(&ws).ok();
+    }
+
+    /// Board #215, ruling 215-14 (validator note 58): a replayed kiro line is spelled for the kiro its window runs, read
+    /// in the window's OWN directory (the slot's resolved cwd, the value handed to tmux), not the project root.
+    /// Stand-in scripts; the machine's kiro is never run.
+    #[test]
+    fn a_replay_reads_the_kiro_of_the_slots_own_directory() {
+        use std::os::unix::fs::PermissionsExt;
+        let ws = crate::config::test_scratch("tmm-recon-215-cwd");
+        let _ = std::fs::remove_dir_all(&ws);
+        let wss = ws.to_str().unwrap();
+        let put = |dir: &std::path::Path, version: &str| {
+            std::fs::create_dir_all(dir.join("relbin")).unwrap();
+            let f = dir.join("relbin/kiro-cli");
+            std::fs::write(&f, format!("#!/bin/sh\necho 'kiro-cli {version}'\n")).unwrap();
+            std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        put(&ws, "3.8.1");
+        put(&ws.join("nested"), "2.31.0");
+        let home = super::super::spawn::agent_home(wss, "kr");
+        std::fs::create_dir_all(&home).unwrap();
+        let env = [("PATH".to_string(), "relbin:/usr/bin:/bin".to_string())];
+        let cmd = "command kiro-cli chat --agent kr --trust-all-tools --v2";
+        super::super::spawn::LaunchRecipe { backend: "kiro", env: &env, cmd, spawned_by: "", team: None, agent_def: "", member: "", from_member: "", input_mode: "" }.write(&home).unwrap();
+        let mut agent = slot("kr", "nested", true);
+        agent.kind = SlotKind::Agent;
+        agent.auto_run = true;
+        agent.command = Some("kiro".into());
+        let cwd = absolute_cwd(wss, &agent.cwd);
+        assert!(cwd.ends_with("/nested"), "{cwd}");
+        let line = slot_command_in(&agent, Some(wss), &cwd).unwrap().unwrap();
+        assert!(line.contains("kiro-cli chat --agent kr --trust-all-tools --resume") && !line.contains("--v2"), "the nested 2.31.0 gets no --v2: {line}");
+        // The same slot read in the project root would name the 3.8.1 there: the directory decides.
+        let root = slot_command_in(&agent, Some(wss), wss).unwrap().unwrap();
+        assert!(root.contains("--v2 --resume"), "{root}");
         std::fs::remove_dir_all(&ws).ok();
     }
 

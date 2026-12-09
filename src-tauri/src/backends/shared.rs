@@ -463,6 +463,38 @@ pub(crate) fn agent_launch_path(prepend: Option<&Path>, base: &str) -> String {
     agent_launch_path_from(home.as_deref(), prepend, base)
 }
 
+/// THE PATH a managed pane runs under, from the PATH it inherits (board #215, ruling 215-9): the tmux guard first,
+/// then tmm's own directory, then the managed bins and `inherited`. The spawn sets it on the pane and
+/// `installed_version_on` reads a CLI's version on it, so the version is the very binary the pane runs.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub(crate) fn launch_path(inherited: &str) -> String {
+    tmux_guard::first_on(&agent_launch_path(crate::projects::spawn::tmm_dir().as_deref(), inherited))
+}
+
+/// The PATH a new pane gets from its rendered `env`: `launch_path` over the env's last PATH, else the gateway's own.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub(crate) fn pane_path(env: &[(String, String)]) -> String {
+    let inherited = env.iter().rev().find(|(key, _)| key == "PATH").map(|(_, value)| value.clone());
+    launch_path(&inherited.unwrap_or_else(|| std::env::var("PATH").unwrap_or_default()))
+}
+
+/// The version `program` answers with `--version`, found by the system's own lookup on `path` (exec, so a
+/// non-executable file of that name is passed over, as the pane's shell passes over it) from `dir` (the directory the
+/// pane starts in, so a relative PATH entry names the pane's own binary, ruling 215-10 (B); None: this process's),
+/// bounded to 10 s, as `major.minor.patch`. `None` for no answer or no version in it: a failed probe is unknown for
+/// the caller's one operation, never remembered (ruling 215-8).
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub(crate) fn installed_version_on(program: &str, path: &str, dir: Option<&Path>) -> Option<String> {
+    let mut cmd = std::process::Command::new(program);
+    cmd.arg("--version").env("PATH", path);
+    if let Some(dir) = dir {
+        cmd.current_dir(dir);
+    }
+    let out = crate::probe::output(cmd, std::time::Duration::from_secs(10))?;
+    let v = crate::backends::parse_version(&out)?;
+    Some(v.iter().map(u64::to_string).collect::<Vec<_>>().join("."))
+}
+
 /// A conversation id the STRICT restore resume accepts (board #422 review
 /// P1-E): one data token — non-empty, not an option (`--last` is a CLI's
 /// recent selector, not an id), no control characters (a newline would
