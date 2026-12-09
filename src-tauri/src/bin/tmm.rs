@@ -48,6 +48,9 @@ use setup_cmd::cmd_setup;
 #[path = "tmm/log_search.rs"]
 mod log_search;
 use log_search::{log_before, log_search_params, search_flag_example, search_flag_without_grep};
+#[path = "tmm/gateway_status.rs"]
+mod gateway_status;
+use gateway_status::{build_line, done_words, lockout_line, print_status};
 
 const EXIT_OK: i32 = 0;
 const EXIT_ERR: i32 = 1;
@@ -182,6 +185,7 @@ USAGE (human or agent — self-management):
                                       restarted
   tmm gateway status [--show-token]   service state, the local probe's verdict, address
   tmm gateway restart|uninstall       restart / remove our service (only ours)
+  tmm gateway rotate-key              replace the gateway's static key (at its next start; devices pair again)
   tmm gateway logs [-f]               the service's log
   tmm ui [--open]                     the web UI this machine's gateway serves: its URL, or
                                       why there is none (--open: the default browser)
@@ -362,7 +366,7 @@ fn fail(code: i32, msg: &str) -> ! {
     std::process::exit(code);
 }
 
-const GATEWAY_SUBCOMMANDS: &str = "start | install | uninstall | status | restart | logs";
+const GATEWAY_SUBCOMMANDS: &str = "start | install | uninstall | status | restart | logs | rotate-key";
 
 /// Decide the configuration root once (board #472): a refusal (two different directories, one that
 /// cannot be examined) stops here, before anything is read, created or written.
@@ -2438,10 +2442,19 @@ async fn cmd_gateway(rest: &[String], flags: &Flags) {
     // An unknown subcommand is the usage error and nothing else: it reads no configuration, so it
     // answers before the service name, the environment note or the root (board #472). Every known
     // one reads it.
-    if !matches!(sub, "" | "install" | "start" | "uninstall" | "restart" | "status" | "logs") {
+    if !matches!(sub, "" | "install" | "start" | "uninstall" | "restart" | "status" | "logs" | "rotate-key") {
         fail(EXIT_USAGE, &format!("gateway {sub}: {GATEWAY_SUBCOMMANDS}"));
     }
     init_config_root();
+    // Board #234: a new static key S through config.toml's one editing door; K and every other
+    // byte stay, and no key is printed.
+    if sub == "rotate-key" {
+        match tmux_mobile::server::keys::rotate_static() {
+            Ok(()) => println!("✓ the gateway's static key was replaced in {}. It takes effect at the gateway's next start (tmm gateway restart). Once devices are paired, every device must pair again.", tmux_mobile::config::config_file().display()),
+            Err(e) => fail(EXIT_ERR, &format!("gateway rotate-key: {e}")),
+        }
+        return;
+    }
     // No config.toml yet: the first-run setup, in this (foreground) caller.
     // The installed service (`--service`) never prompts: it has no terminal.
     if matches!(sub, "" | "install" | "start") && !flags.contains_key("service") {
@@ -2533,95 +2546,6 @@ async fn cmd_gateway(rest: &[String], flags: &Flags) {
         }
         other => fail(EXIT_USAGE, &format!("gateway {other}: {GATEWAY_SUBCOMMANDS}")),
     }
-}
-
-fn done_words(done: &tmux_mobile::gateway::service::Done) -> String {
-    use tmux_mobile::gateway::service::Done;
-    match done {
-        Done::Installed(pid) => format!("installed and answering (pid {pid})"),
-        Done::AlreadyRunning(pid) => format!("already installed and answering (pid {pid})"),
-        Done::Started(pid) => format!("installed; started and answering (pid {pid})"),
-        Done::Updated(pid) => format!("updated, restarted and answering (pid {pid})"),
-        Done::Protected(pid) => format!("now KillMode={} and OOMPolicy={} in effect, applied in place — nothing was restarted (pid {pid})", tmux_mobile::gateway::service::KILL_MODE, tmux_mobile::gateway::service::OOM_POLICY),
-        Done::ProtectedWithoutOom(pid) => format!("now KillMode={} in effect, applied in place — nothing was restarted (pid {pid}); the running systemd does not report OOMPolicy (before v243), so an OOM kill inside the service's cgroup still stops the gateway", tmux_mobile::gateway::service::KILL_MODE),
-        Done::Replaced { pid, backup } => format!("replaced and answering (pid {pid}); the previous file is kept at {}", backup.display()),
-    }
-}
-
-/// The service state and the local probe's verdict — read-only (nothing is
-/// created); true when OUR gateway answers.
-fn print_status(sys: &tmux_mobile::gateway::service::Sys, name: &str, show_token: bool) -> bool {
-    use tmux_mobile::gateway::{probe, service};
-    let cfg = tmux_mobile::config::Config::peek_service();
-    let (installed, pid) = service::state(sys, name);
-    let svc = match (&installed, pid) {
-        (Ok(true), Some(p)) => format!("installed, running (pid {p})"),
-        (Ok(true), None) => "installed, not running".into(),
-        (Ok(false), _) => "not installed".into(),
-        (Err(e), _) => e.clone(),
-    };
-    let verdict = (sys.probe)();
-    let answer = match &verdict {
-        probe::Verdict::Ours { url, .. } => format!("answering at {url} (this machine)"),
-        probe::Verdict::Occupied(why) => format!("occupied — {why}"),
-        probe::Verdict::None => "not running (nothing listens on the port)".into(),
-    };
-    println!("service   {name}: {svc}");
-    if let Some(w) = service::protection_warning(sys, name) {
-        eprintln!("warning   {w}");
-    }
-    if let Some(v) = service::oom_view(sys, name) {
-        println!("oom       {}", v.shown);
-        if let Some(w) = v.warning {
-            eprintln!("warning   {w}");
-        }
-    }
-    println!("gateway   {answer}");
-    if let probe::Verdict::Ours { build, lockout, .. } = &verdict {
-        println!("build     {}", build_line(build.as_ref(), &tmux_mobile::build_info::Build::ours()));
-        println!("lockout   {}", lockout_line(lockout.as_ref(), &cfg.trusted_proxies.describe()));
-    }
-    println!("listen    {}", probe::listen_line(&cfg, &verdict));
-    println!("config    {}", tmux_mobile::config::config_dir().display());
-    if tmux_mobile::config::root_is_legacy() {
-        println!("          (this install predates the rename to Teammux and keeps its directory; a fresh one uses teammux)");
-    }
-    let token = if cfg.token.is_empty() { " (none yet — run tmm setup or tmm gateway)".to_string() }
-        else if show_token { format!(" {}", cfg.token) } else { " (tmm gateway status --show-token)".into() };
-    println!("connect   from the app: the address of this machine, port {}, and the token{token}", cfg.port);
-    matches!(verdict, probe::Verdict::Ours { .. })
-}
-
-/// The running gateway's build, as `tmm gateway status` prints it: its own
-/// words (an older gateway sends none), and — when it is not the build of this
-/// `tmm` — which one this is, because that mismatch is the stale-gateway tell
-/// (board #368).
-fn build_line(gateway: Option<&tmux_mobile::build_info::Build>, ours: &tmux_mobile::build_info::Build) -> String {
-    match gateway {
-        None => "unknown (this gateway predates build identity)".into(),
-        Some(g) if g.commit == ours.commit && g.version == ours.version => g.line(),
-        Some(g) => format!("{} — this tmm is {}", g.line(), ours.line()),
-    }
-}
-
-/// How the RUNNING gateway keys its auth lockout (board #441), from its own
-/// login answer — never inferred from config.toml, which may be newer than
-/// the process. A config that says otherwise is named as waiting for a
-/// restart.
-fn lockout_line(running: Option<&Value>, configured: &Value) -> String {
-    let say = |v: &Value| -> String {
-        let proxies = v.get("trusted_proxies").and_then(|p| p.as_array())
-            .map(|a| a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(", ")).unwrap_or_default();
-        match (v.get("keyed_by").and_then(|k| k.as_str()), v.get("ignored").and_then(|i| i.as_str())) {
-            (Some("x-forwarded-for"), _) => format!("keyed by X-Forwarded-For behind {proxies}"),
-            (Some("peer"), Some(why)) => format!("keyed by the TCP peer (trusted_proxies ignored: {why})"),
-            (Some("peer"), None) => "keyed by the TCP peer".into(),
-            _ => "unknown".into(),
-        }
-    };
-    let Some(running) = running else { return "unknown (this gateway predates board #441)".into() };
-    let now = say(running);
-    if running == configured { now } else { format!("{now} — config.toml says {}; tmm gateway restart applies it", say(configured)) }
 }
 
 /// `tmm review add`'s selection (board #434 P1-D): `--lines A` or `A-B`,
@@ -2975,6 +2899,7 @@ const VERB_FLAGS: &[VerbFlags] = &[
     VerbFlags { key: "gateway logs", ctx: false, flags: &["f", "follow"] },
     VerbFlags { key: "gateway restart", ctx: false, flags: &[] },
     VerbFlags { key: "gateway uninstall", ctx: false, flags: &[] },
+    VerbFlags { key: "gateway rotate-key", ctx: false, flags: &[] },
     VerbFlags { key: "mcp servers", ctx: false, flags: &[] },
     VerbFlags { key: "mcp tools", ctx: false, flags: &[] },
     VerbFlags { key: "mcp schema", ctx: false, flags: &[] },

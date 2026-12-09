@@ -26,6 +26,34 @@ pub struct Answers {
     pub token: String,
     /// Both or neither.
     pub tls: Option<(String, String)>,
+    /// How each answer came (board #234, rulings 234-4 (1), 234-5 (1)), decided again inside
+    /// config.toml's door on the file as it is under the lock (`apply`).
+    pub how: Hows,
+}
+
+/// How one answer came.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum How {
+    /// The person typed it (an address, a path), or 'n' (a new token), or '-' (cleared): applied
+    /// as given.
+    #[default]
+    Given,
+    /// Enter on a value the file HAD when it was shown: the file's state under the lock is left as
+    /// it is, present or absent, byte for byte (Enter is not an instruction to restore or rewrite).
+    Kept,
+    /// The wizard made it because the file had none (the port, the address, a new token): set only
+    /// where the file under the lock still lacks the key.
+    Default,
+}
+
+/// `How` per field (`Answers::how`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Hows {
+    pub port: How,
+    pub host: How,
+    pub tmux_socket: How,
+    pub token: How,
+    pub tls: How,
 }
 
 /// What the wizard starts from: the current file's values, else the defaults.
@@ -36,6 +64,9 @@ pub struct Start {
     pub tmux_socket: Option<String>,
     pub token: Option<String>,
     pub tls: Option<(String, String)>,
+    /// The file had a port / a host (else the value above is the wizard's default).
+    pub had_port: bool,
+    pub had_host: bool,
     /// The socket of a running tmux server, offered as a hint.
     pub detected_socket: Option<String>,
     /// What a relative path answer is resolved against (the caller's cwd)
@@ -70,7 +101,8 @@ impl Start {
             (Some(c), Some(k)) => Some((c, k)),
             _ => None,
         };
-        Ok(Start { port, host: s("host").unwrap_or_else(|| "0.0.0.0".into()), tmux_socket: s("tmux_socket"), token: s("token"), tls, detected_socket, cwd, home })
+        let had_port = doc.get("port").and_then(|v| v.as_integer()).and_then(|p| u16::try_from(p).ok()).is_some();
+        Ok(Start { port, host: s("host").unwrap_or_else(|| "0.0.0.0".into()), had_port, had_host: s("host").is_some(), tmux_socket: s("tmux_socket"), token: s("token"), tls, detected_socket, cwd, home })
     }
 }
 
@@ -80,7 +112,9 @@ pub enum Outcome {
     Cancelled,
 }
 
-fn ask(input: &mut dyn BufRead, out: &mut dyn Write, prompt: &str, default: &str) -> Result<Option<String>, String> {
+/// One answer: `Some((value, kept))`, `kept` when the person pressed Enter on the default;
+/// `None` at EOF.
+fn ask(input: &mut dyn BufRead, out: &mut dyn Write, prompt: &str, default: &str) -> Result<Option<(String, bool)>, String> {
     if default.is_empty() {
         write!(out, "{prompt}: ").map_err(|e| e.to_string())?;
     } else {
@@ -92,7 +126,7 @@ fn ask(input: &mut dyn BufRead, out: &mut dyn Write, prompt: &str, default: &str
         return Ok(None); // EOF: cancelled
     }
     let v = line.trim();
-    Ok(Some(if v.is_empty() { default.to_string() } else { v.to_string() }))
+    Ok(Some(if v.is_empty() { (default.to_string(), true) } else { (v.to_string(), false) }))
 }
 
 /// The wizard over any input/output (pure enough to test with scripted
@@ -102,9 +136,9 @@ pub fn wizard(input: &mut dyn BufRead, out: &mut dyn Write, start: &Start, new_t
         ($prompt:expr, $default:expr, $check:expr) => {{
             let mut got = None;
             for _ in 0..3 {
-                let Some(v) = ask(input, out, $prompt, $default)? else { return Ok(Outcome::Cancelled) };
+                let Some((v, kept)) = ask(input, out, $prompt, $default)? else { return Ok(Outcome::Cancelled) };
                 match $check(&v) {
-                    Ok(x) => { got = Some(x); break; }
+                    Ok(x) => { got = Some((x, kept)); break; }
                     Err(e) => writeln!(out, "  {e}").map_err(|e| e.to_string())?,
                 }
             }
@@ -112,10 +146,10 @@ pub fn wizard(input: &mut dyn BufRead, out: &mut dyn Write, start: &Start, new_t
         }};
     }
     writeln!(out, "TeamMux setup — {}", crate::config::config_file().display()).map_err(|e| e.to_string())?;
-    let port = get!("Port", &start.port.to_string(), |v: &str| v.parse::<u16>().ok().filter(|p| *p > 0).ok_or("a port is 1–65535".to_string()));
+    let (port, kept_port) = get!("Port", &start.port.to_string(), |v: &str| v.parse::<u16>().ok().filter(|p| *p > 0).ok_or("a port is 1–65535".to_string()));
     writeln!(out, "  0.0.0.0 = reachable from your phone on this network (the token is the guard, not encryption — use TLS or Tailscale off your LAN);").map_err(|e| e.to_string())?;
     writeln!(out, "  127.0.0.1 = this machine only.").map_err(|e| e.to_string())?;
-    let host = get!("Listen on", &start.host, |v: &str| v.parse::<std::net::IpAddr>().map(|_| v.to_string()).map_err(|_| "an IP address, e.g. 0.0.0.0 or 127.0.0.1".to_string()));
+    let (host, kept_host) = get!("Listen on", &start.host, |v: &str| v.parse::<std::net::IpAddr>().map(|_| v.to_string()).map_err(|_| "an IP address, e.g. 0.0.0.0 or 127.0.0.1".to_string()));
     if let Some(d) = &start.detected_socket {
         writeln!(out, "  a running tmux server uses {d}; leave empty for tmux's default socket.").map_err(|e| e.to_string())?;
     }
@@ -123,61 +157,97 @@ pub fn wizard(input: &mut dyn BufRead, out: &mut dyn Write, start: &Start, new_t
     let abs = |v: &str| absolute(v, &start.cwd, start.home.as_deref());
     // With a value already set, Enter KEEPS it; `-` is how to clear it.
     let sock_prompt = if sock_default.is_empty() { "tmux socket (-S path, empty = default)" } else { "tmux socket (-S path; Enter keeps it, - = default)" };
-    let tmux_socket = get!(sock_prompt, &sock_default, |v: &str| {
+    let (tmux_socket, kept_socket) = get!(sock_prompt, &sock_default, |v: &str| {
         if v.is_empty() || v == "-" { Ok(None) } else { abs(v).map(Some) }
     });
-    let token = match &start.token {
+    // Keeping the file's token is Kept, a token made because the file has none is Default; asking
+    // for a NEW one is Given.
+    let (token, how_token) = match &start.token {
         Some(t) => {
-            let keep = get!("Keep the existing token? (y/n)", "y", |v: &str| match v.to_ascii_lowercase().as_str() {
+            let (keep, _) = get!("Keep the existing token? (y/n)", "y", |v: &str| match v.to_ascii_lowercase().as_str() {
                 "y" | "yes" => Ok(true),
                 "n" | "no" => Ok(false),
                 _ => Err("y or n".to_string()),
             });
-            if keep { t.clone() } else { new_token() }
+            if keep { (t.clone(), How::Kept) } else { (new_token(), How::Given) }
         }
-        None => new_token(),
+        None => (new_token(), How::Default),
     };
     let tls_default = start.tls.as_ref().map(|(c, _)| c.clone()).unwrap_or_default();
     let cert_prompt = if tls_default.is_empty() { "TLS certificate (PEM path, empty = no TLS)" } else { "TLS certificate (PEM path; Enter keeps it, - = no TLS)" };
-    let cert = get!(cert_prompt, &tls_default, |v: &str| {
+    let (cert, kept_tls) = get!(cert_prompt, &tls_default, |v: &str| {
         if v.is_empty() || v == "-" { return Ok(None) }
         let a = abs(v)?;
         if Path::new(&a).is_file() { Ok(Some(a)) } else { Err(format!("no file at {a}")) }
     });
+    // Whether Enter was pressed on the key too (ruling 234-6: the pair is Kept only with Enter on both).
+    let mut kept_key = true;
     let tls = match cert {
         None => None,
         Some(c) => {
             let key_default = start.tls.as_ref().map(|(_, k)| k.clone()).unwrap_or_default();
-            let key = get!("TLS private key (PEM path)", &key_default, |v: &str| {
+            let (key, entered) = get!("TLS private key (PEM path)", &key_default, |v: &str| {
                 let a = abs(v)?;
                 if Path::new(&a).is_file() { Ok(a) } else { Err(format!("a key file is required with a certificate (no file at {a:?})")) }
             });
+            kept_key = entered;
             Some((c, key))
         }
     };
-    Ok(Outcome::Done(Answers { port, host, tmux_socket, token, tls }))
+    // Enter on a value the file had is Kept; Enter on the wizard's own default is Default; a typed
+    // answer is Given. Decided from what the person did at the prompt, BEFORE any normalisation of
+    // the value (absolute paths), never by comparing values (ruling 234-6).
+    let how = |entered: bool, had: bool| if !entered { How::Given } else if had { How::Kept } else { How::Default };
+    let how = Hows {
+        port: how(kept_port, start.had_port),
+        host: how(kept_host, start.had_host),
+        tmux_socket: how(kept_socket, start.tmux_socket.is_some()),
+        token: how_token,
+        tls: how(kept_tls && kept_key, start.tls.is_some()),
+    };
+    Ok(Outcome::Done(Answers { port, host, tmux_socket, token, tls, how }))
 }
 
-/// `existing` with the answers set — every other key and comment kept —
-/// checked against the one schema.
+/// `existing` (the file as it is NOW, under config.toml's lock) with the answers set — every
+/// other key and comment kept — checked against the one schema. An answer the person gave is set
+/// as given; a Kept one leaves `existing` as it is; a Default one is set only where `existing`
+/// lacks the key: so what another writer put there, or removed, while the questions were asked
+/// stays as that writer left it (board #234, rulings 234-4 (1), 234-5 (1)).
 pub fn apply(existing: &str, a: &Answers) -> Result<String, String> {
     crate::config::validate_file(existing).map_err(|e| format!("config.toml does not parse ({e}); fix or move it — nothing was written"))?;
     let mut doc: toml_edit::DocumentMut = existing.parse().map_err(|_| "config.toml is not valid TOML — nothing was written".to_string())?;
-    doc["port"] = toml_edit::value(i64::from(a.port));
-    doc["host"] = toml_edit::value(a.host.as_str());
-    doc["token"] = toml_edit::value(a.token.as_str());
-    match &a.tmux_socket {
-        Some(s) => doc["tmux_socket"] = toml_edit::value(s.as_str()),
-        None => { doc.remove("tmux_socket"); }
+    let there = |doc: &toml_edit::DocumentMut, k: &str| doc.get(k).is_some_and(|v| v.as_str().is_none_or(|s| !s.is_empty()));
+    // Given: applied; Kept: the file's state left as it is; Default: set only where it is missing.
+    let set = |how: How, doc: &toml_edit::DocumentMut, key: &str| match how {
+        How::Given => true,
+        How::Kept => false,
+        How::Default => !there(doc, key),
+    };
+    if set(a.how.port, &doc, "port") {
+        doc["port"] = toml_edit::value(i64::from(a.port));
     }
-    match &a.tls {
-        Some((c, k)) => {
-            doc["tls_cert"] = toml_edit::value(c.as_str());
-            doc["tls_key"] = toml_edit::value(k.as_str());
+    if set(a.how.host, &doc, "host") {
+        doc["host"] = toml_edit::value(a.host.as_str());
+    }
+    if set(a.how.token, &doc, "token") {
+        doc["token"] = toml_edit::value(a.token.as_str());
+    }
+    if set(a.how.tmux_socket, &doc, "tmux_socket") {
+        match &a.tmux_socket {
+            Some(s) => doc["tmux_socket"] = toml_edit::value(s.as_str()),
+            None => { doc.remove("tmux_socket"); }
         }
-        None => {
-            doc.remove("tls_cert");
-            doc.remove("tls_key");
+    }
+    if set(a.how.tls, &doc, "tls_cert") {
+        match &a.tls {
+            Some((c, k)) => {
+                doc["tls_cert"] = toml_edit::value(c.as_str());
+                doc["tls_key"] = toml_edit::value(k.as_str());
+            }
+            None => {
+                doc.remove("tls_cert");
+                doc.remove("tls_key");
+            }
         }
     }
     let text = doc.to_string();
@@ -185,30 +255,6 @@ pub fn apply(existing: &str, a: &Answers) -> Result<String, String> {
     Ok(text)
 }
 
-/// Replace `path` with `text` atomically, mode 0600 from the first byte.
-pub fn write_0600(path: &Path, text: &str) -> Result<(), String> {
-    let dir = path.parent().ok_or("config path has no directory")?;
-    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    let tmp = dir.join(format!(".config.toml.{}.tmp", std::process::id()));
-    {
-        let mut o = std::fs::OpenOptions::new();
-        o.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            o.mode(0o600);
-        }
-        let mut f = o.open(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
-        f.write_all(text.as_bytes()).and_then(|_| f.sync_all()).map_err(|e| {
-            let _ = std::fs::remove_file(&tmp);
-            e.to_string()
-        })?;
-    }
-    std::fs::rename(&tmp, path).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        e.to_string()
-    })
-}
 
 fn detect_socket() -> Option<String> {
     let out = std::process::Command::new("tmux").args(["display-message", "-p", "#{socket_path}"]).output().ok()?;
@@ -264,9 +310,23 @@ pub fn setup_step(path: &Path, interactive: bool, force: bool, input: &mut dyn B
     let start = Start::from_file(&text, detected, cwd, home)?;
     match wizard(input, out, &start, new_token)? {
         Outcome::Cancelled => Ok(FirstRun::Cancelled),
+        // Board #234 (ruling 234-4 (1)): through config.toml's one door, and the DECISIONS made
+        // there on the file as it is under its lock: `apply` sets what the person gave and leaves
+        // what another writer put there meanwhile (the keys, a token a first start wrote). A token
+        // the wizard made is used only if the file still has none, and setup says when it was not.
         Outcome::Done(a) => {
-            let next = apply(&text, &a)?;
-            write_0600(path, &next)?;
+            let kept_other = crate::config_door::edit(path, |now| {
+                let now = match now {
+                    Some(t) => { crate::config::validate_file(t).map_err(|e| format!("{} does not parse ({e}); fix or move it — nothing was written", path.display()))?; t }
+                    None => "",
+                };
+                let made_token = a.how.token == How::Default;
+                let theirs = made_token && now.parse::<toml::Table>().ok().and_then(|t| t.get("token").and_then(|v| v.as_str()).map(|s| !s.is_empty())).unwrap_or(false);
+                apply(now, &a).map(|next| (theirs, Some(next)))
+            })?;
+            if kept_other {
+                writeln!(out, "  config.toml got a token while the questions were asked (a gateway's first start); that token is kept").map_err(|e| e.to_string())?;
+            }
             Ok(FirstRun::Proceed)
         }
     }
@@ -360,13 +420,15 @@ pub fn host_edit(existing: Option<&str>, host: &str, replace: bool, new_token: &
 /// and `--replace` was not given), with the reason already said.
 pub fn run_host(host: &str, replace: bool) -> Result<bool, String> {
     let path = crate::config::config_file();
-    let existing = read_existing(&path)?;
     // Measured on #216: a first start made by Config::load with TOKEN exported wrote no token to the file, so the
-    // new file's token is made here (the file is what the service reads).
-    let (outcome, next) = host_edit(existing.as_deref(), host, replace, &|| uuid::Uuid::new_v4().to_string())?;
-    if let Some(text) = next {
-        write_0600(&path, &text)?;
-    }
+    // new file's token is made here (the file is what the service reads). Board #234: through config.toml's one
+    // door, deciding on the file as it is under its lock.
+    let outcome = crate::config_door::edit(&path, |now| {
+        if let Some(t) = now {
+            crate::config::validate_file(t).map_err(|e| format!("{} does not parse ({e}); fix or move it — nothing was written", path.display()))?;
+        }
+        host_edit(now, host, replace, &|| uuid::Uuid::new_v4().to_string())
+    })?;
     match &outcome {
         HostSet::Created => println!("✓ wrote {} with host = \"{host}\" and a new token (not shown)", path.display()),
         HostSet::Set => println!("✓ {}: host = \"{host}\" (the rest unchanged)", path.display()),
@@ -400,18 +462,18 @@ mod tests {
     #[test]
     fn defaults_come_from_the_file_and_an_empty_answer_keeps_them() {
         let (o, out) = run("port = 9900\nhost = \"127.0.0.1\"\ntoken = \"old\"\n", "\n\n\n\n\n");
-        assert_eq!(o, Outcome::Done(Answers { port: 9900, host: "127.0.0.1".into(), tmux_socket: None, token: "old".into(), tls: None }));
+        assert_eq!(o, Outcome::Done(Answers { port: 9900, host: "127.0.0.1".into(), tmux_socket: None, token: "old".into(), tls: None, how: Hows { port: How::Kept, host: How::Kept, tmux_socket: How::Default, token: How::Kept, tls: How::Default } }));
         assert!(out.contains("0.0.0.0 = reachable from your phone") && out.contains("127.0.0.1 = this machine only"));
         assert!(out.contains("/tmp/tmux-1000/default"), "the detected socket is offered");
         let (o, _) = run("", "\n\n\n\n");
-        assert_eq!(o, Outcome::Done(Answers { port: 9899, host: "0.0.0.0".into(), tmux_socket: None, token: "fresh-token".into(), tls: None }), "fresh: 0.0.0.0 and a new token");
+        assert_eq!(o, Outcome::Done(Answers { port: 9899, host: "0.0.0.0".into(), tmux_socket: None, token: "fresh-token".into(), tls: None, how: Hows { port: How::Default, host: How::Default, tmux_socket: How::Default, token: How::Default, tls: How::Default } }), "fresh: 0.0.0.0 and a new token, all the wizard's defaults");
     }
 
     #[test]
     fn invalid_answers_are_asked_again_and_eof_cancels() {
         let (o, out) = run("", "99999\n0\n8080\nlocalhost\n127.0.0.1\n/tmp/s\n\n");
         assert!(out.contains("a port is 1–65535") && out.contains("an IP address"));
-        assert_eq!(o, Outcome::Done(Answers { port: 8080, host: "127.0.0.1".into(), tmux_socket: Some("/tmp/s".into()), token: "fresh-token".into(), tls: None }));
+        assert_eq!(o, Outcome::Done(Answers { port: 8080, host: "127.0.0.1".into(), tmux_socket: Some("/tmp/s".into()), token: "fresh-token".into(), tls: None, how: Hows { port: How::Given, host: How::Given, tmux_socket: How::Given, token: How::Default, tls: How::Default } }));
         assert_eq!(run("", "8080\n").0, Outcome::Cancelled, "EOF mid-way writes nothing");
         assert_eq!(run("", "x\nx\nx\n").0, Outcome::Cancelled, "three bad answers cancel");
         // An existing value: Enter keeps it, and the prompt says how to clear it.
@@ -422,6 +484,29 @@ mod tests {
         assert!(!out.contains("Enter keeps"), "no value: the plain prompt");
         let (o, _) = run("token = \"old\"\n", "\n\n\nn\n\n");
         assert!(matches!(o, Outcome::Done(Answers { ref token, .. }) if token == "fresh-token"), "declining to keep the token makes a new one");
+    }
+
+    /// Ruling 234-6: Enter on every value the file HAD yields Kept for all five fields, whatever
+    /// normalisation would make of the value (relative socket and TLS paths, a '~' path); the
+    /// classification never compares values. A typed key makes the TLS pair Given.
+    #[test]
+    fn enter_on_every_shown_value_is_kept_for_all_five_fields() {
+        let dir = crate::config::test_scratch("setup-kept");
+        std::fs::create_dir_all(dir.join("tls")).unwrap();
+        std::fs::write(dir.join("tls/c.pem"), "x").unwrap();
+        std::fs::write(dir.join("tls/k.pem"), "x").unwrap();
+        let text = "port = 9900\nhost = \"127.0.0.1\"\ntoken = \"old\"\ntmux_socket = \"~/s.sock\"\ntls_cert = \"tls/c.pem\"\ntls_key = \"tls/k.pem\"\n";
+        let start = Start::from_file(text, None, dir.clone(), Some("/home/u".into())).unwrap();
+        let mut out = Vec::new();
+        let o = wizard(&mut "\n\n\ny\n\n\n".as_bytes(), &mut out, &start, &|| "fresh".into()).unwrap();
+        let Outcome::Done(a) = o else { panic!("done") };
+        assert_eq!(a.how, Hows { port: How::Kept, host: How::Kept, tmux_socket: How::Kept, token: How::Kept, tls: How::Kept }, "{a:?}");
+        assert_eq!(apply(text, &a).unwrap(), text, "the file byte for byte");
+        // A typed key makes the pair Given (the certificate's Enter is not enough).
+        let o = wizard(&mut format!("\n\n\ny\n\n{}\n", dir.join("tls/k.pem").display()).as_bytes(), &mut Vec::new(), &start, &|| "fresh".into()).unwrap();
+        let Outcome::Done(a) = o else { panic!("done") };
+        assert_eq!(a.how.tls, How::Given);
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
@@ -441,7 +526,7 @@ mod tests {
     #[test]
     fn apply_sets_the_answers_and_keeps_every_other_key_and_comment() {
         let existing = "# my notes\ntoken = \"old\"\nteam_rules = \"keep me\"\n# about tls\ntls_cert = \"/c\"\ntls_key = \"/k\"\n\n[extra]\nx = 1\n";
-        let a = Answers { port: 9900, host: "127.0.0.1".into(), tmux_socket: Some("/s".into()), token: "old".into(), tls: None };
+        let a = Answers { port: 9900, host: "127.0.0.1".into(), tmux_socket: Some("/s".into()), token: "old".into(), tls: None, how: Hows::default() };
         let text = apply(existing, &a).unwrap();
         assert!(text.contains("# my notes") && text.contains("team_rules = \"keep me\"") && text.contains("[extra]\nx = 1"));
         assert!(text.contains("port = 9900") && text.contains("host = \"127.0.0.1\"") && text.contains("tmux_socket = \"/s\""));
@@ -460,10 +545,12 @@ mod tests {
         let p = dir.join("config.toml");
         std::fs::write(&p, "token = \"a\"\n").unwrap();
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644)).unwrap();
-        write_0600(&p, "token = \"b\"\n").unwrap();
+        // Board #234: the one door (`config_door::edit`) is the only writer; its lock file stays beside the file.
+        crate::config_door::edit(&p, |_| Ok(((), Some("token = \"b\"\n".to_string())))).unwrap();
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "token = \"b\"\n");
         assert_eq!(std::fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o600);
-        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "no temp file left behind");
+        let names: Vec<String> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        assert_eq!(names.iter().filter(|n| *n != ".config.toml.lock").count(), 1, "no temp file left behind: {names:?}");
         std::fs::remove_dir_all(&dir).ok();
     }
 

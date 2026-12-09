@@ -46,6 +46,7 @@ fn real_gateway() -> &'static String {
                     let Ok((stream, peer)) = listener.accept().await else { return };
                     let ctx = ConnContext {
                         token: Arc::new("t".into()),
+                        doors: Arc::new(tmux_mobile::server::keys::DoorKeys::from_key(b"t")),
                         machine_id: Arc::new("t451".into()),
                         auth_tracker: auth_tracker.clone(),
                         resize_tracker: resize_tracker.clone(),

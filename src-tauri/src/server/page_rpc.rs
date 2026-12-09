@@ -58,7 +58,7 @@ fn too_wide(ws: &str) -> bool {
     std::fs::canonicalize(ws).is_ok_and(|p| crate::fs::too_wide(&p))
 }
 
-pub(super) fn handle(method: &str, p: &Value, token: &str) -> Result<Value, RpcError> {
+pub(super) fn handle(method: &str, p: &Value, scope_key: &[u8]) -> Result<Value, RpcError> {
     let (session, ws) = workspace(p)?;
     let ws_path = std::path::Path::new(&ws);
     match method {
@@ -90,14 +90,14 @@ pub(super) fn handle(method: &str, p: &Value, token: &str) -> Result<Value, RpcE
                 Some(v) => Some(v.as_u64().ok_or_else(|| RpcError::InvalidParams("rev: a revision number".into()))?),
             };
             if let Some(rev) = wanted {
-                let got = page::load_revision(ws_path, rev, KEEP_MS, &page::now_ms, &mut |root, dir, deadline| scope_base_for(token, root, dir, deadline)).map_err(RpcError::Internal)?;
+                let got = page::load_revision(ws_path, rev, KEEP_MS, &page::now_ms, &mut |root, dir, deadline| scope_base_for(scope_key, root, dir, deadline)).map_err(RpcError::Internal)?;
                 return Ok(match got {
                     page::LoadOf::Page(l) => json!({ "page": { "rev": l.rev, "by": l.by, "at": l.at_ms, "html": l.html, "dir": l.dir, "base": l.base } }),
                     page::LoadOf::NoPage => json!({ "page": null }),
                     page::LoadOf::Gone => json!({ "page": null, "gone": true }),
                 });
             }
-            let loaded = page::load(ws_path, &mut |root, dir| scope_base(token, root, dir)).map_err(RpcError::Internal)?;
+            let loaded = page::load(ws_path, &mut |root, dir| scope_base(scope_key, root, dir)).map_err(RpcError::Internal)?;
             Ok(match loaded {
                 None => json!({ "page": null }),
                 Some(l) => json!({ "page": { "rev": l.rev, "by": l.by, "at": l.at_ms, "html": l.html, "dir": l.dir, "base": l.base } }),

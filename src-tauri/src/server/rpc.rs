@@ -196,7 +196,7 @@ pub(super) fn valid_process_arg(arg: &str) -> bool {
 /// (`RpcError`), and `handle_request` below is the one place a `Response`
 /// is built (`Response::from_outcome`). Arm order and every message are exactly what the inline
 /// `match … return Response::err` shape produced.
-fn dispatch(req: &Request, token: &str) -> Result<serde_json::Value, RpcError> {
+fn dispatch(req: &Request, doors: &super::keys::DoorKeys) -> Result<serde_json::Value, RpcError> {
     let p = &req.params;
 
     match req.method.as_str() {
@@ -535,7 +535,7 @@ fn dispatch(req: &Request, token: &str) -> Result<serde_json::Value, RpcError> {
             if p.get("motion").and_then(|v| v.as_bool()).unwrap_or(false) {
                 let m = rfs::motion_photo(path).ok_or_else(|| RpcError::InvalidParams("motion: not a Motion Photo".into()))?;
                 let exp = download_expiry(true);
-                let sig = sign_motion(token, path, exp, m.offset, m.length);
+                let sig = sign_motion(&doors.dl, path, exp, m.offset, m.length);
                 let qs = format!("/dl?path={}&exp={}&sig={}&motion={}-{}", urlencoding::encode(path), exp, sig, m.offset, m.length);
                 return Ok(serde_json::json!({ "url": qs, "name": name }));
             }
@@ -544,7 +544,7 @@ fn dispatch(req: &Request, token: &str) -> Result<serde_json::Value, RpcError> {
                 return Err(RpcError::InvalidParams("stream: not a media file".into()));
             }
             let exp = download_expiry(stream);
-            let sig = sign_download(token, stream, path, exp);
+            let sig = sign_download(&doors.dl, stream, path, exp);
             let qs = format!("/dl?path={}&exp={}&sig={}{}", urlencoding::encode(path), exp, sig, if stream { "&stream=1" } else { "" });
             Ok(serde_json::json!({ "url": qs, "name": name }))
         }
@@ -554,24 +554,24 @@ fn dispatch(req: &Request, token: &str) -> Result<serde_json::Value, RpcError> {
             // ONLY the HTML path; the root is derived and canonicalized here.
             let path = param(p, "path")?;
             let (root, dir) = preview_scope(path, &declared_project_paths()).map_err(RpcError::InvalidParams)?;
-            let base = scope_base(token, &root, &dir).map_err(RpcError::Internal)?;
+            let base = scope_base(&doors.scope, &root, &dir).map_err(RpcError::Internal)?;
             Ok(serde_json::json!({ "base": base }))
         }
 
         // The project page (board #111): publish, take down, and the load that
         // reads the pointer and mints the door in ONE critical section.
         #[cfg(all(unix, not(any(target_os = "android", target_os = "ios"))))]
-        "page_publish" | "page_unpublish" | "page_load" => super::page_rpc::handle(req.method.as_str(), p, token),
+        "page_publish" | "page_unpublish" | "page_load" => super::page_rpc::handle(req.method.as_str(), p, &doors.scope),
 
         "fs_upload_begin" => {
             // The HTTP upload channel (board #23): the destination and the
             // size are fixed HERE, through the one upload validator.
             let path = param(p, "path")?;
             let size = p.get("size").and_then(|v| v.as_u64()).ok_or_else(|| RpcError::InvalidParams("size: a byte count".into()))?;
-            super::upload::begin(token, path, size).map_err(RpcError::InvalidParams)
+            super::upload::begin(&doors.upload, path, size).map_err(RpcError::InvalidParams)
         }
 
-        "fs_upload_resume" => super::upload::resume(token, param(p, "id")?).map_err(RpcError::InvalidParams),
+        "fs_upload_resume" => super::upload::resume(&doors.upload, param(p, "id")?).map_err(RpcError::InvalidParams),
 
         "fs_upload_abort" => super::upload::abort(param(p, "id")?).map_err(RpcError::InvalidParams),
 
@@ -647,8 +647,8 @@ fn dispatch(req: &Request, token: &str) -> Result<serde_json::Value, RpcError> {
     }
 }
 
-pub(super) fn handle_request(req: &Request, token: &str) -> Response {
-    Response::from_outcome(req.id, dispatch(req, token))
+pub(super) fn handle_request(req: &Request, doors: &super::keys::DoorKeys) -> Response {
+    Response::from_outcome(req.id, dispatch(req, doors))
 }
 
 
@@ -934,7 +934,7 @@ mod tests {
         tmux::new_named_window(&session, "keep", &cwd).unwrap();
         crate::projects::adopt(&session, Some("kill-test")).unwrap();
         let id = crate::projects::project_for_session(&session).unwrap().unwrap().id;
-        let call = |method: &str, params: serde_json::Value| handle_request(&Request { id: Some(1), method: method.into(), params }, "");
+        let call = |method: &str, params: serde_json::Value| handle_request(&Request { id: Some(1), method: method.into(), params }, &crate::server::keys::test_doors());
         let intents = crate::projects::tests::restore_intents;
 
         let r = call("kill_window", serde_json::json!({ "target": format!("{session}:plain") }));
@@ -964,7 +964,7 @@ mod tests {
             method: "system_status".into(),
             params: serde_json::json!({}),
         };
-        let resp = handle_request(&req, "");
+        let resp = handle_request(&req, &crate::server::keys::test_doors());
         assert!(resp.error.is_none(), "system_status must be fail-soft");
         let v = resp.result.expect("a reading");
         for k in ["cpu_pct", "mem_used", "mem_total", "disk_used", "disk_total"] {
@@ -979,7 +979,7 @@ mod tests {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     #[test]
     fn backends_check_takes_only_a_test_of_a_testable_backend() {
-        let call = |params: serde_json::Value| handle_request(&Request { id: Some(1), method: "backends_check".into(), params }, "");
+        let call = |params: serde_json::Value| handle_request(&Request { id: Some(1), method: "backends_check".into(), params }, &crate::server::keys::test_doors());
         for p in [
             serde_json::json!({ "x": 1 }),
             serde_json::json!({ "test": 3 }),
@@ -1002,7 +1002,7 @@ mod tests {
             method: "fs_convert".into(),
             params: serde_json::json!({ "path": path }),
         };
-        handle_request(&req, "")
+        handle_request(&req, &crate::server::keys::test_doors())
     }
 
     #[test]
@@ -1066,7 +1066,7 @@ mod tests {
         use serde_json::json;
         crate::projects::tests::use_test_store();
         let secret = format!("SENTINEL-451v-{}", &uuid::Uuid::new_v4().to_string()[..8]);
-        let call = |method: &str, params: serde_json::Value| handle_request(&Request { id: Some(1), method: method.into(), params }, "");
+        let call = |method: &str, params: serde_json::Value| handle_request(&Request { id: Some(1), method: method.into(), params }, &crate::server::keys::test_doors());
         let quoted = serde_json::to_string(&secret).unwrap();
         let bare = |skills: &str, mcp: &str| json!({ "name": "m", "agent": { "name": "", "backend": "kiro", "model": "", "effort": "", "system": "x", "skills": skills, "mcp": mcp } });
         let cases = [
@@ -1100,7 +1100,7 @@ mod tests {
         let tag = &uuid::Uuid::new_v4().to_string()[..8];
         let secret = format!("SENTINEL-451-{tag}");
         let (central, agent, team) = (format!("c451-{tag}"), format!("a451-{tag}"), format!("t451-{tag}"));
-        let call = |method: &str, params: serde_json::Value| handle_request(&Request { id: Some(1), method: method.into(), params }, "");
+        let call = |method: &str, params: serde_json::Value| handle_request(&Request { id: Some(1), method: method.into(), params }, &crate::server::keys::test_doors());
         let ok = |method: &str, params: serde_json::Value| {
             let r = call(method, params);
             assert!(r.error.is_none(), "{method}: {:?}", r.error.map(|e| e.message));
@@ -1177,7 +1177,7 @@ mod tests {
         crate::projects::tests::use_test_store();
         let tag = &uuid::Uuid::new_v4().to_string()[..8];
         let secret = format!("SENTINEL-451u-{tag}");
-        let call = |method: &str, params: serde_json::Value| handle_request(&Request { id: Some(1), method: method.into(), params }, "");
+        let call = |method: &str, params: serde_json::Value| handle_request(&Request { id: Some(1), method: method.into(), params }, &crate::server::keys::test_doors());
         let raw = |f: &dyn Fn(&mut crate::projects::store::Store) -> Result<(), String>| crate::projects::restore_hold::with_store_for_test(|st| f(st)).unwrap();
 
         let central = format!("u451-{tag}");

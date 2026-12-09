@@ -255,6 +255,9 @@ impl std::fmt::Display for Peer {
 #[derive(Clone)]
 pub struct ConnContext {
     pub token: Arc<String>,
+    /// The door keys (board #234): the labelled subkeys of the gateway's K that sign `/dl`,
+    /// `/up` and the scope door. The token is for the login only.
+    pub doors: Arc<super::keys::DoorKeys>,
     pub machine_id: Arc<String>,
     pub auth_tracker: AuthTracker,
     pub resize_tracker: ResizeTracker,
@@ -269,6 +272,13 @@ pub struct ConnContext {
     pub trusted_proxies: Arc<super::client_ip::TrustedProxies>,
     /// The address this process's TCP listener bound (board #222), for authenticated logins only.
     pub listen: Arc<serde_json::Value>,
+}
+
+/// The running gateway's keys state for a login answer (board #234): its word only. The state reads
+/// and parses config.toml, so it runs on the blocking pool, never on a runtime worker
+/// (architecture.md: synchronous I/O in spawn_blocking; ruling 234-4 (5)).
+async fn keys_word() -> Option<&'static str> {
+    tokio::task::spawn_blocking(|| super::keys::running_state().map(|s| s.word())).await.ok().flatten()
 }
 
 pub async fn handle_connection(stream: TcpStream, addr: SocketAddr, ctx: ConnContext) {
@@ -307,8 +317,8 @@ where
         (_, Route::WebSocket) => {}
         (Peer::Local, _) => return super::ui::bad_request(stream).await,
         // Only a WebSocket head is keyed as Forwarded; the arms say both.
-        (Peer::Tcp(addr) | Peer::Forwarded { via: addr, .. }, Route::Download) => return handle_http_download(stream, addr, ctx.token).await,
-        (Peer::Tcp(_) | Peer::Forwarded { .. }, Route::Upload) => return super::upload::handle_http_upload(stream, ctx.token).await,
+        (Peer::Tcp(addr) | Peer::Forwarded { via: addr, .. }, Route::Download) => return handle_http_download(stream, addr, ctx.doors).await,
+        (Peer::Tcp(_) | Peer::Forwarded { .. }, Route::Upload) => return super::upload::handle_http_upload(stream, ctx.doors).await,
         (Peer::Tcp(_) | Peer::Forwarded { .. }, Route::Static { head, target, accept }) => return super::ui::serve(stream, head, &target, &accept).await,
         (Peer::Tcp(_) | Peer::Forwarded { .. }, Route::Bad) => return super::ui::bad_request(stream).await,
     }
@@ -348,7 +358,7 @@ pub(super) async fn handle_connection_ws<S>(ws_stream: tokio_tungstenite::WebSoc
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
-    let ConnContext { token, machine_id, auth_tracker, resize_tracker, grace_secs, notifications, endpoint, trusted_proxies, listen } = ctx;
+    let ConnContext { token, doors, machine_id, auth_tracker, resize_tracker, grace_secs, notifications, endpoint, trusted_proxies, listen } = ctx;
     let addr = peer;
     // Check if IP is locked out (a local peer never is, board #440).
     if let Some(ip) = peer.tracked_ip() {
@@ -645,7 +655,7 @@ where
                             // cipher ready. We enqueue it first, then the
                             // auth response.
                             let _ = out_tx.send(Outbound::InitCipher(HalfCipher::new(&send_key)));
-                            let mut result = serde_json::json!({"authenticated":true,"machine_id":*machine_id,"hostname":&hostname,"e2e":e2e_version,"build":crate::build_info::json(),"caps":super::login_caps(true),"lockout":trusted_proxies.describe(),"listen":*listen});
+                            let mut result = serde_json::json!({"authenticated":true,"machine_id":*machine_id,"hostname":&hostname,"e2e":e2e_version,"build":crate::build_info::json(),"caps":super::login_caps(true),"lockout":trusted_proxies.describe(),"listen":*listen,"keys":keys_word().await});
                             if peer == Peer::Local { result["endpoint"] = (*endpoint).clone(); }
                             let resp = serde_json::to_string(&serde_json::json!({ "result": result })).unwrap();
                             let _ = out_tx.send(Outbound::Encrypted(resp));
@@ -676,7 +686,7 @@ where
                         // `lockout` (board #441): how THIS process keys the auth
                         // lockout, which `tmm gateway status` shows instead of
                         // guessing from a config file that may be newer.
-                        let mut answer = serde_json::json!({ "authenticated": true, "machine_id": *machine_id, "hostname": &hostname, "build": crate::build_info::json(), "caps": super::login_caps(peer == Peer::Local), "lockout": trusted_proxies.describe(), "listen": *listen });
+                        let mut answer = serde_json::json!({ "authenticated": true, "machine_id": *machine_id, "hostname": &hostname, "build": crate::build_info::json(), "caps": super::login_caps(peer == Peer::Local), "lockout": trusted_proxies.describe(), "listen": *listen, "keys": keys_word().await });
                         // Only a LOCAL login, and only once it succeeded, is
                         // told which gateway it reached (board #440).
                         if peer == Peer::Local { answer["endpoint"] = (*endpoint).clone(); }
@@ -717,7 +727,7 @@ where
                 let subs_c = subs.clone();
                 let tracker_c = resize_tracker.clone();
                 let out_tx_c = out_tx.clone();
-                let token_c = token.clone();
+                let doors_c = doors.clone();
                 let notifications_c = notifications.clone();
                 tokio::spawn(async move {
                     // Every handler below that touches SQLite, spawns tmux, or
@@ -779,7 +789,7 @@ where
                                 }
                             }).await.unwrap_or_else(|e| Response::err(None, ERR_INTERNAL, format!("task panic: {}", e)))
                         }
-                        _ => tokio::task::spawn_blocking(move || handle_request(&req, &token_c))
+                        _ => tokio::task::spawn_blocking(move || handle_request(&req, &doors_c))
                             .await
                             .unwrap_or_else(|e| Response::err(None, ERR_INTERNAL, format!("task panic: {}", e))),
                     };
@@ -1076,6 +1086,7 @@ mod local_peer_tests {
     fn ctx(tracker: AuthTracker) -> ConnContext {
         ConnContext {
             token: Arc::new("tok-440".into()),
+            doors: Arc::new(crate::server::keys::test_doors()),
             machine_id: Arc::new("m-440".into()),
             auth_tracker: tracker,
             resize_tracker: Arc::new(std::sync::Mutex::new(Default::default())),

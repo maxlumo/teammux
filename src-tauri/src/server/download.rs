@@ -52,25 +52,25 @@ fn mac_input(stream: bool, path: &str, exp: u64) -> String {
 /// window `[off, off + len)` signed with it. It never verifies as a download or a stream, and
 /// neither of those verifies as it. Minted only by `fs_download_url { motion: true }` after
 /// the server's own detection; the client never names the offsets.
-fn motion_mac(token: &str, path: &str, exp: u64, off: u64, len: u64) -> Hmac<Sha256> {
-    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(token.as_bytes()).unwrap();
+fn motion_mac(key: &[u8], path: &str, exp: u64, off: u64, len: u64) -> Hmac<Sha256> {
+    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(key).unwrap();
     mac.update(format!("dl:motion:{path}:{exp}:{off}:{len}").as_bytes());
     mac
 }
 
-pub(super) fn sign_motion(token: &str, path: &str, exp: u64, off: u64, len: u64) -> String {
-    hex::encode(motion_mac(token, path, exp, off, len).finalize().into_bytes())
+pub(super) fn sign_motion(key: &[u8], path: &str, exp: u64, off: u64, len: u64) -> String {
+    hex::encode(motion_mac(key, path, exp, off, len).finalize().into_bytes())
 }
 
-fn verify_motion(token: &str, path: &str, exp: u64, off: u64, len: u64, sig: &str) -> bool {
+fn verify_motion(key: &[u8], path: &str, exp: u64, off: u64, len: u64, sig: &str) -> bool {
     let now = unix_now();
     if exp < now || exp > now + DL_STREAM_TTL_SECS { return false; }
     let Ok(sig_bytes) = hex::decode(sig) else { return false };
-    motion_mac(token, path, exp, off, len).verify_slice(&sig_bytes).is_ok()
+    motion_mac(key, path, exp, off, len).verify_slice(&sig_bytes).is_ok()
 }
 
-pub(super) fn sign_download(token: &str, stream: bool, path: &str, exp: u64) -> String {
-    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(token.as_bytes()).unwrap();
+pub(super) fn sign_download(key: &[u8], stream: bool, path: &str, exp: u64) -> String {
+    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(key).unwrap();
     mac.update(mac_input(stream, path, exp).as_bytes());
     hex::encode(mac.finalize().into_bytes())
 }
@@ -81,13 +81,13 @@ pub(super) fn sign_download(token: &str, stream: bool, path: &str, exp: u64) -> 
 /// `exp` and the mode are bound into the MAC, so a client cannot extend a
 /// URL's life or relabel a download as a stream; each mode has its own
 /// ceiling, and a stream signature verifies only for a path that streams.
-fn verify_download(token: &str, stream: bool, path: &str, exp: u64, sig: &str) -> bool {
+fn verify_download(key: &[u8], stream: bool, path: &str, exp: u64, sig: &str) -> bool {
     let now = unix_now();
     let ttl = if stream { DL_STREAM_TTL_SECS } else { DL_TOKEN_TTL_SECS };
     if exp < now || exp > now + ttl { return false; }
     if stream && !streams(path) { return false; }
     let Ok(sig_bytes) = hex::decode(sig) else { return false };
-    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(token.as_bytes()).unwrap();
+    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(key).unwrap();
     mac.update(mac_input(stream, path, exp).as_bytes());
     mac.verify_slice(&sig_bytes).is_ok()
 }
@@ -205,7 +205,7 @@ pub(super) fn looks_like_dl_request(prelude: &[u8]) -> bool {
     super::dispatch::classify(prelude) == super::dispatch::Route::Download
 }
 
-pub(super) async fn handle_http_download<S>(mut stream: S, addr: SocketAddr, token: Arc<String>)
+pub(super) async fn handle_http_download<S>(mut stream: S, addr: SocketAddr, doors: Arc<super::keys::DoorKeys>)
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send,
 {
@@ -253,7 +253,7 @@ where
     let scope_at = url_part.match_indices("/dl/s/").map(|(i, _)| i + "/dl/s/".len())
         .find(|&at| parse_scope(&url_part[at..]).is_some());
     if let Some(at) = scope_at {
-        serve_scope(&mut stream, addr, &token, &url_part[at..], &req).await;
+        serve_scope(&mut stream, addr, &doors.scope, &url_part[at..], &req).await;
         return;
     }
     let query = match url_part.find("/dl?") {
@@ -280,8 +280,8 @@ where
         },
     };
     let verified = match window {
-        Some((off, len)) => verify_motion(&token, &path, exp, off, len, sig),
-        None => verify_download(&token, as_stream, &path, exp, sig),
+        Some((off, len)) => verify_motion(&doors.dl, &path, exp, off, len, sig),
+        None => verify_download(&doors.dl, as_stream, &path, exp, sig),
     };
 
     if !verified {
@@ -453,11 +453,11 @@ where
 // followed, and served from that one verified handle. Only subresource types
 // are served, never a document or a script.
 //
-// Domain separation: the scope MAC is keyed by HMAC(token, SCOPE_LABEL), not by
-// the token. A scope tag and a download/stream tag are HMACs under different
-// keys, so no choice of path or root makes one verify as the other (a legacy
-// path may itself begin with "scope:"). The legacy inputs are unchanged.
-const SCOPE_LABEL: &[u8] = b"tmm-dl-scope-v1";
+// Domain separation: the scope MAC is keyed by K_scope and a download/stream
+// tag by K_dl, two labelled subkeys of the gateway's K (`keys::DoorKeys`, board
+// #234; before it, HMAC(token, "tmm-dl-scope-v1") and the token). Under
+// different keys no choice of path or root makes one verify as the other (a
+// legacy path may itself begin with "scope:"). The MAC inputs are unchanged.
 
 /// What a scope response adds to the shared headers: no sniffing, no
 /// Referer carrying the cap, and a sandboxing CSP, so a DOCUMENT made from a
@@ -466,11 +466,8 @@ const SCOPE_LABEL: &[u8] = b"tmm-dl-scope-v1";
 /// <link> subresource ignores the CSP header.
 const SCOPE_HEADERS: &str = "X-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: sandbox; default-src 'none'; style-src 'unsafe-inline'\r\n";
 
-fn scope_mac(token: &str, exp: u64, dev: u64, ino: u64, root: &str) -> Hmac<Sha256> {
-    let mut key = <Hmac<Sha256> as Mac>::new_from_slice(token.as_bytes()).unwrap();
-    key.update(SCOPE_LABEL);
-    let key = key.finalize().into_bytes();
-    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(&key).unwrap();
+fn scope_mac(key: &[u8], exp: u64, dev: u64, ino: u64, root: &str) -> Hmac<Sha256> {
+    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(key).unwrap();
     // NUL-separated: exp, dev and ino are decimal digits, and a root holds no
     // NUL (refused at mint and at verify), so no field runs into another.
     mac.update(b"v1\0");
@@ -484,30 +481,30 @@ fn scope_mac(token: &str, exp: u64, dev: u64, ino: u64, root: &str) -> Hmac<Sha2
     mac
 }
 
-pub(super) fn sign_scope(token: &str, exp: u64, dev: u64, ino: u64, root: &str) -> String {
-    hex::encode(scope_mac(token, exp, dev, ino, root).finalize().into_bytes())
+pub(super) fn sign_scope(key: &[u8], exp: u64, dev: u64, ino: u64, root: &str) -> String {
+    hex::encode(scope_mac(key, exp, dev, ino, root).finalize().into_bytes())
 }
 
-fn verify_scope(token: &str, exp: u64, dev: u64, ino: u64, root: &str, sig: &str) -> bool {
+fn verify_scope(key: &[u8], exp: u64, dev: u64, ino: u64, root: &str, sig: &str) -> bool {
     let now = unix_now();
     if exp < now || exp > now + DL_STREAM_TTL_SECS { return false; }
     if !root.starts_with('/') || root.contains('\0') { return false; }
     let Ok(sig_bytes) = hex::decode(sig) else { return false };
-    scope_mac(token, exp, dev, ino, root).verify_slice(&sig_bytes).is_ok()
+    scope_mac(key, exp, dev, ino, root).verify_slice(&sig_bytes).is_ok()
 }
 
 /// Mint a scope base for `root` (already derived and canonicalized by the
 /// caller) at `dir` (segments of the HTML's directory below the root). The
 /// root is pinned by the (dev, ino) of the directory itself, not following a
 /// symlink.
-pub(super) fn scope_base(token: &str, root: &str, dir: &[String]) -> Result<String, String> {
-    scope_base_for(token, root, dir, None)
+pub(super) fn scope_base(key: &[u8], root: &str, dir: &[String]) -> Result<String, String> {
+    scope_base_for(key, root, dir, None)
 }
 
 /// `scope_base` ending no later than `deadline` (unix seconds; board #112, leader note 15 F5: a
 /// page revision's cap ends at the revision's collection instant, an absolute time, whenever it
 /// is minted); the door's own lifetime from now is the ceiling.
-pub(super) fn scope_base_for(token: &str, root: &str, dir: &[String], deadline: Option<u64>) -> Result<String, String> {
+pub(super) fn scope_base_for(key: &[u8], root: &str, dir: &[String], deadline: Option<u64>) -> Result<String, String> {
     use base64::Engine;
     #[cfg(unix)]
     use std::os::unix::fs::MetadataExt;
@@ -520,7 +517,7 @@ pub(super) fn scope_base_for(token: &str, root: &str, dir: &[String], deadline: 
     let (dev, ino) = (0u64, 0u64);
     let door = unix_now() + DL_STREAM_TTL_SECS;
     let exp = deadline.map_or(door, |d| d.min(door));
-    let sig = sign_scope(token, exp, dev, ino, root);
+    let sig = sign_scope(key, exp, dev, ino, root);
     let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(root.as_bytes());
     let mut out = format!("/dl/s/{exp}/{dev}.{ino}/{sig}/{b64}/");
     for seg in dir {
@@ -627,7 +624,7 @@ fn open_in_scope(_root: &str, _dev: u64, _ino: u64, _segs: &[String]) -> Result<
 
 /// Serve one scope request. Nothing here logs the request target: a cap URL
 /// is a bearer, and only the peer address appears in the reject line.
-async fn serve_scope<S>(stream: &mut S, addr: SocketAddr, token: &str, after: &str, req: &str)
+async fn serve_scope<S>(stream: &mut S, addr: SocketAddr, key: &[u8], after: &str, req: &str)
 where
     S: tokio::io::AsyncWrite + Unpin,
 {
@@ -638,7 +635,7 @@ where
         let _ = stream.flush().await;
     }
     let Some(r) = parse_scope(after) else { return status(stream, 403).await };
-    if !verify_scope(token, r.exp, r.dev, r.ino, &r.root, &r.sig) {
+    if !verify_scope(key, r.exp, r.dev, r.ino, &r.root, &r.sig) {
         eprintln!("🚫 scope request rejected for {} (invalid sig)", addr);
         return status(stream, 403).await;
     }
@@ -687,6 +684,26 @@ mod motion_tests;
 mod tests {
     use super::*;
 
+    /// Board #234: `/dl`, its motion window and the scope door are keyed by K's labelled
+    /// subkeys (`keys::DoorKeys`): a tag made under the token's bytes (as before #234), under K
+    /// itself, or under another door's subkey never verifies at a door.
+    #[test]
+    fn the_download_doors_verify_only_under_their_own_subkey_of_k() {
+        let k = [7u8; 32];
+        let d = crate::server::keys::DoorKeys::from_key(&k);
+        let exp = unix_now() + 30;
+        assert!(verify_download(&d.dl, false, "/a/b.txt", exp, &sign_download(&d.dl, false, "/a/b.txt", exp)));
+        assert!(verify_motion(&d.dl, "/a/v.jpg", exp, 5, 9, &sign_motion(&d.dl, "/a/v.jpg", exp, 5, 9)));
+        assert!(verify_scope(&d.scope, exp, 1, 2, "/r", &sign_scope(&d.scope, exp, 1, 2, "/r")));
+        for (what, wrong) in [("the token", &b"tok"[..]), ("K itself", &k[..]), ("the scope key", &d.scope[..]), ("the upload key", &d.upload[..])] {
+            assert!(!verify_download(&d.dl, false, "/a/b.txt", exp, &sign_download(wrong, false, "/a/b.txt", exp)), "/dl under {what}");
+            assert!(!verify_motion(&d.dl, "/a/v.jpg", exp, 5, 9, &sign_motion(wrong, "/a/v.jpg", exp, 5, 9)), "motion under {what}");
+        }
+        for (what, wrong) in [("the token", &b"tok"[..]), ("K itself", &k[..]), ("the dl key", &d.dl[..]), ("the upload key", &d.upload[..])] {
+            assert!(!verify_scope(&d.scope, exp, 1, 2, "/r", &sign_scope(wrong, exp, 1, 2, "/r")), "scope under {what}");
+        }
+    }
+
     /// Board #112 (leader note 15, F5): a cap minted for a page revision ends at the revision's
     /// own collection instant, an ABSOLUTE deadline: minted late (after a slow read) it does not
     /// end later; with no deadline it is the door's lifetime from now.
@@ -697,12 +714,12 @@ mod tests {
         let root = root.canonicalize().unwrap().to_string_lossy().into_owned();
         let exp = |base: &str| base.trim_start_matches("/dl/s/").split('/').next().unwrap().parse::<u64>().unwrap();
         let deadline = unix_now() + 90;
-        let a = scope_base_for("tok", &root, &["d".into()], Some(deadline)).unwrap();
+        let a = scope_base_for(&crate::server::keys::test_doors().scope, &root, &["d".into()], Some(deadline)).unwrap();
         assert_eq!(exp(&a), deadline, "the deadline itself, not a lifetime from now");
         let far = unix_now() + DL_STREAM_TTL_SECS + 1000;
-        let b = scope_base_for("tok", &root, &["d".into()], Some(far)).unwrap();
+        let b = scope_base_for(&crate::server::keys::test_doors().scope, &root, &["d".into()], Some(far)).unwrap();
         assert!(exp(&b) <= unix_now() + DL_STREAM_TTL_SECS, "never past the door's own lifetime");
-        let c = scope_base_for("tok", &root, &["d".into()], None).unwrap();
+        let c = scope_base_for(&crate::server::keys::test_doors().scope, &root, &["d".into()], None).unwrap();
         assert!(exp(&c) >= unix_now() + DL_STREAM_TTL_SECS - 2, "no deadline: the door's lifetime");
     }
 
@@ -720,7 +737,7 @@ mod tests {
         let ms = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() % 1000;
         crate::test_wait::until("the clock in the first half of a second", std::time::Duration::from_secs(2), || ms() <= 500);
         let now = unix_now();
-        let ok = |exp: u64| verify_scope("tok", exp, dev, ino, &root, &sign_scope("tok", exp, dev, ino, &root));
+        let ok = |exp: u64| verify_scope(&crate::server::keys::test_doors().scope, exp, dev, ino, &root, &sign_scope(&crate::server::keys::test_doors().scope, exp, dev, ino, &root));
         assert!(ok(now), "exp = now: accepted for the rest of this second");
         assert!(!ok(now - 1), "exp = the second before: refused");
     }
@@ -854,25 +871,25 @@ mod tests {
     #[test]
     fn download_signature_verifies_only_the_exact_mac() {
         let exp = download_expiry(false);
-        let sig = sign_download("tok", false, "/a/b.txt", exp);
-        assert!(verify_download("tok", false, "/a/b.txt", exp, &sig));
+        let sig = sign_download(&crate::server::keys::test_doors().dl, false, "/a/b.txt", exp);
+        assert!(verify_download(&crate::server::keys::test_doors().dl, false, "/a/b.txt", exp, &sig));
         // Any change to the signed tuple, or to the signature, is rejected.
-        assert!(!verify_download("tok", false, "/a/c.txt", exp, &sig), "path is bound");
-        assert!(!verify_download("tok", false, "/a/b.txt", exp + 1, &sig), "exp is bound: a client cannot extend a URL's life");
-        assert!(!verify_download("other", false, "/a/b.txt", exp, &sig), "token is bound");
+        assert!(!verify_download(&crate::server::keys::test_doors().dl, false, "/a/c.txt", exp, &sig), "path is bound");
+        assert!(!verify_download(&crate::server::keys::test_doors().dl, false, "/a/b.txt", exp + 1, &sig), "exp is bound: a client cannot extend a URL's life");
+        assert!(!verify_download(&crate::server::keys::DoorKeys::from_key(b"other").dl, false, "/a/b.txt", exp, &sig), "token is bound");
         let mut flipped = sig.clone();
         flipped.replace_range(0..1, if sig.starts_with('0') { "1" } else { "0" });
-        assert!(!verify_download("tok", false, "/a/b.txt", exp, &flipped));
+        assert!(!verify_download(&crate::server::keys::test_doors().dl, false, "/a/b.txt", exp, &flipped));
         // Not hex, wrong length, empty: rejected without panicking.
-        assert!(!verify_download("tok", false, "/a/b.txt", exp, "zz"));
-        assert!(!verify_download("tok", false, "/a/b.txt", exp, &sig[..10]));
-        assert!(!verify_download("tok", false, "/a/b.txt", exp, ""));
+        assert!(!verify_download(&crate::server::keys::test_doors().dl, false, "/a/b.txt", exp, "zz"));
+        assert!(!verify_download(&crate::server::keys::test_doors().dl, false, "/a/b.txt", exp, &sig[..10]));
+        assert!(!verify_download(&crate::server::keys::test_doors().dl, false, "/a/b.txt", exp, ""));
         // Expired.
         let gone = unix_now() - 1;
-        assert!(!verify_download("tok", false, "/a/b.txt", gone, &sign_download("tok", false, "/a/b.txt", gone)));
+        assert!(!verify_download(&crate::server::keys::test_doors().dl, false, "/a/b.txt", gone, &sign_download(&crate::server::keys::test_doors().dl, false, "/a/b.txt", gone)));
         // A download signature never outlives its minute, however it is labelled.
         let long = unix_now() + DL_TOKEN_TTL_SECS + 5;
-        assert!(!verify_download("tok", false, "/a/b.txt", long, &sign_download("tok", false, "/a/b.txt", long)));
+        assert!(!verify_download(&crate::server::keys::test_doors().dl, false, "/a/b.txt", long, &sign_download(&crate::server::keys::test_doors().dl, false, "/a/b.txt", long)));
     }
 
     #[test]
@@ -885,28 +902,28 @@ mod tests {
         assert!(dl >= now + DL_TOKEN_TTL_SECS && dl <= now + DL_TOKEN_TTL_SECS + 1);
         assert!(st >= now + DL_STREAM_TTL_SECS && st <= now + DL_STREAM_TTL_SECS + 1);
         assert_eq!(DL_STREAM_TTL_SECS, 4 * 3600, "a leaked URL replays for at most one film");
-        let sig = sign_download("tok", true, "/v.mp4", st);
-        assert!(verify_download("tok", true, "/v.mp4", st, &sig));
+        let sig = sign_download(&crate::server::keys::test_doors().dl, true, "/v.mp4", st);
+        assert!(verify_download(&crate::server::keys::test_doors().dl, true, "/v.mp4", st, &sig));
         // The mode is in the MAC: the same tuple signed as a download is not a stream, and vice versa.
-        assert_ne!(sig, sign_download("tok", false, "/v.mp4", st));
-        assert!(!verify_download("tok", false, "/v.mp4", st, &sig), "a stream signature does not verify as a download");
-        assert!(!verify_download("tok", true, "/v.mp4", dl, &sign_download("tok", false, "/v.mp4", dl)), "a download signature does not verify as a stream");
+        assert_ne!(sig, sign_download(&crate::server::keys::test_doors().dl, false, "/v.mp4", st));
+        assert!(!verify_download(&crate::server::keys::test_doors().dl, false, "/v.mp4", st, &sig), "a stream signature does not verify as a download");
+        assert!(!verify_download(&crate::server::keys::test_doors().dl, true, "/v.mp4", dl, &sign_download(&crate::server::keys::test_doors().dl, false, "/v.mp4", dl)), "a download signature does not verify as a stream");
         // Board #416: audio streams under the same rule, every extension of the table and nothing else.
         for name in ["/a/song.mp3", "/a/memo.m4a", "/a/voice.aac", "/a/take.ogg", "/a/take.oga", "/a/clip.opus", "/a/beep.wav", "/a/lossless.flac", "/a/clip.weba"] {
             assert!(streams(name), "{name}");
-            assert!(verify_download("tok", true, name, st, &sign_download("tok", true, name, st)), "{name}");
-            assert!(!verify_download("tok", false, name, st, &sign_download("tok", true, name, st)), "{name}: the mode stays in the MAC");
+            assert!(verify_download(&crate::server::keys::test_doors().dl, true, name, st, &sign_download(&crate::server::keys::test_doors().dl, true, name, st)), "{name}");
+            assert!(!verify_download(&crate::server::keys::test_doors().dl, false, name, st, &sign_download(&crate::server::keys::test_doors().dl, true, name, st)), "{name}: the mode stays in the MAC");
         }
         assert!(!streams("/a/playlist.m3u") && !streams("/a/song.mp3.txt") && !streams("/a/cover.jpg"), "a lookalike or a picture does not get the long life");
         // A stream signature over a non-media path is refused even when the MAC is right.
-        let env = sign_download("tok", true, "/srv/.env", st);
+        let env = sign_download(&crate::server::keys::test_doors().dl, true, "/srv/.env", st);
         assert!(!streams("/srv/.env"));
-        assert!(!verify_download("tok", true, "/srv/.env", st, &env), "the long life is for media elements only");
-        assert!(!verify_download("tok", true, "/srv/index.html", st, &sign_download("tok", true, "/srv/index.html", st)));
-        assert!(!verify_download("tok", true, "/shot.png", st, &sign_download("tok", true, "/shot.png", st)), "images arrive as bytes; they do not stream");
+        assert!(!verify_download(&crate::server::keys::test_doors().dl, true, "/srv/.env", st, &env), "the long life is for media elements only");
+        assert!(!verify_download(&crate::server::keys::test_doors().dl, true, "/srv/index.html", st, &sign_download(&crate::server::keys::test_doors().dl, true, "/srv/index.html", st)));
+        assert!(!verify_download(&crate::server::keys::test_doors().dl, true, "/shot.png", st, &sign_download(&crate::server::keys::test_doors().dl, true, "/shot.png", st)), "images arrive as bytes; they do not stream");
         // Even a correctly signed expiry beyond the ceiling is refused.
         let far = now + DL_STREAM_TTL_SECS + 60;
-        assert!(!verify_download("tok", true, "/v.mp4", far, &sign_download("tok", true, "/v.mp4", far)));
+        assert!(!verify_download(&crate::server::keys::test_doors().dl, true, "/v.mp4", far, &sign_download(&crate::server::keys::test_doors().dl, true, "/v.mp4", far)));
     }
 
     // ── The scope mode (board #433) ─────────────────────────────────────
@@ -926,19 +943,19 @@ mod tests {
     #[test]
     fn a_scope_signature_verifies_for_its_own_fields_only() {
         let exp = unix_now() + 60;
-        let sig = sign_scope("tok", exp, 7, 9, "/tmp/r:1700000000");
-        assert!(verify_scope("tok", exp, 7, 9, "/tmp/r:1700000000", &sig), "a root with colons is just a root");
-        assert!(!verify_scope("tok", exp + 1, 7, 9, "/tmp/r:1700000000", &sig), "exp");
-        assert!(!verify_scope("tok", exp, 8, 9, "/tmp/r:1700000000", &sig), "dev");
-        assert!(!verify_scope("tok", exp, 7, 10, "/tmp/r:1700000000", &sig), "ino");
-        assert!(!verify_scope("tok", exp, 7, 9, "/tmp/r", &sig), "root");
-        assert!(!verify_scope("other", exp, 7, 9, "/tmp/r:1700000000", &sig), "token");
-        assert!(!verify_scope("tok", exp, 7, 9, "/tmp/r:1700000000", ""), "no signature");
-        assert!(!verify_scope("tok", exp, 7, 9, "relative", &sign_scope("tok", exp, 7, 9, "relative")), "a relative root");
+        let sig = sign_scope(&crate::server::keys::test_doors().scope, exp, 7, 9, "/tmp/r:1700000000");
+        assert!(verify_scope(&crate::server::keys::test_doors().scope, exp, 7, 9, "/tmp/r:1700000000", &sig), "a root with colons is just a root");
+        assert!(!verify_scope(&crate::server::keys::test_doors().scope, exp + 1, 7, 9, "/tmp/r:1700000000", &sig), "exp");
+        assert!(!verify_scope(&crate::server::keys::test_doors().scope, exp, 8, 9, "/tmp/r:1700000000", &sig), "dev");
+        assert!(!verify_scope(&crate::server::keys::test_doors().scope, exp, 7, 10, "/tmp/r:1700000000", &sig), "ino");
+        assert!(!verify_scope(&crate::server::keys::test_doors().scope, exp, 7, 9, "/tmp/r", &sig), "root");
+        assert!(!verify_scope(&crate::server::keys::DoorKeys::from_key(b"other").scope, exp, 7, 9, "/tmp/r:1700000000", &sig), "token");
+        assert!(!verify_scope(&crate::server::keys::test_doors().scope, exp, 7, 9, "/tmp/r:1700000000", ""), "no signature");
+        assert!(!verify_scope(&crate::server::keys::test_doors().scope, exp, 7, 9, "relative", &sign_scope(&crate::server::keys::test_doors().scope, exp, 7, 9, "relative")), "a relative root");
         let past = unix_now() - 1;
-        assert!(!verify_scope("tok", past, 7, 9, "/r", &sign_scope("tok", past, 7, 9, "/r")), "expired");
+        assert!(!verify_scope(&crate::server::keys::test_doors().scope, past, 7, 9, "/r", &sign_scope(&crate::server::keys::test_doors().scope, past, 7, 9, "/r")), "expired");
         let far = unix_now() + DL_STREAM_TTL_SECS + 60;
-        assert!(!verify_scope("tok", far, 7, 9, "/r", &sign_scope("tok", far, 7, 9, "/r")), "past the ceiling");
+        assert!(!verify_scope(&crate::server::keys::test_doors().scope, far, 7, 9, "/r", &sign_scope(&crate::server::keys::test_doors().scope, far, 7, 9, "/r")), "past the ceiling");
     }
 
     /// #433 review: a legacy download path may itself begin with "scope:".
@@ -950,7 +967,7 @@ mod tests {
         // K = HMAC-SHA256("tok", "tmm-dl-scope-v1"),
         // tag = HMAC-SHA256(K, "v1\0" 1700000000 "\0" 7 "\0" 9 "\0" "/tmp/r").
         // The token itself never keys a scope tag (#433 review P1).
-        assert_eq!(sign_scope("tok", 1_700_000_000, 7, 9, "/tmp/r"),
+        assert_eq!(sign_scope(&crate::server::keys::test_doors().scope, 1_700_000_000, 7, 9, "/tmp/r"),
             "d43b1121ba82ccbbe999bb4a3733a43cff1409e27034173fdb1ff2d4cf7cb7dd");
     }
 
@@ -965,14 +982,14 @@ mod tests {
         let crafted = format!("scope:{e}:{d}:{i}:/tmp/r");
         let root = format!("/tmp/r:{e}");
         assert_eq!(mac_input(false, &crafted, e), format!("dl:scope:{e}:{d}:{i}:{root}"), "the counterexample's two inputs are the same text");
-        let download = sign_download("tok", false, &crafted, e);
-        assert!(!verify_scope("tok", e, d, i, &root, &download), "a crafted download tag is no scope tag");
-        let scope = sign_scope("tok", e, d, i, &root);
-        assert!(!verify_download("tok", false, &crafted, e, &scope), "a scope tag is no download tag");
-        assert!(!verify_download("tok", true, "/tmp/r/v.mp4", e, &scope), "nor a stream tag");
-        let stream = sign_download("tok", true, "/tmp/r/v.mp4", e);
-        assert!(!verify_scope("tok", e, d, i, "/tmp/r/v.mp4", &stream), "a stream tag is no scope tag");
-        assert!(!verify_scope("tok", e, d, i, "/tmp/r", &sign_download("tok", false, "/tmp/r", e)), "nor a plain download tag");
+        let download = sign_download(&crate::server::keys::test_doors().dl, false, &crafted, e);
+        assert!(!verify_scope(&crate::server::keys::test_doors().scope, e, d, i, &root, &download), "a crafted download tag is no scope tag");
+        let scope = sign_scope(&crate::server::keys::test_doors().scope, e, d, i, &root);
+        assert!(!verify_download(&crate::server::keys::test_doors().dl, false, &crafted, e, &scope), "a scope tag is no download tag");
+        assert!(!verify_download(&crate::server::keys::test_doors().dl, true, "/tmp/r/v.mp4", e, &scope), "nor a stream tag");
+        let stream = sign_download(&crate::server::keys::test_doors().dl, true, "/tmp/r/v.mp4", e);
+        assert!(!verify_scope(&crate::server::keys::test_doors().scope, e, d, i, "/tmp/r/v.mp4", &stream), "a stream tag is no scope tag");
+        assert!(!verify_scope(&crate::server::keys::test_doors().scope, e, d, i, "/tmp/r", &sign_download(&crate::server::keys::test_doors().dl, false, "/tmp/r", e)), "nor a plain download tag");
     }
 
     #[test]
@@ -1056,12 +1073,12 @@ mod tests {
         std::fs::write(root.join("a.css"), "body{color:red}").unwrap();
         std::fs::write(root.join("p.html"), "<script>x</script>").unwrap();
         let r = root.to_string_lossy().to_string();
-        let base = scope_base("tok", &r, &[]).unwrap();
+        let base = scope_base(&crate::server::keys::test_doors().scope, &r, &[]).unwrap();
         let after = |name: &str| format!("{}{name}", base.strip_prefix("/dl/s/").unwrap());
         let ask = |after: String, extra: &'static str| async move {
             let (mut client, mut server) = tokio::io::duplex(1 << 16);
             let req = format!("GET /dl/s/{after} HTTP/1.1\r\nHost: h\r\n{extra}\r\n");
-            serve_scope(&mut server, "127.0.0.1:1".parse().unwrap(), "tok", &after, &req).await;
+            serve_scope(&mut server, "127.0.0.1:1".parse().unwrap(), &crate::server::keys::test_doors().scope, &after, &req).await;
             drop(server);
             let mut out = String::new();
             client.read_to_string(&mut out).await.unwrap();
@@ -1102,12 +1119,12 @@ mod tests {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let root = scope_dir("crlf");
         let r = root.to_string_lossy().to_string();
-        let base = scope_base("tok", &r, &[]).unwrap();
+        let base = scope_base(&crate::server::keys::test_doors().scope, &r, &[]).unwrap();
         async fn ask(target: String, extra: &str) -> (String, String) {
             let (mut client, server) = tokio::io::duplex(1 << 16);
             let req = format!("GET {target} HTTP/1.1\r\nHost: h\r\n{extra}\r\n");
             client.write_all(req.as_bytes()).await.unwrap();
-            handle_http_download(server, "127.0.0.1:1".parse().unwrap(), Arc::new("tok".into())).await;
+            handle_http_download(server, "127.0.0.1:1".parse().unwrap(), Arc::new(crate::server::keys::test_doors())).await;
             let mut out = String::new();
             client.read_to_string(&mut out).await.unwrap();
             let (head, body) = out.split_once("\r\n\r\n").unwrap_or((&out, ""));
@@ -1118,7 +1135,7 @@ mod tests {
             let scope = format!("{base}{}", urlencoding::encode(name));
             let path = root.join(name).to_string_lossy().to_string();
             let exp = unix_now() + 50;
-            let legacy = format!("/dl?path={}&exp={exp}&sig={}", urlencoding::encode(&path), sign_download("tok", false, &path, exp));
+            let legacy = format!("/dl?path={}&exp={exp}&sig={}", urlencoding::encode(&path), sign_download(&crate::server::keys::test_doors().dl, false, &path, exp));
             for (target, is_scope) in [(scope, true), (legacy, false)] {
                 for (range, status, body) in [("", "200 OK", "body{color:red}"), ("Range: bytes=5-9\r\n", "206 Partial Content", "color")] {
                     let (head, got) = ask(target.clone(), range).await;
@@ -1151,13 +1168,13 @@ mod tests {
         std::fs::write(root.join("css/a.css"), "body{}").unwrap();
         std::fs::write(root.join("d.png/x.html"), "<script>x</script>").unwrap();
         std::fs::write(root.join("x.css/p.png"), "png").unwrap();
-        let base = scope_base("tok", &root.to_string_lossy(), &[]).unwrap();
+        let base = scope_base(&crate::server::keys::test_doors().scope, &root.to_string_lossy(), &[]).unwrap();
         let ask = |rest: &str| {
             let after = format!("{}{rest}", base.strip_prefix("/dl/s/").unwrap());
             async move {
                 let (mut client, mut server) = tokio::io::duplex(1 << 16);
                 let req = format!("GET /dl/s/{after} HTTP/1.1\r\nHost: h\r\n\r\n");
-                serve_scope(&mut server, "127.0.0.1:1".parse().unwrap(), "tok", &after, &req).await;
+                serve_scope(&mut server, "127.0.0.1:1".parse().unwrap(), &crate::server::keys::test_doors().scope, &after, &req).await;
                 drop(server);
                 let mut out = String::new();
                 client.read_to_string(&mut out).await.unwrap();
@@ -1180,11 +1197,11 @@ mod tests {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let root = scope_dir("nested");
         std::fs::write(root.join("a.css"), "body{}").unwrap();
-        let base = scope_base("tok", &root.to_string_lossy(), &[]).unwrap();
+        let base = scope_base(&crate::server::keys::test_doors().scope, &root.to_string_lossy(), &[]).unwrap();
         async fn get(target: &str) -> String {
             let (mut client, server) = tokio::io::duplex(1 << 16);
             client.write_all(format!("GET {target} HTTP/1.1\r\nHost: h\r\n\r\n").as_bytes()).await.unwrap();
-            handle_http_download(server, "127.0.0.1:1".parse().unwrap(), Arc::new("tok".into())).await;
+            handle_http_download(server, "127.0.0.1:1".parse().unwrap(), Arc::new(crate::server::keys::test_doors())).await;
             let mut out = String::new();
             client.read_to_string(&mut out).await.unwrap();
             out
@@ -1197,7 +1214,7 @@ mod tests {
         // legacy /dl answers it; the prefix's /dl/s/ is not a scope request.
         let path = root.join("a.css").to_string_lossy().to_string();
         let exp = unix_now() + 50;
-        let legacy = format!("/dl?path={}&exp={exp}&sig={}", urlencoding::encode(&path), sign_download("tok", false, &path, exp));
+        let legacy = format!("/dl?path={}&exp={exp}&sig={}", urlencoding::encode(&path), sign_download(&crate::server::keys::test_doors().dl, false, &path, exp));
         for prefix in ["", "/dl/s/proxy", "/x/dl/s/1/dl/s/proxy"] {
             let out = get(&format!("{prefix}{legacy}")).await;
             assert!(out.starts_with("HTTP/1.1 200 OK\r\n") && out.ends_with("body{}"), "{prefix}: {out}");

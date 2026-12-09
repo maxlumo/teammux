@@ -26,7 +26,7 @@ async fn get(target: &str, extra: &str) -> (String, Vec<u8>) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let (mut client, server) = tokio::io::duplex(1 << 16);
     client.write_all(format!("GET {target} HTTP/1.1\r\nHost: h\r\n{extra}\r\n").as_bytes()).await.unwrap();
-    handle_http_download(server, "127.0.0.1:1".parse().unwrap(), Arc::new("tok".into())).await;
+    handle_http_download(server, "127.0.0.1:1".parse().unwrap(), Arc::new(crate::server::keys::test_doors())).await;
     let mut out = Vec::new();
     client.read_to_end(&mut out).await.unwrap();
     let at = out.windows(4).position(|w| w == b"\r\n\r\n").unwrap_or(out.len());
@@ -40,7 +40,7 @@ const VIDEO: &[u8] = b"\0\0\0\x18ftypmp42\0\0\0\0mp42isom0123456789";
 async fn the_window_answers_as_its_own_mp4_with_ranges_relative_to_it() {
     let (path, off) = photo("window");
     let exp = unix_now() + 3600;
-    let target = url(&path, exp, off, 34, &sign_motion("tok", &path, exp, off, 34));
+    let target = url(&path, exp, off, 34, &sign_motion(&crate::server::keys::test_doors().dl, &path, exp, off, 34));
     let (head, body) = get(&target, "").await;
     assert!(head.starts_with("HTTP/1.1 200 OK\r\n"), "{head}");
     assert!(head.contains("Content-Type: video/mp4\r\n") && head.contains("Content-Length: 34\r\n"), "{head}");
@@ -54,7 +54,7 @@ async fn the_window_answers_as_its_own_mp4_with_ranges_relative_to_it() {
     assert_eq!(body, b"6789", "never a byte past the window");
     let (head, _) = get(&target, "Range: bytes=34-\r\n").await;
     assert!(head.starts_with("HTTP/1.1 416 ") && head.contains("Content-Range: bytes */34\r\n"), "{head}");
-    let (whole, _) = get(&format!("/dl?path={}&exp={}&sig={}", urlencoding::encode(&path), unix_now() + 50, sign_download("tok", false, &path, unix_now() + 50)), "").await;
+    let (whole, _) = get(&format!("/dl?path={}&exp={}&sig={}", urlencoding::encode(&path), unix_now() + 50, sign_download(&crate::server::keys::test_doors().dl, false, &path, unix_now() + 50)), "").await;
     let etag = |h: &str| h.lines().find(|l| l.starts_with("ETag:")).map(str::to_owned);
     let windowed = etag(&get(&target, "").await.0);
     assert!(windowed.is_some() && etag(&whole).is_some());
@@ -65,7 +65,7 @@ async fn the_window_answers_as_its_own_mp4_with_ranges_relative_to_it() {
 async fn the_signature_covers_the_window() {
     let (path, off) = photo("tamper");
     let exp = unix_now() + 3600;
-    let sig = sign_motion("tok", &path, exp, off, 34);
+    let sig = sign_motion(&crate::server::keys::test_doors().dl, &path, exp, off, 34);
     for (o, l) in [(off - 1, 35), (0, 34 + off), (off, 33)] {
         let (head, _) = get(&url(&path, exp, o, l, &sig), "").await;
         assert!(head.starts_with("HTTP/1.1 403 "), "window {o}-{l}: {head}");
@@ -76,15 +76,15 @@ async fn the_signature_covers_the_window() {
 async fn a_motion_signature_is_its_own_mode() {
     let (path, off) = photo("modes");
     let exp = unix_now() + 3600;
-    let motion = sign_motion("tok", &path, exp, off, 34);
-    assert!(!verify_download("tok", true, &path, exp, &motion), "not a stream");
-    assert!(!verify_download("tok", false, &path, exp, &motion), "not a download");
+    let motion = sign_motion(&crate::server::keys::test_doors().dl, &path, exp, off, 34);
+    assert!(!verify_download(&crate::server::keys::test_doors().dl, true, &path, exp, &motion), "not a stream");
+    assert!(!verify_download(&crate::server::keys::test_doors().dl, false, &path, exp, &motion), "not a download");
     let (head, _) = get(&format!("/dl?path={}&exp={exp}&sig={motion}&stream=1", urlencoding::encode(&path)), "").await;
     assert!(head.starts_with("HTTP/1.1 403 "), "{head}");
-    let (head, _) = get(&url(&path, exp, off, 34, &sign_download("tok", true, &path, exp)), "").await;
+    let (head, _) = get(&url(&path, exp, off, 34, &sign_download(&crate::server::keys::test_doors().dl, true, &path, exp)), "").await;
     assert!(head.starts_with("HTTP/1.1 403 "), "a stream signature does not open a window: {head}");
     let late = unix_now() + DL_STREAM_TTL_SECS + 60;
-    let (head, _) = get(&url(&path, late, off, 34, &sign_motion("tok", &path, late, off, 34)), "").await;
+    let (head, _) = get(&url(&path, late, off, 34, &sign_motion(&crate::server::keys::test_doors().dl, &path, late, off, 34)), "").await;
     assert!(head.starts_with("HTTP/1.1 403 "), "the stream ceiling holds: {head}");
 }
 
@@ -92,7 +92,7 @@ async fn a_motion_signature_is_its_own_mode() {
 async fn a_file_changed_since_signing_answers_404_never_other_bytes() {
     let (path, off) = photo("changed");
     let exp = unix_now() + 3600;
-    let target = url(&path, exp, off, 34, &sign_motion("tok", &path, exp, off, 34));
+    let target = url(&path, exp, off, 34, &sign_motion(&crate::server::keys::test_doors().dl, &path, exp, off, 34));
     std::fs::write(&path, crate::fs::motion_fixture(b"").0).unwrap();   // now a 24-byte video at another offset
     let (head, body) = get(&target, "").await;
     assert!(head.starts_with("HTTP/1.1 404 "), "{head}");
@@ -106,7 +106,7 @@ async fn a_file_changed_since_signing_answers_404_never_other_bytes() {
 async fn the_server_finds_the_window_it_signs_and_the_stat_names_it() {
     use super::super::{rpc::handle_request, test_util::req};
     let (path, off) = photo("mint");
-    let r = handle_request(&req("fs_download_url", serde_json::json!({ "path": path, "motion": true })), "tok");
+    let r = handle_request(&req("fs_download_url", serde_json::json!({ "path": path, "motion": true })), &crate::server::keys::test_doors());
     let url = r.result.expect("minted")["url"].as_str().unwrap().to_string();
     assert!(url.contains(&format!("&motion={off}-34")), "{url}");
     let (head, body) = get(&url, "").await;
@@ -119,7 +119,7 @@ async fn the_server_finds_the_window_it_signs_and_the_stat_names_it() {
     let plain = scratch("mint").join("plain.jpg");
     std::fs::write(&plain, crate::fs::motion_fixture(b"").0.split_at(off as usize).0).unwrap();
     let plain = plain.to_string_lossy().into_owned();
-    let r = handle_request(&req("fs_download_url", serde_json::json!({ "path": plain, "motion": true })), "tok");
+    let r = handle_request(&req("fs_download_url", serde_json::json!({ "path": plain, "motion": true })), &crate::server::keys::test_doors());
     assert!(r.result.is_none() && r.error.is_some(), "not a Motion Photo: refused at the door");
     let stat = serde_json::to_value(crate::fs::stat_file(&plain).unwrap()).unwrap();
     assert!(stat.get("motion").is_none(), "a plain JPEG's stat is as before: {stat}");
@@ -153,7 +153,7 @@ async fn a_file_swapped_during_a_request_never_serves_another_files_bytes_as_the
         })
     };
     let exp = unix_now() + 3600;
-    let target = url(&path, exp, off, 34, &sign_motion("tok", &path, exp, off, 34));
+    let target = url(&path, exp, off, 34, &sign_motion(&crate::server::keys::test_doors().dl, &path, exp, off, 34));
     let (mut ok, mut gone) = (0, 0);
     for n in 0..400 {
         let (head, body) = get(&target, "").await;

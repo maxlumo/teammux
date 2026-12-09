@@ -41,7 +41,8 @@ pub enum Verdict {
     /// gateway older than board #368, which sends none. `lockout` is how
     /// that process keys its auth lockout (board #441), None before #441.
     /// `listen` is the address its listener bound (board #222), None before #222.
-    Ours { machine_id: String, url: String, build: Option<crate::build_info::Build>, lockout: Option<serde_json::Value>, listen: Option<serde_json::Value> },
+    /// `keys` is the running gateway's keys STATE (`file`, `this_start`, `changed`; board #234), None before #234.
+    Ours { machine_id: String, url: String, build: Option<crate::build_info::Build>, lockout: Option<serde_json::Value>, listen: Option<serde_json::Value>, keys: Option<String> },
     Occupied(String),
     None,
 }
@@ -61,7 +62,7 @@ pub(crate) fn judge(answer: &serde_json::Value, our_machine: &str, url: &str) ->
     }
     let id = r.and_then(|r| r.get("machine_id")).and_then(|v| v.as_str()).unwrap_or("");
     if id == our_machine && !id.is_empty() {
-        Verdict::Ours { machine_id: id.to_string(), url: url.to_string(), build: r.and_then(crate::build_info::parse), lockout: r.and_then(|r| r.get("lockout")).cloned(), listen: r.and_then(|r| r.get("listen")).cloned() }
+        Verdict::Ours { machine_id: id.to_string(), url: url.to_string(), build: r.and_then(crate::build_info::parse), lockout: r.and_then(|r| r.get("lockout")).cloned(), listen: r.and_then(|r| r.get("listen")).cloned(), keys: r.and_then(|r| r.get("keys")).and_then(|v| v.as_str()).map(str::to_string) }
     } else {
         Verdict::Occupied(format!("{url} is another machine's gateway"))
     }

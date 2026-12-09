@@ -73,6 +73,7 @@ async fn spawn_server_once(token: &str) -> SocketAddr {
             };
             let ctx = ConnContext {
                 token: token.clone(),
+                doors: Arc::new(tmux_mobile::server::keys::DoorKeys::from_key(b"t")),
                 machine_id: machine_id.clone(),
                 auth_tracker: auth_tracker.clone(),
                 resize_tracker: resize_tracker.clone(),

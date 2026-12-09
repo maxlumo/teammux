@@ -9,6 +9,7 @@ mod wire;
 pub use wire::{encode_wire_payload, decode_wire_payload, derive_session_keys, SessionKeys, E2E_VERSION, WIRE_PLAIN_JSON, WIRE_DEFLATE_JSON, COMPRESS_MIN_BYTES};
 use wire::HalfCipher;
 mod download;
+pub mod keys;
 mod upload;
 mod hub_rpc;
 #[cfg(all(unix, not(any(target_os = "android", target_os = "ios"))))]
@@ -395,6 +396,16 @@ pub async fn start_with_socket_ready(
     let addr = format!("{}:{}", host, port);
     let listener = TcpListener::bind(&addr).await?;
     let token = Arc::new(token.to_string());
+    // Board #234: K and S from config.toml, made there at the first start. Said in one line,
+    // never a key; a file that cannot hold them leaves this start on keys of its own (ruling
+    // 234-1 (1)), and the door URLs it signs die with it.
+    let (server_keys, origin) = keys::load_or_create();
+    match &origin {
+        keys::Origin::File => {}
+        keys::Origin::Created => println!("🔐 the gateway's keys were made and written to {}", crate::config::config_file().display()),
+        keys::Origin::Memory(why) => eprintln!("⚠️ the gateway's keys are NOT persisted ({why}); this start uses keys of its own, so its download and upload links end at the next restart"),
+    }
+    let doors = Arc::new(server_keys.doors());
     let machine_id = Arc::new(machine_id.to_string());
     let auth_tracker: AuthTracker = Arc::new(Mutex::new(HashMap::new()));
     let resize_tracker: ResizeTracker = Arc::new(std::sync::Mutex::new(ResizeTrackerInner::default()));
@@ -531,6 +542,7 @@ pub async fn start_with_socket_ready(
     {
         let ctx = ConnContext {
             token: token.clone(),
+            doors: doors.clone(),
             machine_id: machine_id.clone(),
             auth_tracker: auth_tracker.clone(),
             resize_tracker: resize_tracker.clone(),
@@ -575,6 +587,7 @@ pub async fn start_with_socket_ready(
 
         let ctx = ConnContext {
             token: token.clone(),
+            doors: doors.clone(),
             machine_id: machine_id.clone(),
             auth_tracker: auth_tracker.clone(),
             resize_tracker: resize_tracker.clone(),
@@ -649,6 +662,7 @@ mod admit_local_tests {
     fn ctx() -> ConnContext {
         ConnContext {
             token: Arc::new("tok-adm".into()),
+            doors: Arc::new(crate::server::keys::test_doors()),
             machine_id: Arc::new("m".into()),
             auth_tracker: Arc::new(Mutex::new(HashMap::new())),
             resize_tracker: Arc::new(std::sync::Mutex::new(Default::default())),
@@ -813,7 +827,7 @@ mod golden_errors {
             }
             super::hub_rpc::handle_hub_request(&req(m, p), None)
         };
-        let rpc = |m: &str, p: serde_json::Value| handle_request(&req(m, p), "token");
+        let rpc = |m: &str, p: serde_json::Value| handle_request(&req(m, p), &crate::server::keys::test_doors());
 
         // ── pass-through classes ─────────────────────────────────────────
         check("missing param (hub)", super::hub_rpc::handle_hub_request(&req("hub_post", serde_json::json!({"body": "x"})), None),

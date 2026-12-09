@@ -475,8 +475,7 @@ impl Config {
             .or(file_cfg.token.clone())
             .unwrap_or_else(|| {
                 let t = uuid::Uuid::new_v4().to_string();
-                let _ = save_token(&t);
-                t
+                save_token(&t).ok().flatten().unwrap_or(t)
             });
 
         Self::from_parts(env, file_cfg, token, load_or_create_machine_id())
@@ -690,31 +689,28 @@ pub(crate) mod test_seam {
     }
 }
 
-fn save_token(token: &str) -> std::io::Result<()> {
-    let dir = dirs_next();
-    std::fs::create_dir_all(&dir)?;
-    let path = dir.join("config.toml");
-    // Read existing or start fresh
-    let mut content = std::fs::read_to_string(&path).unwrap_or_default();
-    if content.contains("token") {
-        return Ok(());
-    }
-    if !content.is_empty() && !content.ends_with('\n') {
-        content.push('\n');
-    }
-    content.push_str(&format!("token = \"{}\"\n", token));
-    std::fs::write(&path, content)?;
-    // The token is a session-wide secret; any local user who can read
-    // this file can impersonate the owner. Tighten to 0600 so cohabiting
-    // accounts (shared Macs, multi-user Linux) can't trivially pick it up.
-    // We only set perms when we're the writer — we do NOT tighten existing
-    // files to avoid surprising users who intentionally relaxed them.
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
-    }
-    Ok(())
+/// Write the token a start generated into config.toml (board #234, ruling 234-3): through the
+/// one door (`config_door::edit`: the file's lock, the file as it is now, an atomic 0600 write),
+/// as a TOP-LEVEL key with toml_edit, as `tmm setup` writes it. A file that already has a
+/// top-level token is left byte-identical; a file that does not parse is not written (that start
+/// runs on its own token, as before). Answers the token the FILE now holds, so a start that raced
+/// another one runs on the token that was written. Before #234 the line was appended, which put it
+/// inside a trailing `[table]` where nothing reads it, so every later start made a new token
+/// (measured on main 5d87e245, #234 note 20).
+fn save_token(token: &str) -> Result<Option<String>, String> {
+    let path = dirs_next().join("config.toml");
+    crate::config_door::edit(&path, |now| {
+        let now = now.unwrap_or("");
+        if validate_file(now).is_err() {
+            return Ok((None, None));
+        }
+        let mut doc: toml_edit::DocumentMut = now.parse().map_err(|_| "not valid TOML".to_string())?;
+        if let Some(t) = doc.get("token").and_then(|v| v.as_str()) {
+            return Ok((Some(t.to_string()), None));
+        }
+        doc["token"] = toml_edit::value(token);
+        Ok((Some(token.to_string()), Some(doc.to_string())))
+    })
 }
 
 /// Tighten permissions on existing config.toml if we can. Safe to call on
@@ -747,6 +743,44 @@ fn harden_path_0600(_path: &std::path::Path) {}
 
 #[cfg(all(test, unix))]
 mod tests {
+
+    /// Board #234 (ruling 234-3): the token a start generates is written as a TOP-LEVEL key
+    /// through config.toml's door. Measured on main 5d87e245 (#234 note 20): appended after a
+    /// trailing table it landed INSIDE the table, unread, and every later start ran on a new token.
+    #[test]
+    fn a_generated_token_is_a_top_level_key_and_stays_the_same() {
+        let p = super::config_path();
+        let at = |text: &str| { std::fs::create_dir_all(p.parent().unwrap()).unwrap(); std::fs::write(&p, text).unwrap(); };
+        let load = || super::Config::load_with(&|_| None).token;
+        // (a) a trailing table, no token: two starts, the same token, the line before the table.
+        at("port = 19881\n\n[mine]\nnote = \"keep\"\n");
+        let a = load();
+        assert_eq!(load(), a, "the second start runs on the first start's token");
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), format!("port = 19881\ntoken = \"{a}\"\n\n[mine]\nnote = \"keep\"\n"));
+        // A commented-out or in-table "token" no longer suppresses the insert.
+        for text in ["# token = \"old\"\nport = 19882\n", "port = 19883\n[mine]\ntoken = \"in-table\"\n"] {
+            at(text);
+            let t = load();
+            assert_eq!(load(), t, "{text:?}");
+            let root: toml::Table = std::fs::read_to_string(&p).unwrap().parse().unwrap();
+            assert_eq!(root.get("token").and_then(|v| v.as_str()), Some(t.as_str()), "{text:?}");
+        }
+        // (b) a file that does not parse: not written; each start runs on a token of its own, as before.
+        at("port = 19884\nhost = \"127.0.0.1\n");
+        let (x, y) = (load(), load());
+        assert_ne!(x, y);
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "port = 19884\nhost = \"127.0.0.1\n", "never written");
+        // (c) a top-level token (both live gateways' shape): read, and the file byte-identical.
+        let live = "# mine\nport = 9899\nhost = \"0.0.0.0\"\ntoken = \"t-top\"\n\n[mine]\nnote = \"keep\"\n";
+        at(live);
+        assert_eq!(load(), "t-top");
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), live);
+        // The environment's token: the file is not written, as before #234.
+        at("port = 19885\n");
+        assert_eq!(super::Config::load_with(&|k| (k == "TOKEN").then(|| "t-env".to_string())).token, "t-env");
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "port = 19885\n");
+        let _ = std::fs::remove_file(&p);
+    }
 
     /// Board #178: the agent cap's door. Unset → 16; a whole number 1..=64
     /// from the file or the env (env wins); anything else → 16, never a 0

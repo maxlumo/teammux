@@ -30,9 +30,9 @@ const URL_TTL_SECS: u64 = 15 * 60;
 /// An upload with no PUT and no resume for this long is expired: its part
 /// file is removed and its id forgotten.
 const IDLE: Duration = Duration::from_secs(10 * 60);
-/// Domain separation: the upload MAC is keyed by HMAC(token, UPLOAD_LABEL),
-/// so an upload tag never verifies as a /dl or a scope tag, or the reverse.
-const UPLOAD_LABEL: &[u8] = b"tmm-upload-v1";
+// Domain separation: the upload MAC is keyed by K_upload, a labelled subkey of
+// the gateway's K (`keys::DoorKeys`, board #234), so an upload tag never
+// verifies as a /dl or a scope tag, or the reverse.
 const PART_SUFFIX: &str = ".tmm-part";
 /// A body read that waits this long for a byte counts as a dropped
 /// connection. A phone that loses its network sends no FIN, and without
@@ -166,11 +166,8 @@ fn unix_now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()
 }
 
-fn upload_mac(token: &str, id: &str, exp: u64, size: u64, dest: &Path) -> Hmac<Sha256> {
-    let mut key = <Hmac<Sha256> as Mac>::new_from_slice(token.as_bytes()).unwrap();
-    key.update(UPLOAD_LABEL);
-    let key = key.finalize().into_bytes();
-    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(&key).unwrap();
+fn upload_mac(key: &[u8], id: &str, exp: u64, size: u64, dest: &Path) -> Hmac<Sha256> {
+    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(key).unwrap();
     // NUL-separated: the id is hex, exp and size are decimal, and a
     // destination holds no NUL (refused by `upload_target`).
     mac.update(b"v1\0");
@@ -184,22 +181,22 @@ fn upload_mac(token: &str, id: &str, exp: u64, size: u64, dest: &Path) -> Hmac<S
     mac
 }
 
-fn sign_upload(token: &str, id: &str, exp: u64, size: u64, dest: &Path) -> String {
-    hex::encode(upload_mac(token, id, exp, size, dest).finalize().into_bytes())
+fn sign_upload(key: &[u8], id: &str, exp: u64, size: u64, dest: &Path) -> String {
+    hex::encode(upload_mac(key, id, exp, size, dest).finalize().into_bytes())
 }
 
 /// Constant time (`verify_slice`), the expiry inside its ceiling, every
 /// bound field from the server's entry.
-fn verify_upload(token: &str, id: &str, exp: u64, sig: &str, e: &Upload) -> bool {
+fn verify_upload(key: &[u8], id: &str, exp: u64, sig: &str, e: &Upload) -> bool {
     let now = unix_now();
     if exp < now || exp > now + URL_TTL_SECS { return false; }
     let Ok(sig) = hex::decode(sig) else { return false };
-    upload_mac(token, id, exp, e.size, &e.dest).verify_slice(&sig).is_ok()
+    upload_mac(key, id, exp, e.size, &e.dest).verify_slice(&sig).is_ok()
 }
 
-fn url_for(token: &str, id: &str, e: &Upload) -> String {
+fn url_for(key: &[u8], id: &str, e: &Upload) -> String {
     let exp = unix_now() + URL_TTL_SECS;
-    format!("/up/{id}?exp={exp}&sig={}", sign_upload(token, id, exp, e.size, &e.dest))
+    format!("/up/{id}?exp={exp}&sig={}", sign_upload(key, id, exp, e.size, &e.dest))
 }
 
 fn valid_id(id: &str) -> bool {
@@ -264,7 +261,7 @@ fn free_bytes(dir: &std::fs::File) -> Option<u64> {
 fn mib(n: u64) -> String { format!("{:.1} MiB", n as f64 / (1024.0 * 1024.0)) }
 
 /// `fs_upload_begin {path, size}`.
-pub(super) fn begin(token: &str, path: &str, size: u64) -> Result<serde_json::Value, String> {
+pub(super) fn begin(key: &[u8], path: &str, size: u64) -> Result<serde_json::Value, String> {
     let dest = crate::fs::upload_target(path)?;
     let dir = dest.parent().ok_or("upload path has no directory")?.to_path_buf();
     let name = dest.file_name().ok_or("upload path has no file name")?.to_os_string();
@@ -321,7 +318,7 @@ pub(super) fn begin(token: &str, path: &str, size: u64) -> Result<serde_json::Va
         dest, part, dir: dirf, file, part_name: part_c, dest_name: dest_c, ino, size, mode,
         state: tokio::sync::Mutex::new(Progress { received: 0, last: Instant::now() }),
     });
-    let url = url_for(token, &id, &up);
+    let url = url_for(key, &id, &up);
     map.insert(id.clone(), up);
     Ok(serde_json::json!({ "id": id, "url": url, "chunk": CHUNK_BYTES, "received": 0 }))
 }
@@ -329,7 +326,7 @@ pub(super) fn begin(token: &str, path: &str, size: u64) -> Result<serde_json::Va
 /// `fs_upload_resume {id}`: a fresh URL and the bytes the server holds.
 /// While a PUT is still writing (the client gave up on it before the server
 /// noticed), its count is not final: "busy", and the client asks again.
-pub(super) fn resume(token: &str, id: &str) -> Result<serde_json::Value, String> {
+pub(super) fn resume(key: &[u8], id: &str) -> Result<serde_json::Value, String> {
     expire_idle(Instant::now());
     let up = {
         let reg = registry().lock().unwrap();
@@ -341,7 +338,7 @@ pub(super) fn resume(token: &str, id: &str) -> Result<serde_json::Value, String>
     let mut p = up.state.try_lock().map_err(|_| "upload busy: a chunk is still being written".to_string())?;
     p.received = on_disk(&up).ok_or("cannot read the part file")?;
     p.last = Instant::now();
-    Ok(serde_json::json!({ "url": url_for(token, id, &up), "received": p.received, "chunk": CHUNK_BYTES }))
+    Ok(serde_json::json!({ "url": url_for(key, id, &up), "received": p.received, "chunk": CHUNK_BYTES }))
 }
 
 /// `fs_upload_abort {id}`: the id is forgotten and the part file removed. A
@@ -396,14 +393,14 @@ fn parse_target(target: &str) -> Option<(&str, u64, &str)> {
     Some((id, exp?, sig?))
 }
 
-pub(super) async fn handle_http_upload<S>(stream: S, token: Arc<String>)
+pub(super) async fn handle_http_upload<S>(stream: S, doors: Arc<super::keys::DoorKeys>)
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send,
 {
-    serve(stream, token, BODY_STALL).await
+    serve(stream, doors, BODY_STALL).await
 }
 
-async fn serve<S>(mut stream: S, token: Arc<String>, stall: Duration)
+async fn serve<S>(mut stream: S, doors: Arc<super::keys::DoorKeys>, stall: Duration)
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send,
 {
@@ -423,7 +420,7 @@ where
     let Some((id, exp, sig)) = parse_target(target) else { return answer(&mut stream, "403 Forbidden", None).await };
     let up = registry().lock().unwrap().live.get(id).cloned();
     let Some(up) = up else { return answer(&mut stream, "403 Forbidden", None).await };
-    if !verify_upload(&token, id, exp, sig, &up) {
+    if !verify_upload(&doors.upload, id, exp, sig, &up) {
         eprintln!("🚫 HTTP upload rejected (invalid or expired signature)");
         return answer(&mut stream, "403 Forbidden", None).await;
     }
@@ -558,9 +555,23 @@ async fn drain<S: tokio::io::AsyncRead + Unpin>(stream: &mut S, mut n: u64, stal
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    const TOK: &str = "tok-23";
+    /// Board #234: `/up` is keyed by K's upload subkey (`keys::DoorKeys`): a tag made under the
+    /// token's bytes (as before #234), under K itself, or under another door's subkey never
+    /// verifies.
+    #[test]
+    fn the_upload_door_verifies_only_under_its_own_subkey_of_k() {
+        let k = [7u8; 32];
+        let d = crate::server::keys::DoorKeys::from_key(&k);
+        let dest = std::path::Path::new("/tmp/f");
+        let exp = unix_now() + 30;
+        let ok = |key: &[u8], sig: &str| upload_mac(key, "ab", exp, 4, dest).verify_slice(&hex::decode(sig).unwrap()).is_ok();
+        assert!(ok(&d.upload, &sign_upload(&d.upload, "ab", exp, 4, dest)));
+        for (what, wrong) in [("the token", &b"tok"[..]), ("K itself", &k[..]), ("the dl key", &d.dl[..]), ("the scope key", &d.scope[..])] {
+            assert!(!ok(&d.upload, &sign_upload(wrong, "ab", exp, 4, dest)), "/up under {what}");
+        }
+    }
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     fn scratch(tag: &str) -> std::path::PathBuf {
         let d = crate::config::test_scratch(&format!("up-{tag}"));
@@ -569,7 +580,7 @@ mod tests {
     }
 
     fn begun(dest: &std::path::Path, size: u64) -> (String, String) {
-        let v = begin(TOK, dest.to_str().unwrap(), size).expect("begin");
+        let v = begin(&crate::server::keys::test_doors().upload, dest.to_str().unwrap(), size).expect("begin");
         (v["id"].as_str().unwrap().to_string(), v["url"].as_str().unwrap().to_string())
     }
 
@@ -578,7 +589,7 @@ mod tests {
         let (mut client, server) = tokio::io::duplex(1 << 20);
         // A short stall, so a cut body (the client stops sending and never
         // closes, as a phone that lost its network) ends the PUT quickly.
-        let task = tokio::spawn(serve(server, Arc::new(TOK.to_string()), Duration::from_millis(200)));
+        let task = tokio::spawn(serve(server, Arc::new(crate::server::keys::test_doors()), Duration::from_millis(200)));
         // A refusal may answer and close before the body is read: the write
         // then fails, as a browser's would, and the answer is still there.
         let _ = client.write_all(&raw).await;
@@ -648,7 +659,7 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
             let (s, _) = listener.accept().await.unwrap();
-            serve(s, Arc::new(TOK.to_string()), Duration::from_secs(2)).await;
+            serve(s, Arc::new(crate::server::keys::test_doors()), Duration::from_secs(2)).await;
         });
         let conn = tokio::net::TcpStream::connect(addr).await.unwrap();
         let (mut rd, mut wr) = conn.into_split();
@@ -730,12 +741,12 @@ mod tests {
         let dest = d.join("f");
         let (old, old_url) = begun(&dest, 4);
         assert_eq!(put(&old_url, 0, b"ab").await.0, 204);
-        assert!(begin(TOK, dest.to_str().unwrap(), 4).unwrap_err().contains("upload in progress"), "a live upload is not taken over");
+        assert!(begin(&crate::server::keys::test_doors().upload, dest.to_str().unwrap(), 4).unwrap_err().contains("upload in progress"), "a live upload is not taken over");
         let up = registry().lock().unwrap().live.get(&old).cloned().unwrap();
         up.state.try_lock().unwrap().last = Instant::now() - BODY_STALL - Duration::from_secs(1);
         let (new, new_url) = begun(&dest, 4);
         assert_ne!(new, old);
-        assert!(resume(TOK, &old).unwrap_err().contains("no such upload"), "the abandoned id is gone");
+        assert!(resume(&crate::server::keys::test_doors().upload, &old).unwrap_err().contains("no such upload"), "the abandoned id is gone");
         assert_eq!(put(&old_url, 2, b"cd").await.0, 403, "and its URL writes nothing");
         assert_eq!(part_files(&d).len(), 1, "its part file is removed");
         assert_eq!(put(&new_url, 0, b"wxyz").await.0, 201);
@@ -750,7 +761,7 @@ mod tests {
         let up = registry().lock().unwrap().live.get(&id).cloned().unwrap();
         let mut held = up.state.try_lock().unwrap(); // a PUT in progress holds this
         held.last = Instant::now() - IDLE; // however old its last byte
-        assert!(begin(TOK, dest.to_str().unwrap(), 4).unwrap_err().contains("upload in progress"));
+        assert!(begin(&crate::server::keys::test_doors().upload, dest.to_str().unwrap(), 4).unwrap_err().contains("upload in progress"));
         drop(held);
         abort(&id).unwrap();
     }
@@ -797,7 +808,7 @@ mod tests {
             assert_eq!(status, 500, "the failed write is reported");
             assert_eq!(on_disk, LIMIT, "the kernel stopped the part at the limit");
             assert_eq!(offset, Some(on_disk), "the answer counts only what is on disk");
-            let r = resume(TOK, &id).unwrap();
+            let r = resume(&crate::server::keys::test_doors().upload, &id).unwrap();
             assert_eq!(r["received"], on_disk, "resume counts only what is on disk");
             set_limit(libc::RLIM_INFINITY as u64); // space or quota comes back
             let url = r["url"].as_str().unwrap().to_string();
@@ -836,20 +847,20 @@ mod tests {
         let (id, url) = begun(&dest, 4);
         assert_eq!(put(&url, 0, b"ab").await.0, 204);
         let _lost = put(&url, 2, b"cd").await; // the 201 never reaches the client
-        let r = resume(TOK, &id).unwrap();
+        let r = resume(&crate::server::keys::test_doors().upload, &id).unwrap();
         assert_eq!(r["done"], true, "{r}");
         assert_eq!(r["received"], 4);
         assert_eq!(std::fs::read(&dest).unwrap(), b"abcd");
         assert_eq!(put(&url, 4, b"").await.0, 403, "a done upload takes no more chunks");
-        assert_eq!(resume(TOK, &id).unwrap()["done"], true, "asking again says the same");
+        assert_eq!(resume(&crate::server::keys::test_doors().upload, &id).unwrap()["done"], true, "asking again says the same");
         // The destination is free for a new upload while the receipt stands.
         let (new, new_url) = begun(&dest, 2);
         assert_eq!(put(&new_url, 0, b"zz").await.0, 201);
-        assert_eq!(resume(TOK, &id).unwrap()["done"], true, "the old receipt is the old id's");
-        assert_eq!(resume(TOK, &new).unwrap()["done"], true);
+        assert_eq!(resume(&crate::server::keys::test_doors().upload, &id).unwrap()["done"], true, "the old receipt is the old id's");
+        assert_eq!(resume(&crate::server::keys::test_doors().upload, &new).unwrap()["done"], true);
         // Abort of a done id forgets the receipt and leaves the file alone.
         abort(&id).unwrap();
-        assert!(resume(TOK, &id).unwrap_err().contains("no such upload"));
+        assert!(resume(&crate::server::keys::test_doors().upload, &id).unwrap_err().contains("no such upload"));
         assert_eq!(std::fs::read(&dest).unwrap(), b"zz");
     }
 
@@ -860,7 +871,7 @@ mod tests {
         assert_eq!(put(&url, 0, b"x").await.0, 201);
         registry().lock().unwrap().done.get_mut(&id).unwrap().at = Instant::now() - IDLE - Duration::from_secs(1);
         expire_idle(Instant::now());
-        assert!(resume(TOK, &id).unwrap_err().contains("no such upload"));
+        assert!(resume(&crate::server::keys::test_doors().upload, &id).unwrap_err().contains("no such upload"));
     }
 
     #[tokio::test]
@@ -873,7 +884,7 @@ mod tests {
         let part = d.join(part_files(&d)[0].clone());
         std::fs::rename(&part, d.join("elsewhere")).unwrap();
         assert_ne!(put(&url, 1, b"b").await.0, 201);
-        let r = resume(TOK, &id);
+        let r = resume(&crate::server::keys::test_doors().upload, &id);
         assert!(r.as_ref().map_or(true, |v| v["done"] != true), "never done without a commit: {r:?}");
         assert!(!dest.exists());
     }
@@ -896,15 +907,15 @@ mod tests {
         let d = scratch("badsig");
         let (id, url) = begun(&d.join("f"), 4);
         let exp: u64 = url.split("exp=").nth(1).unwrap().split('&').next().unwrap().parse().unwrap();
-        let mut forged = sign_upload(TOK, &id, exp, 4, &d.join("f"));
+        let mut forged = sign_upload(&crate::server::keys::test_doors().upload, &id, exp, 4, &d.join("f"));
         forged.replace_range(0..1, if forged.starts_with('0') { "1" } else { "0" });
         for bad in [url_with(&id, exp, &forged), url_with(&id, exp, "zz"), url_with(&id, exp, ""),
-                    url_with(&id, exp, &sign_upload("other-token", &id, exp, 4, &d.join("f"))),
+                    url_with(&id, exp, &sign_upload(&crate::server::keys::DoorKeys::from_key(b"other-token").upload, &id, exp, 4, &d.join("f"))),
                     // the signature binds size and destination: another size or path does not verify
-                    url_with(&id, exp, &sign_upload(TOK, &id, exp, 5, &d.join("f"))),
-                    url_with(&id, exp, &sign_upload(TOK, &id, exp, 4, &d.join("g"))),
+                    url_with(&id, exp, &sign_upload(&crate::server::keys::test_doors().upload, &id, exp, 5, &d.join("f"))),
+                    url_with(&id, exp, &sign_upload(&crate::server::keys::test_doors().upload, &id, exp, 4, &d.join("g"))),
                     // a /dl signature over the same destination is a different key
-                    url_with(&id, exp, &super::super::download::sign_download(TOK, false, d.join("f").to_str().unwrap(), exp))] {
+                    url_with(&id, exp, &super::super::download::sign_download(&crate::server::keys::test_doors().dl, false, d.join("f").to_str().unwrap(), exp))] {
             assert_eq!(put(&bad, 0, b"abcd").await.0, 403, "{bad}");
         }
         assert_eq!(std::fs::metadata(d.join(&part_files(&d)[0])).unwrap().len(), 0, "no byte written");
@@ -928,9 +939,9 @@ mod tests {
         let (id, _url) = begun(&dest, 2);
         let now = unix_now();
         let past = now - 1;
-        assert_eq!(put(&url_with(&id, past, &sign_upload(TOK, &id, past, 2, &dest)), 0, b"xx").await.0, 403, "expired");
+        assert_eq!(put(&url_with(&id, past, &sign_upload(&crate::server::keys::test_doors().upload, &id, past, 2, &dest)), 0, b"xx").await.0, 403, "expired");
         let far = now + URL_TTL_SECS + 60;
-        assert_eq!(put(&url_with(&id, far, &sign_upload(TOK, &id, far, 2, &dest)), 0, b"xx").await.0, 403, "beyond the ceiling");
+        assert_eq!(put(&url_with(&id, far, &sign_upload(&crate::server::keys::test_doors().upload, &id, far, 2, &dest)), 0, b"xx").await.0, 403, "beyond the ceiling");
         assert!(!dest.exists());
     }
 
@@ -981,23 +992,23 @@ mod tests {
         raw.extend_from_slice(b"abc");
         let (s, _) = http(raw).await;
         assert_eq!(s, 0, "no answer on a cut body");
-        let r = resume(TOK, &id).unwrap();
+        let r = resume(&crate::server::keys::test_doors().upload, &id).unwrap();
         assert_eq!(r["received"], 3);
         let fresh = r["url"].as_str().unwrap().to_string();
         assert_eq!(put(&fresh, 3, b"defgh").await.0, 201);
         assert_eq!(std::fs::read(&dest).unwrap(), b"abcdefgh");
-        assert_eq!(resume(TOK, &id).unwrap()["done"], true, "a committed id answers done (its receipt, P1-R1)");
+        assert_eq!(resume(&crate::server::keys::test_doors().upload, &id).unwrap()["done"], true, "a committed id answers done (its receipt, P1-R1)");
     }
 
     #[tokio::test]
     async fn begin_takes_the_shared_validators_answer() {
         let d = scratch("path");
         std::fs::create_dir(d.join("sub")).unwrap();
-        let v = begin(TOK, &format!("{}/sub/../t.bin", d.display()), 1).unwrap();
+        let v = begin(&crate::server::keys::test_doors().upload, &format!("{}/sub/../t.bin", d.display()), 1).unwrap();
         assert_eq!(put(v["url"].as_str().unwrap(), 0, b"x").await.0, 201);
         assert!(d.join("t.bin").exists(), "the traversal resolved to the canonical target, by fs::upload_target");
         for bad in ["rel/x".to_string(), format!("{}/missing/x", d.display()), format!("{}/sub", d.display()), format!("{}/a\0b", d.display())] {
-            assert_eq!(begin(TOK, &bad, 1).unwrap_err(), crate::fs::upload_target(&bad).unwrap_err(), "{bad:?}");
+            assert_eq!(begin(&crate::server::keys::test_doors().upload, &bad, 1).unwrap_err(), crate::fs::upload_target(&bad).unwrap_err(), "{bad:?}");
         }
         assert!(part_files(&d).is_empty());
     }
@@ -1007,7 +1018,7 @@ mod tests {
         let d = scratch("conc");
         let dest = d.join("f");
         let (id, _url) = begun(&dest, 2);
-        let e = begin(TOK, dest.to_str().unwrap(), 2).unwrap_err();
+        let e = begin(&crate::server::keys::test_doors().upload, dest.to_str().unwrap(), 2).unwrap_err();
         assert!(e.contains("upload in progress"), "{e}");
         abort(&id).unwrap();
         begun(&dest, 2);
@@ -1034,7 +1045,7 @@ mod tests {
         up.state.try_lock().unwrap().last = Instant::now() - IDLE - Duration::from_secs(1);
         expire_idle(Instant::now());
         assert!(part_files(&d).is_empty());
-        assert!(resume(TOK, &id).is_err());
+        assert!(resume(&crate::server::keys::test_doors().upload, &id).is_err());
     }
 
     #[tokio::test]
@@ -1059,7 +1070,7 @@ mod tests {
     #[test]
     fn begin_refuses_a_size_the_disk_cannot_hold() {
         let d = scratch("space");
-        let e = begin(TOK, d.join("f").to_str().unwrap(), u64::MAX / 2).unwrap_err();
+        let e = begin(&crate::server::keys::test_doors().upload, d.join("f").to_str().unwrap(), u64::MAX / 2).unwrap_err();
         assert!(e.contains("not enough space"), "{e}");
         assert!(part_files(&d).is_empty());
     }
@@ -1067,7 +1078,7 @@ mod tests {
     #[tokio::test]
     async fn an_empty_file_commits_at_begin() {
         let d = scratch("empty");
-        let v = begin(TOK, d.join("e").to_str().unwrap(), 0).unwrap();
+        let v = begin(&crate::server::keys::test_doors().upload, d.join("e").to_str().unwrap(), 0).unwrap();
         assert_eq!(v["done"], true);
         assert_eq!(std::fs::read(d.join("e")).unwrap(), b"");
         assert!(part_files(&d).is_empty());
@@ -1076,7 +1087,7 @@ mod tests {
     #[tokio::test]
     async fn the_preflight_grants_the_put_and_touches_nothing() {
         let (mut client, server) = tokio::io::duplex(4096);
-        tokio::spawn(handle_http_upload(server, Arc::new(TOK.to_string())));
+        tokio::spawn(handle_http_upload(server, Arc::new(crate::server::keys::test_doors())));
         client.write_all(b"OPTIONS /up/x HTTP/1.1\r\n\r\n").await.unwrap();
         let mut out = String::new();
         client.read_to_string(&mut out).await.unwrap();
@@ -1088,7 +1099,7 @@ mod tests {
         let d = scratch("rpc");
         let call = |method: &str, params: serde_json::Value| {
             let req: super::super::rpc::Request = serde_json::from_value(serde_json::json!({ "id": 1, "method": method, "params": params })).unwrap();
-            serde_json::to_value(super::super::rpc::handle_request(&req, TOK)).unwrap()
+            serde_json::to_value(super::super::rpc::handle_request(&req, &crate::server::keys::test_doors())).unwrap()
         };
         let dest = d.join("r.bin");
         let began = call("fs_upload_begin", serde_json::json!({ "path": dest, "size": 3 }));

@@ -42,7 +42,7 @@ impl Rig {
     }
     fn call(&self, method: &str, mut params: Value) -> Result<Value, String> {
         params["session"] = json!(self.session);
-        let r = handle_request(&req(method, params), "tok");
+        let r = handle_request(&req(method, params), &crate::server::keys::test_doors());
         match r.error {
             Some(e) => Err(e.message),
             None => Ok(r.result.unwrap_or(Value::Null)),
@@ -65,7 +65,7 @@ async fn get(target: &str) -> String {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let (mut client, server) = tokio::io::duplex(1 << 16);
     client.write_all(format!("GET {target} HTTP/1.1\r\nHost: h\r\n\r\n").as_bytes()).await.unwrap();
-    handle_http_download(server, "127.0.0.1:1".parse().unwrap(), Arc::new("tok".into())).await;
+    handle_http_download(server, "127.0.0.1:1".parse().unwrap(), Arc::new(crate::server::keys::test_doors())).await;
     let mut out = String::new();
     client.read_to_string(&mut out).await.unwrap();
     out
@@ -140,7 +140,7 @@ fn the_publisher_is_checked_at_the_door_and_a_refusal_writes_nothing() {
     assert!(!rig.ws.join(".tmm/dashboard/page.json").exists(), "no refusal wrote the store");
     // The person publishes as human (absent `who`).
     assert_eq!(rig.call("page_publish", json!({ "dir": dir })).unwrap()["by"], "human");
-    let e = handle_request(&req("page_load", json!({ "session": "no-such-session" })), "tok").error.unwrap().message;
+    let e = handle_request(&req("page_load", json!({ "session": "no-such-session" })), &crate::server::keys::test_doors()).error.unwrap().message;
     assert!(e.contains("no project for session"), "{e}");
 }
 
@@ -190,7 +190,7 @@ fn a_project_at_home_gets_no_page() {
     let call = |method: &str, params: Value| {
         let mut params = params;
         params["session"] = json!(session);
-        let r = handle_request(&req(method, params), "tok");
+        let r = handle_request(&req(method, params), &crate::server::keys::test_doors());
         r.error.map(|e| Err(e.message)).unwrap_or_else(|| Ok(r.result.unwrap_or(Value::Null)))
     };
     let e = call("page_publish", json!({ "dir": page.to_string_lossy() })).unwrap_err();
