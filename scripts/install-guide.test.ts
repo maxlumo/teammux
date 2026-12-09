@@ -64,14 +64,16 @@ test('the agent never reads the token, and the gateway listens on this machine u
   assert.ok(lines.length > 0);
   for (const l of lines) assert.match(l, /Never run|do not read it yourself|their own/u, l);
   // Ruling 216-8 (validator note 31): tmm sets the host; the guide never writes config.toml itself.
-  assert.match(guide, /^   out=\$\(tmm setup --host 127\.0\.0\.1 2>&1\); echo "\$out"; tmm gateway status \| grep -E '\^\(config\|listen\) '$/mu);
+  assert.match(guide, /^   addr=127\.0\.0\.1   # the address the person decided[^\n]*\n   out=\$\(tmm setup --host "\$addr" 2>&1\); echo "\$out"; tmm gateway status \| grep -E '\^\(config\|listen\) '$/mu);
   // An existing install's address is the person's: nothing is set there at all (216-16, withdrawing 216-9's branch).
   assert.match(guide, /Both other answers: that TeamMux is the person's\. Write nothing to it and run no `tmm setup` and no `tmm gateway`\n {5}command that starts, stops, installs or uninstalls anything\. \*\*PERSON \(decision\):\*\*/u);
   for (const block of [...guide.matchAll(/```bash\n([\s\S]*?)```/gu)].map((m) => m[1]!)) {
     // The one mention: item 2's existence test, which reads nothing.
     assert.doesNotMatch(block.replace('[ -e "$root/config.toml" ]', ''), /config\.toml|\$cfg|printf 'host|mktemp/u, `a block that writes or reads the config itself:\n${block}`);
   }
-  assert.match(guide, /\*\*PERSON \(decision\):\*\* ask whether a phone or another computer must reach this machine/u);
+  // Ruling 222-3 (2): the person decides the address BEFORE the one setup that creates the config; no --replace road.
+  assert.match(guide, /3\. \*\*PERSON \(decision\)\*\* first: ask whether a phone or another computer must reach this machine/u);
+  assert.doesNotMatch(guide.slice(guide.indexOf('### 4. Start the gateway'), guide.indexOf('### 5. ')), /--replace/u);
 });
 
 test('INSTALL.md is the one install guide: the old file is gone and README points at it (#216, ruling 216-1 (ii))', () => {
@@ -105,23 +107,29 @@ test('the guide never checks the build with a tmm flag tmm does not have (#216 r
   assert.match(guide, /test -x src-tauri\/target\/release\/tmm && echo built/u);
 });
 
-// Ruling 216-5 P1 / 216-7 (1), validator notes 15 and 19: the status lines read the config FILE, so the success of
-// "this machine only" is what the KERNEL bound; the detached fallback starts the way the service does (file-only),
-// and an exported HOST/PORT/TOKEN is the person's decision.
-test('step 4 checks the kernel\u2019s listener, starts detached as the service does, and stops on anything else (#216)', () => {
+// Ruling 216-5 P1 / 216-7 (1), validator notes 15 and 19: the status's listen line read the config FILE, so #216
+// checked the KERNEL; board #222 makes that line the running gateway's own answer, and the kernel listing goes
+// (ruling 222-1 (3): one mechanism). The detached fallback starts the way the service does (file-only).
+test('step 4 checks the running gateway\u2019s own listen line, starts detached as the service does, and stops on anything else (#216, #222)', () => {
   const step4 = guide.slice(guide.indexOf('### 4. Start the gateway'), guide.indexOf('### 5. '));
   // Validator note 29: the check printed TOKEN's value into the agent's output; it names the variables only.
   // Ruling 216-11 (P2): presence, so an exported-but-empty value is named too, and no value is ever expanded.
 
   assert.doesNotMatch(guide, /env \| grep|printenv TOKEN|echo "?\$TOKEN/u, 'no command of the guide prints a variable\u2019s value');
   assert.match(step4, /setsid -f tmm gateway start --service /u, 'the file-only start');
-  // The port is the listen line's DIGITS (ruling 216-12: a TLS install prints ':9899 (TLS)').
-  for (const m of step4.matchAll(/port=\$\(tmm gateway status \| sed -n '([^']*)'\)/gu)) {
-    assert.equal(m[1], 's/^listen .*:\\([0-9][0-9]*\\).*/\\1/p', 'the digits only');
-  }
-  assert.equal([...step4.matchAll(/port=\$\(tmm gateway status/gu)].length, 1, 'the check');
-  assert.match(step4, /ss -ltnH "sport = :\$port"/u);
-  assert.match(step4, /lsof -nP -iTCP:"\$port" -sTCP:LISTEN/u);
+  // Board #222: the check is the status's listen line with nothing after the address but an optional ' (TLS)': tmm
+  // has compared the bound address with the config (parsed), so a difference always leaves a tail.
+  // Ruling 222-3 (2), validator note 7: a file changed to 0.0.0.0 between item 3 and the start printed BOUND and exit 0.
+  // The bound address is compared (as addresses) with the one THIS run set, recorded with its decision AS PASSED TO
+  // SETUP (validator note 17: a status reread after setup recorded a file another process had changed meanwhile).
+  assert.doesNotMatch(step4, /listen %s\\n' "\$r" "\$\(/u, 'never a later status value');
+  assert.match(step4, /got=\$\(printf '%s\\n' "\$st" \| sed -n 's\/\^listen  \*\\\(\[\^ \]\*\\\)\.\*\/\\1\/p'\); want=\$\(sed -n 's\/\^listen \/\/p' ~\/\.teammux-tools\/run 2>\/dev\/null\)/u);
+  assert.match(step4, /if printf '%s\\n' "\$st" \| grep -q '\^gateway   answering' && printf '%s\\n' "\$st" \| grep -Eq '\^listen    \[\^ \]\+\( \\\(TLS\\\)\)\?\$' &&\n {5}\[ -n "\$want" \] && node -e 'const \[got, want\] = process\.argv\.slice\(1\); const h = \(a\) => new URL\(`http:\/\/\$\{a\}`\)\.hostname; process\.exit\(h\(got\) === h\(want\.includes\(":"\) \? `\[\$\{want\}\]` : want\) \? 0 : 1\)' "\$got" "\$want" 2>\/dev\/null\n {3}then echo "BOUND: \$got"; else echo "NOT CONFIRMED: [^"]*"; false; fi/u);
+  assert.doesNotMatch(guide, /ss -ltnH|\/proc\/net\/tcp|0100007F|lsof -nP -iTCP:/u, 'no kernel listing left (one mechanism)');
+  // The wording the guide quotes is the product's own (gateway/probe.rs listen_line).
+  const probe = readFileSync('src-tauri/src/gateway/probe.rs', 'utf8');
+  for (const words of ['(configured; no running gateway of ours said where it listens)', 'the address this gateway bound; config.toml says']) assert.ok(probe.includes(words), words);
+  assert.match(step4, /`listen    127\.0\.0\.1:9899 \(configured; no running gateway of ours said where it listens\)`/u);
   // Ruling 216-11 (P1): a pattern kill matched two real gateways of one person; the stop names THIS install's.
   assert.doesNotMatch(guide, /\bpkill\b|\bkillall\b|kill -[0-9A-Z]* *\$\(pgrep|pgrep/u, 'no pattern kill anywhere');
   // Ruling 216-15 (1), validator note 60: two gateways of one person on 127.0.0.1:9911 and 127.0.0.2:9911, and a
@@ -132,7 +140,8 @@ test('step 4 checks the kernel\u2019s listener, starts detached as the service d
   assert.match(step4, /^ {3}teammux_created && teammux_stop_listener$/mu);
   assert.equal([...guide.matchAll(/\bkill "/gu)].length, 1, 'one signal in the whole guide, inside the stop');
   assert.doesNotMatch(stop, /head -1|head -n/u, 'no first-of-the-candidates');
-  assert.match(stop, /lst=\$\(tmm gateway status \| sed -n 's\/\^listen  \*\\\(\[\^ \]\*\\\)\.\*\/\\1\/p'\); host=\$\{lst%:\*\}; port=\$\{lst##\*:\}/u, 'the listen line\u2019s address and port');
+  assert.match(/cat > "\$T\/env\.sh" <<'EOF_ENV'\n([\s\S]*?)EOF_ENV/u.exec(guide)?.[1] ?? '', /^teammux_listen\(\) \{ tmm gateway status \| sed -n 's\/\^listen  \*\\\(\[\^ \]\*\\\)\.\*\/\\1\/p'; \}$/mu, 'the listen line\u2019s first word, one definition');
+  assert.match(stop, /lst=\$\(teammux_listen\); host=\$\{lst%:\*\}; port=\$\{lst##\*:\}; host=\$\{host#\[\}; host=\$\{host%\]\}/u, 'the listen line\u2019s address (IPv6 out of its brackets) and port');
   assert.match(stop, /ss -ltnpH "sport = :\$port" \| awk -v a="\$addr" '\$4 == a' \| grep -o 'pid=\[0-9\]\*' \| cut -d= -f2 \| sort -u/u, 'every owner of that exact address');
   assert.match(stop, /lsof -nP -iTCP@"\$addr" -sTCP:LISTEN -t \| sort -u/u);
   assert.match(stop, /if \[ "\$n" = 1 \] && \[ "\$cmd" = "tmm gateway start --service" \]; then kill "\$pids"/u, 'one owner, and its command line is the gateway\u2019s');
@@ -141,9 +150,8 @@ test('step 4 checks the kernel\u2019s listener, starts detached as the service d
   assert.deepEqual([...step4.matchAll(/^(\d)\. /gmu)].map((m) => m[1]), ['1', '2', '3', '4', '5', '6']);
   assert.doesNotMatch(guide, /gateway\.pid/u);
   assert.doesNotMatch(step4, /tmm gateway start(?! --service)/u, 'never the environment-reading foreground start');
-  assert.match(step4, /0100007F:26AB/u);
-  assert.match(step4, /Check what the kernel bound, not what tmm says/u);
-  assert.match(step4, /\*\*On any other listener than the one the person decided: stop the gateway and tell the person\*\*; go no further\./u);
+  assert.match(step4, /\*\*Check where the running gateway listens\.\*\*/u);
+  assert.match(step4, /\*\*On any other address than the one the person decided: stop the gateway and tell the person\*\*; go no further\./u);
   assert.doesNotMatch(step4, /Success: `tmm gateway status` has a line `gateway   answering at/u, 'the dialled address is not the check');
 });
 
@@ -257,7 +265,7 @@ test('the guide decides new or existing before any write; every write needs the 
   // 'created' is recorded only on the door's Created line, whose words are the product's.
   const setup = readFileSync('src-tauri/src/gateway/setup.rs', 'utf8');
   assert.ok(setup.includes('HostSet::Created => println!("\u2713 wrote {} with host = \\"{host}\\" and a new token (not shown)"'), 'the product\u2019s Created line');
-  assert.match(step4, /case \$out in \*'and a new token \(not shown\)'\*\) r=\$\(teammux_root\); \{ echo "created \$r" > ~\/\.teammux-tools\/run && echo "\$r" >> ~\/\.teammux-tools\/created; \} 2>\/dev\/null \|\| \{ echo "NOT RECORDED: [^"]*"; false; \};; \*\) echo "NOT CREATED: stop"; false;; esac/u);
+  assert.match(step4, /case \$out in \*'and a new token \(not shown\)'\*\) r=\$\(teammux_root\); \{ printf 'created %s\\nlisten %s\\n' "\$r" "\$addr" > ~\/\.teammux-tools\/run && echo "\$r" >> ~\/\.teammux-tools\/created; \} 2>\/dev\/null \|\| \{ echo "NOT RECORDED: [^"]*"; false; \};; \*\) echo "NOT CREATED: stop"; false;; esac/u);
   // EARLIER RUN and EXISTING are offered the same two things: the team as it is, or leave (rulings 216-19, 216-20).
   assert.match(step4, /\*\*The team in it, as it is:\*\*[\s\S]{0,300}`\. ~\/\.teammux-tools\/env\.sh; \{ echo "team \$\(teammux_root\)" > ~\/\.teammux-tools\/run; \}[^`]*`\.\n {5}- \*\*Leave it\*\* \(or no answer\): stop\.\n/u);
   // Every command of the agent's section that writes a config, starts, stops or removes a gateway runs behind
@@ -275,7 +283,7 @@ test('the guide decides new or existing before any write; every write needs the 
       // A block whose one command is 'gate && { … }' is gated whole.
       const whole = new RegExp(`^\\. ~/\\.teammux-tools/env\\.sh\\n${gate} && \\{\\n[\\s\\S]*\\n\\}\\n$`, 'u').test(c);
       for (const l of c.split('\n')) {
-        if (!re.test(l) || l.includes('out=$(tmm setup --host 127.0.0.1 2>&1); echo "$out"')) continue; // item 3's creating call records the fact
+        if (!re.test(l) || l.includes('out=$(tmm setup --host "$addr" 2>&1); echo "$out"')) continue; // item 3's creating call records the fact
         seen++;
         const head = l.slice(0, l.search(re));
         assert.ok(whole || (head.includes(`${gate} && `) && !/;|\|\|/u.test(head.slice(head.lastIndexOf(gate)))), `${gate} before: ${l}`);
@@ -288,7 +296,7 @@ test('the guide decides new or existing before any write; every write needs the 
   const before = code.filter((c) => !removing.includes(c.trim().split('\n').pop()!));
   const after = code.filter((c) => removing.includes(c.trim().split('\n').pop()!));
   const gatedIn = (cs: string[], re: RegExp, gate: string) => { const keep = code.splice(0, code.length, ...cs); try { return gated(re, gate); } finally { code.splice(0, code.length, ...keep); } };
-  assert.ok(gatedIn(before, /tmm setup --host|tmm gateway(?: uninstall| *$)|setsid -f tmm gateway start|teammux_stop_listener/u, 'teammux_created') >= 5);
+  assert.ok(gatedIn(before, /tmm setup --host|tmm gateway(?: uninstall| *$)|setsid -f tmm gateway start|teammux_stop_listener/u, 'teammux_created') >= 4, 'the start, the detached start, the stop, the uninstall');
   assert.ok(gatedIn(before, /tmm project (?:create|up)|tmm teams save|tmm spawn|tmm send/u, 'teammux_ours') >= 3, 'the project, the team and its agents, the first message');
   assert.ok(gatedIn(after, /tmm gateway uninstall|teammux_stop_listener/u, 'teammux_receipt') >= 2, 'Removing: the service and the detached gateway only of an install this guide created');
   assert.ok(gatedIn(after, /tmm project delete/u, 'grep -qxF "project first $(teammux_root)" ~/.teammux-tools/added.txt') >= 1, 'Removing: the project only when added.txt lists it');

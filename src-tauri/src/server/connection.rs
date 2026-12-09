@@ -267,6 +267,8 @@ pub struct ConnContext {
     /// Whose X-Forwarded-For the lockout believes (board #441), from
     /// config.toml at start; `Off` keys every TCP login by its peer.
     pub trusted_proxies: Arc<super::client_ip::TrustedProxies>,
+    /// The address this process's TCP listener bound (board #222), for authenticated logins only.
+    pub listen: Arc<serde_json::Value>,
 }
 
 pub async fn handle_connection(stream: TcpStream, addr: SocketAddr, ctx: ConnContext) {
@@ -346,7 +348,7 @@ pub(super) async fn handle_connection_ws<S>(ws_stream: tokio_tungstenite::WebSoc
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
-    let ConnContext { token, machine_id, auth_tracker, resize_tracker, grace_secs, notifications, endpoint, trusted_proxies } = ctx;
+    let ConnContext { token, machine_id, auth_tracker, resize_tracker, grace_secs, notifications, endpoint, trusted_proxies, listen } = ctx;
     let addr = peer;
     // Check if IP is locked out (a local peer never is, board #440).
     if let Some(ip) = peer.tracked_ip() {
@@ -643,7 +645,7 @@ where
                             // cipher ready. We enqueue it first, then the
                             // auth response.
                             let _ = out_tx.send(Outbound::InitCipher(HalfCipher::new(&send_key)));
-                            let mut result = serde_json::json!({"authenticated":true,"machine_id":*machine_id,"hostname":&hostname,"e2e":e2e_version,"build":crate::build_info::json(),"caps":super::login_caps(true),"lockout":trusted_proxies.describe()});
+                            let mut result = serde_json::json!({"authenticated":true,"machine_id":*machine_id,"hostname":&hostname,"e2e":e2e_version,"build":crate::build_info::json(),"caps":super::login_caps(true),"lockout":trusted_proxies.describe(),"listen":*listen});
                             if peer == Peer::Local { result["endpoint"] = (*endpoint).clone(); }
                             let resp = serde_json::to_string(&serde_json::json!({ "result": result })).unwrap();
                             let _ = out_tx.send(Outbound::Encrypted(resp));
@@ -674,7 +676,7 @@ where
                         // `lockout` (board #441): how THIS process keys the auth
                         // lockout, which `tmm gateway status` shows instead of
                         // guessing from a config file that may be newer.
-                        let mut answer = serde_json::json!({ "authenticated": true, "machine_id": *machine_id, "hostname": &hostname, "build": crate::build_info::json(), "caps": super::login_caps(peer == Peer::Local), "lockout": trusted_proxies.describe() });
+                        let mut answer = serde_json::json!({ "authenticated": true, "machine_id": *machine_id, "hostname": &hostname, "build": crate::build_info::json(), "caps": super::login_caps(peer == Peer::Local), "lockout": trusted_proxies.describe(), "listen": *listen });
                         // Only a LOCAL login, and only once it succeeded, is
                         // told which gateway it reached (board #440).
                         if peer == Peer::Local { answer["endpoint"] = (*endpoint).clone(); }
@@ -1081,6 +1083,7 @@ mod local_peer_tests {
             notifications: Arc::new(AgentNotificationHub::load()),
             endpoint: Arc::new(serde_json::json!({ "port": 19440, "config": "/cfg" })),
             trusted_proxies: Arc::new(Default::default()),
+            listen: Arc::new(serde_json::json!({ "host": "127.0.0.1", "port": 19440, "tls": false })),
         }
     }
 
@@ -1157,6 +1160,26 @@ mod local_peer_tests {
         assert!(local.as_array().unwrap().iter().any(|c| c == "backend_settings"), "{local}");
         let tcp = caps(&login(Peer::Tcp("10.7.7.7:1".parse().unwrap()), &tracker, "tok-440").await);
         assert!(tcp.as_array().unwrap().iter().all(|c| c != "backend_settings") && tcp.as_array().unwrap().iter().any(|c| c == "backends_check"), "{tcp}");
+    }
+
+    /// Board #222, ruling 222-1 (1): the bound address is told only in an AUTHENTICATED login answer, to a TCP and a
+    /// local login alike; nothing a client reads before it logs in (the nonce, a refusal) carries it.
+    #[tokio::test]
+    async fn the_bound_address_is_told_only_after_a_login_succeeds() {
+        let tracker: AuthTracker = Arc::new(Mutex::new(HashMap::new()));
+        let bound = serde_json::json!({ "host": "127.0.0.1", "port": 19440, "tls": false });
+        for peer in [Peer::Local, Peer::Tcp("10.2.2.2:1".parse().unwrap())] {
+            let ok: serde_json::Value = serde_json::from_str(&login(peer, &tracker, "tok-440").await).unwrap();
+            assert_eq!(ok["result"]["listen"], bound, "{ok}");
+        }
+        let bad = login(Peer::Local, &tracker, "tok-wrong").await;
+        assert!(bad.contains("invalid token") && !bad.contains("listen") && !bad.contains("19440"), "{bad}");
+        // Before the login: the first frame (the nonce) says nothing of it either.
+        let (client, server) = tokio::net::UnixStream::pair().unwrap();
+        tokio::spawn(dispatch(server, Peer::Local, ctx(tracker.clone()), false));
+        let (mut ws, _) = tokio_tungstenite::client_async("ws://local/", client).await.unwrap();
+        let first = ws.next().await.and_then(|m| m.ok()).map(|m| m.to_text().unwrap_or("").to_string()).unwrap_or_default();
+        assert!(!first.is_empty() && !first.contains("listen") && !first.contains("19440"), "{first}");
     }
 
     #[tokio::test]

@@ -2579,7 +2579,7 @@ fn print_status(sys: &tmux_mobile::gateway::service::Sys, name: &str, show_token
         println!("build     {}", build_line(build.as_ref(), &tmux_mobile::build_info::Build::ours()));
         println!("lockout   {}", lockout_line(lockout.as_ref(), &cfg.trusted_proxies.describe()));
     }
-    println!("listen    {}:{}{}", cfg.host, cfg.port, if cfg.tls_cert.is_some() { " (TLS)" } else { "" });
+    println!("listen    {}", probe::listen_line(&cfg, &verdict));
     println!("config    {}", tmux_mobile::config::config_dir().display());
     if tmux_mobile::config::root_is_legacy() {
         println!("          (this install predates the rename to Teammux and keeps its directory; a fresh one uses teammux)");

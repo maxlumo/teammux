@@ -9,7 +9,7 @@ JSON-RPC over WebSocket (`ws://` or `wss://`).
 ```
 ← {"server_nonce": "<hex>", "e2e": 2}                // nonce + newest handshake version
 → {"method": "auth", "params": {"client_nonce": "<hex>", "proof": "<hex>", "e2e": 2}}
-← <binary AES-GCM frame: {"result": {"authenticated": true, "machine_id", "hostname", "e2e": 2, "build": {…}, "caps": ["board_dispatch", "board_notify", "spawn_join", "agent_team", "hub_files", "mcp_masked", "backends_check", "board_blocks", "board_agreement", "omp_tools", "asks", "dashboard", "dashboard_page", "dashboard_check", "path_find", "team_rev", "backend_settings"]}}>
+← <binary AES-GCM frame: {"result": {"authenticated": true, "machine_id", "hostname", "e2e": 2, "build": {…}, "caps": ["board_dispatch", "board_notify", "spawn_join", "agent_team", "hub_files", "mcp_masked", "backends_check", "board_blocks", "board_agreement", "omp_tools", "asks", "dashboard", "dashboard_page", "dashboard_check", "path_find", "team_rev", "backend_settings"], "lockout": {…}, "listen": {"host": "127.0.0.1", "port": 9899, "tls": false}}}>
 ```
 - The client accepts exactly one first frame: the nonce, `server_nonce` = 32 hex digits (16 bytes). The server sends nothing before it;
   a client ends the attempt on any other first frame or any other length, and delivers nothing (pushes, answers) until the login completes
@@ -40,12 +40,18 @@ JSON-RPC over WebSocket (`ws://` or `wss://`).
 ```
 ← {"server_nonce": "<hex>"}
 → {"method": "auth", "params": {"token": "..."}}
-← {"result": {"authenticated": true, "machine_id": "uuid", "hostname": "my-mac", "build": {…}, "caps": ["board_dispatch", "board_notify", "spawn_join", "agent_team", "hub_files", "mcp_masked", "backends_check", "board_blocks", "board_agreement", "omp_tools", "asks", "dashboard", "dashboard_page", "dashboard_check", "path_find", "team_rev", "backend_settings"]}}
+← {"result": {"authenticated": true, "machine_id": "uuid", "hostname": "my-mac", "build": {…}, "caps": ["board_dispatch", "board_notify", "spawn_join", "agent_team", "hub_files", "mcp_masked", "backends_check", "board_blocks", "board_agreement", "omp_tools", "asks", "dashboard", "dashboard_page", "dashboard_check", "path_find", "team_rev", "backend_settings"], "lockout": {…}, "listen": {"host": "127.0.0.1", "port": 9899, "tls": false}}}
 ```
 `build` (board #368) is the build the server runs, `{"version": "1.0.0", "commit": "46392f16", "built": "2026-10-14 07:40"}`:
 the package version, the source commit (`git --short=8`: AT LEAST 8 hex characters, so two sides compare by prefix; `dev` when git was unavailable) and the UTC minute the build ran
 (`unknown` when the clock was). It rides the login answer, not a new RPC, in both paths. A server older than #368 sends
 none; a client reads that as "unknown", never as a mismatch.
+
+`listen` (board #222) is the address this process's TCP listener BOUND (its socket's own address, IPv6 without
+brackets), its port, and whether it speaks TLS: what `tmm gateway status` prints as the gateway's own, never what
+config.toml says. Only an AUTHENTICATED answer carries it (in both paths), never the nonce or a refusal. A server
+older than #222 sends none; a client reads that as "not known". `lockout` (board #441) is how the process keys the
+auth lockout (websocket-server.md § The lockout key behind a trusted proxy).
 
 `caps` (board #377) lists what the server can do that a client must know BEFORE it asks (a write, or a read an older server answers wrongly). Today nine: `board_dispatch` —
 `hub_board_save` with `dispatch: true` hands the issue to its assignee; `board_notify` (board #507) — `hub_board_note` with `notify` records the note AND announces it in the room in the same call, in that order. An older server ignores the key, which would store the note and announce nothing, so `tmm board note --notify` checks the cap on the connection that would carry the flag and refuses before anything is written (the Hub sends no `notify` today; any client that does must check it the same way); `spawn_join` (board #382) — `hub_spawn` with `join`

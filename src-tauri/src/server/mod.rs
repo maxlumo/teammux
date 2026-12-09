@@ -506,6 +506,10 @@ pub async fn start_with_socket_ready(
     };
 
     let scheme = if tls_acceptor.is_some() { "wss" } else { "ws" };
+    // Board #222: the address the listener BOUND (the socket's own, not the host string), told to an authenticated
+    // login only, so `tmm gateway status` says where this process listens and never what config.toml says.
+    let bound = listener.local_addr()?;
+    let listen = Arc::new(serde_json::json!({ "host": bound.ip().to_string(), "port": bound.port(), "tls": tls_acceptor.is_some() }));
     println!("🚀 TeamMux server listening on {}://{}", scheme, addr);
     // The token is the one secret. Show it to a person at a terminal (first
     // run, pairing a phone); never write it into a log — a supervised server's
@@ -534,6 +538,7 @@ pub async fn start_with_socket_ready(
             notifications: notifications.clone(),
             endpoint: endpoint.clone(),
             trusted_proxies: trusted_proxies.clone(),
+            listen: listen.clone(),
         };
         // Every step that can fail comes BEFORE the announcement and the
         // published path (review P2): a failure drops the socket (its own
@@ -577,6 +582,7 @@ pub async fn start_with_socket_ready(
             notifications: notifications.clone(),
             endpoint: endpoint.clone(),
             trusted_proxies: trusted_proxies.clone(),
+            listen: listen.clone(),
         };
         if let Some(ref acceptor) = tls_acceptor {
             let acceptor = acceptor.clone();
@@ -650,6 +656,7 @@ mod admit_local_tests {
             notifications: Arc::new(AgentNotificationHub::load()),
             endpoint: Arc::new(serde_json::json!({ "port": 1, "config": "/c" })),
             trusted_proxies: Arc::new(Default::default()),
+            listen: Arc::new(serde_json::json!({ "host": "127.0.0.1", "port": 1, "tls": false })),
         }
     }
 

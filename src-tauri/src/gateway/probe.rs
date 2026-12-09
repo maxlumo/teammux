@@ -40,7 +40,8 @@ pub enum Verdict {
     /// `build` is the gateway's own, from its login answer; None for a
     /// gateway older than board #368, which sends none. `lockout` is how
     /// that process keys its auth lockout (board #441), None before #441.
-    Ours { machine_id: String, url: String, build: Option<crate::build_info::Build>, lockout: Option<serde_json::Value> },
+    /// `listen` is the address its listener bound (board #222), None before #222.
+    Ours { machine_id: String, url: String, build: Option<crate::build_info::Build>, lockout: Option<serde_json::Value>, listen: Option<serde_json::Value> },
     Occupied(String),
     None,
 }
@@ -60,10 +61,44 @@ pub(crate) fn judge(answer: &serde_json::Value, our_machine: &str, url: &str) ->
     }
     let id = r.and_then(|r| r.get("machine_id")).and_then(|v| v.as_str()).unwrap_or("");
     if id == our_machine && !id.is_empty() {
-        Verdict::Ours { machine_id: id.to_string(), url: url.to_string(), build: r.and_then(crate::build_info::parse), lockout: r.and_then(|r| r.get("lockout")).cloned() }
+        Verdict::Ours { machine_id: id.to_string(), url: url.to_string(), build: r.and_then(crate::build_info::parse), lockout: r.and_then(|r| r.get("lockout")).cloned(), listen: r.and_then(|r| r.get("listen")).cloned() }
     } else {
         Verdict::Occupied(format!("{url} is another machine's gateway"))
     }
+}
+
+/// `host:port` in the one spelling `tmm gateway status` and INSTALL.md use: IPv6 in brackets (`[::1]:9899`).
+fn spell(host: &str, port: u64) -> String {
+    let host = host.trim_matches(['[', ']']);
+    if host.contains(':') { format!("[{host}]:{port}") } else { format!("{host}:{port}") }
+}
+
+/// The `listen` line of `tmm gateway status` (board #222) for `cfg` and the probe's `verdict`.
+pub fn listen_line(cfg: &Config, verdict: &Verdict) -> String {
+    let running = match verdict { Verdict::Ours { listen, .. } => listen.as_ref(), _ => None };
+    listen_text(&cfg.host, cfg.port, cfg.tls_cert.is_some() && cfg.tls_key.is_some(), running)
+}
+
+/// The line itself, pure: the address the RUNNING gateway of ours says its listener bound (`running`, from its login
+/// answer), never inferred from config.toml, which may be newer than the process or overridden at its start. The
+/// first word is always the address in effect where it is known. A different address names both; the causes only as
+/// possibilities, and the remedy only where it is true (rulings 222-1 (2), 222-2 (2): `tmm gateway restart` restarts
+/// the SERVICE, which reads the file alone); a file host that is a NAME states both sides and no cause (222-2 (4)). No
+/// answer, or one from a gateway older than #222, gives the configured address, said to be that.
+fn listen_text(cfg_host: &str, cfg_port: u16, cfg_tls: bool, running: Option<&serde_json::Value>) -> String {
+    let tls = |t: bool| if t { " (TLS)" } else { "" };
+    let configured = format!("{}{}", spell(cfg_host, cfg_port.into()), tls(cfg_tls));
+    let bound = running.and_then(|r| Some((r.get("host")?.as_str()?.parse::<std::net::IpAddr>().ok()?, r.get("port")?.as_u64()?, r.get("tls")?.as_bool()?)));
+    let Some((ip, port, on)) = bound else { return format!("{configured} (configured; no running gateway of ours said where it listens)") };
+    let now = format!("{}{}", spell(&ip.to_string(), port), tls(on));
+    let file_ip = cfg_host.trim_matches(['[', ']']).parse::<std::net::IpAddr>().ok();
+    if file_ip == Some(ip) && u64::from(cfg_port) == port && cfg_tls == on {
+        return now;
+    }
+    if file_ip.is_none() {
+        return format!("{now} \u{2014} the address this gateway bound; config.toml says {configured}");
+    }
+    format!("{now} \u{2014} the address this gateway bound; config.toml says {configured} (the file may have changed after it started, or HOST, PORT or TLS may have been set when it started); a start that reads only the file binds the file's address: the service by tmm gateway restart, a gateway started by hand by stopping it and starting it without those variables")
 }
 
 pub async fn probe(cfg: &Config) -> Verdict {
@@ -494,6 +529,40 @@ mod tests {
         c.tls_cert = Some("/c.pem".into());
         c.tls_key = Some("/k.pem".into());
         assert!(local_url(&c).starts_with("wss://"));
+    }
+
+    /// Board #222: the `listen` line is the RUNNING gateway's own answer for the socket it bound (validator note 19
+    /// on #216: HOST=0.0.0.0 at a foreground start bound every interface while the line printed the file's
+    /// 127.0.0.1). Expected strings are literals.
+    #[test]
+    fn the_listen_line_is_the_address_the_running_gateway_bound() {
+        let bound = |host: &str, port: u16, tls: bool| serde_json::json!({ "host": host, "port": port, "tls": tls });
+        // The same address: the line is unchanged.
+        assert_eq!(listen_text("127.0.0.1", 9899, false, Some(&bound("127.0.0.1", 9899, false))), "127.0.0.1:9899");
+        assert_eq!(listen_text("127.0.0.1", 9899, true, Some(&bound("127.0.0.1", 9899, true))), "127.0.0.1:9899 (TLS)");
+        // The same address in another spelling (compared parsed); IPv6 is written [addr]:port.
+        assert_eq!(listen_text("0:0:0:0:0:0:0:1", 9899, false, Some(&bound("::1", 9899, false))), "[::1]:9899");
+        // Another address: what it bound first, what the file says, both possible causes, and the restart.
+        assert_eq!(listen_text("127.0.0.1", 9899, false, Some(&bound("0.0.0.0", 9899, false))),
+            "0.0.0.0:9899 \u{2014} the address this gateway bound; config.toml says 127.0.0.1:9899 (the file may have changed after it started, or HOST, PORT or TLS may have been set when it started); a start that reads only the file binds the file's address: the service by tmm gateway restart, a gateway started by hand by stopping it and starting it without those variables");
+        assert_eq!(listen_text("::1", 9899, false, Some(&bound("::", 9899, false))),
+            "[::]:9899 \u{2014} the address this gateway bound; config.toml says [::1]:9899 (the file may have changed after it started, or HOST, PORT or TLS may have been set when it started); a start that reads only the file binds the file's address: the service by tmm gateway restart, a gateway started by hand by stopping it and starting it without those variables");
+        // A file host that is a NAME (validator note 7: 'localhost' bound [::1] with no override and no edit): both sides,
+        // no cause asserted, no remedy.
+        assert_eq!(listen_text("localhost", 9899, false, Some(&bound("::1", 9899, false))), "[::1]:9899 \u{2014} the address this gateway bound; config.toml says localhost:9899");
+        // No running gateway of ours, or an older one that sends no address: the configured one, said so.
+        let configured = "127.0.0.1:9899 (configured; no running gateway of ours said where it listens)";
+        assert_eq!(listen_text("127.0.0.1", 9899, false, None), configured);
+        assert_eq!(listen_text("127.0.0.1", 9899, false, Some(&serde_json::json!({ "host": 7 }))), configured, "an unreadable answer is not believed");
+        assert_eq!(listen_text("::", 9899, true, None), "[::]:9899 (TLS) (configured; no running gateway of ours said where it listens)");
+        // judge() carries the gateway's own answer, and None for an older gateway.
+        let url = "ws://127.0.0.1:1";
+        let with = serde_json::json!({ "id": 1, "result": { "authenticated": true, "machine_id": "m", "listen": bound("0.0.0.0", 9899, false) } });
+        let Verdict::Ours { listen, .. } = judge(&with, "m", url) else { panic!("ours") };
+        assert_eq!(listen, Some(bound("0.0.0.0", 9899, false)));
+        let older = serde_json::json!({ "id": 1, "result": { "authenticated": true, "machine_id": "m" } });
+        let Verdict::Ours { listen, .. } = judge(&older, "m", url) else { panic!("ours") };
+        assert_eq!(listen, None);
     }
 
     /// Board #368: `tmm gateway status` names the RUNNING gateway's build from

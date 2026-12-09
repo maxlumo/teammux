@@ -81,17 +81,18 @@ export PATH="$HOME/.teammux-tools/bin:$HOME/.teammux-tools/node/bin:$HOME/.cargo
 unset HOST PORT TOKEN TMUX_SOCKET TLS_CERT TLS_KEY SCROLLBACK DISCONNECT_GRACE_SECS KIRO_ENGINE AGENT_CAP
 unset $(env | sed -n 's/^\(TMM_[A-Za-z0-9_]*\)=.*/\1/p')
 # The config root tmm works on, and what THIS run may do there: ~/.teammux-tools/run is this run's decision (cleared
-# in step 1, written in step 4, item 2 or 3): 'created <root>' (this run created its config) or 'team <root>' (the
-# team only, into a TeamMux of the person's). ~/.teammux-tools/created is the durable receipt of the roots this guide
+# in step 1, written in step 4, item 2 or 3): 'created <root>' (this run created its config, with 'listen <addr>', the
+# address the person decided, as item 3 passed it to setup) or 'team <root>' (the team only, into a TeamMux of the person's). ~/.teammux-tools/created is the durable receipt of the roots this guide
 # created, read only by Removing.
 teammux_root() { tmm gateway status | sed -n 's/^config  *//p'; }
+teammux_listen() { tmm gateway status | sed -n 's/^listen  *\([^ ]*\).*/\1/p'; }
 teammux_created() { r=$(teammux_root); [ -n "$r" ] && grep -qsxF "created $r" ~/.teammux-tools/run && return 0; echo "NOT CREATED HERE: this run did not create $r; leave its gateway alone"; return 1; }
 teammux_ours() { r=$(teammux_root); [ -n "$r" ] && grep -qsxF -e "created $r" -e "team $r" ~/.teammux-tools/run && return 0; echo "NOT OURS: this run neither created $r nor has the person's yes for it; nothing written"; return 1; }
 teammux_receipt() { r=$(teammux_root); [ -n "$r" ] && grep -qsxF "$r" ~/.teammux-tools/created && return 0; echo "NOT INSTALLED HERE: this guide did not create $r; its service and config are the person's"; return 1; }
 # Stop a detached gateway: the ONE process that owns the listen line's ADDRESS and port, once its command line is
 # the gateway's; never by a name or a pattern, never with no owner or several. Called only behind a guard above.
 teammux_stop_listener() {
-  lst=$(tmm gateway status | sed -n 's/^listen  *\([^ ]*\).*/\1/p'); host=${lst%:*}; port=${lst##*:}
+  lst=$(teammux_listen); host=${lst%:*}; port=${lst##*:}; host=${host#[}; host=${host%]}
   case $host in *:*) addr="[$host]:$port";; *) addr="$host:$port";; esac; pids=
   if command -v ss >/dev/null; then pids=$(ss -ltnpH "sport = :$port" | awk -v a="$addr" '$4 == a' | grep -o 'pid=[0-9]*' | cut -d= -f2 | sort -u)
   elif command -v lsof >/dev/null; then pids=$(lsof -nP -iTCP@"$addr" -sTCP:LISTEN -t | sort -u); fi
@@ -216,25 +217,24 @@ config says otherwise, so the address is settled BEFORE the first start.
      **PERSON**, if they want a clean install instead: that takes Removing (below), then moving or backing up the old
      configuration directory themselves, then this guide again. The guide never deletes, moves or rewrites a
      configuration directory.
-3. Set the address with `tmm` itself (never edit `config.toml` by hand: `tmm` knows where it is and how it is
-   written; it creates the file with a token, and never prints the token). It records this run's decision (the
-   fact every later write checks) and the receipt Removing reads:
+3. **PERSON (decision)** first: ask whether a phone or another computer must reach this machine. With no answer, or
+   no, the address is `127.0.0.1`; if yes, they name it (`0.0.0.0` for every network). Then set it with `tmm` itself
+   (never edit `config.toml` by hand: `tmm` knows where it is and how it is written; it creates the file with a
+   token, and never prints the token). The block records this run's decision (the fact every later write checks),
+   the address it set (what item 5 checks the running gateway against), and the receipt Removing reads:
 
    ```bash
    . ~/.teammux-tools/env.sh
-   out=$(tmm setup --host 127.0.0.1 2>&1); echo "$out"; tmm gateway status | grep -E '^(config|listen) '
-   case $out in *'and a new token (not shown)'*) r=$(teammux_root); { echo "created $r" > ~/.teammux-tools/run && echo "$r" >> ~/.teammux-tools/created; } 2>/dev/null || { echo "NOT RECORDED: the tools directory cannot be written: stop"; false; };; *) echo "NOT CREATED: stop"; false;; esac
+   addr=127.0.0.1   # the address the person decided: 127.0.0.1 unless they named another
+   out=$(tmm setup --host "$addr" 2>&1); echo "$out"; tmm gateway status | grep -E '^(config|listen) '
+   case $out in *'and a new token (not shown)'*) r=$(teammux_root); { printf 'created %s\nlisten %s\n' "$r" "$addr" > ~/.teammux-tools/run && echo "$r" >> ~/.teammux-tools/created; } 2>/dev/null || { echo "NOT RECORDED: the tools directory cannot be written: stop"; false; };; *) echo "NOT CREATED: stop"; false;; esac
    ```
 
-   - `wrote … with host = "127.0.0.1" and a new token (not shown)`: go on.
+   - `wrote … with host = "<addr>" and a new token (not shown)`: go on. Before the start the `listen` line is the
+     configured one, `listen    127.0.0.1:9899 (configured; no running gateway of ours said where it listens)` for
+     this machine only.
    - Anything else (`NOT CREATED`): a config appeared since item 2. Stop and tell the person; write nothing.
    - `NOT RECORDED` (here or at item 2): this run's decision could not be written. Stop and tell the person.
-   - **PERSON (decision):** ask whether a phone or another computer must reach this machine; with no answer, or
-     no, it is `127.0.0.1`; if yes, they name the address (`0.0.0.0` for every network) and you run
-     `. ~/.teammux-tools/env.sh; teammux_created && tmm setup --host <that address> --replace`.
-
-   Go on only when `listen` shows the address the person decided (`listen    127.0.0.1:9899` for this machine
-   only). Note the port it shows (9899 unless the config says otherwise): item 5 checks that port.
 4. Start it:
 
    ```bash
@@ -250,21 +250,27 @@ config says otherwise, so the address is settled BEFORE the first start.
      by itself after a reboot; say so in step 8.
    - **PERSON (sudo), Linux without a desktop login:** to keep the gateway running after the person logs out and
      start it at boot: `sudo loginctl enable-linger $USER` (then add `linger` to `~/.teammux-tools/added.txt`).
-5. **Check what the kernel bound, not what tmm says** (`tmm gateway status` reads the config file, so it cannot see
-   an override), on the port of item 3:
+5. **Check where the running gateway listens.** Once a gateway of ours answers, the `listen` line of
+   `tmm gateway status` is that gateway's own answer for the address its listener bound, compared by tmm with the
+   config (an address in any spelling; IPv6 written `[::1]:9899`). A line with nothing after the address but an
+   optional ` (TLS)` means it bound exactly what the config names:
 
    ```bash
    . ~/.teammux-tools/env.sh
-   port=$(tmm gateway status | sed -n 's/^listen .*:\([0-9][0-9]*\).*/\1/p')
-   if command -v ss >/dev/null; then ss -ltnH "sport = :$port"
-   elif [ -r /proc/net/tcp ]; then awk -v p=$(printf ':%04X' "$port") 'NR>1 && $4=="0A" && toupper(substr($2, length($2)-4))==p {print $2}' /proc/net/tcp /proc/net/tcp6
-   else lsof -nP -iTCP:"$port" -sTCP:LISTEN; fi
+   st=$(tmm gateway status); printf '%s\n' "$st" | grep -E '^(gateway|listen) '
+   got=$(printf '%s\n' "$st" | sed -n 's/^listen  *\([^ ]*\).*/\1/p'); want=$(sed -n 's/^listen //p' ~/.teammux-tools/run 2>/dev/null)
+   if printf '%s\n' "$st" | grep -q '^gateway   answering' && printf '%s\n' "$st" | grep -Eq '^listen    [^ ]+( \(TLS\))?$' &&
+     [ -n "$want" ] && node -e 'const [got, want] = process.argv.slice(1); const h = (a) => new URL(`http://${a}`).hostname; process.exit(h(got) === h(want.includes(":") ? `[${want}]` : want) ? 0 : 1)' "$got" "$want" 2>/dev/null
+   then echo "BOUND: $got"; else echo "NOT CONFIRMED: see the lines above; this run set ${want:-nothing}"; false; fi
    ```
 
-   Success for this machine only: the only listener is `127.0.0.1:<port>` (from `/proc`: `0100007F:` and the port in
-   hex, `0100007F:26AB` for 9899); none on `0.0.0.0`, `*` or `[::]`. Then `tmm gateway status` has
-   `gateway   answering at …`.
-   **On any other listener than the one the person decided: stop the gateway and tell the person**; go no further.
+   Success for this machine only: `BOUND: 127.0.0.1:9899`: the gateway answers, it bound what the config names
+   (address and port: the line has no tail), and that address is the one THIS run set in item 3 (the `addr` the
+   person decided, recorded in `~/.teammux-tools/run` as it was passed to setup; compared as addresses, so
+   `0:0:0:0:0:0:0:1` is `[::1]`), not whatever the file says now. `NOT CONFIRMED` means the gateway does
+   not answer, or bound another address than the config names (the line then says both), or the config no longer
+   names the address this run set: stop.
+   **On any other address than the one the person decided: stop the gateway and tell the person**; go no further.
    Only the gateway this run created is stopped (`teammux_created` checks it). The service:
    `. ~/.teammux-tools/env.sh; teammux_created && tmm gateway uninstall`. The detached one: by the one process that
    owns THIS install's listener, its ADDRESS and port as the `listen` line says, and only once its command line
@@ -277,7 +283,7 @@ config says otherwise, so the address is settled BEFORE the first start.
    teammux_created && teammux_stop_listener
    ```
 
-   After `stopped …`, run the kernel check again: no listener is left on the port. After `NOT STOPPED` or
+   After `stopped …`, run the check above again: it says `gateway   not running`. After `NOT STOPPED` or
    `NOT CREATED HERE`, signal nothing: tell the person what the check showed.
 6. Never run `tmm gateway status --show-token` yourself: it prints the login token. Step 8 hands that to the person.
 
@@ -397,7 +403,7 @@ In your chat, tell the person, in this order:
 - **The phone:** in the TeamMux app, add a server with this machine's address, port 9899 and the token. That works
   only if they chose a listen address other than `127.0.0.1` in step 4. The phone app itself is not distributed
   from this repository.
-- **Where it listens:** the address the person decided in step 4 and what the kernel showed bound.
+- **Where it listens:** the address the person decided in step 4 and the `BOUND` address the running gateway gave.
 - **An existing TeamMux:** if step 4 found one, its root, and that the team went into it at their yes (its
   address, service and config were left as they were).
 - **Inherited variables:** the names step 1 found set (never their values), and that the install ran with them

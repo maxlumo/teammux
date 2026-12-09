@@ -81,6 +81,7 @@ async fn spawn_server_once(token: &str) -> SocketAddr {
                 notifications: Arc::new(AgentNotificationHub::load()),
                 endpoint: Arc::new(serde_json::json!({})),
                 trusted_proxies: Arc::new(Default::default()),
+                listen: Arc::new(serde_json::json!({})),
             };
             tokio::spawn(handle_connection(stream, peer, ctx));
         }
