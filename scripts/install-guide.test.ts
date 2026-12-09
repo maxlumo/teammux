@@ -3,7 +3,12 @@
 // flag it passes is one tmm knows, the team file it points at exists, and the token is never read by the agent.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { assetFor } from './release.mjs';
 
 const guide = readFileSync('INSTALL.md', 'utf8');
 const tmm = readFileSync('src-tauri/src/bin/tmm.rs', 'utf8');
@@ -51,10 +56,11 @@ test('every flag the guide passes to tmm is one tmm knows (#216)', () => {
   }
 });
 
-test('the team file the guide saves exists, and the guide saves it through the existing door (#216, ruling 216-1 (iv))', () => {
+test('the team file the guide saves exists, and tmm reads it itself, with no Node (#216, ruling 216-1 (iv); #232, ruling 232-3 (1))', () => {
   assert.match(guide, /assets\/teams\/dev\.json/u);
   assert.ok(existsSync('assets/teams/dev.json'));
-  assert.match(guide, /tmm teams save --name dev --description "[^\n]*" --def "\$\(cat members\.json\)"/u);
+  assert.match(guide, /^teammux_ours && tmm teams save --name dev --file ~\/\.teammux-tools\/dev-team\.json &&$/mu);
+  assert.match(guide, /^teammux_team_file\(\) \{ read -r road base _ < ~\/\.teammux-tools\/road; if \[ "\$road" = release \]; then echo "\$HOME\/\.teammux-tools\/release\/\$\{base##\*\/\}\/teams\/dev\.json"; else echo "\$HOME\/teammux\/assets\/teams\/dev\.json"; fi; \}$/mu, 'the release\u2019s copy on the release road');
   assert.match(guide, /do not overwrite it; ask the person/u, 'an existing team named dev is not overwritten (ruling 216-2)');
 });
 
@@ -69,7 +75,9 @@ test('the agent never reads the token, and the gateway listens on this machine u
   assert.match(guide, /Both other answers: that TeamMux is the person's\. Write nothing to it and run no `tmm setup` and no `tmm gateway`\n {5}command that starts, stops, installs or uninstalls anything\. \*\*PERSON \(decision\):\*\*/u);
   for (const block of [...guide.matchAll(/```bash\n([\s\S]*?)```/gu)].map((m) => m[1]!)) {
     // The one mention: item 2's existence test, which reads nothing.
-    assert.doesNotMatch(block.replace('[ -e "$root/config.toml" ]', ''), /config\.toml|\$cfg|printf 'host|mktemp/u, `a block that writes or reads the config itself:\n${block}`);
+    // #232: the release road's own fresh files (the sums, the download) are made with mktemp in its own directories.
+    const own = block.replace('[ -e "$root/config.toml" ]', '').replaceAll('mktemp "$T/release/SHA256SUMS.XXXXXX"', '').replaceAll('mktemp "$dir/download.XXXXXX"', '');
+    assert.doesNotMatch(own, /config\.toml|\$cfg|printf 'host|mktemp/u, `a block that writes or reads the config itself:\n${block}`);
   }
   // Ruling 222-3 (2): the person decides the address BEFORE the one setup that creates the config; no --replace road.
   assert.match(guide, /3\. \*\*PERSON \(decision\)\*\* first: ask whether a phone or another computer must reach this machine/u);
@@ -124,7 +132,7 @@ test('step 4 checks the running gateway\u2019s own listen line, starts detached 
   // SETUP (validator note 17: a status reread after setup recorded a file another process had changed meanwhile).
   assert.doesNotMatch(step4, /listen %s\\n' "\$r" "\$\(/u, 'never a later status value');
   assert.match(step4, /got=\$\(printf '%s\\n' "\$st" \| sed -n 's\/\^listen  \*\\\(\[\^ \]\*\\\)\.\*\/\\1\/p'\); want=\$\(sed -n 's\/\^listen \/\/p' ~\/\.teammux-tools\/run 2>\/dev\/null\)/u);
-  assert.match(step4, /if printf '%s\\n' "\$st" \| grep -q '\^gateway   answering' && printf '%s\\n' "\$st" \| grep -Eq '\^listen    \[\^ \]\+\( \\\(TLS\\\)\)\?\$' &&\n {5}\[ -n "\$want" \] && node -e 'const \[got, want\] = process\.argv\.slice\(1\); const h = \(a\) => new URL\(`http:\/\/\$\{a\}`\)\.hostname; process\.exit\(h\(got\) === h\(want\.includes\(":"\) \? `\[\$\{want\}\]` : want\) \? 0 : 1\)' "\$got" "\$want" 2>\/dev\/null\n {3}then echo "BOUND: \$got"; else echo "NOT CONFIRMED: [^"]*"; false; fi/u);
+  assert.match(step4, /if printf '%s\\n' "\$st" \| grep -q '\^gateway   answering' && printf '%s\\n' "\$st" \| grep -Eq '\^listen    \[\^ \]\+\( \\\(TLS\\\)\)\?\$' &&\n {5}\[ -n "\$want" \] && case \$want in \*:\*\) \[ "\$\{got%:\*\}" = "\[\$want\]" \];; \*\) \[ "\$\{got%:\*\}" = "\$want" \];; esac\n {3}then echo "BOUND: \$got"; else echo "NOT CONFIRMED: [^"]*"; false; fi/u, 'compared as text, no Node (232-3 (2))');
   assert.doesNotMatch(guide, /ss -ltnH|\/proc\/net\/tcp|0100007F|lsof -nP -iTCP:/u, 'no kernel listing left (one mechanism)');
   // The wording the guide quotes is the product's own (gateway/probe.rs listen_line).
   const probe = readFileSync('src-tauri/src/gateway/probe.rs', 'utf8');
@@ -158,7 +166,7 @@ test('step 4 checks the running gateway\u2019s own listen line, starts detached 
 // Ruling 216-7 (2), validator note 19: a failed clone never leads to a build in whatever was already there.
 test('step 3 builds only in a directory it just cloned or the person chose, each command after the last succeeded (#216)', () => {
   const block = [...guide.matchAll(/```bash\n([\s\S]*?)```/gu)].map((m) => m[1]!).find((b) => b.includes('git clone')) ?? '';
-  assert.match(block, /^\. ~\/\.teammux-tools\/env\.sh\ngit clone --depth 1 https:\/\/github\.com\/maxlumo\/teammux\.git ~\/teammux && [^\n]*&&\ncd ~\/teammux && pnpm install --frozen-lockfile && pnpm run build:server &&\ntest -x src-tauri\/target\/release\/tmm && echo built\n$/u);
+  assert.match(block, /^\. ~\/\.teammux-tools\/env\.sh\nread -r road tag _ < ~\/\.teammux-tools\/road; \[ "\$road" = source \] &&\ngit clone --depth 1 --branch "\$tag" https:\/\/github\.com\/maxlumo\/teammux\.git ~\/teammux && [^\n]*&&\ncd ~\/teammux && pnpm install --frozen-lockfile && pnpm run build:server &&\ntest -x src-tauri\/target\/release\/tmm && echo built\n$/u, 'the source road only, from the release\u2019s own tag (232-2 (1))');
   assert.match(guide, /Anything else at `~\/teammux`: stop and ask; never build in a\ndirectory this step did not just clone or the person chose\./u);
 });
 
@@ -305,4 +313,209 @@ test('the guide decides new or existing before any write; every write needs the 
   const decideBlock = [...step4.matchAll(/```bash\n([\s\S]*?)```/gu)].map((m) => m[1]!).find((b) => b.includes('EXISTING:')) ?? '';
   assert.match(decideBlock, /elif \[ -e "\$root\/config\.toml" \] [^\n]*; then\n\s*if grep -qsxF "\$root" ~\/\.teammux-tools\/created; then echo "EARLIER RUN: [^"]*"\n\s*else echo "EXISTING: [^"]*"; fi; false\n/u);
   assert.doesNotMatch(guide, /RESUME/u);
+});
+
+// Board #232: the release road, RUN as the guide writes it (bash, a private HOME, file:// as the download base, so
+// nothing leaves the machine). Rulings 232-1 and 232-2: the road is decided in step 1 from the guide's own release
+// line; a mismatch stops and never falls back; an unreachable or absent release takes the source road and says so.
+const blocks = [...guide.matchAll(/```bash\n([\s\S]*?)```/gu)].map((m) => m[1]!);
+const roadBlock = blocks.find((b) => b.includes('THE RELEASE LINE')) ?? '';
+const releaseBlock = blocks.find((b) => b.includes('RELEASE CHECKSUM MISMATCH')) ?? '';
+const boundBlock = blocks.find((b) => b.includes('echo "BOUND: $got"')) ?? '';
+
+function rig() {
+  const home = mkdtempSync(join(tmpdir(), 'tmm-232-guide-'));
+  mkdirSync(join(home, '.teammux-tools/bin'), { recursive: true });
+  writeFileSync(join(home, '.teammux-tools/env.sh'), `export PATH="${home}/.teammux-tools/bin:$PATH"\n`);
+  const sh = (script: string) => spawnSync('bash', ['-c', script], { env: { PATH: process.env.PATH!, HOME: home }, encoding: 'utf8' });
+  return { home, sh, done: () => rmSync(home, { recursive: true, force: true }) };
+}
+/** A release directory with this machine's asset (a tarball whose tmm prints 'fake tmm') and its SHA256SUMS. */
+function release(dir: string, corrupt = false) {
+  const asset = assetFor(...(spawnSync('uname', ['-s']).stdout.toString().trim() + ' ' + spawnSync('uname', ['-m']).stdout.toString().trim()).split(' ') as [string, string]);
+  const stage = join(dir, 'stage');
+  mkdirSync(join(stage, 'teams'), { recursive: true });
+  writeFileSync(join(stage, 'tmm'), '#!/bin/sh\necho fake tmm\n', { mode: 0o755 });
+  writeFileSync(join(stage, 'LICENSE'), 'MIT\n');
+  writeFileSync(join(stage, 'teams/dev.json'), '{"name":"dev","members":[]}\n');
+  spawnSync('tar', ['-czf', join(dir, asset!), '-C', stage, 'tmm', 'LICENSE', 'teams/dev.json']);
+  const sum = createHash('sha256').update(readFileSync(join(dir, asset!))).digest('hex');
+  writeFileSync(join(dir, 'SHA256SUMS'), `${corrupt ? '0'.repeat(64) : sum}  ${asset}\n`);
+  return asset!;
+}
+const stamp = (base: string) => roadBlock.replace("release_base=''", `release_base='${base}'`);
+
+test('step 1 decides the road from the guide\u2019s own release line, before anything else is written (#232, ruling 232-2 (1))', () => {
+  const step1 = guide.slice(guide.indexOf('### 1. Check what is here'), guide.indexOf('### 2. '));
+  assert.ok(step1.includes(roadBlock) && roadBlock.startsWith("release_base=''   # THE RELEASE LINE"), 'in step 1, its first line');
+  const r = rig();
+  try {
+    let out = r.sh(roadBlock);
+    assert.equal(out.status, 0, out.stderr);
+    assert.match(out.stdout, /^road: source \(this guide belongs to no release\)$/mu, 'the repository\u2019s guide: source');
+    assert.equal(readFileSync(join(r.home, '.teammux-tools/road'), 'utf8'), 'source main\n');
+    const dir = join(r.home, 'v2.0.0-r20261209.5d12acb5');
+    mkdirSync(dir);
+    const asset = release(dir);
+    out = r.sh(stamp(`file://${dir}`));
+    assert.match(out.stdout, new RegExp(`^road: release \\(its ${asset.replaceAll('.', '\\.')}\\)$`, 'mu'), out.stdout + out.stderr);
+    assert.match(readFileSync(join(r.home, '.teammux-tools/road'), 'utf8'), new RegExp(`^release file://${dir} ${asset.replaceAll('.', '\\.')} ${r.home}/\\.teammux-tools/release/SHA256SUMS\\.[A-Za-z0-9]{6}\n$`, 'u'), 'the sums in a file this run made');
+    out = r.sh(stamp(`file://${dir}-gone`));
+    assert.match(out.stdout, /^road: source \(the release could not be downloaded\)$/mu);
+    assert.equal(readFileSync(join(r.home, '.teammux-tools/road'), 'utf8'), 'source v2.0.0-r20261209.5d12acb5-gone\n', 'its own tag, for the clone');
+    writeFileSync(join(dir, 'SHA256SUMS'), `${'a'.repeat(64)}  tmm-other.tar.gz\n`);
+    assert.match(r.sh(stamp(`file://${dir}`)).stdout, /^road: source \(the release lists no tmm-[a-z0-9_-]+\.tar\.gz\)$/mu);
+  } finally { r.done(); }
+});
+
+test('step 3 unpacks the release only on a SHA-256 match; a mismatch stops with nothing installed (#232, ruling 232-1)', () => {
+  const r = rig();
+  try {
+    const dir = join(r.home, 'v2.0.0-r20261209.5d12acb5');
+    mkdirSync(dir);
+    release(dir);
+    assert.equal(r.sh(stamp(`file://${dir}`)).status, 0);
+    let out = r.sh(releaseBlock);
+    assert.equal(out.status, 0, out.stdout + out.stderr);
+    assert.match(out.stdout, /\/\.teammux-tools\/bin\/tmm\nroad: release v2\.0\.0-r20261209\.5d12acb5\n$/u);
+    assert.equal(r.sh('. ~/.teammux-tools/env.sh; tmm').stdout, 'fake tmm\n', 'the link runs the unpacked tmm');
+    assert.ok(existsSync(join(r.home, '.teammux-tools/release/v2.0.0-r20261209.5d12acb5/teams/dev.json')), 'the team file beside it');
+    assert.match(readFileSync(join(r.home, '.teammux-tools/added.txt'), 'utf8'), /^release \S+\/\.teammux-tools\/release\/v2\.0\.0-r20261209\.5d12acb5$/mu, 'Removing\u2019s list');
+    // A mismatch: the published sum is not the download's.
+    const r2 = rig();
+    try {
+      const d2 = join(r2.home, 'v2.0.0-r20261209.5d12acb5');
+      mkdirSync(d2);
+      const asset = release(d2, true);
+      assert.equal(r2.sh(stamp(`file://${d2}`)).status, 0);
+      out = r2.sh(releaseBlock);
+      assert.notEqual(out.status, 0);
+      assert.match(out.stdout, new RegExp(`^RELEASE CHECKSUM MISMATCH: ${asset.replaceAll('.', '\\.')} want=0{64} got=[0-9a-f]{64}$`, 'mu'));
+      assert.equal(existsSync(join(r2.home, '.teammux-tools/bin/tmm')), false, 'no tmm linked');
+      assert.equal(existsSync(join(r2.home, `.teammux-tools/release/v2.0.0-r20261209.5d12acb5/${asset}`)), false, 'the download removed');
+      assert.equal(existsSync(join(r2.home, '.teammux-tools/release/v2.0.0-r20261209.5d12acb5/tmm')), false, 'never unpacked');
+    } finally { r2.done(); }
+    // The source road does not run this block at all.
+    writeFileSync(join(r.home, '.teammux-tools/road'), 'source main\n');
+    out = r.sh(releaseBlock);
+    assert.notEqual(out.status, 0);
+    assert.match(out.stdout, /^NOT THE RELEASE ROAD: step 1 chose source; take the source road below$/mu);
+  } finally { r.done(); }
+  assert.match(guide, /- `RELEASE CHECKSUM MISMATCH` \(it then ends with a non-zero exit\): the download is not the file the release\n {2}published\. Stop here and tell the person what you ran and that line\. Do not build from source instead, do not try\n {2}another address, and do not run the file\./u);
+});
+
+// Ruling 232-5 (1), validator note 20: a re-run repointed an earlier install's tmm link, and curl followed a link that
+// was already there and overwrote another file. The release road writes only into a directory THIS run creates.
+test('step 3 touches nothing it did not create in this run: an earlier install stops it, the same release goes on (#232, ruling 232-5 (1))', () => {
+  const r = rig();
+  try {
+    const dir = join(r.home, 'v2.0.0-r20261209.5d12acb5');
+    mkdirSync(dir);
+    const asset = release(dir);
+    assert.equal(r.sh(stamp(`file://${dir}`)).status, 0);
+    const T = join(r.home, '.teammux-tools');
+    // An earlier install of ANOTHER release: its link stays as it is.
+    mkdirSync(join(T, 'release/v1-old'), { recursive: true });
+    writeFileSync(join(T, 'release/v1-old/tmm'), '#!/bin/sh\necho old\n', { mode: 0o755 });
+    symlinkSync(join(T, 'release/v1-old/tmm'), join(T, 'bin/tmm'));
+    let out = r.sh(releaseBlock);
+    assert.notEqual(out.status, 0);
+    assert.match(out.stdout, /^EARLIER INSTALL: \S+\/\.teammux-tools\/bin\/tmm is \S+\/release\/v1-old\/tmm; nothing was changed$/mu);
+    assert.equal(readlinkSync(join(T, 'bin/tmm')), join(T, 'release/v1-old/tmm'), 'not repointed');
+    assert.equal(existsSync(join(T, 'release/v2.0.0-r20261209.5d12acb5')), false, 'nothing made');
+    rmSync(join(T, 'bin/tmm'));
+    // A directory of this tag that this run did not make, holding a link to a file of the person's: untouched.
+    const theirs = join(r.home, 'theirs.txt');
+    writeFileSync(theirs, 'mine\n');
+    mkdirSync(join(T, 'release/v2.0.0-r20261209.5d12acb5'));
+    symlinkSync(theirs, join(T, `release/v2.0.0-r20261209.5d12acb5/${asset}`));
+    out = r.sh(releaseBlock);
+    assert.match(out.stdout, /^EARLIER INSTALL: \S+\/release\/v2\.0\.0-r20261209\.5d12acb5 is there; nothing was changed$/mu);
+    assert.equal(readFileSync(theirs, 'utf8'), 'mine\n', 'never written through');
+    rmSync(join(T, 'release/v2.0.0-r20261209.5d12acb5'), { recursive: true });
+    // Ruling 232-8 (1), validator note 30: a real directory of this tag and a link to its tmm, but no receipt of this
+    // guide: an EARLIER INSTALL, and its tmm is never run.
+    mkdirSync(join(T, 'release/v2.0.0-r20261209.5d12acb5'));
+    writeFileSync(join(T, 'release/v2.0.0-r20261209.5d12acb5/tmm'), '#!/bin/sh\necho UNCHECKED-RAN > "$HOME/ran"\n', { mode: 0o755 });
+    symlinkSync(join(T, 'release/v2.0.0-r20261209.5d12acb5/tmm'), join(T, 'bin/tmm'));
+    out = r.sh(releaseBlock);
+    assert.notEqual(out.status, 0, out.stdout);
+    assert.match(out.stdout, /^EARLIER INSTALL: \S+\/release\/v2\.0\.0-r20261209\.5d12acb5 is there, and \S+\/bin\/tmm is \S+\/release\/v2\.0\.0-r20261209\.5d12acb5\/tmm; nothing was changed$/mu);
+    assert.equal(existsSync(join(r.home, 'ran')), false, 'its tmm never ran');
+    rmSync(join(T, 'bin/tmm'));
+    rmSync(join(T, 'release/v2.0.0-r20261209.5d12acb5'), { recursive: true });
+    // A clean run, then the same run again: already installed, nothing changed.
+    out = r.sh(releaseBlock);
+    assert.equal(out.status, 0, out.stdout);
+    const added = readFileSync(join(T, 'added.txt'), 'utf8');
+    out = r.sh(releaseBlock);
+    assert.equal(out.status, 0, out.stdout);
+    assert.match(out.stdout, /^ALREADY INSTALLED: release v2\.0\.0-r20261209\.5d12acb5\n\S+\/\.teammux-tools\/bin\/tmm$/mu, 'the guide\u2019s own path');
+    assert.equal(readFileSync(join(T, 'added.txt'), 'utf8'), added, 'no second receipt');
+    // Validator note 37: the receipt and the link are right but the tmm they name is gone (an interrupted clean-up):
+    // not ALREADY INSTALLED (a tmm further down the PATH would answer); an EARLIER INSTALL, nothing changed.
+    rmSync(join(T, 'release/v2.0.0-r20261209.5d12acb5/tmm'));
+    out = r.sh(releaseBlock);
+    assert.notEqual(out.status, 0, out.stdout);
+    assert.doesNotMatch(out.stdout, /ALREADY INSTALLED/u);
+    assert.match(out.stdout, /^BROKEN INSTALL: this guide's receipt names \S+\/release\/v2\.0\.0-r20261209\.5d12acb5, but \S+\/tmm is not an executable file; nothing was changed$/mu, 'which condition failed (232-9)');
+    assert.equal(readFileSync(join(T, 'added.txt'), 'utf8'), added, 'the receipt kept, nothing written');
+    writeFileSync(join(T, 'release/v2.0.0-r20261209.5d12acb5/tmm'), '#!/bin/sh\n', { mode: 0o755 });
+    rmSync(join(T, 'bin/tmm'));
+    symlinkSync(join(r.home, 'elsewhere-tmm'), join(T, 'bin/tmm'));
+    assert.match(r.sh(releaseBlock).stdout, /^BROKEN INSTALL: [^\n]* but \S+\/bin\/tmm is not a link to \S+\/tmm; nothing was changed$/mu);
+    assert.equal(readlinkSync(join(T, 'bin/tmm')), join(r.home, 'elsewhere-tmm'), 'not repointed');
+  } finally { r.done(); }
+});
+
+// Ruling 232-5 (3), validator note 21: with no curl, step 1 concluded 'the release could not be downloaded'.
+test('the road is decided only once curl is there (#232, ruling 232-5 (3))', () => {
+  const r = rig();
+  try {
+    const bin = join(r.home, 'nocurl');
+    mkdirSync(bin);
+    for (const t of ['mkdir', 'mktemp', 'uname', 'grep', 'rm', 'cat']) {
+      const w = spawnSync('sh', ['-c', `command -v ${t}`], { encoding: 'utf8' }).stdout.trim();
+      if (w) symlinkSync(w, join(bin, t));
+    }
+    const dir = join(r.home, 'v2.0.0-r20261209.5d12acb5');
+    mkdirSync(dir);
+    release(dir);
+    const out = spawnSync('/bin/bash', ['-c', stamp(`file://${dir}`)], { env: { PATH: bin, HOME: r.home }, encoding: 'utf8' });
+    assert.notEqual(out.status, 0);
+    assert.match(out.stdout, /^NO CURL: the road cannot be decided without curl$/mu);
+    assert.equal(existsSync(join(r.home, '.teammux-tools/road')), false, 'no road recorded');
+    assert.match(r.sh(stamp(`file://${dir}`)).stdout, /^road: release /mu, 'with curl: release');
+  } finally { r.done(); }
+});
+
+test('step 4 compares the bound address with this run\u2019s as text, failing closed (#232, ruling 232-3 (2))', () => {
+  const check = (listen: string, want: string | null) => {
+    const r = rig();
+    try {
+      writeFileSync(join(r.home, '.teammux-tools/bin/tmm'), `#!/bin/sh\nprintf 'gateway   answering at ws://x (this machine)\\nlisten    %s\\n' '${listen}'\n`, { mode: 0o755 });
+      if (want !== null) writeFileSync(join(r.home, '.teammux-tools/run'), `created /x\nlisten ${want}\n`);
+      return r.sh(boundBlock.replace(/^ {3}/gmu, '')).stdout.split('\n').pop() || r.sh(boundBlock.replace(/^ {3}/gmu, '')).stdout;
+    } finally { r.done(); }
+  };
+  const last = (listen: string, want: string | null) => check(listen, want).trim().split('\n').pop();
+  assert.equal(last('127.0.0.1:9899', '127.0.0.1'), 'BOUND: 127.0.0.1:9899');
+  assert.equal(last('[::1]:9899', '::1'), 'BOUND: [::1]:9899', 'IPv6 in brackets');
+  assert.match(last('0.0.0.0:9899', '127.0.0.1')!, /^NOT CONFIRMED: /u, 'another address');
+  assert.match(last('[::1]:9899', '0:0:0:0:0:0:0:1')!, /^NOT CONFIRMED: /u, 'an unusual spelling fails closed');
+  assert.match(last('127.0.0.1:9899', null)!, /^NOT CONFIRMED: [^\n]*this run set nothing$/u, 'no record');
+});
+
+test('Node is only the source road\u2019s, and every block is bash 3.2 syntax (the Mac\u2019s /bin/bash) (#232, ruling 232-3)', () => {
+  const step2 = guide.slice(guide.indexOf('### 2. '), guide.indexOf('### 3. '));
+  const sourcePart = step2.slice(step2.indexOf('On the release road that is all of step 2'));
+  for (const b of blocks) {
+    if (/\bnode -e\b|\bpnpm (?:install|run)\b|\bcargo --version\b|rustup/u.test(b) && !sourcePart.includes(b)) {
+      assert.ok(b.includes('git clone') || b.includes('target/release/tmm'), `outside the source road:\n${b}`);
+    }
+    assert.doesNotMatch(b, /\[\[|\$\{[a-z_]+(,,|\^\^)|\bmapfile\b|\breadarray\b|\bdeclare -A\b|&>|\|&|;;&|\$\{[a-z_]+@/u, `bash 4 syntax:\n${b}`);
+    const n = spawnSync('bash', ['-n', '-c', b], { encoding: 'utf8' });
+    assert.equal(n.status, 0, `${n.stderr}\n${b}`);
+  }
+  assert.match(guide, /- Release road: tmux, curl and git \(step 5 makes the team's project a git repository; `tar` and a SHA-256 tool are\n {2}part of every supported system\)\./u);
 });

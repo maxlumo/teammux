@@ -136,7 +136,8 @@ tmm project restore [--run|--abandon|--dismiss]   the restore: show (reads only;
 tmm registry list|save|delete        agent definitions (--backend --system --model
                                      --effort --input-mode --omp-tools --skills --mcp)
 tmm teams list|save|set|delete       named agent teams (members + roles + rev);
-                                     set = ONE field on the rev it read (#155)
+                                     set = ONE field on the rev it read (#155);
+                                     save --file <team.json> reads a team file (#232)
 tmm prompt show|path|set|clear       the app-wide instructions (<config>/AGENTS.md)
 tmm skills list|save|delete|refresh|import   app-owned skill store
 tmm skills load <name>               SKILL.md + the absolute paths of its other files

@@ -22,6 +22,7 @@
     "tauri:build": "tauri build",
     "tauri:android": "tauri android dev",
     "tauri:android:build": "tauri android build",
+    "release": "node scripts/release.mjs",
     "build:server": "vite build && cargo build --manifest-path src-tauri/Cargo.toml --no-default-features --features embed-ui --release --bins",
     "dev:server": "node scripts/preflight.mjs server && cargo run --manifest-path src-tauri/Cargo.toml --no-default-features --release --bin server",
     "test:rust": "node scripts/test-rust.mjs",

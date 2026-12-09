@@ -145,6 +145,7 @@ pnpm run check:android   # cargo check of the Rust lib for the phone (aarch64-li
 pnpm run check:mac       # cargo check --tests for aarch64-apple-darwin, both feature sets, in the isolated runner; every src-tauri change
 pnpm run test:browser    # the editor's save result measured in a pinned headless Chrome, in the isolated runner; every merge, and every AgentsPage/CSS change (testing.md § test:browser)
 pnpm run build:server    # web UI (vite build) + server + tmm with it embedded (embed-ui), no webview needed (release)
+pnpm run release         # the release assets of THIS commit into temp/release/<tag>/ (board #232); publishes nothing
 pnpm run dev:server     # standalone WS server (pair with `pnpm run dev`)
 pnpm run test:rust       # Rust tests, sequential (needs tmux running)
 ```
@@ -619,6 +620,99 @@ again (`TEAMMUX_DEV_WITH_SERVER=1`).
   `dist/` (`embed-ui`), so `tmm gateway` serves the web UI on its own port and
   `tmm ui` prints its URL (board #323). The dev watcher builds without it.
 - **iOS** — not implemented; tracked in [docs/todo.md](../todo.md).
+
+## Release binaries (board #232)
+
+`pnpm run release` builds the release of the commit it runs on, into
+`temp/release/<tag>/`, and publishes nothing. The tag is
+`v<version>-r<YYYYMMDD>.<sha8>` (the version stays as it is; the date is the
+commit's, UTC), so every commit has its own name. It refuses a dirty tree and a
+commit that is not on `origin/main`, and prints the commit, the tag, each
+asset's SHA-256 and how each asset was started.
+
+- **What it builds from:** a copy of the commit (`git archive HEAD` into
+  `temp/release/work/src`, the checkout's `node_modules` linked in), so the web
+  UI it embeds and every build output are that commit's and stay under
+  `temp/release/`; nothing else in the checkout is written (not even `dist/`).
+- **On Linux** it builds `tmm` (the web UI inside, `--features embed-ui`) for
+  x86_64 and aarch64 Linux as MUSL STATIC binaries, which need no glibc at
+  all (measured on debian:9, centos:7 and alpine), in a container built from
+  `docker/release/Dockerfile`: rustc pinned by the image digest, zig and
+  cargo-zigbuild by version (they compile the C of aws-lc-rs and SQLite for
+  both targets), run as the host's own user with the checkout read-only.
+- **On a Mac** it builds `tmm` for arm64 macOS with the cargo that is there.
+  This is the LEADER's step at publish time, on the Mac host, from the same
+  commit (an Intel Mac has no asset: the guide builds from source there).
+- Everything it writes is under `temp/release/` (the copy, the target dir, a
+  private `CARGO_HOME`, the zig cache, the assets). Each binary is stamped
+  with `SOURCE_COMMIT`/`SOURCE_TIME` (the commit and its commit time), built
+  with `--remap-path-prefix` for the checkout, the private `CARGO_HOME` and
+  the home directory, and refused if it still holds the home, the checkout
+  path, or a `/home/<user>/` or `/Users/<user>/` path. It reads no secret: no
+  config file, no token (ruling 232-6 (1): nothing in the build reads one, so a
+  token has no road into a binary).
+- **Every asset is started once** by `scripts/release-smoke.sh` before it is
+  listed: unpacked in a private directory, a clean environment (no `TMUX`, its
+  own `HOME`, `TMUX_TMPDIR` and config root), a gateway on 127.0.0.1:19899
+  written into that private config, its `gateway`, `build` and `listen`
+  lines; then that gateway is stopped by its own pid, its port is proved free
+  and the directory gone, and only then `SMOKE_OK`. On Linux it runs in
+  `docker/release/smoke.Dockerfile` (debian by digest) with no network; the
+  aarch64 asset there runs under qemu-user, which is EMULATION, not arm
+  hardware, and its identity file says so. On a Mac it runs natively.
+- The assets: `tmm-linux-x86_64.tar.gz`, `tmm-linux-aarch64.tar.gz`,
+  `tmm-macos-arm64.tar.gz` (each holds `tmm`, `LICENSE` and `teams/dev.json`,
+  and has an identity file `<asset>.json` beside it: tag, commit, SHA-256, how
+  it was started, the builder), `INSTALL.md` with its one release line stamped
+  with `https://github.com/maxlumo/teammux/releases/download/<tag>` (never
+  `latest`: a guide installs exactly its own release, ruling 232-2), a
+  `SHA256SUMS` over all of them, and `manifest.json`. `--base <url>` stamps
+  another address instead: a LOCAL test release, written under
+  `temp/release/local/<tag>/` (it may be built from a commit not on
+  `origin/main`, and is never published).
+- `--sums` writes `SHA256SUMS` and the manifest again (after a second host's
+  asset is copied in); `--check` is the check before publishing. Both refuse
+  what the build refuses, and both refuse an asset whose identity file is
+  missing or names another commit or tag; `--check` also refuses a local
+  release, an `INSTALL.md` not stamped for this tag, and any asset the guide can
+  ask for that is missing or not listed in `SHA256SUMS` with its hash.
+
+**Publishing a release** (the leader, after the ticket's SHIP and CLEAR; the
+script never does any of it):
+
+1. On this host, at the merged commit of `main`, clean: `pnpm run release`.
+2. On the Mac host, at the same commit: `pnpm run release` (it ends with the
+   smoke on its own asset; the host's live gateway on 9899 and its tmux server
+   are never reached). Copy `tmm-macos-arm64.tar.gz` AND
+   `tmm-macos-arm64.tar.gz.json` into this host's `temp/release/<tag>/`, and
+   run `pnpm run release -- --sums` there.
+3. Last, `pnpm run release -- --check`; publish only on its success line. It
+   refuses any file in the directory that is not a release's (the three assets,
+   their identity files, `INSTALL.md`, `SHA256SUMS`, `manifest.json`), and a
+   `SHA256SUMS` that lists an asset twice or not at all, or anything else; it
+   ends with the line `upload: <files>`.
+4. `gh release create <tag> <the files of that upload line> --target <commit> --title <tag> --latest --notes "…"`
+   (the explicit list `--check` printed, never a glob).
+   The notes say: the macOS binary was built and run by the leader, not
+   verified by a validator; the aarch64 binary was started under emulation,
+   not on arm hardware. `latest` is ONE pointer for the whole repository: only
+   a TeamMux release is ever marked latest; any other release of the
+   repository (`page-assets`) is created or edited with `--latest=false`.
+5. Then check the URL a person is given:
+   `curl -fsSL https://github.com/maxlumo/teammux/releases/latest/download/INSTALL.md | grep -x "release_base='https://github.com/maxlumo/teammux/releases/download/<tag>'   # THE RELEASE LINE: .*"`
+   must print the line. After the last check from the real release
+   (#232 acceptance 5), README's link moves to that URL in the leader's docs
+   commit.
+
+**Named limits.** `SHA256SUMS` is authenticated only by HTTPS and the
+repository's write access: it stops a damaged or wrong download, not a
+compromised repository. The macOS `tmm` is ad-hoc signed and not notarised:
+fetched with `curl` it runs; downloaded in a browser macOS refuses it until
+`xattr -d com.apple.quarantine <file>`. Updating an existing release install
+is not covered: the guide stops at an earlier install and asks the person. An
+Intel Mac has no asset. The aarch64 asset is started under emulation only. The
+Rust and e2e suites run on the glibc build, not on the musl artefact; the
+artefact itself is checked by the smoke and by #232's install measurement.
 
 ## Remote access (Tailscale)
 

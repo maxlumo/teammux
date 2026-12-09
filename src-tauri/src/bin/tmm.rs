@@ -242,7 +242,7 @@ USAGE (human or agent — self-management):
                                       --abandon closes an open restore; --dismiss clears a loss notice
   tmm registry list                   centrally-defined agents
   tmm teams list                      configured agent teams (members + roles, and each rev)
-  tmm teams save --name <n> --def '<members json>' [--description <text>] [--base <rev>]
+  tmm teams save --name <n> --def '<members json>' [--description <text>] [--base <rev>] | --file <team.json> [--name <n>]
                                       --base: the rev `teams list` shows, needed to overwrite a team
   tmm teams set <team> --description <text> | --member <name> [--role R] [--model M] [--effort E]
                                       one field, on the rev it read; never re-sends the rest
@@ -1407,17 +1407,10 @@ async fn main() {
             }
         }
         ("teams", rest) if rest.first().map(String::as_str) == Some("save") => {
-            let Some(name) = flags.get("name").cloned().flatten() else {
-                fail(EXIT_USAGE, "teams save needs --name <team> --def '<members json>'");
-            };
-            let Some(members) = flags.get("def").cloned().flatten() else {
-                fail(EXIT_USAGE, "teams save needs --def '<members json>' (an array of {name, base, role} / {name, role, agent})");
-            };
-            if serde_json::from_str::<serde_json::Value>(&members).is_err() {
-                fail(EXIT_USAGE, "--def must be valid JSON");
-            }
+            // Board #232: --file reads a team file; otherwise --name and --def as before.
+            let (name, members, description) = team_cli::save_inputs(flags.get("name").cloned().flatten(), flags.get("def").cloned().flatten(), flags.get("description").cloned().flatten(), flags.get("file").cloned().flatten()).unwrap_or_else(|e| fail(EXIT_USAGE, &e));
             // Board #155: an omitted --description keeps the stored one; --base is the rev it was read at.
-            let def = team_cli::save_def(&name, &members, flags.get("description").cloned().flatten(), flags.get("base").cloned().flatten());
+            let def = team_cli::save_def(&name, &members, description, flags.get("base").cloned().flatten());
             let r = rpc_needing(&ctx, &format!("{},team_rev", tmux_mobile::server::definition_save_cap(&members)), "teams_save", json!({ "def": def })).await;
             if ctx.json { println!("{r}"); } else { println!("✓ saved team {name} ({} members)", r.get("members").and_then(|v| v.as_u64()).unwrap_or(0)); print_unapplied(&r); }
         }
@@ -2921,7 +2914,7 @@ const VERB_FLAGS: &[VerbFlags] = &[
     VerbFlags { key: "spawn", ctx: true, flags: &["brief", "join", "team"] },
     VerbFlags { key: "teams", ctx: true, flags: &[] },
     VerbFlags { key: "teams list", ctx: true, flags: &[] },
-    VerbFlags { key: "teams save", ctx: true, flags: &["name", "def", "description", "base"] },
+    VerbFlags { key: "teams save", ctx: true, flags: &["name", "def", "description", "base", "file"] },
     VerbFlags { key: "teams set", ctx: true, flags: &["description", "member", "role", "model", "effort"] },
     VerbFlags { key: "teams delete", ctx: true, flags: &[] },
     VerbFlags { key: "registry", ctx: true, flags: &[] },

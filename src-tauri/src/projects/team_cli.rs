@@ -89,6 +89,27 @@ pub fn after_stale(first: &Value, now: &Value, set: &TeamSet) -> Result<Value, S
     applied(now, set)
 }
 
+/// `tmm teams save`'s inputs, (name, members JSON, description), from its flags: `--name` and `--def`
+/// (`--description` optional), or `--file <team.json>` (board #232): a team file read by tmm itself, its
+/// `name`, `description` and `members` (the format of assets/teams/dev.json), `--name` overriding the
+/// file's. `--file` with `--def` or `--description` is refused: one source for each field.
+pub fn save_inputs(name: Option<String>, def: Option<String>, description: Option<String>, file: Option<String>) -> Result<(String, String, Option<String>), String> {
+    let Some(path) = file else {
+        let name = name.ok_or("teams save needs --name <team> --def '<members json>' (or --file <team.json>)")?;
+        let def = def.ok_or("teams save needs --def '<members json>' (an array of {name, base, role} / {name, role, agent})")?;
+        serde_json::from_str::<Value>(&def).map_err(|_| "--def must be valid JSON".to_string())?;
+        return Ok((name, def, description));
+    };
+    if def.is_some() || description.is_some() {
+        return Err("--file gives the members and the description: do not add --def or --description".into());
+    }
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("cannot read {path}: {e}"))?;
+    let team: Value = serde_json::from_str(&text).map_err(|e| format!("{path} is not a team file (JSON): {e}"))?;
+    let members = team.get("members").filter(|m| m.is_array()).ok_or(format!("{path}: \"members\" must be a list of members"))?;
+    let name = name.or_else(|| team.get("name").and_then(Value::as_str).map(str::to_string)).ok_or(format!("{path} names no team: give --name"))?;
+    Ok((name, members.to_string(), team.get("description").and_then(Value::as_str).map(str::to_string)))
+}
+
 /// `tmm teams save`'s request: an omitted `--description` is absent (the server keeps the stored
 /// one: before #155 it was sent as "" and wiped it), an explicit empty one clears; `--base` is
 /// the rev the definition was read at (`tmm teams list`), needed to overwrite an existing team.
@@ -139,6 +160,39 @@ pub fn teams_text(r: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Board #232 (232-1 (A)): `tmm teams save --file` reads a team file itself (its name, description and
+    /// members, the format of assets/teams/dev.json), so the install guide needs no Node to read one.
+    #[test]
+    fn a_team_file_gives_the_name_description_and_members() {
+        let dir = crate::config::test_scratch("tmm-232-teamfile");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("dev.json");
+        std::fs::write(&file, r#"{"name":"dev","description":"Four agents.\nTwo lines.","members":[{"name":"leader","base":"pi","role":"Leads."}]}"#).unwrap();
+        let path = Some(file.display().to_string());
+        let (name, members, description) = save_inputs(None, None, None, path.clone()).unwrap();
+        assert_eq!((name.as_str(), description.as_deref()), ("dev", Some("Four agents.\nTwo lines.")));
+        assert_eq!(serde_json::from_str::<Value>(&members).unwrap(), json!([{"name":"leader","base":"pi","role":"Leads."}]));
+        assert_eq!(save_inputs(Some("team2".into()), None, None, path.clone()).unwrap().0, "team2", "--name wins over the file's name");
+        let both = save_inputs(Some("dev".into()), Some("[]".into()), None, path.clone()).unwrap_err();
+        assert!(both.contains("--file") && both.contains("--def"), "{both}");
+        assert!(save_inputs(None, None, Some("x".into()), path).unwrap_err().contains("--description"));
+        std::fs::write(&file, r#"{"name":"dev","members":"not a list"}"#).unwrap();
+        assert!(save_inputs(None, None, None, Some(file.display().to_string())).unwrap_err().contains("members"));
+        std::fs::write(&file, "{ not json").unwrap();
+        assert!(save_inputs(None, None, None, Some(file.display().to_string())).unwrap_err().contains("not a team file"));
+        assert!(save_inputs(None, None, None, Some(dir.join("none.json").display().to_string())).unwrap_err().contains("cannot read"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The flags as before: --name and --def, --def valid JSON, --description optional.
+    #[test]
+    fn without_a_file_the_flags_are_as_before() {
+        assert_eq!(save_inputs(Some("t".into()), Some("[]".into()), Some("d".into()), None).unwrap(), ("t".to_string(), "[]".to_string(), Some("d".to_string())));
+        assert_eq!(save_inputs(None, Some("[]".into()), None, None).unwrap_err(), "teams save needs --name <team> --def '<members json>' (or --file <team.json>)");
+        assert!(save_inputs(Some("t".into()), None, None, None).unwrap_err().starts_with("teams save needs --def"));
+        assert_eq!(save_inputs(Some("t".into()), Some("{".into()), None, None).unwrap_err(), "--def must be valid JSON");
+    }
 
     /// Board #15: plain-text `tmm teams list` says a team is unavailable, with
     /// the member and the reason words its JSON carries and `tmm spawn --team`

@@ -1,9 +1,12 @@
 # Installing TeamMux
 
 This is the one install guide. A person can follow it, and it is written so that a coding agent can follow it
-alone: point your agent at this file's address,
-`https://raw.githubusercontent.com/maxlumo/teammux/main/INSTALL.md`, and say "install TeamMux here and set up the
-recommended team".
+alone: point your agent at the published guide,
+`https://github.com/maxlumo/teammux/releases/latest/download/INSTALL.md`, and say "install TeamMux here and set up
+the recommended team". That copy belongs to the latest release: it downloads that release's `tmm` where one is
+published for the machine, and builds from source otherwise. This file in the repository
+(`https://raw.githubusercontent.com/maxlumo/teammux/main/INSTALL.md`) belongs to no release and always builds from
+source.
 
 TeamMux runs on the machine whose tmux you want to reach. Two pieces run there:
 
@@ -55,13 +58,41 @@ printenv XDG_CONFIG_HOME >/dev/null && echo "XDG_CONFIG_HOME is set: it decides 
 It is not unset (it may be the person's own setting, and every program of theirs reads it). Step 4, item 2 finds
 out whether a TeamMux already lives in the root it names, before anything is written.
 
+Then the road: a downloaded release, or a build from source. The first line is this guide's RELEASE LINE: empty in
+the repository; in a published guide it names that release's own download address, written there when the release
+was made (never `latest`, and never taken from your environment). Copy the block as it stands:
+
+```bash
+release_base=''   # THE RELEASE LINE: the download address of the release this guide belongs to; empty: none
+T=~/.teammux-tools; command -v curl >/dev/null || { echo "NO CURL: the road cannot be decided without curl"; false; } &&
+{ mkdir -p "$T/release" || { echo "NO TOOLS DIRECTORY: ~/.teammux-tools cannot be made"; false; }; } && sums=$(mktemp "$T/release/SHA256SUMS.XXXXXX") &&
+case $(uname -sm) in "Linux x86_64") asset=tmm-linux-x86_64.tar.gz;; "Linux aarch64") asset=tmm-linux-aarch64.tar.gz;; "Darwin arm64") asset=tmm-macos-arm64.tar.gz;; *) asset=;; esac &&
+if [ -z "$release_base" ]; then road="source main"; why="this guide belongs to no release"
+elif [ -z "$asset" ]; then road="source ${release_base##*/}"; why="the release has no tmm for $(uname -sm)"
+elif ! curl -fsSL "$release_base/SHA256SUMS" -o "$sums"; then road="source ${release_base##*/}"; why="the release could not be downloaded"
+elif ! grep -q " $asset\$" "$sums"; then road="source ${release_base##*/}"; why="the release lists no $asset"
+else road="release $release_base $asset $sums"; why="its $asset"; fi &&
+{ { rm -f "$T/road" && echo "$road" > "$T/road"; } 2>/dev/null || { echo "NOT RECORDED: the tools directory cannot be written: stop"; false; }; } && echo "road: ${road%% *} (${why})"
+```
+
+`road: release (…)`: steps 2 and 3 take the release road: no compiler, no Rust, no Node. `road: source (…)`: they
+build from source, as the reason says (on a published guide, from that release's own tag). Say which in step 8.
+`NO CURL`: curl is needed on both roads, and the road cannot be decided without it. **PERSON (sudo / admin):** show
+them the line for their system (Debian, Ubuntu: `sudo apt-get install -y curl ca-certificates`; Fedora: `sudo dnf
+install -y curl`; macOS has curl), then run this block again. `NO TOOLS DIRECTORY` or `NOT RECORDED`: stop and tell
+the person.
+
 ### 2. Add the prerequisites
 
-**PERSON (sudo / admin):** the system packages. Show the person the line for their system and let them run it.
+**PERSON (sudo / admin):** the system packages. Show the person the line for their system and road and let them run it.
 
-- Debian, Ubuntu: `sudo apt-get install -y git curl ca-certificates build-essential pkg-config libssl-dev tmux xz-utils`
-- Fedora: `sudo dnf install -y git curl gcc make pkgconf-pkg-config openssl-devel tmux xz`
-- macOS: `xcode-select --install` (the compiler), then tmux with Homebrew: `brew install tmux`.
+- Release road: tmux, curl and git (step 5 makes the team's project a git repository; `tar` and a SHA-256 tool are
+  part of every supported system). Debian, Ubuntu: `sudo apt-get install -y curl ca-certificates git tmux`; Fedora:
+  `sudo dnf install -y curl git tmux`; macOS: `brew install tmux` (Homebrew brings git with the Command Line Tools).
+- Source road:
+  - Debian, Ubuntu: `sudo apt-get install -y git curl ca-certificates build-essential pkg-config libssl-dev tmux xz-utils`
+  - Fedora: `sudo dnf install -y git curl gcc make pkgconf-pkg-config openssl-devel tmux xz`
+  - macOS: `xcode-select --install` (the compiler), then tmux with Homebrew: `brew install tmux`.
 
 Then, as the person's own user (no sudo). Everything this install adds lives in a few places of its own, listed
 in `~/.teammux-tools/added.txt` as it goes, so it can be removed (see Removing) and nothing of the person's is
@@ -86,6 +117,8 @@ unset $(env | sed -n 's/^\(TMM_[A-Za-z0-9_]*\)=.*/\1/p')
 # created, read only by Removing.
 teammux_root() { tmm gateway status | sed -n 's/^config  *//p'; }
 teammux_listen() { tmm gateway status | sed -n 's/^listen  *\([^ ]*\).*/\1/p'; }
+# The recommended team's file: in the downloaded release (release road), or in the checkout (source road).
+teammux_team_file() { read -r road base _ < ~/.teammux-tools/road; if [ "$road" = release ]; then echo "$HOME/.teammux-tools/release/${base##*/}/teams/dev.json"; else echo "$HOME/teammux/assets/teams/dev.json"; fi; }
 teammux_created() { r=$(teammux_root); [ -n "$r" ] && grep -qsxF "created $r" ~/.teammux-tools/run && return 0; echo "NOT CREATED HERE: this run did not create $r; leave its gateway alone"; return 1; }
 teammux_ours() { r=$(teammux_root); [ -n "$r" ] && grep -qsxF -e "created $r" -e "team $r" ~/.teammux-tools/run && return 0; echo "NOT OURS: this run neither created $r nor has the person's yes for it; nothing written"; return 1; }
 teammux_receipt() { r=$(teammux_root); [ -n "$r" ] && grep -qsxF "$r" ~/.teammux-tools/created && return 0; echo "NOT INSTALLED HERE: this guide did not create $r; its service and config are the person's"; return 1; }
@@ -101,7 +134,14 @@ teammux_stop_listener() {
   else echo "NOT STOPPED: $addr has $n owning processes, not one gateway of this install"; false; fi
 }
 EOF_ENV
-. "$T/env.sh"
+. "$T/env.sh" && echo "env.sh written"
+```
+
+On the release road that is all of step 2: go on with step 3. On the source road, Rust, then Node and pnpm.
+
+```bash
+. ~/.teammux-tools/env.sh
+T=~/.teammux-tools
 # Rust (the server is written in it), only when there is none: minimal profile, about 600 MB, no shell files edited
 if ! command -v cargo >/dev/null; then
   curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --no-modify-path && echo "rustup ~/.rustup ~/.cargo" >> "$T/added.txt"
@@ -144,21 +184,84 @@ Then pnpm, the version the repository names (corepack ships with Node), into `~/
 corepack enable --install-directory ~/.teammux-tools/bin && echo "pnpm ~/.teammux-tools/bin" >> ~/.teammux-tools/added.txt
 ```
 
-Success: `. ~/.teammux-tools/env.sh; cargo --version; node --version; pnpm --version` prints three versions (Node
-v22 or newer).
+Success (source road): `. ~/.teammux-tools/env.sh; cargo --version; node --version; pnpm --version` prints three
+versions (Node v22 or newer).
 
-### 3. Get TeamMux: build it from source
+### 3. Get TeamMux
 
-Look first: `ls -A ~/teammux`. Nothing there: go on. A TeamMux checkout there (`git -C ~/teammux remote get-url
+**The release road** (step 1 said `road: release`): download the release's `tmm` for this machine into a directory
+THIS run creates, `~/.teammux-tools/release/<tag>/`, check it against the release's `SHA256SUMS` (fetched in step 1),
+and only then unpack it there and link it:
+
+```bash
+. ~/.teammux-tools/env.sh
+T=~/.teammux-tools; read -r road base asset sums < "$T/road"; tag=${base##*/}; dir="$T/release/$tag"
+if [ "$road" != release ]; then echo "NOT THE RELEASE ROAD: step 1 chose ${road:-nothing}; take the source road below"; false
+elif grep -qxF "release $dir" "$T/added.txt" 2>/dev/null; then
+  if [ ! -d "$dir" ] || [ -L "$dir" ]; then why="$dir is not a directory"
+  elif [ "$(readlink "$T/bin/tmm")" != "$dir/tmm" ]; then why="$T/bin/tmm is not a link to $dir/tmm"
+  elif [ ! -f "$dir/tmm" ] || [ -L "$dir/tmm" ] || [ ! -x "$dir/tmm" ]; then why="$dir/tmm is not an executable file"
+  elif [ "$(command -v tmm)" != "$T/bin/tmm" ]; then why="this shell's tmm is $(command -v tmm || echo none), not $T/bin/tmm"
+  else why=; fi
+  if [ -z "$why" ]; then echo "ALREADY INSTALLED: release $tag"; echo "$T/bin/tmm"
+  else echo "BROKEN INSTALL: this guide's receipt names $dir, but $why; nothing was changed"; false; fi
+elif [ -e "$dir" ] || [ -L "$dir" ] || [ -e "$T/bin/tmm" ] || [ -L "$T/bin/tmm" ]; then
+  w=; { [ -e "$dir" ] || [ -L "$dir" ]; } && w="$dir is there"
+  { [ -e "$T/bin/tmm" ] || [ -L "$T/bin/tmm" ]; } && w="${w:+$w, and }$T/bin/tmm is $(readlink "$T/bin/tmm" || echo a file)"
+  echo "EARLIER INSTALL: $w; nothing was changed"; false
+elif ! mkdir "$dir"; then echo "NOT CREATED: $dir"; false
+elif ! { f=$(mktemp "$dir/download.XXXXXX") && curl -fsSL "$base/$asset" -o "$f"; }; then rm -rf "$dir"; echo "DOWNLOAD FAILED: $base/$asset"; false
+else
+  want=$(grep " $asset\$" "$sums" | cut -d' ' -f1)
+  got=$( (sha256sum "$f" 2>/dev/null || shasum -a 256 "$f") | cut -d' ' -f1)
+  if [ -n "$want" ] && [ "$got" = "$want" ]; then
+    tar -xzf "$f" -C "$dir" && rm "$f" && echo "release $dir" >> "$T/added.txt" && ln -s "$dir/tmm" "$T/bin/tmm" && [ "$(command -v tmm)" = "$T/bin/tmm" ] && echo "$T/bin/tmm" && echo "road: release $tag"
+  else
+    rm -rf "$dir"; echo "RELEASE CHECKSUM MISMATCH: $asset want=${want:-none} got=${got:-none}"; false
+  fi
+fi
+```
+
+Success: it prints the `tmm` link (`/home/<user>/.teammux-tools/bin/tmm`, or `/Users/<user>/…`) and `road: release
+<tag>` (or `ALREADY INSTALLED: release <tag>` and the link, when an earlier run of this guide installed this same
+release: its receipt `release <that directory>` is in `added.txt`, written only after its own checksum check, and the
+link points at that directory's `tmm`, a regular executable file: go on; a directory with no receipt is an `EARLIER
+INSTALL`); the version is on the `build` line of `tmm gateway status` in step 4.
+
+- `RELEASE CHECKSUM MISMATCH` (it then ends with a non-zero exit): the download is not the file the release
+  published. Stop here and tell the person what you ran and that line. Do not build from source instead, do not try
+  another address, and do not run the file.
+- `BROKEN INSTALL`: this guide's receipt names the release directory, but one of the other conditions fails (the line
+  says which: not a directory, the link points elsewhere, or its `tmm` is not an executable file, as after an
+  interrupted clean-up). Nothing is changed or run. **PERSON (decision):** tell them the line; Removing (below) and
+  this guide again is the clean way.
+- `EARLIER INSTALL`: a release directory of this tag, or a `tmm` link, is already there (an earlier install, of this
+  or another release, or something of the person's). This guide does not repoint, overwrite or update it, and does
+  not update a release install. **PERSON (decision):** tell them what the line names; go on only as they say (using
+  that `tmm` as it is), or stop.
+- `DOWNLOAD FAILED`: the release could not be reached now; the directory this run made is removed. Record the source
+  road (`. ~/.teammux-tools/env.sh; read -r road base _ < ~/.teammux-tools/road; rm -f ~/.teammux-tools/road; echo "source ${base##*/}" > ~/.teammux-tools/road`),
+  do step 2's source part, then the source road below, and say so in step 8.
+
+What the check proves, and what it does not: `SHA256SUMS` comes from the same release over HTTPS, so a damaged,
+truncated or wrong download is caught; a compromised repository is not (the same write access serves this guide). A
+re-run of this guide does not update a release install it made earlier: step 3 stops at it (`EARLIER INSTALL`), or
+goes on when it is this same release (`ALREADY INSTALLED`). The macOS
+`tmm` is ad-hoc signed and not notarised: fetched with `curl` as here it runs; downloaded in a browser, macOS says it
+cannot check it for malicious software (`xattr -d com.apple.quarantine <the file>` lets it run). An Intel Mac has no
+release `tmm`: step 1 takes the source road there.
+
+**The source road** (step 1 said `road: source`): build it. Look first: `ls -A ~/teammux`. Nothing there: go on. A TeamMux checkout there (`git -C ~/teammux remote get-url
 origin` names `maxlumo/teammux`): **PERSON (decision):** use it as it is, or update it (`git -C ~/teammux pull
 --ff-only`); build in it only once they say which. Anything else at `~/teammux`: stop and ask; never build in a
 directory this step did not just clone or the person chose.
 
-Each command runs only if the one before it succeeded:
+Each command runs only if the one before it succeeded (a published guide clones its own release's tag):
 
 ```bash
 . ~/.teammux-tools/env.sh
-git clone --depth 1 https://github.com/maxlumo/teammux.git ~/teammux && echo "checkout ~/teammux" >> ~/.teammux-tools/added.txt &&
+read -r road tag _ < ~/.teammux-tools/road; [ "$road" = source ] &&
+git clone --depth 1 --branch "$tag" https://github.com/maxlumo/teammux.git ~/teammux && echo "checkout ~/teammux" >> ~/.teammux-tools/added.txt &&
 cd ~/teammux && pnpm install --frozen-lockfile && pnpm run build:server &&
 test -x src-tauri/target/release/tmm && echo built
 ```
@@ -167,8 +270,6 @@ Success: the block ends by printing `built`. (`tmm` has no `--version`, and its 
 as the check. The version is on the `build` line of `tmm gateway status` in step 4.) Measured on a clean Debian 13
 container with 16 cores: about 2 minutes for the build and 2.1 GB of disk (toolchains included); a smaller machine
 takes longer. If `pnpm run build:server` fails with a linker or `openssl` error, a package of step 2 is missing.
-
-(A release download will replace this step when release binaries are published; nothing after it changes.)
 
 Only after the block above has printed `built` (the link needs the built `tmm`; do not run it beside the build), put
 `tmm` on the PATH, in the install's own directory:
@@ -261,16 +362,17 @@ config says otherwise, so the address is settled BEFORE the first start.
    st=$(tmm gateway status); printf '%s\n' "$st" | grep -E '^(gateway|listen) '
    got=$(printf '%s\n' "$st" | sed -n 's/^listen  *\([^ ]*\).*/\1/p'); want=$(sed -n 's/^listen //p' ~/.teammux-tools/run 2>/dev/null)
    if printf '%s\n' "$st" | grep -q '^gateway   answering' && printf '%s\n' "$st" | grep -Eq '^listen    [^ ]+( \(TLS\))?$' &&
-     [ -n "$want" ] && node -e 'const [got, want] = process.argv.slice(1); const h = (a) => new URL(`http://${a}`).hostname; process.exit(h(got) === h(want.includes(":") ? `[${want}]` : want) ? 0 : 1)' "$got" "$want" 2>/dev/null
+     [ -n "$want" ] && case $want in *:*) [ "${got%:*}" = "[$want]" ];; *) [ "${got%:*}" = "$want" ];; esac
    then echo "BOUND: $got"; else echo "NOT CONFIRMED: see the lines above; this run set ${want:-nothing}"; false; fi
    ```
 
    Success for this machine only: `BOUND: 127.0.0.1:9899`: the gateway answers, it bound what the config names
    (address and port: the line has no tail), and that address is the one THIS run set in item 3 (the `addr` the
-   person decided, recorded in `~/.teammux-tools/run` as it was passed to setup; compared as addresses, so
-   `0:0:0:0:0:0:0:1` is `[::1]`), not whatever the file says now. `NOT CONFIRMED` means the gateway does
+   person decided, recorded in `~/.teammux-tools/run` as it was passed to setup; compared as text, an IPv6 address
+   in brackets as tmm prints it), not whatever the file says now. `NOT CONFIRMED` means the gateway does
    not answer, or bound another address than the config names (the line then says both), or the config no longer
-   names the address this run set: stop.
+   names the address this run set, or the address was written in an unusual spelling (`0:0:0:0:0:0:0:1` for `::1`:
+   give setup the usual form, `127.0.0.1`, `::1`, `0.0.0.0`, `::` or the dotted address): stop.
    **On any other address than the one the person decided: stop the gateway and tell the person**; go no further.
    Only the gateway this run created is stopped (`teammux_created` checks it). The service:
    `. ~/.teammux-tools/env.sh; teammux_created && tmm gateway uninstall`. The detached one: by the one process that
@@ -344,8 +446,9 @@ the next step. **Ready** (and **answered**) means usable for a new agent, with t
 
 ### 7. The team
 
-The recommended team is in this repository: `~/teammux/assets/teams/dev.json`, four members, `leader`, `builder`,
-`validator` and `reviewer`, with their roles written. Each member's `base` (which CLI it runs on) and `model` are
+The recommended team is a file, `. ~/.teammux-tools/env.sh; teammux_team_file` names it (in the downloaded release,
+or `~/teammux/assets/teams/dev.json` on the source road): four members, `leader`, `builder`, `validator` and
+`reviewer`, with their roles written. Each member's `base` (which CLI it runs on) and `model` are
 left empty for you to fill from this machine's answer.
 
 **The rule for each member's CLI**, from `tmm agent backends --output json`: use the rows whose `state` is `ready`
@@ -369,13 +472,14 @@ first answer at the end of this step proves whether it works for an agent the ga
 and you know one of them is clearly the most capable for `leader` and `reviewer`; then name it there.
 
 A member's `base` is the name of that CLI's default agent (`kiro`, `claude`, `codex`, `grok`, `omp`, `kimi`, `dsh`,
-`pi`). Write the filled-in member list and save the team, unless a team named `dev` already exists
-(`tmm teams list`): then do not overwrite it; ask the person.
+`pi`). Copy the team file to `~/.teammux-tools/dev-team.json`, fill each member's `base` (and `model`) in that copy,
+and save it (`tmm` reads the file itself), unless a team named `dev` already exists (`tmm teams list`): then
+do not overwrite it; ask the person.
 
 ```bash
 . ~/.teammux-tools/env.sh
-# members.json: the "members" array of assets/teams/dev.json with base (and model) filled in
-teammux_ours && tmm teams save --name dev --description "$(node -e 'console.log(require(process.argv[1]).description)' ~/teammux/assets/teams/dev.json)" --def "$(cat members.json)" &&
+# ~/.teammux-tools/dev-team.json: a copy of the file teammux_team_file names, each member's base (and model) filled in
+teammux_ours && tmm teams save --name dev --file ~/.teammux-tools/dev-team.json &&
 tmm spawn --team dev --project first
 tmm agent list --project first
 ```
@@ -398,6 +502,7 @@ state; a CLI waiting on a question of its own shows there, and the person can an
 In your chat, tell the person, in this order:
 
 - **Where:** the address `tmm ui` prints (a browser on this machine opens it; `tmm ui --open` does it here).
+- **The road:** a release (its tag, from step 3's `road: release …`) or a build from source, and step 1's reason.
 - **The login token:** do not read it yourself. Ask them to run `tmm gateway status --show-token` in their own
   terminal and paste it into the app or browser page when it asks.
 - **The team:** each member, the CLI and model you chose, and why (the rule above), and the leader's first answer.
@@ -499,7 +604,8 @@ An install made by hand, without this guide (no `~/.teammux-tools`): `tmm gatewa
 The configuration stays in its directory (`~/.config/teammux/` (an install made before the rename keeps `~/.config/tmux-mobile/`); it holds the login token). An install an agent ran from this guide also added what `~/.teammux-tools/added.txt` lists, each removable by the person:
 
 - `checkout ~/teammux`: the source and its build (`rm -rf ~/teammux`);
-- `node`, `pnpm`, the `tmm` link and the logs: `~/.teammux-tools` (`rm -rf ~/.teammux-tools`);
+- `release ~/.teammux-tools/release/<tag>`, `node`, `pnpm`, the `tmm` link and the logs: `~/.teammux-tools`
+  (`rm -rf ~/.teammux-tools`);
 - `rustup ~/.rustup ~/.cargo`: Rust, only when this install added it (`rustup self uninstall`);
 - `linger`: `sudo loginctl disable-linger $USER`;
 - the team's project directory (`~/projects/first` unless the person named another) and its project
