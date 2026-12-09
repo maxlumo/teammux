@@ -4498,6 +4498,7 @@ dependencies = [
  "hex",
  "hkdf",
  "hmac",
+ "kuchikiki",
  "libc",
  "nvml-wrapper",
  "plist",

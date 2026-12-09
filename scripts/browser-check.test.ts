@@ -167,8 +167,41 @@ test('the build step refuses outside the runner before any write, and takes no p
   assert.equal(readFileSync(join(run, 'test-browser', 'page', 'sentinel.txt'), 'utf8'), 'keep', 'nothing was emptied');
   assert.ok(!existsSync(join(run, 'aimed')), 'nothing was built where the caller pointed');
   const source = readFileSync(script, 'utf8');
-  assert.match(source, /if \(argv\[0\] === 'build'\) return buildStep\(argv\[1\] === 'round2'\);/u, 'the only argument is the control');
-  assert.match(source, /async function buildStep\(control\) \{\s*if \(!insideRunner\(\)\) \{/u, 'the refusal comes first, before Vite is imported');
+  assert.match(source, /if \(argv\[0\] === 'build'\) return buildStep\(argv\[1\] === 'round2', argv\[2\]\);/u, 'the arguments are the control and which page (board #238), never a path');
+  assert.match(source, /async function buildStep\(control, which\) \{\s*if \(!insideRunner\(\)\) \{[\s\S]*?\}\n\s*const step = which === 'csp' \? buildCsp\(pagesDir\(\)\) : buildPage\(pagesDir\(\), control\);/u, 'the refusal comes first, before Vite is imported; both pages go to pagesDir()');
+});
+
+test('the CSP cases: enforced at 1280, enforced with a changed inline script at 390, and a control with no policy (board #238)', async () => {
+  const { CSP_CASES, servedPolicy, appsPolicy } = await import('./browser/csp.mjs');
+  assert.deepEqual(CSP_CASES.map((c: { id: string }) => c.id), ['desktop-1280/enforced', 'phone-390/enforced-changed-script', 'desktop-1280/control-no-policy']);
+  // The rig's policy follows ui.rs's rule (hash from `printf '%s' 'window.__a = 1;' | openssl dgst -sha256 -binary | base64`).
+  assert.equal(servedPolicy('<head><script>window.__a = 1;</script><script type="module" src="./a.js"></script>'),
+    appsPolicy().replace("script-src 'self' 'wasm-unsafe-eval';", "script-src 'self' 'wasm-unsafe-eval' 'sha256-WsK16sNROCcyKzMNWd6Va9Zv73eoaAfFbfR3y9Qpg/w=';"));
+  assert.equal(servedPolicy('<head></head>'), appsPolicy());
+});
+
+test('the rig\u2019s script finder reads the ONE set of vectors ui.rs reads (ruling 238-3 (1))', async () => {
+  const { scriptHashes } = await import('./browser/csp.mjs');
+  const { vectors } = JSON.parse(readFileSync(new URL('../src-tauri/src/server/csp-vectors.json', import.meta.url), 'utf8'));
+  assert.ok(vectors.length >= 10);
+  for (const v of vectors) assert.deepEqual(scriptHashes(v.html), v.hashes, v.what);
+});
+
+test('the product\u2019s own index.html is judged by parse5, the standard\u2019s parser (ruling 238-2 (1), 238-3 (1))', async () => {
+  const { inlineScripts, scriptHashes } = await import('./browser/csp.mjs');
+  const { createHash } = await import('node:crypto');
+  // The source, and the BUILT file when this checkout has one (Vite keeps a classic inline script verbatim).
+  for (const file of ['../index.html', '../dist/index.html']) {
+    const url = new URL(file, import.meta.url);
+    if (file.startsWith('../dist') && !existsSync(url)) continue;
+    const html = readFileSync(url, 'utf8');
+    const scripts = inlineScripts(html);
+    assert.equal(scripts.length, 1, `${file}: the one #517 normaliser`);
+    // What ui.rs's own row reads by plain search: the body between the bare <script> and the next </script>.
+    const plain = html.split('<script>')[1]!.split('</script>')[0]!;
+    assert.equal(scripts[0]!.body, plain, file);
+    assert.deepEqual(scriptHashes(html), [`'sha256-${createHash('sha256').update(plain).digest('base64')}'`], file);
+  }
 });
 
 test('the project page cases: a held last picture (first load, adopted; desktop, phone) and an author colour scheme in four app x system themes (board #213)', async () => {

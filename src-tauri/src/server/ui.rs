@@ -16,7 +16,9 @@
 //! index.html gets `<meta name="tmm-gateway" content="1">` injected into the
 //! RESPONSE (the bytes on disk / in the binary are untouched): the page uses
 //! it to default its connection address to its own origin. It carries no
-//! token and no address. index.html and sw.js are `no-cache`; only files Vite named by content
+//! token and no address. Every HTML document the door answers (index.html, the SPA fallback, any other
+//! .html of the source) carries a Content-Security-Policy: the apps' policy from tauri.conf.json with the
+//! sha256 of each inline script of THAT document added to script-src (board #238, `policy`); assets carry none. index.html and sw.js are `no-cache`; only files Vite named by content
 //! hash (`assets/name-<hash>.ext`) are `immutable` — `public/` files keep
 //! their own names and revalidate.
 
@@ -198,9 +200,59 @@ pub fn with_marker(html: &[u8]) -> Vec<u8> {
     out
 }
 
-/// The response for one static request: (status, content type, cache, body).
-pub fn respond(src: &Source, target: &str, accept: &str) -> (u16, &'static str, &'static str, Vec<u8>) {
-    let not_found = |why: &str| (404, "text/plain; charset=utf-8", "no-cache", format!("{why}\n").into_bytes());
+/// The apps' Content-Security-Policy, the ONE text (tauri.conf.json, read at build time): the served UI
+/// is held to what the Tauri apps are (board #238, ruling 238-1 (2)).
+fn apps_policy() -> &'static str {
+    static P: OnceLock<String> = OnceLock::new();
+    P.get_or_init(|| {
+        let conf: serde_json::Value = serde_json::from_str(include_str!("../../tauri.conf.json")).expect("tauri.conf.json parses");
+        conf["app"]["security"]["csp"].as_str().expect("tauri.conf.json has app.security.csp").to_string()
+    })
+}
+
+/// `'sha256-…'` of every inline `<script>` of `html`, in document order: each element `script` with no `src`
+/// attribute and a non-empty text, read by a real HTML parser, the one Tauri's codegen uses for the apps' own
+/// hashes (kuchikiki over html5ever: `script:not(:empty)`, its text, CRLF and a lone CR as LF; ruling 238-5).
+/// What it guarantees: (1) it never emits a hash for bytes that are not an inline script's text in the document
+/// it serves, as the HTML standard's parser reads it (a row compares it with parse5 over every prefix and every
+/// one-byte deletion of the vectors and of index.html); (2) for the product's own index.html its hashes are right
+/// (rows read the real file independently); (3) what the parser does not read as an inline script gets no hash,
+/// so the browser refuses it (fails closed) and its console says so.
+fn inline_script_hashes(html: &[u8]) -> Vec<String> {
+    use base64::Engine;
+    use kuchikiki::traits::*;
+    use sha2::{Digest, Sha256};
+    let doc = kuchikiki::parse_html().one(String::from_utf8_lossy(html).into_owned()).document_node;
+    let Ok(scripts) = doc.select("script:not(:empty)") else { return Vec::new() };
+    scripts
+        .filter(|s| s.attributes.borrow().get("src").is_none())
+        .map(|s| s.as_node().text_contents().replace("\r\n", "\n").replace('\r', "\n"))
+        .filter(|text| !text.is_empty())
+        .map(|text| format!("'sha256-{}'", base64::engine::general_purpose::STANDARD.encode(Sha256::digest(text.as_bytes()))))
+        .collect()
+}
+
+/// The policy of a served page: the apps' policy with the hash of each inline script `html` itself
+/// holds added to script-src, so a script injected into the page does not run and a changed script in
+/// index.html needs no change here.
+pub fn policy(html: &[u8]) -> String {
+    // The parser returns for every input (a row runs it over every prefix and every one-byte deletion of the
+    // vectors and of index.html); should it ever fail on a file's content, the page still gets its answer, with
+    // no hash, so its scripts are refused (fails closed) rather than the request dropped.
+    let hashes = std::panic::catch_unwind(|| inline_script_hashes(html)).unwrap_or_default();
+    let apps = apps_policy();
+    if hashes.is_empty() {
+        return apps.to_string();
+    }
+    apps.split(';')
+        .map(|d| if d.trim_start().starts_with("script-src ") { format!("{d} {}", hashes.join(" ")) } else { d.to_string() })
+        .collect::<Vec<_>>()
+        .join(";")
+}
+
+/// The response for one static request: (status, content type, cache, Content-Security-Policy, body).
+pub fn respond(src: &Source, target: &str, accept: &str) -> (u16, &'static str, &'static str, Option<String>, Vec<u8>) {
+    let not_found = |why: &str| (404, "text/plain; charset=utf-8", "no-cache", None, format!("{why}\n").into_bytes());
     if let Err(why) = check(src) {
         return not_found(&why);
     }
@@ -216,15 +268,24 @@ pub fn respond(src: &Source, target: &str, accept: &str) -> (u16, &'static str, 
         Found::Missing | Found::Refused => return not_found("not found"),
     };
     let body = if rel == "index.html" { with_marker(&body) } else { body };
-    (200, content_type(&rel), cache_control(&rel), body)
+    // Every HTML document the door answers carries the policy, each with its OWN inline scripts' hashes
+    // (ruling 238-2 (1)); assets carry none.
+    let csp = content_type(&rel).starts_with("text/html").then(|| policy(&body));
+    (200, content_type(&rel), cache_control(&rel), csp, body)
 }
 
 /// Write the response; HEAD gets the same headers and no body.
-pub async fn serve<S: AsyncWrite + Unpin>(mut stream: S, head: bool, target: &str, accept: &str) {
-    let (status, ctype, cache, body) = respond(&source(), target, accept);
+pub async fn serve<S: AsyncWrite + Unpin>(stream: S, head: bool, target: &str, accept: &str) {
+    serve_from(&source(), stream, head, target, accept).await
+}
+
+/// `serve` from a given source: the bytes on the wire, which a row reads (ruling 238-3 (3)).
+async fn serve_from<S: AsyncWrite + Unpin>(src: &Source, mut stream: S, head: bool, target: &str, accept: &str) {
+    let (status, ctype, cache, csp, body) = respond(src, target, accept);
     let reason = if status == 200 { "OK" } else { "Not Found" };
+    let csp = csp.map(|p| format!("Content-Security-Policy: {p}\r\n")).unwrap_or_default();
     let header = format!(
-        "HTTP/1.1 {status} {reason}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nCache-Control: {cache}\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nCache-Control: {cache}\r\nX-Content-Type-Options: nosniff\r\n{csp}Connection: close\r\n\r\n",
         body.len()
     );
     let _ = stream.write_all(header.as_bytes()).await;
@@ -269,7 +330,7 @@ mod tests {
     fn a_directory_source_serves_files_with_types_and_cache_rules() {
         let d = site("serve");
         let src = Source::Dir(d.clone());
-        let (s, t, c, b) = respond(&src, "/", "text/html");
+        let (s, t, c, _, b) = respond(&src, "/", "text/html");
         assert_eq!((s, t, c), (200, "text/html; charset=utf-8", "no-cache"));
         let html = String::from_utf8(b).unwrap();
         assert!(html.starts_with("<!doctype html><html><head><meta name=\"tmm-gateway\" content=\"1\"><title>"), "{html}");
@@ -284,7 +345,7 @@ mod tests {
     fn only_navigations_fall_back_to_index_and_missing_assets_404() {
         let d = site("spa");
         let src = Source::Dir(d.clone());
-        let (s, _, _, b) = respond(&src, "/projects/test", "text/html,application/xhtml+xml");
+        let (s, _, _, _, b) = respond(&src, "/projects/test", "text/html,application/xhtml+xml");
         assert_eq!(s, 200);
         assert!(String::from_utf8(b).unwrap().contains("tmm-gateway"), "a navigation gets the page");
         assert_eq!(respond(&src, "/assets/missing-xyz.js", "*/*").0, 404, "a missing script is not a page");
@@ -320,6 +381,179 @@ mod tests {
         std::fs::remove_file(d.join("index.html")).unwrap();
         assert!(check(&Source::Dir(d.clone())).unwrap_err().contains("no readable index.html"), "a dir without index is not ok");
         assert_eq!(respond(&Source::Dir(d.clone()), "/assets/app-BrQ0bpT6.js", "*/*").0, 404, "and serves nothing");
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    /// The apps' policy (tauri.conf.json), read here as text so the row does not use the code's own parse.
+    fn apps_policy() -> String {
+        let conf = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tauri.conf.json")).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&conf).unwrap();
+        v["app"]["security"]["csp"].as_str().unwrap().to_string()
+    }
+
+    #[test]
+    fn the_served_page_carries_the_apps_policy_with_the_hash_of_its_own_inline_script() {
+        // Board #238 (S8). Hashes from `printf '%s' <script> | openssl dgst -sha256 -binary | base64`.
+        let d = site("csp");
+        std::fs::write(d.join("index.html"), "<!doctype html><html><head><script>window.__a = 1;</script><script type=\"module\" src=\"./assets/app-BrQ0bpT6.js\"></script></head></html>").unwrap();
+        let src = Source::Dir(d.clone());
+        let (_, _, _, csp, _) = respond(&src, "/", "text/html");
+        let csp = csp.expect("index.html carries a policy");
+        let apps = apps_policy();
+        assert!(apps.contains("script-src 'self' 'wasm-unsafe-eval';"), "the apps allow wasm (S3a): {apps}");
+        // ONE text (ruling 238-1 (2)): the served policy is the apps' with the hash in script-src, nothing else.
+        assert_eq!(csp, apps.replace("script-src 'self' 'wasm-unsafe-eval';", "script-src 'self' 'wasm-unsafe-eval' 'sha256-WsK16sNROCcyKzMNWd6Va9Zv73eoaAfFbfR3y9Qpg/w=';"));
+        // The SPA fallback is the same page with the same policy; an asset has none.
+        assert_eq!(respond(&src, "/projects/x", "text/html").3.as_deref(), Some(csp.as_str()));
+        assert_eq!(respond(&src, "/assets/app-BrQ0bpT6.js", "*/*").3, None);
+        assert_eq!(respond(&src, "/sw.js", "*/*").3, None);
+        assert_eq!(respond(&src, "/missing.js", "*/*").3, None, "a 404 has none");
+        // A changed script is allowed with no Rust change: the hash is the served file's.
+        std::fs::write(d.join("index.html"), "<html><head><SCRIPT>window.__b = 2;</SCRIPT></head></html>").unwrap();
+        let csp = respond(&src, "/", "text/html").3.unwrap();
+        assert!(csp.contains("'sha256-8xSTGAr11ZqdSEKPPiTncCI0bN6y/C7S+Mz7zBWLwyw='") && !csp.contains("WsK16"), "{csp}");
+        // The HTML parser reads CRLF as LF, so the hash is of LF text; no inline script, no hash.
+        std::fs::write(d.join("index.html"), "<html><head><script>x\r\ny</script></head></html>").unwrap();
+        assert!(respond(&src, "/", "text/html").3.unwrap().contains("'sha256-mrneJXaKwXIjXhGbdjYuzdrTOHj+mneSzd2+RyNvmoc='"));
+        std::fs::write(d.join("index.html"), "<html><head><script src=\"a.js\"></script></head></html>").unwrap();
+        assert_eq!(respond(&src, "/", "text/html").3.unwrap(), apps);
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    #[test]
+    fn both_script_finders_agree_on_the_one_set_of_vectors() {
+        // Ruling 238-3 (1): csp-vectors.json, also read by csp.mjs's JS row; its hashes are parse5's.
+        let v: serde_json::Value = serde_json::from_str(include_str!("csp-vectors.json")).unwrap();
+        let vectors = v["vectors"].as_array().unwrap();
+        assert!(vectors.len() >= 10, "the vectors are read");
+        for t in vectors {
+            let want: Vec<String> = t["hashes"].as_array().unwrap().iter().map(|h| h.as_str().unwrap().to_string()).collect();
+            assert_eq!(inline_script_hashes(t["html"].as_str().unwrap().as_bytes()), want, "{}", t["what"]);
+        }
+    }
+
+    #[test]
+    fn the_parser_returns_for_every_input_and_agrees_with_parse5() {
+        // Rulings 238-4 (1), 238-5 (c), validator's '<script ' panic (note 23): every byte-prefix and every
+        // one-byte deletion of every vector and of the real index.html, read by two real parsers, html5ever (ours)
+        // and parse5 (the rig's). Ours must return (a panic fails this row: it is called directly, not through
+        // policy's guard), and each hash it gives must be one parse5 gives for the same input (a hash only ours
+        // gives is a finding); a hash only parse5 gives is listed and must be a known difference. parse5's answers come from scripts/browser/csp-oracle.mjs,
+        // run here by node, which this runner has.
+        use base64::Engine;
+        let v: serde_json::Value = serde_json::from_str(include_str!("csp-vectors.json")).unwrap();
+        let mut docs: Vec<Vec<u8>> = v["vectors"].as_array().unwrap().iter().map(|t| t["html"].as_str().unwrap().as_bytes().to_vec()).collect();
+        docs.push(with_marker(&std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../index.html")).unwrap()));
+        let mut inputs: Vec<Vec<u8>> = Vec::new();
+        for d in &docs {
+            for k in 0..=d.len() {
+                inputs.push(d[..k].to_vec());
+            }
+            for k in 0..d.len() {
+                inputs.push([&d[..k], &d[k + 1..]].concat());
+            }
+        }
+        let t0 = std::time::Instant::now();
+        let ours: Vec<Vec<String>> = inputs.iter().map(|i| inline_script_hashes(i)).collect();
+        let finder_ms = t0.elapsed().as_millis();
+        let dir = crate::config::test_scratch("ui-oracle");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("docs.json");
+        let b64: Vec<String> = inputs.iter().map(|i| base64::engine::general_purpose::STANDARD.encode(i)).collect();
+        std::fs::write(&file, serde_json::to_string(&b64).unwrap()).unwrap();
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let t1 = std::time::Instant::now();
+        let out = std::process::Command::new("node").arg(root.join("scripts/browser/csp-oracle.mjs")).arg(&file).current_dir(&root).output().expect("node runs the parse5 oracle");
+        assert!(out.status.success(), "the oracle: {}", String::from_utf8_lossy(&out.stderr));
+        let theirs: Vec<Vec<String>> = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(theirs.len(), inputs.len());
+        let (mut looser, mut stricter) = (Vec::new(), Vec::new());
+        for ((input, a), b) in inputs.iter().zip(&ours).zip(&theirs) {
+            let mut left = b.clone();
+            for h in a {
+                match left.iter().position(|x| x == h) {
+                    Some(p) => { left.remove(p); }
+                    None => looser.push(format!("{h} for {:?}", String::from_utf8_lossy(input))),
+                }
+            }
+            stricter.extend(left.into_iter().map(|h| format!("{h} for {:?}", String::from_utf8_lossy(input))));
+        }
+        eprintln!("[ui-oracle] {} inputs: html5ever {finder_ms} ms, parse5 {} ms; only parse5: {}", inputs.len(), t1.elapsed().as_millis(), stricter.len());
+        for d in stricter.iter().take(20) {
+            eprintln!("[ui-oracle] only parse5: {d}");
+        }
+        assert!(looser.is_empty(), "{} hashes parse5 does not give, first: {:?}", looser.len(), looser.first());
+        // Measured: none either way at #238 round 2. A difference that appears later is explained by a vector
+        // with its reason before this line is loosened.
+        assert!(stricter.is_empty(), "{} hashes only parse5 gives, first: {:?}", stricter.len(), stricter.first());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn the_real_index_html_is_hashed_as_an_independent_reading_of_it() {
+        // The product's own page (ruling 238-2 (1)): its one inline script is a bare `<script>`, so the text
+        // between that literal and the next `</script>` is its body, found by plain search, not by the finder.
+        let html = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../index.html")).unwrap();
+        let mut pages = vec![("index.html", html)];
+        if let Some(b) = lookup_embedded("index.html") {
+            pages.push(("the embedded index.html", String::from_utf8(b.to_vec()).unwrap()));
+        }
+        for (name, html) in pages {
+            assert_eq!(html.matches("<script>").count(), 1, "{name}: one bare inline script");
+            let body = html.split("<script>").nth(1).unwrap().split("</script>").next().unwrap();
+            use base64::Engine;
+            use sha2::{Digest, Sha256};
+            let want = format!("'sha256-{}'", base64::engine::general_purpose::STANDARD.encode(Sha256::digest(body.replace("\r\n", "\n").as_bytes())));
+            assert_eq!(inline_script_hashes(&with_marker(html.as_bytes())), vec![want], "{name}");
+            // What one answer costs (ruling 238-5 (a)): the parse of this page, measured, printed, not asserted.
+            let page = with_marker(html.as_bytes());
+            let t = std::time::Instant::now();
+            for _ in 0..200 {
+                std::hint::black_box(policy(&page));
+            }
+            eprintln!("[ui-parse] {name}: {} bytes, policy() {} us per answer", page.len(), t.elapsed().as_micros() / 200);
+        }
+    }
+
+    #[test]
+    fn every_html_document_of_the_door_carries_its_own_policy() {
+        // Validator's wire controls (#238 note 11): a second HTML page of the UI source, and a script tag
+        // whose quoted attribute holds `>` (hash: `printf '%s' 'var a = 1;' | openssl dgst -sha256 -binary | base64`).
+        let d = site("html");
+        std::fs::write(d.join("help.html"), "<html><head><title>h</title><script data-title=\"a > b\">var a = 1;</script></head></html>").unwrap();
+        let src = Source::Dir(d.clone());
+        let (s, t, _, csp, _) = respond(&src, "/help.html", "text/html");
+        assert_eq!((s, t), (200, "text/html; charset=utf-8"));
+        assert_eq!(csp.as_deref(), Some(apps_policy().replace("script-src 'self' 'wasm-unsafe-eval';", "script-src 'self' 'wasm-unsafe-eval' 'sha256-+dZ6udsWxNVoGfScAq7t5IIF5UJb4F6RhjbN6oe1p4w=';").as_str()));
+        assert_eq!(respond(&src, "/help.html", "*/*").3, csp, "by its type, not by how it was asked");
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    #[tokio::test]
+    async fn the_policy_is_on_the_bytes_serve_writes() {
+        // Ruling 238-3 (3): the answer as it goes on the wire, for GET and HEAD, the page, a second page,
+        // the fallback, and an asset (none).
+        let d = site("wire");
+        std::fs::write(d.join("index.html"), "<html><head><script>window.__a = 1;</script></head></html>").unwrap();
+        std::fs::write(d.join("help.html"), "<html><head><script data-title=\"a > b\">var a = 1;</script></head></html>").unwrap();
+        let src = Source::Dir(d.clone());
+        let wire = |target: &'static str, head: bool| {
+            let src = src.clone();
+            async move {
+                let mut out: Vec<u8> = Vec::new();
+                serve_from(&src, &mut out, head, target, "text/html").await;
+                let text = String::from_utf8_lossy(&out).into_owned();
+                let head_end = text.find("\r\n\r\n").unwrap();
+                text[..head_end].lines().find_map(|l| l.strip_prefix("Content-Security-Policy: ").map(str::to_string))
+            }
+        };
+        let page = wire("/", false).await.expect("the page carries the policy on the wire");
+        assert!(page.contains("'sha256-WsK16sNROCcyKzMNWd6Va9Zv73eoaAfFbfR3y9Qpg/w='"), "{page}");
+        assert_eq!(wire("/", true).await.as_deref(), Some(page.as_str()), "HEAD has the same header");
+        assert_eq!(wire("/projects/x", false).await.as_deref(), Some(page.as_str()), "the fallback");
+        assert!(wire("/help.html", false).await.unwrap().contains("'sha256-+dZ6udsWxNVoGfScAq7t5IIF5UJb4F6RhjbN6oe1p4w='"));
+        assert_eq!(wire("/assets/app-BrQ0bpT6.js", false).await, None, "an asset has none");
         std::fs::remove_dir_all(&d).ok();
     }
 

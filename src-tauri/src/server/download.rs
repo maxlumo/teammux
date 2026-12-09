@@ -175,7 +175,19 @@ fn if_range_allows(req: &str, etag: &str, last_modified: &str) -> bool {
 /// Private Network Access (a page reaching a LAN/Tailscale address) adds
 /// `Access-Control-Request-Private-Network` to this same preflight and needs
 /// the matching allow line; it grants nothing beyond the signed GET.
-const DL_PREFLIGHT: &str = "HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET\r\nAccess-Control-Allow-Headers: Range, If-Range\r\nAccess-Control-Allow-Private-Network: true\r\nAccess-Control-Max-Age: 600\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+fn dl_preflight() -> String {
+    door_head("204 No Content", "Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET\r\nAccess-Control-Allow-Headers: Range, If-Range\r\nAccess-Control-Allow-Private-Network: true\r\nAccess-Control-Max-Age: 600\r\nContent-Length: 0\r\n")
+}
+
+/// The ONE place the download door's status line and headers are written, for every status it answers
+/// (board #238, ruling 238-4 (3)): `headers` (each ending in CRLF), then `X-Content-Type-Options: nosniff`
+/// and `Connection: close`. nosniff on every answer, refusals included: a signed download URL is `'self'` to
+/// the served UI's script-src, and nosniff keeps any answer of this door from being loaded as a script or a
+/// stylesheet (the Fetch standard blocks a script or style load whose type is not one when it is set).
+/// Images, video, audio and downloads do not read it.
+fn door_head(status: &str, headers: &str) -> String {
+    format!("HTTP/1.1 {status}\r\n{headers}X-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n")
+}
 
 fn parse_range(req: &str, size: u64) -> Result<Option<(u64, u64)>, ()> {
     for line in req.lines() {
@@ -235,7 +247,7 @@ where
     let req = String::from_utf8_lossy(&buf[..header_end]).to_string();
     let first_line = req.lines().next().unwrap_or("");
     if first_line.starts_with("OPTIONS ") {
-        let _ = stream.write_all(DL_PREFLIGHT.as_bytes()).await;
+        let _ = stream.write_all(dl_preflight().as_bytes()).await;
         let _ = stream.flush().await;
         return;
     }
@@ -266,7 +278,7 @@ where
 
     let path = match params.get("path") {
         Some(p) => urlencoding::decode(p).unwrap_or_default().to_string(),
-        None => { let _ = stream.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n").await; return; }
+        None => { let _ = stream.write_all(door_head("400 Bad Request", "Content-Length: 0\r\n").as_bytes()).await; return; }
     };
     let exp: u64 = params.get("exp").and_then(|s| s.parse().ok()).unwrap_or(0);
     let sig = params.get("sig").unwrap_or(&"");
@@ -276,7 +288,7 @@ where
         None => None,
         Some(w) => match w.split_once('-').and_then(|(o, l)| Some((o.parse::<u64>().ok()?, l.parse::<u64>().ok()?))) {
             Some(w) => Some(w),
-            None => { let _ = stream.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n").await; return; }
+            None => { let _ = stream.write_all(door_head("400 Bad Request", "Content-Length: 0\r\n").as_bytes()).await; return; }
         },
     };
     let verified = match window {
@@ -286,7 +298,7 @@ where
 
     if !verified {
         eprintln!("🚫 HTTP download rejected for {} (invalid sig)", addr);
-        let _ = stream.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n").await;
+        let _ = stream.write_all(door_head("403 Forbidden", "Content-Length: 0\r\n").as_bytes()).await;
         let _ = stream.flush().await;
         return;
     }
@@ -308,7 +320,7 @@ where
         }).await.ok().flatten()
     };
     let Some((file, metadata)) = opened else {
-        let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n").await;
+        let _ = stream.write_all(door_head("404 Not Found", "Content-Length: 0\r\n").as_bytes()).await;
         let _ = stream.flush().await;
         return;
     };
@@ -402,20 +414,20 @@ where
     let range = match range {
         Ok(r) => r,
         Err(()) => {
-            let _ = stream.write_all(format!("HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */{}\r\nContent-Length: 0\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Expose-Headers: Content-Range\r\n{extra}Connection: close\r\n\r\n", size).as_bytes()).await;
+            let _ = stream.write_all(door_head("416 Range Not Satisfiable", &format!("Content-Range: bytes */{size}\r\nContent-Length: 0\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Expose-Headers: Content-Range\r\n{extra}")).as_bytes()).await;
             let _ = stream.flush().await;
             return;
         }
     };
     let header = match range {
-        Some((start, end)) => format!(
-            "HTTP/1.1 206 Partial Content\r\nContent-Type: {}\r\nContent-Disposition: {}\r\nContent-Length: {}\r\nContent-Range: bytes {}-{}/{}\r\nAccept-Ranges: bytes\r\n{}{}Access-Control-Allow-Origin: *\r\nAccess-Control-Expose-Headers: Content-Length, Content-Range, Accept-Ranges, ETag, Last-Modified\r\nConnection: close\r\n\r\n",
+        Some((start, end)) => door_head("206 Partial Content", &format!(
+            "Content-Type: {}\r\nContent-Disposition: {}\r\nContent-Length: {}\r\nContent-Range: bytes {}-{}/{}\r\nAccept-Ranges: bytes\r\n{}{}Access-Control-Allow-Origin: *\r\nAccess-Control-Expose-Headers: Content-Length, Content-Range, Accept-Ranges, ETag, Last-Modified\r\n",
             ctype, disposition, end - start + 1, start, end, size, validators, extra
-        ),
-        None => format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nContent-Disposition: {}\r\nContent-Length: {}\r\nAccept-Ranges: bytes\r\n{}{}Access-Control-Allow-Origin: *\r\nAccess-Control-Expose-Headers: Content-Length, Content-Range, Accept-Ranges, ETag, Last-Modified\r\nConnection: close\r\n\r\n",
+        )),
+        None => door_head("200 OK", &format!(
+            "Content-Type: {}\r\nContent-Disposition: {}\r\nContent-Length: {}\r\nAccept-Ranges: bytes\r\n{}{}Access-Control-Allow-Origin: *\r\nAccess-Control-Expose-Headers: Content-Length, Content-Range, Accept-Ranges, ETag, Last-Modified\r\n",
             ctype, disposition, size, validators, extra
-        ),
+        )),
     };
     if stream.write_all(header.as_bytes()).await.is_err() { return; }
 
@@ -459,12 +471,12 @@ where
 // different keys no choice of path or root makes one verify as the other (a
 // legacy path may itself begin with "scope:"). The MAC inputs are unchanged.
 
-/// What a scope response adds to the shared headers: no sniffing, no
-/// Referer carrying the cap, and a sandboxing CSP, so a DOCUMENT made from a
+/// What a scope response adds to the door's headers (`door_head`, which
+/// writes nosniff on every answer): no Referer carrying the cap, and a sandboxing CSP, so a DOCUMENT made from a
 /// scope response (a top-level visit, an <iframe>, an <object> holding the
 /// cap; an SVG is the case) runs no script on the gateway origin. An <img> or
 /// <link> subresource ignores the CSP header.
-const SCOPE_HEADERS: &str = "X-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: sandbox; default-src 'none'; style-src 'unsafe-inline'\r\n";
+const SCOPE_HEADERS: &str = "Referrer-Policy: no-referrer\r\nContent-Security-Policy: sandbox; default-src 'none'; style-src 'unsafe-inline'\r\n";
 
 fn scope_mac(key: &[u8], exp: u64, dev: u64, ino: u64, root: &str) -> Hmac<Sha256> {
     let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(key).unwrap();
@@ -631,7 +643,7 @@ where
     use tokio::io::AsyncWriteExt;
     async fn status<S: tokio::io::AsyncWrite + Unpin>(stream: &mut S, code: u16) {
         let line = if code == 404 { "404 Not Found" } else { "403 Forbidden" };
-        let _ = stream.write_all(format!("HTTP/1.1 {line}\r\nContent-Length: 0\r\n{SCOPE_HEADERS}Connection: close\r\n\r\n").as_bytes()).await;
+        let _ = stream.write_all(door_head(line, &format!("Content-Length: 0\r\n{SCOPE_HEADERS}")).as_bytes()).await;
         let _ = stream.flush().await;
     }
     let Some(r) = parse_scope(after) else { return status(stream, 403).await };
@@ -805,13 +817,13 @@ mod tests {
     fn preflight_is_recognised_and_grants_only_the_resume_headers() {
         assert!(looks_like_dl_request(b"OPTIONS /dl?path=%2Fx HTTP/1.1\r\n"));
         assert!(!looks_like_dl_request(b"OPTIONS /ws HTTP/1.1\r\n"), "only /dl, never the WS path");
-        assert!(DL_PREFLIGHT.starts_with("HTTP/1.1 204 "));
-        assert!(DL_PREFLIGHT.contains("Access-Control-Allow-Headers: Range, If-Range\r\n"));
-        assert!(DL_PREFLIGHT.contains("Access-Control-Allow-Methods: GET\r\n"));
-        assert!(DL_PREFLIGHT.contains("Access-Control-Allow-Private-Network: true\r\n"));
+        assert!(dl_preflight().starts_with("HTTP/1.1 204 "));
+        assert!(dl_preflight().contains("Access-Control-Allow-Headers: Range, If-Range\r\n"));
+        assert!(dl_preflight().contains("Access-Control-Allow-Methods: GET\r\n"));
+        assert!(dl_preflight().contains("Access-Control-Allow-Private-Network: true\r\n"));
         // A resume whose part is already complete gets 416; a cross-origin
         // page can only read its Content-Range if CORS covers it.
-        assert!(include_str!("download.rs").contains("416 Range Not Satisfiable\\r\\nContent-Range: bytes */{}\\r\\nContent-Length: 0\\r\\nAccess-Control-Allow-Origin: *\\r\\nAccess-Control-Expose-Headers: Content-Range"));
+        assert!(include_str!("download.rs").contains(r#"door_head("416 Range Not Satisfiable", &format!("Content-Range: bytes */{size}\r\nContent-Length: 0\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Expose-Headers: Content-Range"#));
     }
 
     #[test]
@@ -1108,6 +1120,48 @@ mod tests {
         assert_eq!(attachment("back\\slash"), "attachment; filename=\"back_slash\"; filename*=UTF-8''back%5Cslash");
     }
 
+    #[tokio::test]
+    async fn every_answer_of_the_door_carries_nosniff_whatever_its_status() {
+        // Board #238, ruling 238-4 (3): the plain door's 400, 403, 404, 416, 200, 206 and its preflight, and
+        // the scope door's 403 and 404, each read off the wire.
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        async fn ask(req: String) -> String {
+            let (mut client, server) = tokio::io::duplex(1 << 16);
+            client.write_all(req.as_bytes()).await.unwrap();
+            handle_http_download(server, "127.0.0.1:1".parse().unwrap(), Arc::new(crate::server::keys::test_doors())).await;
+            let mut out = String::new();
+            client.read_to_string(&mut out).await.unwrap();
+            out.split_once("\r\n\r\n").map(|(h, _)| h.to_string()).unwrap_or(out)
+        }
+        let root = scope_dir("nosniff");
+        std::fs::write(root.join("a.txt"), "0123456789").unwrap();
+        std::fs::write(root.join("x.html"), "<p>").unwrap(); // a document: the scope door refuses it by type
+        let signed = |p: &std::path::Path| {
+            let path = p.to_string_lossy().to_string();
+            let exp = unix_now() + 50;
+            format!("/dl?path={}&exp={exp}&sig={}", urlencoding::encode(&path), sign_download(&crate::server::keys::test_doors().dl, false, &path, exp))
+        };
+        let base = scope_base(&crate::server::keys::test_doors().scope, &root.to_string_lossy(), &[]).unwrap();
+        let get = |t: &str, extra: &str| format!("GET {t} HTTP/1.1\r\nHost: h\r\n{extra}\r\n");
+        let cases = [
+            ("400", get("/dl?exp=1", "")),
+            ("403", get("/dl?path=%2Fx&exp=1&sig=bad", "")),
+            ("404", get(&signed(&root.join("gone.txt")), "")),
+            ("416", get(&signed(&root.join("a.txt")), "Range: bytes=99-\r\n")),
+            ("200", get(&signed(&root.join("a.txt")), "")),
+            ("206", get(&signed(&root.join("a.txt")), "Range: bytes=2-4\r\n")),
+            ("204", format!("OPTIONS {} HTTP/1.1\r\nHost: h\r\n\r\n", signed(&root.join("a.txt")))),
+            ("403", get(&format!("{base}x.html"), "")),
+            ("404", get(&format!("{base}none.css"), "")),
+        ];
+        for (status, req) in cases {
+            let head = ask(req.clone()).await;
+            assert!(head.starts_with(&format!("HTTP/1.1 {status} ")), "{req:?}: {head}");
+            assert_eq!(head.lines().filter(|l| *l == "X-Content-Type-Options: nosniff").count(), 1, "{req:?}: nosniff once in {head}");
+        }
+        std::fs::remove_dir_all(&root).ok();
+    }
+
     /// Real HTTP through the one entry, for a scope cap and a legacy /dl
     /// URL, over files whose NAMES hold a quote, CR, LF and a blank line
     /// (#433 review P1-B): the header block ends once, at the real end; the
@@ -1151,8 +1205,14 @@ mod tests {
                         }
                     } else {
                         assert_eq!(dispositions, [format!("Content-Disposition: {}", attachment(name)).as_str()], "{what}");
+                        // Board #238: a plain answer is never sniffed into a script or a style.
+                        assert!(head.lines().any(|l| l == "X-Content-Type-Options: nosniff"), "{what}: nosniff in {head}");
+                        assert!(!head.contains("Content-Security-Policy"), "{what}: a plain answer gains nothing else: {head}");
                     }
                 }
+                // The 416 form too (board #238), scope or plain.
+                let (head, _) = ask(target.clone(), "Range: bytes=999-\r\n").await;
+                assert!(head.starts_with("HTTP/1.1 416 ") && head.lines().any(|l| l == "X-Content-Type-Options: nosniff"), "{name:?} scope={is_scope} 416: {head}");
             }
         }
         let _ = std::fs::remove_dir_all(&root);

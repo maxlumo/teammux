@@ -19,7 +19,8 @@
    is executable in scheme position. Each context needs its own guard.
 3. **One renderer:** all Markdown uses `core/markdown` and its `marked`
    singleton with `markedSafeUrl` registered. CSP `script-src 'self'`
-   is a second defense, not the first.
+   (the apps, and the UI the gateway serves, board #238) is a second
+   defense, not the first.
 4. **No secrets in stdout, repositories or logs:** tokens, API keys and
    keystore passwords.
 5. **Document deliberately broad capabilities:** `fs_*`/`/dl` accept any
@@ -86,4 +87,5 @@ All are from the focused 2026-09-03 review, board #80-#84:
   E2E directions shared a key and nonce.
 - Opener scope was `**`; it was narrowed and iframe sandboxing tightened.
 - CSP was added without a local webview, so a real-device smoke test remains
-  necessary. Browser/PWA responses have no CSP header (todo).
+  necessary. Browser/PWA responses had no CSP header until board #238: every
+  HTML document the gateway's UI door serves now carries the apps' policy.

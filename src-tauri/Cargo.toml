@@ -86,6 +86,10 @@ tauri-plugin-dialog = { version = "2", optional = true }
 tauri-plugin-fs = { version = "2", optional = true }
 tauri-plugin-opener = { version = "2", optional = true }
 urlencoding = "2"
+# The served UI's script hashes (board #238, ruling 238-5): the HTML parser Tauri's codegen uses for the
+# apps' own hashes (kuchikiki over html5ever, already in Cargo.lock through tauri-utils), so the two policies
+# agree on what a script is. Not a hand-written finder.
+kuchikiki = "0.8.8-speedreader"
 hex = "0.4"
 flate2 = "1"
 socket2 = "0.5"

@@ -1211,10 +1211,103 @@ v1 limit, above). Scripts in that iframe were never run (the sandbox has
 no `allow-scripts`), so the policy that matters — `script-src 'self'` — costs
 the preview nothing. `connect-src` allows any `ws:`/`wss:`/
 `http:`/`https:` host because the server address is user-entered, plus
-`ipc: http://ipc.localhost` for Tauri's IPC. Bundled index.html has no inline
-script (one `<script type="module" src>`), so nothing legitimate is blocked.
-The policy governs only the Tauri webview; the browser/PWA build has no CSP
-header today.
+`ipc: http://ipc.localhost` for Tauri's IPC. index.html's one inline script
+(the #517 path normaliser) is allowed in the apps by its hash, which Tauri's
+codegen adds to `script-src` at build time. `script-src` also holds
+`'wasm-unsafe-eval'` (board #238): it lets the page compile WebAssembly (the
+login's Noise module, S3a) and nothing else, with no `eval` of strings.
+
+**The UI the gateway serves has the SAME policy** (board #238, S8; ruling
+218-6: no script the product did not ship runs in the app's origin). Before,
+a browser or PWA had no CSP header at all, so an inline script that reached
+the page would have run where the apps refuse it. Now `ui.rs::policy` sends
+the apps' policy, read from `tauri.conf.json` at build time (ONE text; a Rust
+row compares the served header with that file, equal except script-src's
+hashes), with the sha256 of every inline `<script>` of the document it serves
+added to `script-src`. EVERY HTML document of the UI door carries it, by its
+content type (index.html, the navigation fallback, any other `.html` a
+`ui_dir` holds), each with the hashes of ITS OWN inline scripts; assets carry
+none, and a worker script gets no policy of its own, as before. The hashes
+are computed from the SERVED file, embedded or `ui_dir`, so a change to the
+script needs no change in Rust, and a script injected into the page later is
+refused. What the policy must allow was MEASURED first in the pinned Chrome
+148 at 390 and 1280 (#238 note 3): the strict form (`'self'` everywhere)
+broke KaTeX's, mermaid's and the app's inline styles, the frame's author
+`<style>`, and the app's `data:` fonts; the apps' policy with the hash
+renders everything and refuses only the injected scripts. Inline STYLES
+therefore stay allowed in both: the renderers need them, and the condition is
+about script (ruling 238-1).
+
+**The script hashes are taken by a real HTML parser** (ruling 238-5), the one
+Tauri's codegen uses for the apps' own hashes: `ui.rs::inline_script_hashes`
+parses the served document with kuchikiki over html5ever and hashes the text
+of every `script:not(:empty)` without `src`, CRLF and a lone CR as LF, so the
+two policies agree on what a script is. A hand-written finder came first and
+was removed whole: validator found a quoted `>` hashed wrong and a cut tag
+that panicked the request, and the property row below found two more
+spellings of the tokenizer it got wrong within minutes (#238 notes 11, 23).
+What it guarantees: it never emits a hash for bytes that are not an inline
+script's text in the document it serves as the HTML standard's parser reads
+it; for the product's own index.html its hashes are right (a Rust row and a
+parse5 row read the real file independently); what the parser does not read
+as an inline script gets no hash, so the browser refuses it (fails closed)
+and the console says so. `policy` also guards the call, so a failure on a
+file's content gives the page its answer with no hash instead of dropping
+the request. Measured (#238): about 83 µs per answer for the real
+index.html in a release build (no cache); the tmm binary grows by about
+1.06 MB (29.52 → 30.58 MB, glibc release), its clean build by about 4 s
+(86 → 90 s). The guard is a PROPERTY row: every byte-prefix and every
+one-byte deletion of the vectors (`src-tauri/src/server/csp-vectors.json`,
+also read by the browser rig's finder, which is parse5) and of the real
+index.html, 8,554 inputs, read by html5ever and by parse5: no panic, and no
+hash one gives that the other does not (measured: no difference in either
+direction; about 10 s in a debug build).
+
+**`'self'` includes the gateway's own download door**, so EVERY answer of
+that door carries `X-Content-Type-Options: nosniff`, whatever its status
+(200, 206, 416, the 204 preflight and the 400, 403 and 404 refusals, plain
+and scope alike), written by its one header writer `download.rs::door_head`
+(rulings 238-3 (2), 238-4 (3)): a signed download URL, typed
+`application/octet-stream`, is then refused as a script or a stylesheet.
+Measured in the browser rig: the same bytes as an octet-stream script run
+without nosniff and are refused with it. Images, video, audio and downloads
+do not read the header.
+
+**When a later change is blocked by the policy**, the browser's console says
+so (`Refused to execute inline script…`, `Refused to load…` with the
+directive), and the page shows the thing missing; no report endpoint is
+sent to (ruling 238-1 (3)). The guard is test:browser's CSP cases
+(`scripts/browser/csp.mjs`): the renderers (markdown with KaTeX, mermaid,
+highlight.js, CSV, pdf.js with its worker), the real FilePreview HTML frame
+and the real Dashboard ProjectPage frame render under the served policy with
+NO violation, index.html's own inline script runs (and a changed one, from
+the served file's hash), and an injected handler and a run-time script
+element are refused; a control with no policy shows both run.
+
+**What escapes each markup sink, and the frame invariant**, are rows of
+`src/lib/core/rendered-html.source.test.ts`. The sinks are LISTED per file
+by what each renders (rulings 238-2 (3), 238-4 (2)): every `{@html}` node of
+the Svelte compiler's own parse by its EXPRESSION, and every occurrence of the
+words `innerHTML`, `outerHTML`, `insertAdjacentHTML` and `document.write`
+(reads and `+=` included) by its line's statement, each beside the
+behavioural row that probes that renderer's escape with hostile markup parsed
+by parse5 (the Feed's names `renderMarkdown`, `markMentions` and
+`markIssueRefs`). So a site added or removed anywhere, even on a line the
+table already knows, changes the list, and a renderer swapped for another
+fails by file and expression until its new text is declared beside a probe.
+mermaid's `securityLevel: 'strict'` is set explicitly in `file-preview.ts`,
+not left to the library's default. What the list cannot
+see: markup set through a computed property name, and a sink inside a
+dependency. The frame invariant reads the same parse: every `<iframe>` has
+an attribute named exactly `sandbox` with a static value that never holds
+`allow-scripts` with `allow-same-origin`; a dynamic value, a spread, no
+sandbox, or a `<svelte:element>` fails by file and line.
+
+**Named limits** (ruling 238-3): the probes test elements and handler
+attributes, not a `javascript:` link (`markedSafeUrl` has its own test, and
+the policy refuses it); styles stay inline with remote sources allowed, so
+injected markup could still load a remote stylesheet; `frame-ancestors` is
+not set.
 
 The opener capability (`capabilities/default.json`) was `path: "**"`. It exists
 for exactly one call — opening the file the user just saved through the save

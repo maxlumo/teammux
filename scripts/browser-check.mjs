@@ -14,7 +14,7 @@
 //      build of the fixture page, then the cases.
 // `--control round2` (on demand, never in the gate) builds the page with #90 round 2's alert placement
 // put back; reduced-850 must then fail by name.
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, realpathSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -102,13 +102,22 @@ function pagesDir() {
   return join(process.env.ISOLATED_RUN_DIR ?? join(root, 'temp', 'test-browser'), 'test-browser');
 }
 
+/** The CSP page (board #238), built in its OWN child beside the others' (its mermaid and pdf.js are most of
+ * the build), into csp/ beside page/ (buildPage empties page/) with its own Vite cache. */
+async function buildCsp(out) {
+  const { svelte } = await import('@sveltejs/vite-plugin-svelte');
+  const { buildCspPage } = await import('./browser/csp.mjs');
+  await buildCspPage(out, [svelte({ configFile: false })]);
+}
+
 /** The build step, the runner step's child (board #198): inside the runner only, into pagesDir(). */
-async function buildStep(control) {
+async function buildStep(control, which) {
   if (!insideRunner()) {
     say('REFUSED: the build step runs only inside scripts/isolated.mjs, as the check step\'s child; run `pnpm run test:browser`');
     return 96;
   }
-  return buildPage(pagesDir(), control).then(() => 0, (e) => { say(`FAIL build: ${e.message}`); return 1; });
+  const step = which === 'csp' ? buildCsp(pagesDir()) : buildPage(pagesDir(), control);
+  return step.then(() => 0, (e) => { say(`FAIL build: ${e.message}`); return 1; });
 }
 
 /** The runner step. */
@@ -130,27 +139,34 @@ async function inside(setDir, control) {
   // starts (board #198): with the builds in this process Chrome died at start in 4 of 50 runs (signal 11,
   // the fault inside libc's getenv; what triggers it is not known); with them in a child, 0 of 100 runs.
   const page = join(out, 'page');
-  const built = spawnSync(process.execPath, [fileURLToPath(import.meta.url), 'build', control ? 'round2' : ''], { cwd: root, stdio: 'inherit' });
-  if (built.status !== 0) { say(`FAIL build: the page build exited ${built.status ?? built.signal}`); return 1; }
+  // The CSP page (board #238) is built by a second child, into its own directory, while the pages are built and
+  // the other cases run (a child, never this process: #198); its cases wait for it.
+  const child = (...args) => new Promise((ok) => spawn(process.execPath, [fileURLToPath(import.meta.url), ...args], { cwd: root, stdio: 'inherit' }).on('exit', (code, signal) => ok(code ?? signal)));
+  const cspBuilt = child('build', '', 'csp').then((code) => { say(`csp page built in ${Date.now() - started} ms (exit ${code})`); return code; });
+  const pages = await child('build', control ? 'round2' : '', 'pages');
+  if (pages !== 0) { await cspBuilt; say(`FAIL build: the page build exited ${pages}`); return 1; }
   say(`page built in ${Date.now() - started} ms`);
   // runCases closes the browser and its page server on every path, a throw included.
   const { READING_CASES, runReadingCases } = await import('./browser/reading-filter.mjs');
   say(`reading cases: ${READING_CASES.map((c) => c.id).join(', ')}`);
   const { PAGE_CASES, runProjectPageCases } = await import('./browser/project-page.mjs');
   say(`project page cases: ${PAGE_CASES.map((c) => c.id).join(', ')}`);
+  const { CSP_CASES, runCspCases, serveCsp } = await import('./browser/csp.mjs');
+  say(`csp cases: ${CSP_CASES.map((c) => c.id).join(', ')}`);
   const reading = async ({ browser, base, release }) => [
     ...await runReadingCases({ browser, url: `${base}/reading/`, log: (l) => say(l) }),
     ...await runProjectPageCases({ browser, base, release, log: (l) => say(l) }),
+    ...(await cspBuilt === 0 ? await runCspCases({ browser, base, log: (l) => say(l) }) : (say('FAIL build: the CSP page build failed'), CSP_CASES.map((c) => `csp ${c.id}`))),
   ];
-  const failed = await runCases({ binary, uiDir: page, pinned: PINNED, log: (l) => say(l), shots: join(out, 'failed'), more: reading }).catch((e) => { say(`FAIL run: ${e.message}`); return ['run']; });
+  const failed = await runCases({ binary, uiDir: page, pinned: PINNED, log: (l) => say(l), shots: join(out, 'failed'), more: reading, doors: [(req, res) => serveCsp(req, res, join(out, 'csp'))] }).catch((e) => { say(`FAIL run: ${e.message}`); return ['run']; });
   say('the browser and the page server are closed');
-  say(failed.length ? `FAILED: ${failed.join(', ')}` : `all ${CASES.length + READING_CASES.length + PAGE_CASES.length} cases passed in ${Date.now() - started} ms`);
+  say(failed.length ? `FAILED: ${failed.join(', ')}` : `all ${CASES.length + READING_CASES.length + PAGE_CASES.length + CSP_CASES.length} cases passed in ${Date.now() - started} ms`);
   return failed.length ? 1 : 0;
 }
 
 async function main(argv) {
   if (argv[0] === 'inside') return inside(argv[1], argv[2] === 'round2');
-  if (argv[0] === 'build') return buildStep(argv[1] === 'round2');
+  if (argv[0] === 'build') return buildStep(argv[1] === 'round2', argv[2]);
   const control = argv.includes('--control') ? argv[argv.indexOf('--control') + 1] : null;
   if (control !== null && control !== 'round2') { say(`REFUSED: unknown control ${JSON.stringify(control)}; the one control is round2`); return 2; }
   let set;

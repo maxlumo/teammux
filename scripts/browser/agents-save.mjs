@@ -174,12 +174,13 @@ function serveDoor(req, res) {
   return true;
 }
 
-/** Serve `uiDir` on 127.0.0.1 at an OS-assigned port, start `binary`, run every case; one line per case. */
-export async function runCases({ binary, uiDir, pinned, log, shots = null, more = null }) {
+/** Serve `uiDir` on 127.0.0.1 at an OS-assigned port, start `binary`, run every case; one line per case.
+ * `doors`: more fixture doors, each `(req, res) => handled` (board #238: the CSP page's). */
+export async function runCases({ binary, uiDir, pinned, log, shots = null, more = null, doors = [] }) {
   const root = resolve(uiDir);
   const types = { '.html': 'text/html', '.js': 'application/javascript', '.css': 'text/css', '.svg': 'image/svg+xml' };
   const server = createServer((req, res) => {
-    if (serveDoor(req, res)) return;
+    if (serveDoor(req, res) || doors.some((door) => door(req, res))) return;
     let p = resolve(root, `.${new URL(req.url, 'http://fixture').pathname}`);
     if (p === root || req.url.split('?')[0].endsWith('/')) p = join(p, 'index.html');
     if (!p.startsWith(`${root}/`)) return res.writeHead(404).end();

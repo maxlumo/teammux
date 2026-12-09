@@ -430,7 +430,9 @@ export function createPreviewRenderers(context: PreviewRenderContext) {
   function loadMermaid() {
     if (mermaidLoading) return mermaidLoading;
     mermaidLoading = import('mermaid').then(m => {
-      m.default.initialize({ startOnLoad: false, theme: 'dark' });
+      // securityLevel set here, not left to mermaid's default (board #238): 'strict' encodes the diagram's text and
+      // refuses its click handlers, so a diagram's source cannot put markup or script into the page.
+      m.default.initialize({ startOnLoad: false, theme: 'dark', securityLevel: 'strict' });
       return m.default;
     }).catch(() => { mermaidLoading = null; return null; });
     return mermaidLoading;

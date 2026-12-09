@@ -1,0 +1,149 @@
+{
+ "about": "Board #238 (rulings 238-2 (1), 238-3 (1)): the ONE set of vectors both script finders read, ui.rs inline_script_hashes (html5ever, the Rust row) and csp.mjs servedPolicy (JS row, parse5). Each: an HTML document in, the script-src hashes its served policy must add, in order. The hashes were computed with parse5 (the HTML standard's parser) and node:crypto; three checked with openssl dgst -sha256 -binary | base64. Inputs cut at every byte and with every byte removed are not listed: ui.rs's property row reads them all with both parsers.",
+ "vectors": [
+  {
+   "what": "a double-quoted attribute holding >",
+   "html": "<html><head><title>t</title><script data-title=\"a > b\">var a = 1;</script></head></html>",
+   "hashes": [
+    "'sha256-+dZ6udsWxNVoGfScAq7t5IIF5UJb4F6RhjbN6oe1p4w='"
+   ]
+  },
+  {
+   "what": "a single-quoted attribute holding >",
+   "html": "<script data-x='>'>var b = 2;</script>",
+   "hashes": [
+    "'sha256-nzQ6OSco2isnwNd9Y5/OSQEyUERhvGjWcVn61xUEdpg='"
+   ]
+  },
+  {
+   "what": "upper-case tags",
+   "html": "<SCRIPT>var c = 3;</SCRIPT>",
+   "hashes": [
+    "'sha256-TLlDG8NcAwiVY2tlXYRKF9mvVMJ3e9slMrXK1NbwVFk='"
+   ]
+  },
+  {
+   "what": "CRLF and a lone CR in the body",
+   "html": "<script>x\r\ny\rz</script>",
+   "hashes": [
+    "'sha256-bUIexLYjrzvdR60dYaYp6rjBH3vxmh5ZV2tfLu3nvvw='"
+   ]
+  },
+  {
+   "what": "a script with src (quoted and unquoted) is not hashed",
+   "html": "<script src=\"a.js\"></script><script type=module src=./b.js></script>",
+   "hashes": []
+  },
+  {
+   "what": "two inline scripts, in order",
+   "html": "<script>one()</script><p>x</p><script>two()</script>",
+   "hashes": [
+    "'sha256-HR7iaask9daLMRRskMI++QeJtjWDOjyPA6lGzYGzKW4='",
+    "'sha256-iMrPAWirDC2X0OhZzLsM2MRIWSmepJGI4r7D8ZlwBOw='"
+   ]
+  },
+  {
+   "what": "closing-tag text inside a string ends the script there, as the parser does",
+   "html": "<script>var s = \"</script>\"; var t = 1;</script>",
+   "hashes": [
+    "'sha256-2LMlKuYMJZ6GxgS+6O+CailL5gPN7kKgbQ7aAG4Kl1k='"
+   ]
+  },
+  {
+   "what": "a closing tag with another name does not end it",
+   "html": "<script>var s = \"</scripts>\"; var t = 1;</script>",
+   "hashes": [
+    "'sha256-20D3pQW+dcBrv4yNSBQN8AtuM091lAsWnR6QqDbRe74='"
+   ]
+  },
+  {
+   "what": "a commented-out script is not a script",
+   "html": "<!-- <script>no()</script> --><script>yes()</script>",
+   "hashes": [
+    "'sha256-7VRzZZwRcmiRiMMK6/4syCdMmoK3aDRfkiGsmeZx6Z8='"
+   ]
+  },
+  {
+   "what": "another element whose name starts with script",
+   "html": "<scripts>x</scripts><script>z()</script>",
+   "hashes": [
+    "'sha256-+IAo/yLFsgWyM2kLoIdrJDRQdjAavwoWj6BtTLULmrM='"
+   ]
+  },
+  {
+   "what": "an attribute named data-src is not src",
+   "html": "<script data-src=\"a.js\">d()</script>",
+   "hashes": [
+    "'sha256-4zBr8UBpE9eDnLz2rHNIBoz7HsYVPjh/vsTpDpPSmAA='"
+   ]
+  },
+  {
+   "what": "an empty script has no hash",
+   "html": "<script></script>",
+   "hashes": []
+  },
+  {
+   "what": "a tag never closed gets no hash",
+   "html": "<script data-x=\"a>b",
+   "hashes": []
+  },
+  {
+   "what": "a slash after the name",
+   "html": "<script/>w()</script>",
+   "hashes": [
+    "'sha256-70TxFCvvNLW/PBEvbPVzmnrPsuUNPxfcQd2YB2kuagM='"
+   ]
+  },
+  {
+   "what": "the closing tag with white space and upper case",
+   "html": "<script>q()</SCRIPT >",
+   "hashes": [
+    "'sha256-+05UvaPBOazZiIpHRe6LhEDTGLqsjdsJpg+ZoRlo10M='"
+   ]
+  },
+  {
+   "what": "a tag cut after white space (validator's '<script ')",
+   "html": "<p>x</p><script ",
+   "hashes": []
+  },
+  {
+   "what": "a tag cut inside an attribute name",
+   "html": "<script dat",
+   "hashes": []
+  },
+  {
+   "what": "a tag cut after '='",
+   "html": "<script a=",
+   "hashes": []
+  },
+  {
+   "what": "a tag cut inside a quoted value",
+   "html": "<script a=\"x",
+   "hashes": []
+  },
+  {
+   "what": "a body the input ends inside runs to the end",
+   "html": "<script>x()",
+   "hashes": [
+    "'sha256-D6IGS8VMvCoyaR/l0h9tERrBTATY01CoPS7l6xDv0kI='"
+   ]
+  },
+  {
+   "what": "a closing tag the input ends on is text of the body",
+   "html": "<script>x()</scr",
+   "hashes": [
+    "'sha256-qddlo8dBGT5G0Hgt98t54MDJ8Iuf0Fk9WFOlhlh3f1k='"
+   ]
+  },
+  {
+   "what": "a script inside an unclosed title is text",
+   "html": "<title>t<script>x()</script>",
+   "hashes": []
+  },
+  {
+   "what": "a bogus comment ends at its first >",
+   "html": "<?x <script>y()</script>",
+   "hashes": []
+  }
+ ]
+}

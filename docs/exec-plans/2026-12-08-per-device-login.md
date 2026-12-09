@@ -367,7 +367,11 @@ origin.** Read with grep, nothing run:
   | `file-preview.ts` 488 (`innerHTML`) | mermaid diagrams | mermaid's default `securityLevel` (`strict`; not set in our code: S8 sets it explicitly, so the row does not rest on a library default that can move with an upgrade) |
 
   None relies on nothing. S8 adds a row per site, so a new `{@html}` without
-  its escape fails by name.
+  its escape fails by name. (S8, as built: `AskCard.svelte` has a second
+  `{@html renderMarkdown(ask.question)}` on line 118, and two more sinks are
+  rows: `file-preview.ts`'s `pdfContainer.innerHTML = ''`, a constant, and its
+  `outerHTML` read of the inert preview document; see file-handling.md
+  § Content Security Policy.)
 - **CSP:** the apps: `script-src 'self'` (tauri.conf.json), which refuses
   wasm (§ 3.2). The UI the GATEWAY serves: no Content-Security-Policy header
   (only the download scopes set one, `download.rs`), so a browser or PWA
