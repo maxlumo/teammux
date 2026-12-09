@@ -34,6 +34,8 @@ pub(super) mod dashboard;
 /// The board hand-off's brief: both forms and "has held it" (boards #377, #120).
 mod brief;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod release;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use brief::{board_assign_brief, board_assign_pointer};
 use brief::BRIEF_KIND;
 #[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
@@ -1000,6 +1002,8 @@ fn dispatch_hub(req: &Request, notifications: Option<&crate::agent_notifications
             Ok(result)
         }
 
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        "hub_agent_release" => release::release(session, p, &room),
         "hub_agent_stop" | "hub_agent_restart" => {
             let agent: &str = &live_agent(session, p)?;
             if crate::projects::managed_home(session, agent).is_none() {
@@ -1020,6 +1024,8 @@ fn dispatch_hub(req: &Request, notifications: Option<&crate::agent_notifications
             }
             // A restart is ONE start verb: its permit is taken here, before
             // its kill, and finished once at its end (review P1-A residual).
+            // A person's restart ends a restore hold (board #220); its line says so.
+            let ended = if crate::projects::restore_hold::in_progress(session, agent) { " (its restore hold ended)" } else { "" };
             let permit = crate::projects::start_permit(session, agent).map_err(RpcError::Internal)?;
             // The hold is written and the CLI killed under the window's
             // delivery lock (round 3); a hold that cannot be written refuses
@@ -1032,7 +1038,7 @@ fn dispatch_hub(req: &Request, notifications: Option<&crate::agent_notifications
                 None => None,
             };
             let (resumed, notice) = start_agent_owned(session, agent, permit, owned, launch).map_err(|e| RpcError::Internal(format!("restart failed: {e}")))?;
-            let _ = rooms::post(&room, agent, &crate::projects::spawn::restart_notice::restart_line(agent, before, crate::projects::delivery::recipe_backend(session, agent), notice.as_deref()));
+            let _ = rooms::post(&room, agent, &format!("{}{ended}", crate::projects::spawn::restart_notice::restart_line(agent, before, crate::projects::delivery::recipe_backend(session, agent), notice.as_deref())));
             Ok(serde_json::json!({ "restarted": agent, "resumed": resumed }))
         }
 
@@ -8712,23 +8718,6 @@ while True:
         assert_eq!(b.held(), 0, "nothing is left to type");
         std::thread::sleep(std::time::Duration::from_millis(500)); // grace: the released line must not be typed a second time; nothing is held (above) and 500 ms spans one start-watch poll (unmeasured; first in this file at 2970b21d, 2026-11-06)
         assert_eq!((b.submitted("XIWORD"), b.submitted("OMICRONWORD")), (0, 1), "exactly once, after ready: {:?}", b.screen());
-    }
-
-    /// Board #38, orchestrator's condition (1): every queue-mode backend (kiro,
-    /// codex, dsh) has a ready edge a restart can wait on; kiro's is its
-    /// composer placeholder, measured on 2.37.1.
-    #[test]
-    fn every_queue_mode_backend_has_a_ready_edge() {
-        use crate::backends::Backend;
-        for b in [Backend::Kiro, Backend::Codex, Backend::Dsh] {
-            let c = b.startup_confirmation().unwrap_or_else(|| panic!("{b:?} has a ready edge"));
-            assert!(!c.ready_markers.is_empty(), "{b:?}");
-        }
-        let kiro = Backend::Kiro.startup_confirmation().unwrap();
-        let settled = "kiro · claude-opus-5.5 · ◔ 1%    ~/b38-ws · (master)\n›  ask a question or describe a task ↵";
-        let booting = "~/b38-ws · (master)\n›  Initializing · type to queue a message";
-        assert_eq!(crate::backends::shared::startup_step(settled, &kiro, true), crate::backends::shared::StartupStep::Ready);
-        assert_eq!(crate::backends::shared::startup_step(booting, &kiro, true), crate::backends::shared::StartupStep::Wait, "Initializing is not ready");
     }
 
     /// Board #422 P1-A through the REAL start path: Stop records a versioned

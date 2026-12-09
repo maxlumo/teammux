@@ -37,6 +37,11 @@ use restore_text::restore_text;
 use backends_text::{backends_text, models_text};
 #[path = "tmm/backends_cmd.rs"]
 mod backends_cmd;
+#[path = "tmm/release_cmd.rs"]
+mod release_cmd;
+#[path = "tmm/detail_text.rs"]
+mod detail_text;
+use detail_text::detail_tail;
 #[path = "tmm/setup_cmd.rs"]
 mod setup_cmd;
 use setup_cmd::cmd_setup;
@@ -204,7 +209,10 @@ USAGE (human or agent — self-management):
                                       (-), at runtime: the team's definition is not changed, a
                                       definition member cannot be moved, its prompt follows at
                                       its next start (#384)
-  tmm agent stop|restart <name>       stop it, or bring it back resuming its conversation
+  tmm agent stop|restart <name>       stop it, or bring it back resuming its conversation; a
+                                      restart ends a restore hold (#220)
+  tmm agent release <name>|--team <t> end a restore hold: your word that the restored
+                                      conversation is right; its held lines are typed (#220)
   tmm agent restart --team <team>     align a team with its CURRENT definition: restart who
                                       it still has, start who it gained, stop who it dropped
                     [--only a,b]      …only those members: a re-defined member takes effect
@@ -1576,6 +1584,7 @@ async fn main() {
             let r = rpc(&ctx, "hub_agent_rename", json!({ "session": session, "agent": name, "label": label })).await;
             if ctx.json { println!("{r}"); } else { print!("{}", rename_text(&r)); }
         }
+        ("agent", rest) if rest.first().map(String::as_str) == Some("release") => release_cmd::release(&ctx, rest.get(1), flags.get("team").cloned().flatten()).await,
         ("agent", rest)
             if matches!(rest.first().map(String::as_str), Some("stop" | "restart" | "remove" | "interrupt")) =>
         {
@@ -2926,6 +2935,7 @@ const VERB_FLAGS: &[VerbFlags] = &[
     VerbFlags { key: "agent restart", ctx: true, flags: &["team", "only"] },
     VerbFlags { key: "agent remove", ctx: true, flags: &["team"] },
     VerbFlags { key: "agent interrupt", ctx: true, flags: &[] },
+    VerbFlags { key: "agent release", ctx: true, flags: &["team"] },
     VerbFlags { key: "agent mode", ctx: true, flags: &[] },
     VerbFlags { key: "agent team", ctx: true, flags: &[] },
     VerbFlags { key: "agent fork", ctx: true, flags: &["as"] },
@@ -3643,17 +3653,6 @@ fn registry_text(r: &Value) -> String {
         out.push_str("Availability is not known yet: this server has not checked its CLIs. A check has started; run tmm agent backends to see it.\n");
     }
     out
-}
-
-/// The status detail, its remedy when a person must act, and the provider's
-/// error text when the server sent one (board #39).
-fn detail_tail(detail: &str, error: &str) -> String {
-    let words = match (detail.is_empty(), tmux_mobile::projects::recovery::person_remedy(detail)) {
-        (true, _) => return String::new(),
-        (false, Some(remedy)) => format!(" — {detail} ({remedy})"),
-        (false, None) => format!(" — {detail}"),
-    };
-    if error.is_empty() { words } else { format!("{words}: {error}") }
 }
 
 /// The wake a finished task sends: who, which task, how it ended, after how
@@ -4438,23 +4437,6 @@ Availability is not known yet: this server has not checked its CLIs. A check has
         let t = super::backends_text(&test);
         assert!(t.starts_with("kiro  set up: signed in per the CLI (iam_identity_center) · answers: yes (24 models)\n"), "{t}");
         assert!(t.contains("write kiro's own state"), "the Test says what it wrote: {t}");
-    }
-
-    /// Board #362 c: a detail that needs a person names what to do; every
-    /// other detail prints as before.
-    #[test]
-    fn agent_list_names_the_remedy_of_a_detail_that_needs_a_person() {
-        assert_eq!(super::detail_tail("auth_expired", ""), " — auth_expired (run mwinit, then restart it)");
-        assert_eq!(super::detail_tail("conversation_blocked", ""), " — conversation_blocked (save its state, then clear the conversation)");
-        assert_eq!(super::detail_tail("recovery_exhausted", ""), " — recovery_exhausted (auto-continue stopped; needs a person)");
-        assert_eq!(super::detail_tail("last_turn_failed", ""), " — last_turn_failed");
-        assert_eq!(super::detail_tail("cli_exited", ""), " — cli_exited (its CLI exited to the shell; restart it)", "#65 item 3");
-        assert_eq!(super::detail_tail("", ""), "");
-        // Board #39: a provider failure also prints the provider's own words.
-        assert_eq!(
-            super::detail_tail("provider_failed", "unknown: API Error: 402 insufficient credit"),
-            " — provider_failed (its provider refused it; fix what the error says, then send it a line): unknown: API Error: 402 insufficient credit"
-        );
     }
 
     use tmux_mobile::build_info::Build;

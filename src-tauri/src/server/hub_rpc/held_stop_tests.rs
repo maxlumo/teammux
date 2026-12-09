@@ -109,6 +109,8 @@ impl Case {
             closed: None,
             projects: vec![],
         };
+        // The launch door's creation authorization (`@tmm_rl`), as a restore's window carries one.
+        crate::tmux::run_tmux(&["set-option", "-w", "-t", &f[2], "@tmm_rl", &hold.launch]).unwrap();
         crate::projects::restore_hold::with_store_for_test(|s| s.open_batch(&batch, &[hold], "x")).unwrap();
     }
 
@@ -221,25 +223,20 @@ fn a_start_right_after_a_stop_is_an_ordinary_start() {
     c.typed_once_in_order();
 }
 
-/// A named limit of #219, closed by #220: a RESTART during a hold keeps the
-/// hold (the restore is still unconfirmed), re-armed on the new pane, and
-/// both lines stay held for that launch's evidence, through a roster read.
-/// Nothing is lost (as at bf68939e).
+/// Board #220, ruling 220-1 (4), closing #219's named limit: a PERSON's
+/// restart of a held agent ends its restore hold, as Stop then Start does:
+/// no hold after it, both held lines typed once, in order, at the new CLI's
+/// ready edge, and the room line says the hold ended. Red at cdc5eb27: the
+/// restart re-armed the hold on the new pane and both lines stayed held.
 #[test]
-fn a_restart_during_a_restore_hold_keeps_its_held_lines() {
+fn a_persons_restart_of_a_held_agent_ends_the_hold_and_types_its_lines() {
     let scope = GlobalSocket::hold();
     let _server = PrivateTmux::start(&scope, "219-restart");
     let c = Case::held("restart", "dev");
-    let before = c.holds();
     c.call("hub_agent_restart", Some("dev"));
-    crate::test_wait::shown(&format!("{}:dev", c.session), "Ask Codex to do anything");
-    c.call("hub_agents", None);
-    let after = c.holds();
-    assert_eq!(after.len(), 1, "{after:?}");
-    assert_eq!(after[0].0, crate::projects::store::HoldStage::Armed);
-    assert_ne!(after[0].1, before[0].1, "re-armed on the new pane");
-    assert_eq!(c.held_count(), 2, "kept: {:?}", c.undelivered("dev"));
-    assert!(c.undelivered("dev").is_empty());
+    assert!(c.holds().is_empty(), "the restart ended the hold: {:?}", c.holds());
+    c.typed_once_in_order();
+    assert!(c.room().iter().any(|b| b.starts_with("[tmm] restarted dev") && b.ends_with("(its restore hold ended)")), "{:?}", c.room());
 }
 
 /// A REMOVE is a lifetime end: the held lines are not typed, each agent sender
@@ -392,4 +389,74 @@ fn a_stopped_agents_window_is_decided_once_by_the_roster_poll() {
     c.call("hub_agents", None);
     assert_eq!(pending(), 1, "the second poll wrote nothing for the stopped window");
     assert_eq!(c.held_count(), 2);
+}
+
+/// Board #220 (2): `tmm agent release <name>` ends a hold the backend gives
+/// no evidence for (this codex's batch names no conversation): the held
+/// lines are typed once, in order, the room states the fact (released by
+/// command, not by evidence; ruling 220-4 (3): no caller recorded); a second
+/// release is refused with its reason, as the RPC's error. Red at cdc5eb27:
+/// no such verb (the RPC answered method-not-found) and both lines stayed held.
+#[test]
+fn a_person_releases_a_held_agent_and_its_lines_are_typed_once_in_order() {
+    let scope = GlobalSocket::hold();
+    let _server = PrivateTmux::start(&scope, "220-release");
+    let c = Case::held("release", "dev");
+    let r = handle_hub_request(&req("hub_agent_release", serde_json::json!({ "session": c.session, "agent": "dev" })), None);
+    assert!(r.error.is_none(), "{:?}", r.error.map(|e| e.message));
+    assert_eq!(r.result.unwrap()["released"], serde_json::json!(["dev"]));
+    c.typed_once_in_order();
+    assert!(c.room().iter().any(|b| b == "[tmm] released dev by command, not by evidence"), "{:?}", c.room());
+    let again = handle_hub_request(&req("hub_agent_release", serde_json::json!({ "session": c.session, "agent": "dev" })), None);
+    assert_eq!(again.error.map(|e| e.message).as_deref(), Some("dev is not held: its restore was already released"));
+}
+
+/// `--team`: every agent its recipe puts in the team is released, each
+/// answered; one not held is listed with its reason, never an error.
+#[test]
+fn a_team_release_ends_each_members_hold_and_names_the_rest() {
+    let scope = GlobalSocket::hold();
+    let _server = PrivateTmux::start(&scope, "220-team");
+    let c = Case::held("team", "dev");
+    for (name, member) in [("dev", "dev"), ("lead", "lead")] {
+        let file = c.ws.join(".tmm/agents").join(name).join("launch.json");
+        let mut recipe: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        recipe["team"] = "squad220".into();
+        recipe["member"] = member.into();
+        std::fs::write(file, recipe.to_string()).unwrap();
+    }
+    let r = handle_hub_request(&req("hub_agent_release", serde_json::json!({ "session": c.session, "team": "squad220" })), None);
+    assert!(r.error.is_none(), "{:?}", r.error.map(|e| e.message));
+    let v = r.result.unwrap();
+    assert_eq!(v["released"], serde_json::json!(["dev"]));
+    assert_eq!(v["refused"], serde_json::json!([{ "name": "lead", "error": "lead is not held by a restore" }]));
+    c.typed_once_in_order();
+    let none = handle_hub_request(&req("hub_agent_release", serde_json::json!({ "session": c.session, "team": "nobody220" })), None);
+    assert_eq!(none.error.map(|e| e.message).as_deref(), Some("no agent of this project is in team 'nobody220'"));
+}
+
+/// Board #220 (4), amended by ruling 220-4 (4): a held agent is shown held
+/// from its first second, in the roster the app and `tmm agent list` read.
+/// A backend that has evidence (this fake codex, on the measured version) waits for its own
+/// (`restore_confirming`, not a person's) until the deadline, and only then
+/// needs a person, with the detail whose words name the release. Red at
+/// cdc5eb27: no detail before 120 s; red at 788b1c24: `restore_not_ready`
+/// (a person's) from second 0.
+#[test]
+fn a_held_agent_is_shown_held_at_once() {
+    let scope = GlobalSocket::hold();
+    let _server = PrivateTmux::start(&scope, "220-shown");
+    let c = Case::held("shown", "dev");
+    // codex has evidence only on the measured version (ruling 220-11).
+    crate::backends::codex::set_test_version(Some(crate::backends::codex::RESTORE_REFUSAL_MEASURED));
+    let detail = || {
+        let v = handle_hub_request(&req("hub_agents", serde_json::json!({ "session": c.session })), None).result.unwrap();
+        v["agents"].as_array().unwrap().iter().find(|a| a["name"] == "dev").map(|a| a["detail"].clone()).unwrap_or_default()
+    };
+    assert_eq!(detail(), "restore_confirming", "held at once, waiting for its own evidence");
+    let launch = crate::projects::restore_hold::with_store_for_test(|s| s.socket_holds(&c.socket)).unwrap().into_iter().find(|h| h.slot == "dev").unwrap().launch;
+    crate::projects::restore_hold::with_store_for_test(|s| s.age_hold_for_test(&launch, 200)).unwrap();
+    assert_eq!(detail(), "restore_not_ready", "past the deadline without it: a person's");
+    assert_eq!(crate::projects::recovery::person_remedy("restore_not_ready"), Some("restored, not confirmed; tmm agent release <name>, or type a prompt into it"));
+    assert_eq!(crate::projects::recovery::person_remedy("restore_confirming"), None, "not a person's");
 }

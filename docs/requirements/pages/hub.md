@@ -135,7 +135,8 @@ completion).
   right-click/long-press — no dedicated dots control taking roster space
   (Message / Watch / Only its messages — the one-agent feed filter, also a
   double-click on the card; while it shows one agent that agent is the only
-  target, and a send reaching anyone else is refused, #482 / **Rename** (board #21, below) / configure agent / **Fork** (running agents only,
+  target, and a send reaching anyone else is refused, #482 / **Rename** (board #21, below) / configure agent / **Release** (only while a
+  restore holds it, board #220: `tmm agent release`, the held lines typed) / **Fork** (running agents only,
   board #383: one tap, no dialog — a NEW agent with this one's definition, a
   fresh conversation, named `<name>-2`; zh 复制一个; on a server too old to
   have it, "update the server", not the method name) / Interrupt / Move to team /

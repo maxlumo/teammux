@@ -356,21 +356,23 @@ impl Store {
         self.conn.execute("UPDATE restore_holds SET merge_reported = 0 WHERE launch = ?1", params![launch]).map(|_| ()).map_err(|e| format!("unclaim merge report: {e}"))
     }
 
-    /// The (session, slot) of every hold on `socket` that is reported not
-    /// ready, still blocking, not merging, and has NO durably accepted fact
-    /// of its launch: the status' `restore_not_ready`, read at read time
-    /// (board #422 round 3 review P1-A). A fact of this launch accepted a
-    /// moment ago takes the window out at once.
-    pub fn restore_not_ready_window(&self, socket: &str, session: &str, slot: &str) -> Result<bool, String> {
+    /// The launch of `session`'s `slot` under a hold on `socket` still
+    /// blocking, not merging, with NO durably accepted fact of its launch:
+    /// the window the status shows held (`restore_hold::held_detail`), read
+    /// at read time (board #422 round 3 review P1-A), from the hold's first
+    /// second (board #220). A fact of this launch accepted a moment ago takes
+    /// the window out at once.
+    pub fn restore_held_launch(&self, socket: &str, session: &str, slot: &str) -> Result<Option<String>, String> {
         self.conn
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM restore_holds h JOIN projects p ON p.id = h.project_id
-                   WHERE h.socket = ?1 AND p.session = ?2 AND h.slot = ?3 AND h.not_ready = 1 AND h.accepted_seq IS NULL
-                     AND h.merging = 0 AND h.stage IN ('bound', 'armed'))",
+                "SELECT h.launch FROM restore_holds h JOIN projects p ON p.id = h.project_id
+                   WHERE h.socket = ?1 AND p.session = ?2 AND h.slot = ?3 AND h.accepted_seq IS NULL
+                     AND h.merging = 0 AND h.stage IN ('bound', 'armed')",
                 params![socket, session, slot],
                 |r| r.get(0),
             )
-            .map_err(|e| format!("read not-ready holds: {e}"))
+            .optional()
+            .map_err(|e| format!("read held windows: {e}"))
     }
 
     /// Test seam: record `seq` as `launch`'s first accepted fact. The product
@@ -381,6 +383,21 @@ impl Store {
             .execute("UPDATE restore_holds SET accepted_seq = ?2 WHERE launch = ?1 AND accepted_seq IS NULL", params![launch, seq])
             .map(|n| n > 0)
             .map_err(|e| format!("accept hold fact: {e}"))
+    }
+
+    /// A restored window whose CLI opened ANOTHER conversation than the one
+    /// asked for (board #220, ruling 220-5): in ONE transaction, its one room
+    /// line (`line`, appended unless its id exists) and the hold marked not
+    /// ready and reported while it still blocks, so its status needs a person
+    /// from this moment (`restore_hold::held_detail`) and the deadline's tick
+    /// posts no second line. The rows inserted now, for the caller to push.
+    pub fn tell_other_conversation(&mut self, launch: &str, line: &OnceLine) -> Result<Vec<HubMsg>, String> {
+        let tx = self.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|e| format!("other conversation: {e}"))?;
+        let pushed: Vec<HubMsg> = super::rooms::hub_append_once_in(&tx, line, chrono::Utc::now().timestamp_millis())?.into_iter().collect();
+        tx.execute("UPDATE restore_holds SET not_ready = 1, reported = 1 WHERE launch = ?1 AND stage IN ('bound', 'armed')", params![launch])
+            .map_err(|e| format!("mark other conversation: {e}"))?;
+        tx.commit().map_err(|e| format!("commit other conversation: {e}"))?;
+        Ok(pushed)
     }
 
     /// Mark `launch` not ready (the deadline passed) and CLAIM its one room
@@ -444,20 +461,21 @@ impl Store {
         Ok(true)
     }
 
-    /// The ordinary restart of a released slot retires its row (board #422,
-    /// STAGE ruling) in ONE transaction: the released row exactly as `seen`
+    /// An ordinary start retires the slot's row (board #422, STAGE ruling: a
+    /// released one; board #220: a person's start of one still in progress)
+    /// in ONE transaction: the row exactly as `seen` (launch, stage, pane)
     /// is deleted; if it is not there any more, `true` only when the slot has
     /// NO other hold (the prune retired it, and no successor). `false` = a
     /// successor generation holds the slot: the restart must not start.
-    pub fn retire_released_as_seen(&mut self, seen: &Hold) -> Result<bool, String> {
+    pub fn retire_seen_or_free(&mut self, seen: &Hold) -> Result<bool, String> {
         let tx = self
             .conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|e| format!("retire transaction: {e}"))?;
         let n = tx
             .execute(
-                "DELETE FROM restore_holds WHERE launch = ?1 AND stage = 'released' AND pane_id IS ?2",
-                params![seen.launch, seen.pane.as_ref().map(|p| p.pane_id.clone())],
+                "DELETE FROM restore_holds WHERE launch = ?1 AND stage = ?3 AND pane_id IS ?2",
+                params![seen.launch, seen.pane.as_ref().map(|p| p.pane_id.clone()), seen.stage.as_str()],
             )
             .map_err(|e| format!("retire hold: {e}"))?;
         let free = n > 0
@@ -470,6 +488,20 @@ impl Store {
                 .map_err(|e| format!("read holds: {e}"))?;
         tx.commit().map_err(|e| format!("commit retire: {e}"))?;
         Ok(free)
+    }
+
+    /// The conversation the restore asked `h`'s slot to resume (board #220):
+    /// the `agent_session_id` of its window's record in its batch, the open
+    /// or the last one of its socket. `Ok(None)`: no such record, or none
+    /// named; `Err`: a batch cannot be read.
+    pub fn asked_session(&self, h: &Hold) -> Result<Option<String>, String> {
+        for b in [self.restore_batch(&h.socket)?, self.last_batch(&h.socket)?].into_iter().flatten().filter(|b| b.batch == h.batch) {
+            let w = b.projects.iter().filter(|p| p.id == h.project_id).flat_map(|p| p.windows.iter()).find(|w| w.ord == h.ord);
+            if let Some(w) = w {
+                return Ok(w.agent_session_id.clone().filter(|id| !id.trim().is_empty()));
+            }
+        }
+        Ok(None)
     }
 
     /// Delete the hold only if it still carries `launch`; `true` if it did.

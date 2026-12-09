@@ -15,6 +15,7 @@
 import { createHash } from 'node:crypto';
 import { lstatSync, readdirSync, readFileSync, readlinkSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
+import { sourceRevisionEnv } from './e2e-docker.mjs';
 
 /** The user's files a managed render links or reads, relative to HOME. ~/.codex's profile layers
  * (`*.config.toml`) and every link in ~/.local/bin are added from the directory itself. */
@@ -220,7 +221,7 @@ export function liveRunArgs({ image, env, need = [], check, stage = [] }) {
 }
 
 /** What each check needs to run its turns (the in-container script skips a turn without them). */
-const NEED = { smoke: [], 'codex-models': [], 'codex-provider': [], 'codex-start': [], 'write-guard': [], pi: [], 'pi-tools': [], asks: [], 'pi-paste': [], 'pi-start': [], 'dsh-tools': [], 'omp-tools': [], 'omp-resume': ['UST_API_KEY'], 'codex-limit': [], 'codex-picker': [], page: [] };
+const NEED = { smoke: [], 'codex-models': [], 'codex-provider': [], 'codex-start': [], 'write-guard': [], pi: [], 'pi-tools': [], asks: [], 'pi-paste': [], 'pi-start': [], 'dsh-tools': [], 'omp-tools': [], 'omp-resume': ['UST_API_KEY'], 'restore-evidence': ['UST_API_KEY'], 'restore-pi': ['UST_API_KEY'], 'codex-limit': [], 'codex-picker': [], page: [] };
 
 async function main(args) {
   const { spawnSync } = await import('node:child_process');
@@ -237,7 +238,11 @@ async function main(args) {
   const stage = [...stagedCredentials(home), ...stagedCatalogues(home)];
   const image = 'tmm-live:local';
   const { args: runArgs, missing } = liveRunArgs({ image, env: process.env, need: NEED[check], check, stage });
-  const built = spawnSync('docker', ['build', '-f', 'docker/validator/Dockerfile', '--target', 'live', '-t', image, '.'], { cwd: repo, stdio: 'inherit' });
+  // The image's stamp (board #220, leader 16:33: rig evidence names its build): the checkout's
+  // public revision as build args, the one rule e2e-docker uses (#368); it LABELS this checkout.
+  const rev = sourceRevisionEnv({});
+  const stamp = ['SOURCE_COMMIT', 'SOURCE_TIME'].filter((k) => rev[k]).flatMap((k) => ['--build-arg', `${k}=${rev[k]}`]);
+  const built = spawnSync('docker', ['build', '-f', 'docker/validator/Dockerfile', '--target', 'live', ...stamp, '-t', image, '.'], { cwd: repo, stdio: 'inherit' });
   let code = built.status === 0 ? 0 : 1;
   if (code === 0) {
     console.log(`[live] staged read-only: ${stage.length ? stage.map((s) => s.src.replace(home, '~')).join(', ') : 'none'}`);

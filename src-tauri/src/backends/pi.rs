@@ -3,6 +3,15 @@
 //! (@earendil-works/pi-coding-agent, the pi omp forks), measured in the
 //! Docker live rig (#71 notes 9 and 10) and read from its own docs.
 
+/// What releases a restored pi window (board #220): its `SessionStart` of
+/// this launch naming the conversation the restore asked for. Measured on pi
+/// 1.5.0 in the live rig (`live-check restore-evidence`): resumed with
+/// `--session-id <recorded>`, ONE `SessionStart`, `source: startup`, the
+/// recorded id; on an id its home does not hold, pi opens a NEW conversation
+/// and says `source: startup` with a new id. Its SessionStart is also its
+/// ready edge (board #88).
+pub(crate) const RESTORE_EVIDENCE: Option<super::RestoreEvidence> = Some(super::RestoreEvidence::SessionId);
+
 /// No queue|steer choice (measured on pi 1.5.0, #71 note 9): Enter while a
 /// run is busy STEERS (`input` with `streamingBehavior: "steer"`, its user
 /// message inside the same run, one settle for both), as for omp. Alt+Enter

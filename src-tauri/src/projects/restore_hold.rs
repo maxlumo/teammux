@@ -39,13 +39,18 @@ fn backend_of(h: &Hold) -> Result<Option<(String, std::path::PathBuf)>, String> 
     Ok(v.get("backend").and_then(|b| b.as_str()).map(|b| (b.to_string(), home)))
 }
 
-/// An armed hold whose backend's evidence is its own readiness file (dsh):
-/// is that file naming THIS launch for this pane's process?
+/// An armed hold whose backend's evidence is read from its pane or home:
+/// dsh's readiness file naming THIS launch for this pane's process; or
+/// (board #220, rulings 220-8 to 220-11) the CLI resuming the asked
+/// conversation in the pane's foreground, with its ready screen (codex).
 fn ready(h: &Hold) -> bool {
     if h.stage != HoldStage::Armed {
         return false;
     }
     let (Some(p), Ok(Some((backend, home)))) = (&h.pane, backend_of(h)) else { return false };
+    if evidence_for(&backend) == Some(Evidence::ResumedProcess) {
+        return ready_resumed(h, &backend, &home, p.pane_pid, &p.pane_id);
+    }
     if evidence_for(&backend) != Some(Evidence::Readiness) {
         return false;
     }
@@ -56,6 +61,47 @@ fn ready(h: &Hold) -> bool {
         let _ = (p, home);
         false
     }
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[path = "restore_hold/foreground.rs"]
+pub(crate) mod foreground;
+
+/// `ResumedProcess` (board #220, rulings 220-8 to 220-11): (a) a process in
+/// the foreground process group of the hold's own pane (`foreground`) whose
+/// (b) whole argument list is the backend's CLI resuming the id the restore
+/// asked for (`Backend::argv_resumes`), and (c) the CLI's own loaded
+/// composer (`ready_screen`) on ONE capture through the product's capture on the hold's socket
+/// (`capture_pane_plain_on`). A refused resume leaves the shell in the
+/// foreground; codex's app-server daemon is in another session. A resume
+/// the product already predicts the CLI refuses (codex's provider mismatch:
+/// in a folder named after the ready marker its pane passed the screen rule
+/// before codex exited, validator-2 note 69) is never evidence (ruling
+/// 220-13). Anything unreadable is not ready.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn ready_resumed(h: &Hold, backend: &str, home: &std::path::Path, pane_pid: u32, pane: &str) -> bool {
+    let Some(b) = crate::backends::Backend::parse(backend) else { return false };
+    let Ok(Some(asked)) = with_store(|s| s.asked_session(h)) else { return false };
+    if b.predicts_refused_resume(home, &asked) {
+        return false;
+    }
+    if !foreground::foreground_argvs(pane_pid).is_some_and(|fg| fg.iter().any(|argv| b.argv_resumes(argv, &asked))) {
+        return false;
+    }
+    tmux::capture_pane_plain_on(Some(&h.socket), pane, Some(80)).is_ok_and(|screen| ready_screen(b, &screen))
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn ready_resumed(_: &Hold, _: &str, _: &std::path::Path, _: u32, _: &str) -> bool {
+    false
+}
+
+/// The screen half of `ready_resumed`: the CLI's own loaded composer, by
+/// structure (`Backend::composer_ready`, ruling 220-15), never the marker
+/// anywhere on the capture.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub(crate) fn ready_screen(b: crate::backends::Backend, screen: &str) -> bool {
+    b.composer_ready(screen)
 }
 
 /// What one release attempt did.
@@ -153,20 +199,54 @@ pub fn on_prompt(launch: &str, pane_id: &str, row: Option<i64>) -> Result<Releas
 }
 
 /// A `SessionStart` envelope of this launch: evidence where it was measured
-/// to be (claude: any source; kimi: `resume` only, a restore always resumes).
-/// It writes no fact, so an `Err` (a store read or write failed) keeps the
-/// envelope for a retry: the one SessionStart is never consumed unrecorded.
-pub fn on_session_start(launch: &str, pane_id: &str, source: Option<&str>) -> Result<Release, String> {
+/// to be (claude: any source; kimi: `resume` only, a restore always resumes;
+/// pi, board #220: the very conversation the restore asked for, whatever the
+/// source). It writes no fact, so an `Err` (a store read or write failed)
+/// keeps the envelope for a retry: the one SessionStart is never consumed
+/// unrecorded. A pi that opened ANOTHER conversation stays held, and the
+/// room is told once (`other_conversation`).
+pub fn on_session_start(launch: &str, pane_id: &str, source: Option<&str>, session: Option<&str>) -> Result<Release, String> {
     let Some(h) = hold_of(launch, pane_id)? else { return Ok(Release::Not) };
     let counts = match backend_of(&h)?.and_then(|(backend, _)| evidence_for(&backend)) {
         Some(Evidence::SessionStart) => true,
         Some(Evidence::SessionStartResume) => source == Some("resume"),
+        Some(Evidence::SessionId) => {
+            let asked = with_store(|s| s.asked_session(&h))?;
+            let same = asked.is_some() && asked.as_deref() == session;
+            if !same && h.stage == HoldStage::Armed {
+                other_conversation(&h, asked.as_deref(), session)?;
+            }
+            same
+        }
         _ => false,
     };
     if !counts {
         return Ok(Release::Not);
     }
     release_and_flush(&h, &list(&h.socket))
+}
+
+/// The room's one line for a restored window whose CLI opened another
+/// conversation than the one asked for (board #220): facts only, no command
+/// (ruling 220-4 (3); the commands are in the status detail and the CLI's
+/// remedy). Once per launch, by the line's id; with it the hold is marked
+/// reported, so it needs a person at once and the tick posts no second line
+/// (ruling 220-5).
+fn other_conversation(h: &Hold, asked: Option<&str>, opened: Option<&str>) -> Result<(), String> {
+    let Some(project) = with_store(|s| s.project(&h.project_id))? else { return Ok(()) };
+    let room = if project.room.is_empty() { format!("proj:{}", project.session) } else { project.room.clone() };
+    let short = |id: Option<&str>| id.map(|i| i.chars().take(8).collect::<String>()).unwrap_or_else(|| "none".into());
+    let slot = &h.slot;
+    let body = format!(
+        "[tmm] restored {slot} opened conversation {}, not the asked {}; it stays held",
+        short(opened),
+        short(asked)
+    );
+    let line = super::store::OnceLine { room, id: format!("restore-other:{}", h.launch), sender: "tmm".into(), body };
+    // Marked reported with it: a person is needed now, and the tick says nothing more (ruling 220-5).
+    let pushed = with_store(|s| s.tell_other_conversation(&h.launch, &line))?;
+    super::rooms::push_stored(&pushed);
+    Ok(())
 }
 
 /// One line in the project's room.
@@ -469,21 +549,25 @@ fn find_hold(session: &str, window: &str) -> Result<Option<(Hold, super::store::
 /// read before its kill (`intent`): a hold that appeared or was replaced
 /// since then is another launch's, and this door types NOTHING (`Err`). The
 /// hold it consumes:
-/// * still in progress (planned, bound, armed — not ready or merging
-///   included): REPLACED by a new armed generation bound to the target
-///   pane, BEFORE anything is typed, the window tagged with it (`@tmm_rl`,
-///   its creation authorization for `merge_held`) and the line carrying it
-///   as `TMM_LAUNCH`;
-/// * released: an ordinary restart. Its row is retired once its pane is
-///   confirmed ended (the restart's own kill), no new hold is installed and
-///   the launch has today's admission (`NoHold`); a pane still alive or not
-///   readable types nothing.
+/// * read by a PERSON's start verb (it took a permit: a restart, a team
+///   restart's member, a spawn; board #220, ruling 220-1 (4)), in progress
+///   or released: the person's act ends the hold. Its row is retired once
+///   its pane is confirmed ended (the verb's own kill; a planned row never
+///   had one), no new hold is installed and the launch has today's
+///   admission (`NoHold`); a pane still alive or not readable types nothing;
+/// * read by the restore's own relaunch (no permit) and still in progress
+///   (planned, bound, armed — not ready or merging included): REPLACED by a
+///   new armed generation bound to the target pane, BEFORE anything is
+///   typed, the window tagged with it (`@tmm_rl`, its creation authorization
+///   for `merge_held`) and the line carrying it as `TMM_LAUNCH`;
+/// * released, by either: an ordinary restart, as above.
 /// No hold confirmed: `NoHold`. A store or pane that cannot be read, or a
 /// CAS lost to another launch: `Err`, nothing typed.
 pub fn before_launch(session: &str, window: &str, target: &str) -> Result<Launch, String> {
     let socket = restore::socket_key();
     let intended = INTENTS.with(|i| i.borrow().iter().find(|(k, _)| k.0 == session && k.1 == window).map(|(_, h)| h.clone()));
     let current = find_hold(session, window)?.map(|(h, _)| h);
+    let person = intended.is_some();
     let h = match intended {
         Some(started) => match (started, current) {
             (None, None) => return Ok(Launch::NoHold),
@@ -496,8 +580,9 @@ pub fn before_launch(session: &str, window: &str, target: &str) -> Result<Launch
             Some(c) => c,
         },
     };
-    if h.stage == HoldStage::Released {
-        return match observe(&h, &list(&socket)) {
+    if person || h.stage == HoldStage::Released {
+        let seen = if h.pane.is_none() { Seen::Ended } else { observe(&h, &list(&socket)) };
+        return match seen {
             Seen::Ended => {
                 #[cfg(test)]
                 if let Some(hook) = BEFORE_RETIRE.lock().unwrap().take() {
@@ -505,7 +590,7 @@ pub fn before_launch(session: &str, window: &str, target: &str) -> Result<Launch
                 }
                 // The retire is the authorization: lost to a successor, the
                 // restart does not start (H2 review P1-B residual).
-                if with_store(|s| s.retire_released_as_seen(&h))? {
+                if with_store(|s| s.retire_seen_or_free(&h))? {
                     Ok(Launch::NoHold)
                 } else {
                     Err(format!("{window}'s restore barrier was replaced by another launch meanwhile; nothing was typed"))
@@ -591,6 +676,48 @@ pub fn retire_removed(session: &str, window: &str) {
     }
 }
 
+/// Is `session`'s slot `window` under a restore hold still in progress
+/// (board #220: a person's restart ends it, and its room line says so)?
+/// Unreadable: false (the line just does not say it).
+pub fn in_progress(session: &str, window: &str) -> bool {
+    matches!(find_hold(session, window), Ok(Some((h, _))) if h.stage != HoldStage::Released)
+}
+
+/// What `tmm agent release` did for one agent (board #220).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PersonRelease {
+    Released,
+    /// Not released, and why, in the words the CLI and the app show.
+    Refused(String),
+}
+
+/// A person ends `session`'s slot `window`'s restore hold (board #220,
+/// `tmm agent release`): their word that the conversation is the right one.
+/// The one release path every evidence takes (`release_and_flush`: the
+/// window confirmed and named, the hold released with its batch record, the
+/// held lines flushed by the existing rules). `Err`: a store or pane could
+/// not be read, nothing changed.
+pub fn release_by_person(session: &str, window: &str) -> Result<PersonRelease, String> {
+    let refused = |why: String| Ok(PersonRelease::Refused(why));
+    let Some((h, _)) = find_hold(session, window)? else { return refused(format!("{window} is not held by a restore")) };
+    match h.stage {
+        HoldStage::Released => return refused(format!("{window} is not held: its restore was already released")),
+        HoldStage::Planned | HoldStage::Bound => return refused(format!("{window} is still being restored; try again once it is launched")),
+        HoldStage::Armed => {}
+    }
+    let now = list(&h.socket);
+    match observe(&h, &now) {
+        Seen::Ended => return refused(format!("{window}'s restored pane is gone; start it with tmm agent restart {window}")),
+        Seen::Unknown => return Err(format!("{window}'s restored pane cannot be checked now")),
+        Seen::Alive { .. } => {}
+    }
+    Ok(match release_and_flush(&h, &now)? {
+        Release::Released => PersonRelease::Released,
+        Release::Merging => PersonRelease::Refused(format!("{window}'s window cannot be confirmed as the restored one yet; the room says where it runs")),
+        Release::Not => PersonRelease::Refused(format!("{window}'s hold changed meanwhile; read tmm agent list and try again")),
+    })
+}
+
 /// Test seam: runs once between the door's read of a released hold and its retire.
 #[cfg(test)]
 pub(crate) static BEFORE_RETIRE: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>> = std::sync::Mutex::new(None);
@@ -656,6 +783,21 @@ pub fn send_gate(session: &str, window: &str, target: &str, interrupt: bool) -> 
 #[cfg(test)]
 pub(crate) static BEFORE_SEND_GATE: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>> = std::sync::Mutex::new(None);
 
+/// The status detail of `session`'s `window` while a restore holds it
+/// (`telemetry::restore_view`), or `None`: held and shown at once, but
+/// needing a person (`RESTORE_NOT_READY_DETAIL`) only when no evidence will
+/// come (a backend with none, or one that cannot be read) or the deadline
+/// passed without it; until then waiting for its own confirmation
+/// (`RESTORE_CONFIRMING_DETAIL`). Ruling 220-4 (4): a Release pressed in
+/// those seconds would put a person's word in place of pi's id check.
+pub fn held_detail(session: &str, window: &str) -> Option<&'static str> {
+    use super::telemetry::{RESTORE_CONFIRMING_DETAIL, RESTORE_NOT_READY_DETAIL};
+    let launch = with_store(|s| s.restore_held_launch(&restore::socket_key(), session, window)).ok()??;
+    let Ok(Some(h)) = with_store(|s| s.hold_by_launch(&launch)) else { return Some(RESTORE_NOT_READY_DETAIL) };
+    let waits = matches!(backend_of(&h), Ok(Some((b, _))) if evidence_for(&b).is_some());
+    Some(if waits && !h.not_ready && super::now().saturating_sub(h.since) < NOT_READY_SECS { RESTORE_CONFIRMING_DETAIL } else { RESTORE_NOT_READY_DETAIL })
+}
+
 /// How long a held window may go without evidence before it is reported
 /// not ready (board #422 round 3). A report only: it never releases.
 pub const NOT_READY_SECS: u64 = 120;
@@ -680,6 +822,12 @@ pub fn tick_not_ready() {
         if !blocking || h.reported || h.accepted_seq.is_some() || now.saturating_sub(h.since) < NOT_READY_SECS {
             continue;
         }
+        // Only a backend that HAS evidence is late without it (board #220,
+        // ruling 220-1 (5)); one with none is shown held from its first
+        // second, with its command, and gets no timer.
+        if !matches!(backend_of(h), Ok(Some((b, _))) if evidence_for(&b).is_some()) {
+            continue;
+        }
         let Ok(Some(project)) = with_store(|s| s.project(&h.project_id)) else { continue };
         if with_store(|s| s.mark_hold_not_ready_if(&h.launch)).unwrap_or(false) {
             let held = super::telemetry::held_rows(&project.session, &h.slot).len();
@@ -688,7 +836,7 @@ pub fn tick_not_ready() {
                 1 => "; 1 line held".into(),
                 n => format!("; {n} lines held"),
             };
-            if post(&project, &format!("[tmm] {} was restored but has not shown it is ready{lines}; type a prompt into it", h.slot)).is_err() {
+            if post(&project, &format!("[tmm] {} was restored but has not shown it is ready{lines}; it stays held", h.slot)).is_err() {
                 let _ = with_store(|s| s.unclaim_hold_report(&h.launch));
             }
         }

@@ -258,3 +258,27 @@ test('live-check refuses to run outside its container, before any tmux call or w
     assert.deepEqual(readdirSync(home), [], 'nothing written to HOME');
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+// Board #220 round 1 (ruling 220-3; testing.md § #406): every tmux destroy in live-check.sh spells
+// a socket the script created itself on its own line, `tmux -S "${S:?}" kill-…` (an empty S aborts
+// the line); the script refuses to go on unless S is the path it set and its own server answers there.
+// Probes in the #220 checks go through ONE wrapper `T` naming the same -S; no bare tmux there at all.
+test('live-check never destroys tmux without its own -S socket on the line, and the #220 checks run tmux only on it (#220)', () => {
+  const sh = readFileSync(new URL('../docker/live/live-check.sh', import.meta.url), 'utf8');
+  const code = sh.split('\n').map((l, i) => [i + 1, l.replace(/(^|\s)#.*$/u, '')] as const);
+  const destroys = code.filter(([, l]) => /\bkill-(server|session|window|pane)\b/u.test(l));
+  const unsocketed = destroys.filter(([, l]) => !/(^\s*|[;&|(]\s*)tmux -S "\$\{S:\?\}" kill-(server|session|window|pane)\b/u.test(l));
+  assert.deepEqual(unsocketed, [], 'every destroy is tmux -S "${S:?}" kill-… on its own line');
+  assert.ok(destroys.length >= 5, 'the restore checks kill their own server and windows');
+  const defs = code.filter(([, l]) => /\bT\(\)\s*\{/u.test(l));
+  assert.equal(defs.length, 1, 'one probe wrapper');
+  assert.match(defs[0][1], /S=\/work\/tmm-220\/sock; T\(\)\s*\{\s*command tmux -S "\$S" "\$@";\s*\}/u, 'its socket is a path of its own, in the container');
+  assert.match(sh, /if \[ "\$S" != \/work\/tmm-220\/sock \] \|\| \[ ! -S "\$S" \] \|\| ! T has-session 2>\/dev\/null; then\n[^\n]*refused[^\n]*exit 2/u, 'it refuses to go on without its own server on S');
+  const start = sh.indexOf('\nown_tmux() {');
+  const end = sh.indexOf('\n', sh.indexOf('\nif [ "$check" = restore-pi ]; then') + 1);
+  const close = sh.indexOf('\nfi\n', end);
+  assert.ok(start > 0 && close > start, 'the #220 blocks are found');
+  const block = sh.slice(start, close).split('\n').map((l) => l.replace(/(^|\s)#.*$/u, ''));
+  const bare = block.filter((l) => /(^|[;&|({]\s*|\$\(\s*|\b(then|do|else)\s+)tmux\s/u.test(l) && !/command tmux -S "\$S"|tmux -S "\$\{S:\?\}" kill-/u.test(l));
+  assert.deepEqual(bare, [], 'no bare tmux in the #220 checks');
+});

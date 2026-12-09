@@ -1221,7 +1221,7 @@ fn team_windows_from_recipes(
 /// off the recipes. A member of '' is an agent that JOINED the team at
 /// runtime (board #382; or a pre-#113 member, which named none): the
 /// definition does not list it, so a team restart leaves it alone.
-fn team_homes(workspace: &str, root: &str) -> Vec<(String, String, String)> {
+pub(crate) fn team_homes(workspace: &str, root: &str) -> Vec<(String, String, String)> {
     let mut out = Vec::new();
     let dir = Path::new(workspace).join(".tmm").join("agents");
     let Ok(entries) = std::fs::read_dir(dir) else { return out };

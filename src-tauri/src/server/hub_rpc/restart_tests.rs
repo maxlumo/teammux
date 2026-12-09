@@ -58,3 +58,20 @@ fn the_restart_notice_is_the_launch_decision_after_the_refresh() {
     std::fs::remove_file(&user).ok();
     std::fs::remove_dir_all(&ws).ok();
 }
+
+/// Board #38, orchestrator's condition (1): every queue-mode backend (kiro,
+/// codex, dsh) has a ready edge a restart can wait on; kiro's is its
+/// composer placeholder, measured on 2.37.1.
+#[test]
+fn every_queue_mode_backend_has_a_ready_edge() {
+    use crate::backends::Backend;
+    for b in [Backend::Kiro, Backend::Codex, Backend::Dsh] {
+        let c = b.startup_confirmation().unwrap_or_else(|| panic!("{b:?} has a ready edge"));
+        assert!(!c.ready_markers.is_empty(), "{b:?}");
+    }
+    let kiro = Backend::Kiro.startup_confirmation().unwrap();
+    let settled = "kiro · claude-opus-5.5 · ◔ 1%    ~/b38-ws · (master)\n›  ask a question or describe a task ↵";
+    let booting = "~/b38-ws · (master)\n›  Initializing · type to queue a message";
+    assert_eq!(crate::backends::shared::startup_step(settled, &kiro, true), crate::backends::shared::StartupStep::Ready);
+    assert_eq!(crate::backends::shared::startup_step(booting, &kiro, true), crate::backends::shared::StartupStep::Wait, "Initializing is not ready");
+}

@@ -623,6 +623,10 @@ export function createWsApi(connection: Connection) {
    * conversation because the project declaration did not have it yet. */
   const hubAgentRestart = (session: string, agent: string) =>
     call<{ restarted: string; resumed: boolean }>('hub_agent_restart', { session, agent }, 60000);
+  /** End a restore hold (board #220): the person's word that the restored
+   * conversation is right; its held lines are typed. Refused with the reason. */
+  const hubAgentRelease = (session: string, agent: string) =>
+    call<{ released: string[]; refused: { name: string; error: string }[] }>('hub_agent_release', { session, agent });
   /** Fork a RUNNING agent (board #383): a new agent with its effective
    * definition, a fresh home and conversation; the source is untouched.
    * `as` names it, otherwise the source's name is uniquified. */
@@ -810,7 +814,7 @@ export function createWsApi(connection: Connection) {
     hubCommand, hubLog, hubLogAround, hubSearch, hubFiles, hubMsgArchive, hubMsgRestore, hubMsgPurge, hubRooms,
     hubUnread, hubRead, systemStatus, hubArchive, hubAgents, boardList, boardCounts, askCounts, dashboard, hubAskList, hubAskAnswer, hubAskDismiss,
     boardGet, boardSave, boardNote, boardDelete, boardBlock, hubActivity, hubSpawn, hubSpawnTeam,
-    hubAgentStop, hubAgentRemove, hubAgentInterrupt, hubAgentInputMode, hubAgentSetTeam, hubAgentRestart, hubAgentFork, hubAgentRename,
+    hubAgentStop, hubAgentRemove, hubAgentInterrupt, hubAgentInputMode, hubAgentSetTeam, hubAgentRestart, hubAgentRelease, hubAgentFork, hubAgentRename,
     hubTeamRestart, hubTeamRemove, registryList, registrySave, registryDelete, globalPromptGet,
     globalPromptSet, teamsList, teamsSave, teamsDelete, backendsList, backendsCheck, backendSettingsList, backendSettingsSave, modelsList, skillsList,
     skillsSave, skillsDelete, skillsRefresh, skillsRead, skillsImport, skillsFiles,
@@ -886,7 +890,7 @@ export const RPC_KIND = {
   boardSave: 'write', boardNote: 'write', boardDelete: 'write', boardBlock: 'write',
   hubActivity: 'read', hubSpawn: 'write', hubSpawnTeam: 'write',
   hubAgentStop: 'write', hubAgentRemove: 'write', hubAgentInterrupt: 'write', hubAgentInputMode: 'write', hubAgentSetTeam: 'write',
-  hubAgentRestart: 'write', hubAgentFork: 'write', hubAgentRename: 'write', hubTeamRestart: 'write', hubTeamRemove: 'write',
+  hubAgentRestart: 'write', hubAgentRelease: 'write', hubAgentFork: 'write', hubAgentRename: 'write', hubTeamRestart: 'write', hubTeamRemove: 'write',
   registryList: 'read', registrySave: 'write', registryDelete: 'write',
   globalPromptGet: 'read', globalPromptSet: 'write',
   teamsList: 'read', teamsSave: 'write', teamsDelete: 'write',

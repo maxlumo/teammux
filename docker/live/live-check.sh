@@ -72,6 +72,24 @@
 #                      window's and its final is not posted; the id survives a gateway restart; a
 #                      restart on an id the home does not hold resumes the newest conversation of its
 #                      directory by id (or fresh, with none there), and the room says which.
+#   live-check restore-evidence  board #220: for claude (the
+#                      control), codex, pi and omp, what each CLI emits when a restore relaunches
+#                      it on its recorded conversation: one turn, a restart (so its launch script
+#                      carries the resume), then with the gateway STOPPED (so the inbox keeps every
+#                      envelope raw) the window is killed and its launch script run again under a
+#                      fresh TMM_LAUNCH, once on the recorded id and once on an id its home does
+#                      not hold. Printed per run: each envelope's event, source, session id (equal
+#                      to the recorded one or not) and launch; the screen; the session files.
+#                      PASS/FAIL on what the release evidence rests on (ruling 220-2): claude's
+#                      and pi's SessionStart name the recorded id; pi on an unknown id names
+#                      another; codex shows its ready proof resumed; claude, codex and omp
+#                      REFUSE an unknown id (no envelope, the shell). Not run here: kiro and kimi.
+#   live-check restore-pi  board #220 acceptance 6: two managed pi agents (at the image's pin, then
+#                      at the owner host's pi 1.7.0) lose their tmux server in the same boot; the
+#                      person's one action (`tmm project restore --run`) brings them back; each is
+#                      shown held, then released BY ITSELF (its SessionStart names its recorded
+#                      conversation), and a line typed to it lands in that conversation and is
+#                      answered. Prints how long each took.
 #   live-check codex-picker  board #66: the footers of codex's menus are printed; a person opens
 #                      /new's picker in a git repo, then /experimental; a delivery sent while each is
 #                      open is held (the menu stays open, no worktree), and is typed and answered once
@@ -81,7 +99,7 @@ set -euo pipefail
 # act on that host's real server. It runs only inside its image, which carries the marker.
 [ -e /etc/teammux-live-rig ] || { echo "live-check: refused: it runs only inside the Docker live rig (no /etc/teammux-live-rig here); run it with pnpm run test:live:docker" >&2; exit 2; }
 check="${1:-smoke}"
-case "$check" in smoke|codex-models|codex-provider|codex-start|write-guard|pi|pi-tools|asks|pi-paste|pi-start|dsh-tools|omp-tools|omp-resume|codex-limit|codex-picker|page) ;; *) echo "live-check: unknown check '$check' (known: smoke, codex-models, codex-provider, codex-start, write-guard, pi, pi-tools, asks, pi-paste, pi-start, dsh-tools, omp-tools, omp-resume, codex-limit, codex-picker, page)" >&2; exit 2 ;; esac
+case "$check" in smoke|codex-models|codex-provider|codex-start|write-guard|pi|pi-tools|asks|pi-paste|pi-start|dsh-tools|omp-tools|omp-resume|restore-evidence|restore-pi|codex-limit|codex-picker|page) ;; *) echo "live-check: unknown check '$check' (known: smoke, codex-models, codex-provider, codex-start, write-guard, pi, pi-tools, asks, pi-paste, pi-start, dsh-tools, omp-tools, omp-resume, restore-evidence, restore-pi, codex-limit, codex-picker, page)" >&2; exit 2 ;; esac
 
 cfg="$HOME/.config/teammux"
 mkdir -p "$cfg" /work/live
@@ -605,6 +623,228 @@ if [ "$check" = omp-resume ]; then
   tmux new-window -d -t live -n bare -c /work/live "PI_CODING_AGENT_DIR=/work/omp-empty/agent omp --continue; echo EXITED-\$?; sleep 600"
   sleep 20; ok "measured: bare 'omp --continue' in a home with no conversation: $(tmux capture-pane -p -t live:bare | grep -v '^\s*$' | tail -3 | tr '\n' '|')"
   [ $rc = 0 ] && echo "live-check: omp-resume: PASS"
+  exit $rc
+fi
+
+# Board #220 round 1 (ruling 220-3; testing.md #406): the two #220 checks drive a tmux server of their
+# OWN, by -S, inside this container: the gateway under test is restarted on it (config.toml's
+# tmux_socket), and every tmux command of these checks names it: probes through T, and each
+# destroy spells `tmux -S "${S:?}"` on its own line (an empty S aborts it). The script refuses to
+# go on unless S is the path set here and a server it started answers on it.
+own_tmux() {
+  # Its own directory, mode 700: the restore refuses a socket whose directory others can reach.
+  mkdir -p -m 700 /work/tmm-220 && chmod 700 /work/tmm-220
+  S=/work/tmm-220/sock; T() { command tmux -S "$S" "$@"; }
+  pkill -x server || true; for _ in $(seq 1 50); do pgrep -x server >/dev/null || break; sleep 0.2; done
+  printf 'tmux_socket = "%s"\n' "$S" >> "$cfg/config.toml"
+  server >>"$HOME/server.log" 2>&1 & for _ in $(seq 1 100); do tmm project list >/dev/null 2>&1 && break; sleep 0.2; done
+  tmm project up live >/dev/null 2>&1 || true
+  T has-session 2>/dev/null || T new-session -d -s own220 /bin/sh
+  if [ "$S" != /work/tmm-220/sock ] || [ ! -S "$S" ] || ! T has-session 2>/dev/null; then
+    echo "live-check: $check: refused: no tmux server of its own on '${S:-<empty>}'" >&2; exit 2
+  fi
+  echo "live-check: $check: the checks' own tmux server: $S ($(T display-message -p '#{pid}'))"
+}
+
+if [ "$check" = restore-evidence ]; then
+  own_tmux
+  pi_user
+  O="$HOME/.omp/agent"; mkdir -p "$O"
+  printf 'providers:\n  ust:\n    baseUrl: %s\n    api: anthropic-messages\n    auth: apiKey\n    apiKey: UST_API_KEY\n    models:\n      - id: claude-sonnet-5-5\n        reasoning: true\n' "${base%/v1}" > "$O/models.yml"
+  printf 'modelRoles:\n  default: ust/claude-sonnet-5-5\ndefaultThinkingLevel: low\n' > "$O/config.yml"
+  say() { echo "live-check: restore-evidence: $*"; }
+  inbox="$cfg/agent-notifications/inbox"
+  pane() { T list-panes -a -F '#{pane_id} #{window_name}' | awk -v w="$1" '$2==w{print $1; exit}'; }
+  idle() { tmm agent list --project live | grep -q "$1 \[[a-z]*\] idle"; }
+  wait_idle() { local end=$((SECONDS + ${2:-180})); until idle "$1" || [ $SECONDS -ge $end ]; do sleep 2; done; idle "$1"; }
+  answered() { local end=$((SECONDS + 240)); until tmm log --project live --limit 60 | grep -q "] $1: $2" || [ $SECONDS -ge $end ]; do sleep 2; done; tmm log --project live --limit 60 | grep -q "] $1: $2"; }
+  slot() { node --no-warnings -e 'const {DatabaseSync}=require("node:sqlite");const d=new DatabaseSync(process.argv[1],{readOnly:true});console.log(d.prepare("SELECT agent_session_id AS id FROM slots WHERE window_name=?").get(process.argv[2])?.id ?? "")' "$cfg/state.db" "$1"; }
+  slot_settled() { local end=$((SECONDS + 60)) s; until s=$(slot "$1"); [ -n "$s" ] || [ $SECONDS -ge $end ]; do sleep 2; done; sleep 25; slot "$1"; }
+  gw_stop() { pkill -x server || true; for _ in $(seq 1 50); do pgrep -x server >/dev/null || break; sleep 0.2; done; ! pgrep -x server >/dev/null; }
+  gw_start() { server >>"$HOME/server.log" 2>&1 & for _ in $(seq 1 100); do tmm project list >/dev/null 2>&1 && return 0; sleep 0.2; done; return 1; }
+  screen() { T capture-pane -p -t "$(pane "$1")" 2>/dev/null | grep -v '^\s*$' | tail -"${2:-4}" | tr '\n' '|'; }
+  settled_screen() { local a b; a=$(T capture-pane -p -t "$(pane "$1")" 2>/dev/null); sleep 2; b=$(T capture-pane -p -t "$(pane "$1")" 2>/dev/null); [ -n "$a" ] && [ "$a" = "$b" ]; }
+  # Every envelope in the inbox for this launch's pane, one line each: what it is, judged by nobody.
+  envelopes() { node --no-warnings -e '
+    const fs=require("fs"),path=require("path");const [dir,pane,rec,launch]=process.argv.slice(1);
+    for (const f of fs.readdirSync(dir).filter(n=>n.endsWith(".json")).sort()) {
+      let e; try { e=JSON.parse(fs.readFileSync(path.join(dir,f),"utf8")); } catch (x) { console.log(`live-check: restore-evidence:   ${f}: unreadable (${x.message})`); continue; }
+      const p=e.payload||{}; const sid=p.session_id??p.sessionId??"";
+      console.log(`live-check: restore-evidence:   ${f}: pane=${e.pane_id}${e.pane_id===pane?"(this)":"(other)"} backend=${e.backend} event=${p.hook_event_name??p.type??"?"} source=${p.source??"-"} session_id=${sid||"-"} ${sid? (sid===rec?"(= recorded)":"(NOT recorded)") : ""} launch=${e.launch===launch?"this":(e.launch?"other":"none")} keys=${Object.keys(p).join(",")}`);
+    }' "$inbox" "$1" "$2" "$3"; }
+  files() { find "/work/live/.tmm/agents/$1" -newer "$2" -type f \( -name '*.jsonl' -o -name '*.json' \) 2>/dev/null | grep -v -e '/hooks' -e 'launch' | sed "s|/work/live/.tmm/agents/$1/||" | head -8 | tr '\n' ' '; }
+  # One relaunch of $n's launch script with the conversation id $2, under a fresh TMM_LAUNCH.
+  relaunch() {
+    local n=$1 id=$2 label=$3 H="/work/live/.tmm/agents/$1" L mark p end
+    L=$(cat /proc/sys/kernel/random/uuid); mark=$(mktemp); sleep 1
+    sed "s/$rec/$id/g" "$H/launch-$n.sh" > "$H/relaunch-$n.sh"
+    tmux -S "${S:?}" kill-window -t "live:$n" 2>/dev/null || true
+    rm -f "$inbox"/*.json
+    T new-window -d -t live -n "$n" -c /work/live
+    p=$(pane "$n")
+    # codex: wide enough that the title item shows whole, so the frame proves the thread is titled.
+    if [ "$B" = codex ]; then T resize-window -t "$p" -x 220 -y 50; fi
+    T send-keys -t "$p" "export TMM_LAUNCH=$L; . $H/relaunch-$n.sh" Enter
+    # Every DISTINCT frame for 60 s (ruling 220-1 (2): codex's ready proof is read from them,
+    # by the product's own rule, in a unit row over these frames).
+    local last="" f t0=$SECONDS k=0
+    end=$((SECONDS + 60)); while [ $SECONDS -lt $end ]; do
+      f=$(T capture-pane -p -t "$p" 2>/dev/null || true)
+      if [ "$f" != "$last" ] && [ "$B" != claude ] && [ "$B" != pi ]; then
+        k=$((k + 1)); say "$B $label: frame $k at +$((SECONDS - t0)) s:"
+        printf '%s\n' "$f" | sed 's/^/live-check: restore-evidence:   | /'
+        last=$f
+      fi
+      sleep 0.5
+    done
+    say "$B $label: version $($B --version 2>&1 | head -1); launch=$L pane=$p screen: $(screen "$n" 6)"
+    local env shot; env=$(envelopes "$p" "$rec" "$L"); shot=$(T capture-pane -p -t "$p" 2>/dev/null || true)
+    say "$B $label: envelopes (gateway stopped, raw):"; [ -n "$env" ] && printf '%s\n' "$env"
+    say "$B $label: files written since the relaunch: $(files "$n" "$mark")"
+    rm -f "$mark"
+    # The verdict (ruling 220-2): what the product's release evidence rests on, per backend.
+    local mine; mine=$(printf '%s\n' "$env" | grep -c "pane=$p(this)" || true)
+    case "$B:$4" in
+      claude:rec) printf '%s\n' "$env" | grep -q "event=SessionStart source=resume session_id=$rec (= recorded) launch=this" && pass "claude resumed: SessionStart resume with the recorded id" || fail "claude resumed: no SessionStart resume naming $rec" ;;
+      pi:rec) printf '%s\n' "$env" | grep -q "event=SessionStart source=[a-z]* session_id=$rec (= recorded) launch=this" && pass "pi resumed: SessionStart with the recorded id" || fail "pi resumed: no SessionStart naming $rec" ;;
+      pi:unknown) printf '%s\n' "$env" | grep -q "event=SessionStart source=[a-z]* session_id=.* (NOT recorded) launch=this" && pass "pi on an unknown id: SessionStart with ANOTHER id (why the id is the evidence)" || fail "pi on an unknown id: no SessionStart with another id" ;;
+      codex:rec) # Rulings 220-8 to 220-11: a process of the pane terminal's foreground group whose own
+        # whole argv is codex with `resume <recorded id>`, the ready screen, on a TITLED thread.
+        local ppid tp fgargs; ppid=$(T display-message -p -t "$p" '#{pane_pid}'); tp=$(ps -o tpgid= -p "$ppid" | tr -d ' ')
+        fgargs=$(ps -axo pid=,pgid= | awk -v g="$tp" '$2==g{print $1}' | while read -r q; do tr '\0' ' ' < "/proc/$q/cmdline" 2>/dev/null; echo; done)
+        say "codex resumed: foreground group $tp: $(printf '%s' "$fgargs" | tr '\n' '|' | cut -c1-400)"
+        foot=$(printf '%s\n' "$shot" | grep -v '^\s*$' | tail -2 | head -1)
+        [[ $shot == *"Ask Codex to do anything"* ]] && [[ $foot == *"Live Titled 220"* ]] && printf '%s\n' "$fgargs" | grep -qE "(^|/)codex(\.js)? .*resume $rec( |$)" && pass "codex resumed on a titled thread: its foreground codex runs resume $rec, ready screen ($foot)" || fail "codex resumed: no foreground codex resuming $rec, no ready screen, or not titled: $foot" ;;
+      codex:unknown) [ "$mine" = 0 ] && [[ $shot == *"No saved session found"* ]] && [[ $shot != *"Ask Codex to do anything"* ]] && pass "codex refuses an unknown id: the shell, never ready" || fail "codex did not refuse an unknown id" ;;
+      omp:unknown) [ "$mine" = 0 ] && [[ $shot == *"not found"* ]] && pass "omp refuses an unknown id" || fail "omp did not refuse an unknown id" ;;
+    esac
+  }
+  verdict=0; pass() { say "PASS: $*"; }; fail() { say "FAIL: $*"; verdict=1; }
+  say "gateway: $(tmm gateway status 2>&1 | grep -m1 build)"
+  measure() { local cell=$1; shift; for B in "$@"; do
+    n="${cell}${B:0:2}"
+    if [ "$B" = claude ] && [ -z "${ANTHROPIC_API_KEY:-}${ANTHROPIC_AUTH_TOKEN:-}" ] && ! grep -q apiKeyHelper "$HOME/.claude/settings.json" 2>/dev/null; then say "claude: skipped: no claude credentials"; continue; fi
+    case "$B" in pi) model="--model ust/claude-haiku-5-5 --effort low" ;; *) model="" ;; esac
+    tmm registry save --name "$n" --backend "$B" $model --system "Live check agent. Answer in one short line." >/dev/null
+    tmm spawn "$n" --project live >/dev/null
+    wait_idle "$n" 180 || say "$B: not idle after its spawn: $(screen "$n" 5)"
+    tmm send --project live "@$n reply with the single word one-220" >/dev/null
+    answered "$n" one-220 && say "$B: turn answered" || say "$B: no answer to the turn: $(screen "$n" 5)"
+    if [ "$B" = codex ]; then
+      # A TITLED thread (ruling 220-6, validator-2's /rename): its footer's title item then shows the title.
+      T resize-window -t "$(pane "$n")" -x 220 -y 50
+      tmm send --project live "@$n /rename Live Titled 220" >/dev/null
+      t_end=$((SECONDS + 60)); until T capture-pane -p -t "$(pane "$n")" | grep -q 'Live Titled 220' || [ $SECONDS -ge $t_end ]; do sleep 1; done
+      say "codex: titled: $(T capture-pane -p -t "$(pane "$n")" | grep -v '^\s*$' | tail -2 | head -1)"
+    fi
+    tmm agent restart "$n" --project live >/dev/null
+    wait_idle "$n" 180 || say "$B: not idle after the restart: $(screen "$n" 5)"
+    rec=$(slot_settled "$n"); say "$B: recorded conversation id: ${rec:-none}"
+    say "$B: launch script: $(sed -n 2p "/work/live/.tmm/agents/$n/launch-$n.sh" | grep -o -e 'resume[^;&|]*' -e '--session[^;&|]*' -e '--continue[^;&|]*' -e '-S [^ ]*' -e '-r [^ ]*' | head -3 | tr '\n' ' ')"
+    [ -n "$rec" ] || { say "$B: no recorded id, nothing to relaunch"; continue; }
+    gw_stop || say "the gateway did not stop"
+    relaunch "$n" "$rec" "resume on the recorded id" rec
+    relaunch "$n" "$(cat /proc/sys/kernel/random/uuid)" "resume on an id its home does not hold" unknown
+    tmux -S "${S:?}" kill-window -t "live:$n" 2>/dev/null || true
+    gw_start || say "the gateway did not start"
+  done; }
+  measure r claude codex pi omp
+  # Cell 2 (leader, 2026-12-08 16:33): the owner's host runs pi 1.7.0 and omp 18.22.2, not the
+  # image's pins; the same checks again on those, installed into this container only.
+  if npm install -g --prefix /work/cell2 @earendil-works/pi-coding-agent@1.7.0 @oh-my-pi/pi-coding-agent@18.22.2 >/work/cell2.log 2>&1; then
+    export PATH="/work/cell2/bin:$PATH"; T set-environment -g PATH "$PATH"
+    gw_stop; gw_start || say "the gateway did not start"
+    say "cell 2: pi --version: $(pi --version 2>&1 | head -1); omp --version: $(omp --version 2>&1 | head -1)"
+    measure s pi omp
+  else
+    fail "cell 2: pi 1.7.0 / omp 18.22.2 could not be installed: $(tail -3 /work/cell2.log | tr '\n' ' ')"
+  fi
+  [ "$verdict" = 0 ] && echo "live-check: restore-evidence: PASS" || echo "live-check: restore-evidence: FAIL"
+  exit "$verdict"
+fi
+
+if [ "$check" = restore-pi ]; then
+  own_tmux
+  pi_user
+  rc=0; say() { echo "live-check: restore-pi: $*"; }; bad() { say "FAIL ($*)"; rc=1; }
+  detail() { tmm agent list --project live 2>/dev/null | grep -E "(^|[^a-z0-9])$1 \[" | head -1; }
+  answered() { local end=$((SECONDS + 240)); until tmm log --project live --limit 80 | grep -q "] $1: $2" || [ $SECONDS -ge $end ]; do sleep 2; done; tmm log --project live --limit 80 | grep -q "] $1: $2"; }
+  slot() { node --no-warnings -e 'const {DatabaseSync}=require("node:sqlite");const d=new DatabaseSync(process.argv[1],{readOnly:true});console.log(d.prepare("SELECT agent_session_id AS id FROM slots WHERE window_name=?").get(process.argv[2])?.id ?? "")' "$cfg/state.db" "$1"; }
+  # The user lines of the conversation file named by its id (pi: sessions/<cwd>/<ts>_<id>.jsonl).
+  in_conv() { cat /work/live/.tmm/agents/"$1"/sessions/*/*"$2"*.jsonl 2>/dev/null | grep -c "$3" || true; }
+  stage() { node --no-warnings -e 'const {DatabaseSync}=require("node:sqlite");const d=new DatabaseSync(process.argv[1],{readOnly:true});const r=d.prepare("SELECT stage FROM restore_holds WHERE slot=?").get(process.argv[2]);console.log(r?r.stage:"none")' "$cfg/state.db" "$1"; }
+  # Board #210 starts a GATEWAY-made tmux server from the user's LOGIN environment, and this
+  # container's login shell knows none of the credentials docker passed by name (measured here: pi
+  # "No API key found for ust", codex "Missing environment variable: UST_API_KEY"). So the rig starts
+  # each server itself, from this script's environment, before anything needs one; the gateway then
+  # finds a server answering and leaves its environment alone (a limit: login_env is not exercised).
+  anchor() { T new-session -d -s anchor220 /bin/sh 2>/dev/null || true; }
+  tmux -S "${S:?}" kill-server 2>/dev/null || true; anchor; tmm project up live >/dev/null 2>&1 || true
+  round() {
+    local cell=$1 a="${1}a" b="${1}b" n id t0
+    for n in "$a" "$b"; do
+      tmm registry save --name "$n" --backend pi --model ust/claude-haiku-5-5 --effort low --system "Live check agent. Answer in one short line." >/dev/null
+      tmm spawn "$n" --project live >/dev/null
+    done
+    for n in "$a" "$b"; do
+      local end=$((SECONDS + 180)); until tmm agent list --project live | grep -q "$n \[[a-z]*\] idle" || [ $SECONDS -ge $end ]; do sleep 2; done
+      tmm send --project live "@$n reply with the single word one-$n" >/dev/null
+      answered "$n" "one-$n" && say "$cell: $n answered its first turn" || say "$cell: $n did not answer its first turn (the model call): $(T capture-pane -p -t "live:$n" 2>/dev/null | grep -v '^\s*$' | tail -8 | tr '\n' '|')"
+    done
+    # A capture tick (20 s) writes the checkpoint the restore reads.
+    # A slot is restorable once settled (capture::SETTLE_SECS, 120 s) and checkpointed: wait until the
+    # plan a --run would take names both, read from the product's own show.
+    local end=$((SECONDS + 300)); until tmm project restore 2>/dev/null | grep -qx "    $a — agent" && tmm project restore 2>/dev/null | grep -qx "    $b — agent" || [ $SECONDS -ge $end ]; do sleep 5; done
+    say "$cell: recorded: $a=$(slot "$a") $b=$(slot "$b")"
+    tmux -S "${S:?}" kill-server || true
+    end=$((SECONDS + 60)); until tmm project restore 2>/dev/null | grep -q "the tmux server was lost" || [ $SECONDS -ge $end ]; do sleep 1; done
+    say "$cell: before --run: $(tmm project restore 2>&1 | tr '\n' '|' | cut -c1-700)"
+    anchor
+    t0=$SECONDS
+    tmm project restore --run >/dev/null || bad "$cell: restore --run refused"
+    sleep 5; say "$cell: after --run: $(tmm project restore 2>&1 | tr '\n' '|' | cut -c1-400)"
+    say "$cell: windows: $(T list-windows -a -F '#{session_name}:#{window_name}' 2>/dev/null | tr '\n' ' ')"
+    say "$cell: agents: $(tmm agent list --project live 2>&1 | tr '\n' '|' | cut -c1-600)"
+    say "$cell: gateway log: $(grep -i -e restore -e loss "$HOME/server.log" 2>/dev/null | tail -12 | tr '\n' '|' | cut -c1-1500)"
+    # Both are sampled together, every 0.5 s: when each window appears and when its hold row goes
+    # from armed to released (state.db), before anything is typed to either.
+    local done_a="" done_b="" st
+    end=$((SECONDS + 180)); while [ $SECONDS -lt $end ] && { [ -z "$done_a" ] || [ -z "$done_b" ]; }; do
+      for n in "$a" "$b"; do
+        st=$(stage "$n")
+        if [ "$n" = "$a" ] && [ -z "$done_a" ] && [ "$st" = released ]; then done_a=$((SECONDS - t0)); fi
+        if [ "$n" = "$b" ] && [ -z "$done_b" ] && [ "$st" = released ]; then done_b=$((SECONDS - t0)); fi
+      done
+      sleep 0.5
+    done
+    for n in "$a" "$b"; do
+      local at; [ "$n" = "$a" ] && at=$done_a || at=$done_b
+      if [ -n "$at" ]; then say "$cell: $n released by itself by +$at s (its hold row: $(stage "$n")): $(detail "$n")"; else bad "$cell: $n still held at +$((SECONDS - t0)) s: $(stage "$n") $(detail "$n")"; fi
+    done
+    for n in "$a" "$b"; do
+      id=$(slot "$n")
+      tmm send --project live "@$n reply with the single word back-$n" >/dev/null
+      end=$((SECONDS + 90)); until grep -rqs "back-$n" /work/live/.tmm/agents/"$n" --include='*.jsonl' || [ $SECONDS -ge $end ]; do sleep 1; done
+      local f; f=$(grep -rls "back-$n" /work/live/.tmm/agents/"$n" --include='*.jsonl' | head -1 || true)
+      case "$f" in *"$id"*) say "$cell: the line reached $n's recorded conversation ($f)" ;; "") bad "$cell: the line reached no conversation of $n: $(T capture-pane -p -t "live:$n" 2>/dev/null | grep -v '^\s*$' | tail -4 | tr '\n' '|')" ;; *) bad "$cell: the line reached ANOTHER conversation of $n: $f (recorded $id)" ;; esac
+      answered "$n" "back-$n" && say "$cell: $n answered it" || bad "$cell: $n did not answer the typed line: $(T capture-pane -p -t "live:$n" 2>/dev/null | grep -v '^\s*$' | tail -4 | tr '\n' '|')"
+    done
+  }
+  say "gateway: $(tmm gateway status 2>&1 | grep -m1 build); pi $(pi --version 2>&1 | head -1)"
+  round p
+  if [ $rc != 0 ]; then say "FAIL (cell 1 failed; cell 2 not run)"; exit 1; fi
+  if npm install -g --prefix /work/cell2 @earendil-works/pi-coding-agent@1.7.0 >/work/cell2.log 2>&1; then
+    export PATH="/work/cell2/bin:$PATH"; T set-environment -g PATH "$PATH" 2>/dev/null || true
+    pkill -x server || true; for _ in $(seq 1 50); do pgrep -x server >/dev/null || break; sleep 0.2; done
+    server >>"$HOME/server.log" 2>&1 & for _ in $(seq 1 100); do tmm project list >/dev/null 2>&1 && break; sleep 0.2; done
+    tmm project up live >/dev/null 2>&1 || true
+    tmux -S "${S:?}" kill-server 2>/dev/null || true; anchor; tmm project up live >/dev/null 2>&1 || true
+    say "cell 2: pi $(pi --version 2>&1 | head -1)"
+    round q
+  else
+    bad "cell 2: pi 1.7.0 could not be installed: $(tail -3 /work/cell2.log | tr '\n' ' ')"
+  fi
+  [ $rc = 0 ] && say "PASS" || say "FAIL"
   exit $rc
 fi
 

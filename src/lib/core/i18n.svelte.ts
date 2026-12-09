@@ -3,6 +3,7 @@
 import { backendsWords } from '../hub/backends-words.ts';
 import { serverLossWords } from '../app/server-loss-words.ts';
 import { installWords } from '../ui/install-words.ts';
+import { personDetailWords } from '../hub/detail-words.ts';
 
 const i18n = $state({ lang: localStorage.getItem('tmux_locale') || (navigator.language?.startsWith('zh') ? 'zh' : 'en') });
 
@@ -468,6 +469,7 @@ const msgs: Record<string, Record<string, string>> = {
     hubStepsCap: 'show fewer',
     hubStop: 'Stop',
     hubRestart: 'Restart',
+    hubRelease: 'Release',
     hubFork: 'Fork',
     hubRename: 'Rename',
     hubRenameTitle: 'Rename {name}',
@@ -533,11 +535,6 @@ const msgs: Record<string, Record<string, string>> = {
     hubNeedsYou: 'needs you',
     hubState_idle: 'idle',
     hubState_failed: 'failed',
-    hubDetail_auth_expired: 'auth expired — run mwinit, then restart it',
-    hubDetail_conversation_blocked: 'conversation blocked — save its state, then clear the conversation',
-    hubDetail_recovery_exhausted: 'auto-continue stopped — needs a person',
-    hubDetail_restore_not_ready: 'restored, not ready — type a prompt into it',
-    hubDetail_provider_failed: 'provider refused it — fix what the error says, then send it a line',
     hubState_shell: 'shell', hubState_exited: 'not running', hubState_starting: 'starting', hubDetail_cli_exited: 'its CLI exited to the shell — restart it',
     hubState_working: 'working',
     hubState_blocked: 'blocked',
@@ -665,6 +662,7 @@ const msgs: Record<string, Record<string, string>> = {
     ...backendsWords.en,
     ...serverLossWords.en,
     ...installWords.en,
+    ...personDetailWords.en,
     settingsBackendsHint: 'Whether each agent CLI is installed and set up on this server',
     skillsNew: 'New skill',
     skillsSource: 'Source',
@@ -1519,6 +1517,7 @@ const msgs: Record<string, Record<string, string>> = {
     hubStepsCap: '收起',
     hubStop: '关闭',
     hubRestart: '重启',
+    hubRelease: '释放',
     hubFork: '复制一个',
     hubRename: '重命名',
     hubRenameTitle: '重命名 {name}',
@@ -1584,11 +1583,6 @@ const msgs: Record<string, Record<string, string>> = {
     hubNeedsYou: '等你',
     hubState_idle: '空闲',
     hubState_failed: '失败',
-    hubDetail_auth_expired: '凭证过期——运行 mwinit 后重启它',
-    hubDetail_conversation_blocked: '对话卡住——保存进度后清空对话',
-    hubDetail_recovery_exhausted: '自动继续已停止——需要人处理',
-    hubDetail_restore_not_ready: '已恢复，尚未就绪——在窗口里输入一条消息',
-    hubDetail_provider_failed: '服务商拒绝了请求——按错误提示处理后再给它发一条消息',
     hubState_shell: 'shell', hubState_exited: '未运行', hubState_starting: '启动中', hubDetail_cli_exited: '它的 CLI 已退回命令行——请重启它',
     hubState_working: '工作中',
     hubState_blocked: '受阻',
@@ -1714,6 +1708,7 @@ const msgs: Record<string, Record<string, string>> = {
     ...backendsWords.zh,
     ...serverLossWords.zh,
     ...installWords.zh,
+    ...personDetailWords.zh,
     settingsBackendsHint: '各 agent CLI 在这台服务器上是否已安装、已配置',
     skillsNew: '新建 skill',
     skillsSource: '来源',

@@ -104,7 +104,9 @@ tmm agent backends --models          each CLI's declared model ids, their kind a
 tmm agent backends --files <backend> the files it reads (path, present, may hold a secret; never opened) and its variable names, set or not (#202)
 tmm agent backends settings <backend>  dsh or kiro: each key set in the app (name, set or not, what it is for), the revision, running agents on an older one (#207)
 tmm agent backends set|unset <backend> <NAME>  set (value from stdin; from a terminal only once echo is confirmed off; never an argument) or remove that key; only over the local socket, settled before stdin is read (#207)
-tmm agent interrupt|stop|restart|remove <name>
+tmm agent interrupt|stop|restart|remove <name>   (a restart ends a restore hold, #220)
+tmm agent release <name>|--team <team>  end a restore hold: the person's word that the restored conversation
+                                     is right; its held lines are typed in order; a refusal names why (#220)
 tmm agent restart --team <team> [--only a,b]   align a team with its definition (#286); --only restarts those
                                      members alone, so a re-defined member (a new backend, #46) takes effect and
                                      nobody else is restarted; a name the team lacks fails (exit 1), no --only name is usage

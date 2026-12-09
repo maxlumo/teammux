@@ -559,13 +559,13 @@ impl AgentNotificationHub {
     fn consume_envelope(&self, envelope: InboxEnvelope) -> Result<(), Consume> {
         // A CLI's `SessionStart` is never a turn fact. For a restored window
         // it may be its release evidence (board #422: claude's of any source,
-        // kimi's `resume`, `restore_hold::evidence_for`); otherwise nothing.
+        // kimi's `resume`; #220: pi's naming the asked id; `restore_hold::evidence_for`); otherwise nothing.
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         if envelope.payload.get("hook_event_name").and_then(Value::as_str) == Some("SessionStart") {
             if let Some(launch) = &envelope.restore {
-                let source = envelope.payload.get("source").and_then(Value::as_str);
+                let (source, id) = (envelope.payload.get("source").and_then(Value::as_str), envelope.payload.as_object().and_then(|p| string_field(p, &["session_id", "sessionId"])));
                 // It writes no fact: a store failure keeps it for a retry.
-                crate::projects::restore_hold::on_session_start(launch, &envelope.pane_id, source).map_err(|e| Consume::Retain(format!("its release could not be recorded ({e})")))?;
+                crate::projects::restore_hold::on_session_start(launch, &envelope.pane_id, source, id.as_deref()).map_err(|e| Consume::Retain(format!("its release could not be recorded ({e})")))?;
             }
             // A sub-agent's own SessionStart is never the window's (board #177).
             if crate::backends::Backend::parse(&envelope.backend).and_then(|b| b.subagent_thread(&envelope.payload)).is_none() {

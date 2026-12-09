@@ -207,6 +207,34 @@ id and the home. Incident: sound-factory's explainer restarted on an omp
 sub-agent's id, omp printed `Session "01a206c6…" not found` and exited, and
 the agent stayed at the shell until the leader repaired the slot by hand.
 
+**A restored agent is held until its conversation is confirmed** (board
+#220, incident #192: on 2026-12-03 43 of 44 restored agents stayed held
+and were released by the leader's script, because pi, omp, kiro and codex
+had no evidence). After a reboot or a lost tmux server, each agent comes
+back resumed on its recorded conversation and nothing is typed into it
+until that conversation is confirmed, by evidence measured per backend in
+the live rig (projects.md § Release is positive evidence): claude's and
+kimi's SessionStart, pi's SessionStart naming the recorded id (a pi asked
+for an id it does not hold silently opens a new conversation, so only the
+id tells), and for codex a codex process in the pane's foreground still
+running `resume <recorded id>` with its ready screen. That rests on codex
+refusing an id it does not hold and exiting to the shell (measured on codex
+0.166.0, kept as a PASS/FAIL check in the live rig), so it counts only on
+that version: on any other codex nothing is evidence, the agent is held and
+shown as needing a person at once, and a codex upgrade needs the rig's
+check run and the version constant moved. The screen alone is not proof
+(after a refusal, the shell prompt of a folder named after codex's
+placeholder looked ready), nor is codex's footer (a titled thread shows no
+id) or its thread locks (its background daemon keeps them through a
+refusal). omp and kiro give none and stay held. A held
+agent is shown held at once (`tmm agent list`, the card); it is shown as
+needing a person at once only when no evidence will come (omp, kiro), and
+otherwise only after 120 s without it. One command ends any hold:
+`tmm agent release <name>` or `--team <team>`, or the card's Release; its
+held lines are then typed in order. A person's `tmm agent restart` of a
+held agent also ends the hold and starts it ordinarily. An agent with no
+recorded conversation is not restored at all.
+
 One more thing does NOT survive that the table cannot show: a **running CLI's
 config**. The CLI reads it once at launch, so `refresh_hooks` patching the disk
 repairs the *next* start, never the current process — an agent started before a

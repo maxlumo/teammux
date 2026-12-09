@@ -224,6 +224,22 @@ too:
   unlinked cannot be reached with `-S`. Kill it by pid only after `ss -xlpn`
   shows that the pid listens on the rig's socket path.
 
+The Docker live rig (`docker/live/live-check.sh`) follows the same rule
+although it refuses to run outside its container (#209): that refusal limits
+where a bare call lands, it is not the form the rule asks for. Board #220
+(ruling 220-3, validator-2's hold on `788b1c24`: five bare `kill-server` and
+`kill-window` in the new restore checks): the restore checks drive their own
+server, `S=/work/tmm-220/sock` in a directory of its own with mode 700 (the
+restore refuses a socket directory others can reach), and restart the gateway under test on it
+(`tmux_socket`). Every destroy spells its socket on its own line, `tmux -S
+"${S:?}" kill-…` (an empty `S` aborts the line before tmux runs); probes go
+through ONE wrapper `T() { command tmux -S "$S" "$@"; }`; and the script
+refuses to go on (exit 2) unless `S` is the path it set and its own server
+answers there. A source row in `scripts/live-docker.test.ts` pins the literal
+form: every destroy in the script is `tmux -S "${S:?}" kill-…`, one wrapper,
+the refusal, and no bare `tmux` in the two #220 checks (red at `788b1c24` on
+exactly those five lines, and on the `T kill-…` form).
+
 The 17:37 teardown of the previous rig, whose directory existed, was scoped
 correctly. Cleanup after the incident (2026-10-16) killed the leftover rig
 servers this way: three by `-S`, and four `tmm-test-own-a-*` servers from

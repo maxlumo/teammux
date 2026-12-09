@@ -170,7 +170,8 @@ takes longer. If `pnpm run build:server` fails with a linker or `openssl` error,
 
 (A release download will replace this step when release binaries are published; nothing after it changes.)
 
-Put `tmm` on the PATH, in the install's own directory:
+Only after the block above has printed `built` (the link needs the built `tmm`; do not run it beside the build), put
+`tmm` on the PATH, in the install's own directory:
 
 ```bash
 . ~/.teammux-tools/env.sh

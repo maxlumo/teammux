@@ -97,8 +97,8 @@ pub fn person_remedy(detail: &str) -> Option<&'static str> {
         "auth_expired" => Some("run mwinit, then restart it"),
         "conversation_blocked" => Some("save its state, then clear the conversation"),
         EXHAUSTED => Some("auto-continue stopped; needs a person"),
-        // A reboot restore started it and has not seen it ready (board #422).
-        super::telemetry::RESTORE_NOT_READY_DETAIL => Some("restored, not ready; type a prompt into it"),
+        // A reboot restore started it and has not seen it ready (board #422, #220).
+        super::telemetry::RESTORE_NOT_READY_DETAIL => Some("restored, not confirmed; tmm agent release <name>, or type a prompt into it"),
         // Its provider refused the turn: no credit, a bad key, a request too large (board #39).
         super::telemetry::PROVIDER_FAILED_DETAIL => Some("its provider refused it; fix what the error says, then send it a line"),
         super::exited::DETAIL => Some("its CLI exited to the shell; restart it"),

@@ -1011,6 +1011,8 @@ pnpm run test:live:docker pi-paste       # board #85: lines carrying `#81` reach
 pnpm run test:live:docker pi-start       # board #88: a line sent to ten fresh pi agents at launch waits for pi's ready edge (agents-overview.md § The pi backend)
 pnpm run test:live:docker dsh-tools      # board #87: a dsh tool call is one row, its result folded by call id (agents-overview.md § dsh)
 pnpm run test:live:docker omp-tools        # board #72: omp's own tools off by default, on by the switch (agents-overview.md)
+pnpm run test:live:docker restore-evidence   # board #220: what claude, codex, pi and omp emit when relaunched on their recorded conversation and on an id their home does not hold; PASS/FAIL on what the restore's release evidence rests on (projects.md § Release is positive evidence); both #220 checks run tmux only on their own -S socket (testing.md § #406)
+pnpm run test:live:docker restore-pi          # board #220 acceptance 6: two pi agents (the pin, then pi 1.7.0) lose their tmux server, one `tmm project restore --run` brings them back, each releases by itself and answers a typed line
 pnpm run test:live:docker codex-limit      # board #66: the provider's body limit, and a profile's compaction limit is taken (config.md)
 pnpm run test:live:docker codex-picker     # board #66: a delivery waits while codex's /new picker is open (hub-composer.md)
 ```

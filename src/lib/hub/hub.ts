@@ -80,8 +80,8 @@ export function stateNeedsYou(state: string, detail = ''): boolean {
  * expired credential (`auth_expired`) or a conversation that fails every
  * turn (`conversation_blocked`), or auto-continue stopped for its errors
  * (`recovery_exhausted`), or a reboot restore started it and has not seen it
- * ready (`restore_not_ready`, board #422: a prompt typed into it releases
- * it). Never auto-continued; each has its remedy in the hover
+ * ready (`restore_not_ready`, #422; since #220 not `restore_confirming`).
+ * Never auto-continued; each has its remedy in the hover
  * (`hubDetail_<detail>`). A turn that ended on a provider error only a person
  * can clear (`provider_failed`, board #39: no credit, a bad key, a request
  * too large) also carries the provider's own words in `error`. */

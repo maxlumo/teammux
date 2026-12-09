@@ -2560,6 +2560,9 @@ mod tests {
         }
     }
 
+    /// Board #220: what ends a hold, per backend.
+    mod evidence_tests;
+
     // ---- round 3: holds through the executor ----------------------------
 
     fn holds(socket: &str, p: &Proj) -> Vec<super::super::store::Hold> {
@@ -3445,16 +3448,18 @@ mod tests {
         assert_eq!(holds(&socket, &p)[0].stage, HoldStage::Released, "the row stays, released");
     }
 
-    /// Replace and the STAGE ruling (H2 review P1-B residual): a restart of a
-    /// slot whose restore is still in progress installs a NEW armed
-    /// generation before anything is typed. A restart of a RELEASED slot is
-    /// an ordinary restart: its row is retired once the restart's kill ended
-    /// its pane, no hold is installed, the line names no launch, and a late
-    /// envelope of the released launch is dropped. The verb consumes only the
-    /// generation it read before its kill: a prune between its kill and its
-    /// door installs that generation again; another launch's generation
-    /// appearing meanwhile makes its door type nothing. A hold or a pane
-    /// that cannot be read types nothing.
+    /// Replace and the STAGE ruling (H2 review P1-B residual): the RESTORE'S
+    /// own relaunch (no permit) of a slot whose restore is still in progress
+    /// installs a NEW armed generation before anything is typed. A restart of
+    /// a RELEASED slot is an ordinary restart: its row is retired once the
+    /// restart's kill ended its pane, no hold is installed, the line names no
+    /// launch, and a late envelope of the released launch is dropped. A
+    /// PERSON's start verb (a permit) of a slot still in progress ends the
+    /// hold the same way (board #220, ruling 220-1 (4)), also when the prune
+    /// took the row between its kill and its door. The verb consumes only the
+    /// generation it read before its kill: another launch's generation
+    /// appearing meanwhile makes its door type nothing. A hold or a pane that
+    /// cannot be read types nothing.
     #[test]
     fn a_restart_of_a_held_slot_installs_a_new_generation_before_typing() {
         use super::super::restore_hold::{attribute, before_launch, held, prune, Attribution};
@@ -3552,18 +3557,26 @@ mod tests {
         assert_eq!(staged(), typed, "nothing staged or typed");
         drop(permit);
         assert_eq!(prune(), vec![appeared.launch.clone()]);
-        // 3. A restart whose kill is followed by the prune before its door.
+        // 3. A person's restart of a slot still in progress ends the hold
+        //    (board #220): with the prune between its kill and its door, and
+        //    without it. No hold after it, the line names no launch.
         let armed = arm(&uuid::Uuid::new_v4().to_string());
         let permit = super::super::start_permit(&p.session, "dev").unwrap();
         kill(&armed);
         assert_eq!(prune(), vec![armed.launch.clone()], "its pane ended: the prune retired it");
-        assert!(holds(&socket, &p).is_empty());
         super::super::up_agent(&p.id, "dev").unwrap();
-        let gen4 = holds(&socket, &p);
-        assert_eq!(gen4.len(), 1, "the verb's door installed the generation it started from");
-        assert_eq!(gen4[0].stage, HoldStage::Armed);
-        assert!(held(&p.session, "dev"), "the barrier is there");
+        assert!(holds(&socket, &p).is_empty(), "the person's start installed nothing");
+        assert!(!held(&p.session, "dev"), "today's admission");
+        assert!(!staged().contains("TMM_LAUNCH="), "the line names no launch: {}", staged());
         permit.finish(true).unwrap();
+        let armed = arm(&uuid::Uuid::new_v4().to_string());
+        let permit = super::super::start_permit(&p.session, "dev").unwrap();
+        kill(&armed);
+        super::super::up_agent(&p.id, "dev").unwrap();
+        assert!(holds(&socket, &p).is_empty(), "no prune: the person's start retired it itself");
+        assert!(!held(&p.session, "dev"));
+        permit.finish(true).unwrap();
+        let gen4 = vec![arm(&uuid::Uuid::new_v4().to_string())];
         // 4. Verb A starts from gen4; another launch B installs gen5 before
         //    A's door: A types nothing and gen5 stays.
         let permit = super::super::start_permit(&p.session, "dev").unwrap();
@@ -3622,47 +3635,10 @@ mod tests {
         assert_eq!(tag(), tagged, "its window is not tagged");
     }
 
-    /// K-spawn (validator, 95b78e72): the SPAWN door (`spawn::launch_window`,
-    /// a hire or a restart's fallback) asks `before_launch` like reconcile's:
-    /// spawning into a slot a restore still holds installs a new armed
-    /// generation bound to the new pane before anything is typed, and its
-    /// launch line names it as `TMM_LAUNCH`.
-    #[test]
-    fn a_spawn_into_a_held_slot_replaces_its_generation_and_names_it_on_the_line() {
-        use super::super::store::HoldStage;
-        use_test_store();
-        let scope = GlobalSocket::hold();
-        let server = PrivateTmux::start(&scope, "r3-spawn");
-        let socket = server.socket().to_string();
-        let p = declare("r3spawn", vec![agent_slot("dev")]);
-        publish(&socket, &[&p]);
-        run(&inputs(&socket)).unwrap();
-        let old = holds(&socket, &p)[0].clone();
-        assert_eq!(old.stage, HoldStage::Armed);
-        server.run(&["new-window", "-d", "-t", &format!("={}:", p.session), "-n", "spare", "/bin/sh"]).unwrap();
-        server.run(&["kill-window", "-t", &old.pane.clone().unwrap().window_id]).unwrap();
-        super::super::registry_save(&serde_json::json!({ "name": "r3spdef", "backend": "kiro", "system": "Spawn door.", "skills": "[]", "mcp": "[]" })).unwrap();
-        let r = super::super::spawn::spawn(&super::super::spawn::SpawnRequest {
-            session: &p.session,
-            agent: "r3spdef",
-            window_name: Some("dev".into()),
-            resume: true,
-            ..Default::default()
-        });
-        super::super::registry_delete("r3spdef").ok();
-        assert!(r.is_ok(), "{r:?}");
-        let now = holds(&socket, &p);
-        assert_eq!(now.len(), 1);
-        assert_ne!(now[0].launch, old.launch, "a new generation");
-        assert_eq!(now[0].stage, HoldStage::Armed);
-        let pane = tmux::find_window_by_name(&p.session, "dev").unwrap();
-        assert_eq!(now[0].pane.clone().map(|h| h.pane_id), Some(pane), "bound to the spawned pane");
-        let staged = std::fs::read_to_string(p.ws.join(".tmm/agents/dev/launch-dev.sh")).unwrap_or_default();
-        assert!(staged.contains(&format!("TMM_LAUNCH={} ", now[0].launch)), "the line names it: {staged}");
-    }
-
-    /// 3d: past the deadline with no evidence, a held window is reported once
-    /// in its room and derives idle + restore_not_ready; a room line that
+    /// 3d: a held window derives idle + a hold detail from its first second
+    /// (board #220; claude has evidence, so `restore_confirming` until the
+    /// deadline, ruling 220-4); past the deadline with no evidence, a backend that
+    /// HAS evidence (claude here) is reported once in its room; a room line that
     /// could not be posted is not "reported" and the next tick posts it. The
     /// status is read from the hold row at read time (review P1-A): a fact
     /// of this launch accepted while a tick is paused between its read and
@@ -3693,7 +3669,7 @@ mod tests {
         assert_ne!(derive(&p.session, "dev3", 0).detail, RESTORE_NOT_READY_DETAIL);
         let any_line = || super::super::rooms::history_page(&format!("proj:{}", p.session), None, 50).to_string();
         assert!(!any_line().contains("dev3 was restored but has not shown it is ready"), "{}", any_line());
-        assert_ne!(derive(&p.session, "dev", 0).detail, RESTORE_NOT_READY_DETAIL, "not before the deadline");
+        assert_eq!(derive(&p.session, "dev", 0).detail, super::super::telemetry::RESTORE_CONFIRMING_DETAIL, "shown held from its first second, waiting for its own evidence (#220, ruling 220-4)");
         // dev2: a tick paused between its read and its writes while this
         // launch's first fact is accepted: the window is out at once.
         with_store(|s| s.age_hold_for_test(&h2.launch, 200)).unwrap();
@@ -3937,7 +3913,7 @@ mod tests {
         // V7 (validator): in place, but the ownership step's answer is lost:
         // not confirmed, so not released.
         set_hook(Some(once(&p.id, "merge", Some(0), Mangle::Lost)));
-        assert_eq!(on_session_start(&launch, &pane, Some("startup")), Ok(Release::Merging), "an unconfirmed ownership check is not a release");
+        assert_eq!(on_session_start(&launch, &pane, Some("startup"), None), Ok(Release::Merging), "an unconfirmed ownership check is not a release");
         set_hook(None);
         assert_eq!(holds(&socket, &p)[0].stage, HoldStage::Armed);
         assert!(super::super::delivery::deliver(&p.session, "dev", &pane, "TOKEN-MV", 0, ""));
@@ -3946,7 +3922,7 @@ mod tests {
         server.run(&["move-window", "-s", &wid, "-t", "=elsewhere:"]).unwrap();
         let impostor = server.run(&["new-window", "-d", "-t", &at, "-n", "dev", "-P", "-F", "#{pane_id}", "/bin/sh"]).unwrap().trim().to_string();
         let stage = || holds(&socket, &p)[0].stage;
-        assert_eq!(on_session_start(&launch, &pane, Some("startup")), Ok(Release::Merging), "moved: not released");
+        assert_eq!(on_session_start(&launch, &pane, Some("startup"), None), Ok(Release::Merging), "moved: not released");
         assert_eq!(stage(), HoldStage::Armed);
         assert!(held(&p.session, "dev"), "the moved window keeps its barrier");
         // Back in its session, but the slot's name leads to the impostor first.
@@ -4065,7 +4041,7 @@ mod tests {
         };
         let unrelated = Batch { batch: "b-other".into(), socket: format!("{}-unrelated", other.socket), boot_id: None, owner_pid: 0, attempt: 0, instance: None, source: Checkpoint { gen: 0, at: 0, boot_id: None, tmux: None, projects: vec![] }, closed: None, projects: vec![] };
         with_store(|s| s.open_batch(&unrelated, &[foreign], "x")).unwrap();
-        assert_eq!(on_session_start(&launch, &pane, Some("startup")), Ok(Release::Not), "another socket's hold is not this gateway's");
+        assert_eq!(on_session_start(&launch, &pane, Some("startup"), None), Ok(Release::Not), "another socket's hold is not this gateway's");
         // V5b: an envelope carrying that launch from this gateway's pane of
         // the same id is not attributed to the other socket's row.
         assert!(matches!(super::super::restore_hold::attribute(&pane, Some(&launch)), super::super::restore_hold::Attribution::Drop(_)), "another socket's generation routes nothing here");
@@ -4156,17 +4132,17 @@ mod tests {
         let (c, cp) = of("c1");
         assert!(super::super::delivery::deliver(&p.session, "c1", &cp, "TOKEN-SS", 0, ""));
         assert_eq!(super::super::telemetry::held_rows(&p.session, "c1").len(), 1);
-        assert_eq!(on_session_start(&uuid::Uuid::new_v4().to_string(), &cp, Some("startup")), Ok(Release::Not), "another launch");
-        assert_eq!(on_session_start(&c, "%99999", Some("startup")), Ok(Release::Not), "another pane");
-        assert_eq!(on_session_start(&c, &cp, Some("startup")), Ok(Release::Released), "claude: any source");
+        assert_eq!(on_session_start(&uuid::Uuid::new_v4().to_string(), &cp, Some("startup"), None), Ok(Release::Not), "another launch");
+        assert_eq!(on_session_start(&c, "%99999", Some("startup"), None), Ok(Release::Not), "another pane");
+        assert_eq!(on_session_start(&c, &cp, Some("startup"), None), Ok(Release::Released), "claude: any source");
         assert_eq!(stage(&c), Some(HoldStage::Released));
         assert!(super::super::telemetry::held_rows(&p.session, "c1").is_empty(), "no turn is open: its held line is flushed at the release");
         let (k, kp) = of("k1");
-        assert_eq!(on_session_start(&k, &kp, Some("startup")), Ok(Release::Not), "kimi: a fresh start is no evidence");
-        assert_eq!(on_session_start(&k, &kp, None), Ok(Release::Not));
-        assert_eq!(on_session_start(&k, &kp, Some("resume")), Ok(Release::Released));
+        assert_eq!(on_session_start(&k, &kp, Some("startup"), None), Ok(Release::Not), "kimi: a fresh start is no evidence");
+        assert_eq!(on_session_start(&k, &kp, None, None), Ok(Release::Not));
+        assert_eq!(on_session_start(&k, &kp, Some("resume"), None), Ok(Release::Released));
         let (x, xp) = of("x1");
-        assert_eq!(on_session_start(&x, &xp, Some("resume")), Ok(Release::Not), "no measured evidence for grok");
+        assert_eq!(on_session_start(&x, &xp, Some("resume"), None), Ok(Release::Not), "no measured evidence for grok");
         assert_eq!(stage(&x), Some(HoldStage::Armed));
     }
 

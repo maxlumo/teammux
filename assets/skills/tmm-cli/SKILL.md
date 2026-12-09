@@ -335,6 +335,9 @@ tmm agent mode <name> queue|steer   # kiro only: switch how a line typed while i
                                     #   restart returns to the configured mode
 tmm agent stop <name>               # stop the process (slot survives)
 tmm agent restart <name>            # bring it back, resuming its conversation
+                                    #   (ends a restore hold, #220)
+tmm agent release <name>            # end a restore hold: you confirm the restored
+tmm agent release --team <team>     #   conversation is right; held lines are typed
 tmm agent restart --team <team>     # align a team with its current definition:
                                     #   restart who it still has, start who it
                                     #   gained, stop who it dropped (home kept)

@@ -61,6 +61,17 @@ export interface GroupAction {
   danger: boolean;
 }
 
+/** The words of each verb's menu row, by scope (`all` or `team`): the only
+ * difference between the two menus (moved unchanged out of Hub.svelte). */
+export const groupWords = (scope: 'all' | 'team'): Record<GroupVerb, string> => ({
+  interrupt: scope === 'all' ? 'hubAllInterrupt' : 'hubTeamInterrupt',
+  restart: scope === 'all' ? 'hubAllRestart' : 'hubTeamRestart',
+  start: 'hubGroupStart',
+  stop: scope === 'all' ? 'hubAllStop' : 'hubTeamStop',
+  remove: 'hubTeamRemove',
+});
+export const GROUP_ICONS: Record<GroupVerb, string> = { interrupt: 'stop', restart: 'refresh', start: 'refresh', stop: 'stop', remove: 'trash' };
+
 /** The verbs in the menu's order — rising consequence, destructive last (the
  * agent menu's rule, owner 2026-08-25). A verb with nobody to act on is not
  * offered at all. Remove is a TEAM's verb only (board #95, owner 2026-11-09:

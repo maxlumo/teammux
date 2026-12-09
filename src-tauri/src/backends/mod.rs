@@ -80,6 +80,18 @@ pub enum RestoreEvidence {
     SessionStart,
     /// The CLI's `SessionStart` envelope of this launch with `source: resume`.
     SessionStartResume,
+    /// The CLI's `SessionStart` envelope of this launch naming the very
+    /// conversation the restore asked for (board #220: pi reports
+    /// `source: startup` either way and opens a NEW conversation on an id it
+    /// does not hold, so only the id tells).
+    SessionId,
+    /// A process of this CLI in the pane terminal's foreground process group
+    /// whose own whole argument list resumes the very conversation the
+    /// restore asked for (`Backend::argv_resumes`), and the CLI's ready proof
+    /// (`startup_confirmation`) on one capture. Board #220, rulings 220-8 to
+    /// 220-11: codex, which refuses a resume of an id it does not hold and
+    /// exits (measured, version-gated in its file).
+    ResumedProcess,
 }
 
 /// The closed set of agent CLIs this app can spawn (board #101/#127). An enum
@@ -441,6 +453,36 @@ impl Backend {
         }
     }
 
+    /// Is `argv`, one process's whole argument list, this CLI resuming
+    /// conversation `id` (`RestoreEvidence::ResumedProcess`)? Only codex.
+    pub fn argv_resumes(self, argv: &[String], id: &str) -> bool {
+        match self {
+            Backend::Codex => codex::argv_resumes(argv, id),
+            _ => false,
+        }
+    }
+
+    /// The CLI's own LOADED composer on `screen`, by structure (board #220,
+    /// ruling 220-15): the restore's `ResumedProcess` screen proof. Only codex.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub fn composer_ready(self, screen: &str) -> bool {
+        match self {
+            Backend::Codex => codex::composer_ready(screen),
+            _ => false,
+        }
+    }
+
+    /// Does the product already predict that this CLI refuses to resume `id`
+    /// in `home` (codex's provider mismatch, board #74)? The restore's
+    /// `ResumedProcess` proof withholds there (ruling 220-13).
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub fn predicts_refused_resume(self, home: &std::path::Path, id: &str) -> bool {
+        match self {
+            Backend::Codex => codex::resume_refusal(home, id).is_some(),
+            _ => false,
+        }
+    }
+
     /// Is a line typed while this CLI's turn runs LOST (board #404)? dsh's
     /// run owns the TTY in raw mode until it exits, so text typed into it
     /// never reaches a turn. Such a backend has no queue|steer choice, yet
@@ -459,8 +501,12 @@ impl Backend {
             Backend::Dsh => dsh::RESTORE_EVIDENCE,
             Backend::Claude => claude::RESTORE_EVIDENCE,
             Backend::Kimi => kimi::RESTORE_EVIDENCE,
-            // No startup signal measured (kiro: not yet; codex, grok, omp: none).
-            Backend::Kiro | Backend::Codex | Backend::Grok | Backend::Omp | Backend::Pi => None,
+            Backend::Pi => pi::RESTORE_EVIDENCE,
+            Backend::Codex => codex::restore_evidence(),
+            // None measured (board #220): kiro is not measured and has no start
+            // hook; omp sends nothing before a prompt and has no ready proof;
+            // grok, none. Held until a person's prompt or `tmm agent release`.
+            Backend::Kiro | Backend::Grok | Backend::Omp => None,
         }
     }
 

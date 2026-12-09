@@ -59,7 +59,7 @@
   import { notifySwitch } from './notify-switch.svelte.ts';
   import { anchorOf } from '../ui/placement.ts';
   import ContextMenu from '../ui/ContextMenu.svelte';
-  import { groupActions, groupScope, runGroup } from './group-actions.ts';
+  import { GROUP_ICONS, groupActions, groupScope, groupWords, runGroup } from './group-actions.ts';
   import { revealMs } from '../ui/motion.ts';
   import { useServerScope } from '../app/server-context.ts';
   import ServerTag from '../ui/ServerTag.svelte';
@@ -82,7 +82,7 @@
   // lives on the connection, the calls on the api — both from the one read.
   const {
     projectList, projectUp, projectDown, projectDelete, projectArchive, projectCreate, projectRename, listSessionsWithPanes,
-    hubPost, hubCommand, hubAgentRename, modelsList, boardList, hubAskList, hubAskAnswer, hubAskDismiss, hubAgentSetTeam, hubLog, hubLogAround, hubSearch, hubFiles, hubRooms, hubUnread, hubRead, hubAgents, fsCwd, hubSpawn, hubSpawnTeam, teamsList, hubAgentStop, hubAgentRestart, hubAgentFork, hubTeamRestart, hubTeamRemove, hubActivity, hubAgentRemove, hubAgentInterrupt, hubAgentInputMode, registryList,
+    hubPost, hubCommand, hubAgentRename, modelsList, boardList, hubAskList, hubAskAnswer, hubAskDismiss, hubAgentSetTeam, hubLog, hubLogAround, hubSearch, hubFiles, hubRooms, hubUnread, hubRead, hubAgents, fsCwd, hubSpawn, hubSpawnTeam, teamsList, hubAgentStop, hubAgentRestart, hubAgentRelease, hubAgentFork, hubTeamRestart, hubTeamRemove, hubActivity, hubAgentRemove, hubAgentInterrupt, hubAgentInputMode, registryList,
   } = scope.runtime.api;
   const { addTeamMessageListener, removeTeamMessageListener, addAgentRenamedListener, removeAgentRenamedListener } = scope.runtime.connection;
   // What this server's login says it can do (board #377 caps). Moving a
@@ -2023,11 +2023,11 @@
   /** Restart a live agent, or bring a stopped one back. The RPC tolerates there
    * being no window, so both labels share one implementation and both resume
    * the agent's own conversation rather than opening a blank prompt. */
-  async function restartAgent(name, failure = 'restart failed') {
+  async function restartAgent(name, failure = 'restart failed', call = hubAgentRestart) {
     if (!selected || acting) return;
     acting = true;
     try {
-      await hubAgentRestart(selected, name);
+      await call(selected, name);
       await Promise.all([reload(), loadAgents(), loadFeed()]);
       setRecipient(name);
     } catch (e) {
@@ -2037,6 +2037,8 @@
     }
   }
   const startAgent = (name) => restartAgent(name, 'start failed');
+  /** End a restore hold (board #220): the person's word; its held lines are typed. */
+  const releaseAgent = (name) => restartAgent(name, 'release failed', hubAgentRelease);
 
   /** Fork a running agent (board #383): one tap, no dialog. The server copies
    * its effective definition into a NEW agent under a fresh name, a fresh home
@@ -2167,18 +2169,11 @@
   /** The group verbs as menu rows, in groupActions' order. `scope` is 'all'
    * or 'team' — the only difference is the words. */
   function groupItems(target, scope, label, session = selected) {
-    const words = {
-      interrupt: scope === 'all' ? 'hubAllInterrupt' : 'hubTeamInterrupt',
-      restart: scope === 'all' ? 'hubAllRestart' : 'hubTeamRestart',
-      start: 'hubGroupStart',
-      stop: scope === 'all' ? 'hubAllStop' : 'hubTeamStop',
-      remove: 'hubTeamRemove',
-    };
-    const icons = { interrupt: 'stop', restart: 'refresh', start: 'refresh', stop: 'stop', remove: 'trash' };
+    const words = groupWords(scope);
     return groupActions(groupScope(target, agents, stopped, stoppedTeams)).map((action) => ({
       verb: action.verb,
       label: t(words[action.verb]).replace('{n}', String(action.names.length)),
-      icon: icons[action.verb],
+      icon: GROUP_ICONS[action.verb],
       warn: action.verb === 'interrupt',
       danger: action.danger,
       disabled: action.verb === 'interrupt'
@@ -2509,6 +2504,8 @@
       filterItem(name),
       rename,
       ...config,
+      // A restore holds it (board #220): the person's word ends the hold.
+      ...(a?.detail === 'restore_not_ready' ? [{ label: t('hubRelease'), icon: 'play', onselect: () => releaseAgent(name) }] : []),
       // Constructive verbs lead: a running agent can be forked (#383).
       { label: t('hubFork'), icon: 'git-branch', onselect: () => forkAgent(name, session) },
       ...(busyTargetsFor(name, agents).length

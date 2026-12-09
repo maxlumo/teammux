@@ -2926,24 +2926,23 @@ pub fn derive(session: &str, window: &str, activity_ts: u64) -> AgentStatus {
     restore_view(session, window, derive_from(&rec, activity_ts, now()))
 }
 
-/// The detail of a window a reboot restore started and has not seen ready
-/// past its deadline (board #422 round 3): idle, needs a person.
+/// The details of a window a reboot restore holds (board #422 round 3; from
+/// its first second since #220, split by ruling 220-4 (4)): NOT_READY needs a
+/// person (a backend with no evidence, or past the deadline without it);
+/// CONFIRMING waits for the backend's own evidence and does not.
 pub const RESTORE_NOT_READY_DETAIL: &str = "restore_not_ready";
+pub const RESTORE_CONFIRMING_DETAIL: &str = "restore_confirming";
 
-/// A window whose restore hold is reported not ready, still blocking, with
-/// NO durably accepted turn fact of its launch (board #422 round 3): every
-/// turn fact it has is an earlier incarnation's, so it is shown idle with the
-/// detail. Read from the durable hold row at READ time, never from a copy a
-/// tick rebuilds (review P1-A): a fact of this launch the moment it is
-/// accepted takes the window out, and this incarnation's own state wins.
-/// Asked with no telemetry lock held; a store that cannot be read shows the
-/// turn's own state.
+/// A window whose restore hold is still blocking, with NO accepted turn fact
+/// of its launch (board #422 round 3), is shown idle with the hold's detail
+/// (`restore_hold::held_detail`, read from the durable hold row at READ time,
+/// never a tick's copy: review P1-A). Asked with no telemetry lock held; a
+/// store that cannot be read shows the turn's own state.
 fn restore_view(session: &str, window: &str, st: AgentStatus) -> AgentStatus {
-    let socket = super::restore::socket_key();
-    if super::with_store(|s| s.restore_not_ready_window(&socket, session, window)).unwrap_or(false) {
-        return AgentStatus { state: "idle".into(), detail: RESTORE_NOT_READY_DETAIL.into(), turn_ms: 0, ..st };
+    match super::restore_hold::held_detail(session, window) {
+        Some(detail) => AgentStatus { state: "idle".into(), detail: detail.into(), turn_ms: 0, ..st },
+        None => st,
     }
-    st
 }
 
 /// Every window with any hook facts, with its derived state — the sidebar's

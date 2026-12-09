@@ -308,7 +308,10 @@ test('agent restart remains one parent action for roster and context menu (board
   assert.match(items, /onselect: \(\) => startAgent\(name\)/u);
 
   const action = source.slice(source.indexOf('async function restartAgent'), source.indexOf('// Live pushes'));
-  assert.match(action, /await hubAgentRestart\(selected, name\)/u, 'Restart calls the existing lifecycle RPC');
+  assert.match(action, /async function restartAgent\(name, failure = 'restart failed', call = hubAgentRestart\)/u, 'Restart calls the existing lifecycle RPC');
+  assert.match(action, /await call\(selected, name\)/u);
+  // Board #220: Release is the same parent action with the release RPC.
+  assert.match(action, /const releaseAgent = \(name\) => restartAgent\(name, 'release failed', hubAgentRelease\);/u);
   assert.match(action, /Promise\.all\(\[reload\(\), loadAgents\(\), loadFeed\(\)\]\)/u,
     'the roster and lifecycle line refresh after restart');
 

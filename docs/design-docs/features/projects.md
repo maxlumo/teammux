@@ -951,10 +951,30 @@ was broken out to another window has not ended that pane), retires it in the sam
   | dsh | its readiness file names this launch for this pane's process (`tmm/ready` = `<pid> <pane> <launch>`, `tmm/steer-ready` = `<pid> <run> steer <launch>`; `dsh::input_ready_for_launch`) | the product's own files |
   | claude | its `SessionStart` envelope of this launch | Claude Code 2.1.303 |
   | kimi | its `SessionStart` envelope with `source: resume` of this launch (a restore always resumes; a fresh kimi start has no startup signal) | kimi 2.1.1, `-S <id>`, single line and a two-line bracketed paste |
+  | pi | its `SessionStart` envelope of this launch whose `session_id` is the conversation the restore asked for (the batch window's `agent_session_id`; `Store::asked_session`), any source (`SessionId`) | pi 1.5.0, live rig (board #220): resumed it says `source: startup` with the recorded id; on an id its home does not hold it opens a NEW conversation and says `source: startup` with a new id |
+  | codex | ALL of (`ResumedProcess`, rulings 220-8 to 220-11): a process in the pane terminal's FOREGROUND process group (the pane shell's `tpgid`; `restore_hold::foreground`) whose own WHOLE argument list (Linux `/proc/<pid>/cmdline`, only its final terminator dropped, so an empty argument stays one, validator-2 note 63; never the pane listing's 160-character display chain; macOS, a named limit of ruling 220-12: read from `ps -ww` as one line and split on whitespace, so argument boundaries are not preserved there, which differs from the truth only when an argument holds whitespace, never so around the id in the product's own launch line; not measured on a Mac) is codex (the native binary or node's `codex.js`) with `resume` immediately followed by an argument equal to the asked id (`codex::argv_resumes`), and codex's LOADED composer by structure on ONE capture (`tmux::capture_pane_plain_on`, `codex::composer_ready`, ruling 220-15: the ready marker on codex's last `›` composer line at column 0 and codex not loading (that half matters here: a codex that is about to REFUSE, on an unknown id or a provider mismatch, first paints its loading block WITH the composer and its placeholder, in any folder, and exits afterwards: validator-2's frames of notes 69 and 70; a frame between the loading block and the exit was not sampled); no footer is read; the marker anywhere on the capture is not used, because in a folder named `Ask Codex to do anything` it was measured true while a refusing codex was still in the foreground, validator-2 notes 69 and 70; #225 adopts the same function for the start hold); and only when the installed codex is `codex::RESTORE_REFUSAL_MEASURED` (0.166.0), else no evidence (held, a person's at once) | codex-cli 0.166.0, live rig (board #220): resumed, the loaded composer within a second, no hook before a prompt, `codex resume <recorded> …` in the foreground; on an unknown id `ERROR: No saved session found`, exit to the shell. ALL of the evidence rests on that refusal (the restore typed `resume <id>` itself): a codex upgrade needs `live-check restore-evidence` run and the constant moved. Read and rejected, measured: the product's marker-anywhere ready rule as the screen proof (validator-2: the shell prompt of a folder named `Ask Codex to do anything` passes it, also during a refusing codex's start, notes 16, 69, 70); codex's footer (a titled thread paints its title, no id, under the managed status line; an id item would depend on the label and the width, validator-2 notes 34, 45, 47); codex's thread locks (`thread-writer-locks`): measured for a plain codex with its daemon (held by its persistent app-server daemon in another session, the asked id's lock unchanged after a refused resume, builder-2's measurement); NOT measured under the managed launch, which passes `--no-daemon` (follow-up #227). The daemon is a codex process but never in the pane's foreground group. No evidence where the product predicts codex refuses the resume (`codex::resume_refusal`, the provider mismatch of board #74; ruling 220-13). Measured by validator-2 (note 69, real 0.166.0, `--no-daemon`): codex shows only its loading block, never the loaded composer, then `thread/resume failed` and exits, so in an ordinary folder the bound was not needed; it stays as a pure withholding. |
   | every backend | the accepted `UserPromptSubmit` of this launch (a person typed into it) | — |
+  | every backend | `tmm agent release <name>` / `--team <team>` and the card's Release (`restore_hold::release_by_person`): a person's word, through the same release path | — |
 
-  kiro-cli 2.31.0 is not measured (an isolated home stops at its sign-in
-  screen): v1 kiro is released only by a person's prompt. For dsh the
+  None measured (board #220, rulings 220-1/220-2): omp 18.15.0 sends no
+  envelope before a prompt and refuses an unknown id, but the product has
+  no ready proof for omp, so none is invented; kiro is not measured (not in
+  the rig, and it has no start hook). They stay held, safe, until a
+  person's prompt or `tmm agent release`. A pi that opened ANOTHER
+  conversation stays held and the room is told once, in facts (`[tmm]
+  restored dev opened conversation db81bcbc, not the asked 01a2561b; it
+  stays held`). Room lines that agents receive state facts and carry no
+  command (ruling 220-4 (3), after 211-9): the commands are in the status
+  detail and `tmm agent list`'s remedy, where a person reads them; a
+  release says `[tmm] released dev by command, not by evidence` and names
+  no caller, since the call records none.
+  `live-check restore-evidence` keeps these facts as PASS/FAIL (claude's and
+  pi's SessionStart naming the recorded id, pi's new id on an unknown one,
+  codex resumed on a TITLED thread with `resume <recorded id>` in its
+  foreground process and its ready screen, the refusals of claude, codex and omp), so a CLI
+  version that stops refusing is caught. An agent whose restore record has
+  no session id is never launched (skipped `no saved conversation`: no
+  window, no hold). For dsh the
   door first removes the home's readiness files, then arms the hold, so no
   file of an earlier start can be read as this launch's; the capture tick
   (`release_ready`) and the barrier's own read release on it. A REAL
@@ -1099,7 +1119,14 @@ was broken out to another window has not ended that pane), retires it in the sam
   generation installed, since then is another launch's: the door types
   NOTHING (`Err`). The hold it consumes decides (H2 review P1-B and the
   orchestrator's STAGE ruling, 2026-10-19):
-  - still in progress (planned, bound, armed; not ready or merging
+  - read by a PERSON's start verb (a permit: a restart, a team restart's
+    member, a spawn; board #220, ruling 220-1 (4), incident #192: a plain
+    `tmm agent restart` re-armed the hold the person meant to end), in
+    progress or released: an ORDINARY start, as for a released row below
+    (retired once the verb's kill ended its pane; a planned row never had
+    one). The room's `[tmm] restarted <name>` says `(its restore hold ended)`.
+  - read by the restore's OWN relaunch (no permit) and still in progress
+    (planned, bound, armed; not ready or merging
     included): REPLACED in one conditional write by a new ARMED generation
     bound to the target pane, before anything is typed; the window is
     tagged `@tmm_rl=<uuid>` (its creation authorization, below) and the
@@ -1136,11 +1163,23 @@ was broken out to another window has not ended that pane), retires it in the sam
   boot's) in the same transaction (`insert_hold`, `install_hold`): a slot
   has ONE current incarnation, the one the status reads. Pinned by
   `a_restart_of_a_held_slot_installs_a_new_generation_before_typing`.
-- **Not ready is a report, never a release.** A bound or armed hold past
+- **Not ready is a report, never a release.** A held window is SHOWN held
+  from its first second (board #220: the status gate went; the 120 s rule
+  had no measurement), and needs a person only when it does (ruling 220-4
+  (4), `restore_hold::held_detail`): a backend with no evidence (omp, kiro,
+  grok) is `restore_not_ready` at once; one that has evidence is
+  `restore_confirming` ("restored, waiting for its own confirmation", not a
+  person-needed detail, no Release on the card) until `NOT_READY_SECS`
+  passes without it, then `restore_not_ready`. On 12-03 that is 44 agents
+  not painted amber for the seconds their own evidence takes, and no
+  Release pressed in those seconds in place of pi's id check. A bound or armed hold of a backend that HAS evidence
+  (claude, pi, kimi, dsh, codex), past
   `NOT_READY_SECS` (120 s) with no evidence and no accepted fact of its
-  launch is marked once (`tick_not_ready`) and its project's room is told
+  launch, is marked once (`tick_not_ready`) and its project's room is told
   once: `[tmm] dev was restored but has not shown it is ready; 2 lines held;
-  type a prompt into it`. The report is claimed and then posted; a post that
+  it stays held` (facts only, ruling 220-4 (3)); a backend with none
+  (omp, kiro, grok) gets no timer, since its status already says held and how
+  to end it. The report is claimed and then posted; a post that
   fails gives the claim back, so `reported` means posted and the next tick
   tries again (the merging line works the same way, `merge_reported`). The
   claim re-checks, in its own write, what the tick read: an accepted fact

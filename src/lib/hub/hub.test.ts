@@ -236,7 +236,7 @@ test('an agent at rest that a person must unblock wears the one amber, by its de
   // #65 item 3: a CLI that exited wears the same amber in its own state.
   assert.equal(stateDotColor('exited', 'cli_exited'), 'var(--status-warn)');
   // Every other detail leaves the state's own colour alone.
-  for (const d of ['', 'last_turn_failed', 'last_turn_empty', 'permission_required', 'Bash npm test', undefined]) {
+  for (const d of ['', 'last_turn_failed', 'last_turn_empty', 'permission_required', 'Bash npm test', 'restore_confirming', undefined]) {
     assert.ok(!needsPerson(d), String(d));
     assert.equal(stateDotColor('idle', d), stateDotColor('idle'), String(d));
     assert.equal(stateDotColor('running', d), stateDotColor('running'), String(d));
