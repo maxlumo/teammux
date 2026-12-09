@@ -2588,17 +2588,9 @@ mod tests {
             eprintln!("no tmux server — skipping");
             return;
         }
-        // base-index is host config; ask tmux for the real pane target.
-        let target = String::from_utf8(
-            std::process::Command::new("tmux")
-                .args(["display-message", "-p", "-t", &format!("={session}:"), "#{session_name}:#{window_index}.#{pane_index}"])
-                .output()
-                .unwrap()
-                .stdout,
-        )
-        .unwrap()
-        .trim()
-        .to_string();
+        // base-index is host config; ask tmux for the real pane target, on the server the
+        // session was made on (this test's global-socket door is #231's).
+        let target = run_tmux(&["display-message", "-p", "-t", &format!("={session}:"), "#{session_name}:#{window_index}.#{pane_index}"]).unwrap().trim().to_string();
         crate::test_wait::until("the pane runs cat", std::time::Duration::from_secs(10), || run_tmux(&["display-message", "-p", "-t", &target, "#{pane_current_command}"]).is_ok_and(|c| c.trim() == "cat"));
         let lines: Vec<String> = (0..4).map(|n| format!("burst-line-{n}-{}", "x".repeat(24))).collect();
         let handles: Vec<_> = lines

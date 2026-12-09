@@ -3910,28 +3910,18 @@ mod tests {
     /// the shift, and the newcomer starts with no facts.
     #[test]
     fn an_index_shift_cannot_move_turn_edges_between_agents() {
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "tel-an_index_shift");
         let session = format!("tmm-idx-{}", std::process::id());
-        let _ = std::process::Command::new("tmux").args(["kill-session", "-t", &format!("={session}")]).status();
-        let created = std::process::Command::new("tmux")
-            .args(["new-session", "-d", "-s", &session, "-n", "shell0", "sleep 60"])
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
+        let created = server.run(&["new-session", "-d", "-s", &session, "-n", "shell0", "sleep 60"]).is_ok();
         if !created {
             eprintln!("no tmux server — skipping");
             return;
         }
-        let run = |args: &[&str]| { let _ = std::process::Command::new("tmux").args(args).status(); };
+        let run = |args: &[&str]| { let _ = server.run(args); };
         run(&["new-window", "-d", "-t", &format!("={session}:"), "-n", "dev", "sleep 60"]);
         run(&["set-option", "-t", &format!("={session}:"), "renumber-windows", "on"]);
-        let pane_id = String::from_utf8(
-            std::process::Command::new("tmux")
-                .args(["display-message", "-p", "-t", &format!("={session}:dev"), "#{pane_id}"])
-                .output()
-                .unwrap()
-                .stdout,
-        )
-        .unwrap()
+        let pane_id = server.run(&["display-message", "-p", "-t", &format!("={session}:dev"), "#{pane_id}"]).unwrap()
         .trim()
         .to_string();
 
@@ -3942,7 +3932,7 @@ mod tests {
         assert_eq!(derive(&s1, "dev", 0).state, "running");
 
         // The shift: kill the lower window; a newcomer takes a freed index.
-        run(&["kill-window", "-t", &format!("={session}:shell0")]);
+        let _ = crate::tmux::run_tmux_on(Some(server.socket()), &["kill-window", "-t", &format!("={session}:shell0")]);
         run(&["new-window", "-d", "-t", &format!("={session}:"), "-n", "newcomer", "sleep 60"]);
 
         // The SAME pane still resolves to the SAME key…
@@ -3952,8 +3942,6 @@ mod tests {
         // …and the newcomer inherits NOTHING (under index keys it inherited
         // whatever record sat at its number).
         assert_eq!(derive(&s1, "newcomer", 0).state, "idle", "no facts, honestly idle");
-
-        run(&["kill-session", "-t", &format!("={session}")]);
     }
 
     /// Board #122 (1): two deliveries with the SAME body are two promises, and

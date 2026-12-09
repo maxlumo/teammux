@@ -113,6 +113,8 @@ mod tests {
     /// old tail shows, the respawn clears it while the new paint waits, then painted() sees new.
     #[test]
     fn a_respawned_pane_is_cleared_so_painted_waits_for_the_new_screen() {
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "tw-painted");
         let mut scratch = crate::tmux::Scratch::new("tw-painted");
         let session = scratch.session("s");
         let ws = std::path::PathBuf::from(scratch.path());
@@ -120,7 +122,7 @@ mod tests {
         std::fs::write(&old, "OLD SCREEN\nshared tail line\n").unwrap();
         std::fs::write(&new, "NEW SCREEN\nshared tail line\n").unwrap();
         let target = format!("{session}:w");
-        let tmux = |a: &[&str]| assert!(std::process::Command::new("tmux").args(a).status().unwrap().success(), "{a:?}");
+        let tmux = |a: &[&str]| assert!(server.run(a).is_ok(), "{a:?}");
         tmux(&["new-session", "-d", "-x", "60", "-y", "10", "-s", &session, "-n", "w", &format!("cat {}; cat", old.display())]);
         let screen = || crate::tmux::capture_pane_plain(&target, Some(0)).unwrap_or_default();
         until("the old screen shows", Duration::from_secs(10), || screen().contains("OLD SCREEN") && screen().contains("shared tail line"));
@@ -136,10 +138,12 @@ mod tests {
     /// screen echoed and copied, ten times over on one pane (each call types its own fence).
     #[test]
     fn a_write_made_before_the_fence_shows_by_the_time_the_fence_does() {
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "tw-fenced");
         let mut scratch = crate::tmux::Scratch::new("tw-fenced");
         let session = scratch.session("s");
         let target = format!("{session}:w");
-        assert!(std::process::Command::new("tmux").args(["new-session", "-d", "-x", "120", "-y", "40", "-s", &session, "-n", "w", "cat"]).status().unwrap().success());
+        assert!(server.run(&["new-session", "-d", "-x", "120", "-y", "40", "-s", &session, "-n", "w", "cat"]).is_ok());
         let screen = || crate::tmux::capture_pane_plain(&target, Some(0)).unwrap_or_default();
         for i in 0..10 {
             crate::tmux::run_tmux(&["send-keys", "-t", &target, "-l", &format!("early-{i}")]).unwrap();

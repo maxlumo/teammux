@@ -7,6 +7,7 @@ use super::super::rpc::handle_request;
 use super::super::test_util::req;
 use serde_json::{json, Value};
 use std::sync::Arc;
+use crate::tmux::test_support::{GlobalSocket, PrivateTmux};
 
 struct Rig {
     session: String,
@@ -15,22 +16,19 @@ struct Rig {
 
 impl Drop for Rig {
     fn drop(&mut self) {
-        let _ = std::process::Command::new("tmux").args(["kill-session", "-t", &format!("={}", self.session)]).stderr(std::process::Stdio::null()).status();
+        // The session ends with the test's private server.
         let _ = std::fs::remove_dir_all(&self.ws);
     }
 }
 
 impl Rig {
-    fn start(tag: &str) -> Option<Rig> {
+    fn start(server: &PrivateTmux, tag: &str) -> Option<Rig> {
         crate::projects::tests::use_test_store();
         let session = format!("tmm-{tag}-{}", uuid::Uuid::new_v4());
         let ws = crate::config::test_scratch(&format!("tmm-{tag}-ws"));
         std::fs::create_dir_all(&ws).unwrap();
         let ws = ws.canonicalize().unwrap();
-        let ok = std::process::Command::new("tmux")
-            .args(["new-session", "-d", "-s", &session, "-n", "keep", "-c", &ws.to_string_lossy(), "bash --norc --noprofile"])
-            .status()
-            .is_ok_and(|s| s.success());
+        let ok = server.run(&["new-session", "-d", "-s", &session, "-n", "keep", "-c", &ws.to_string_lossy(), "bash --norc --noprofile"]).is_ok();
         if !ok {
             eprintln!("no tmux server — skipping");
             return None;
@@ -75,7 +73,9 @@ async fn get(target: &str) -> String {
 
 #[test]
 fn a_published_page_is_the_dashboards_head_and_loads_with_its_door() {
-    let Some(rig) = Rig::start("page-rpc") else { return };
+    let scope = GlobalSocket::hold();
+    let server = PrivateTmux::start(&scope, "page-rpc");
+    let Some(rig) = Rig::start(&server, "page-rpc") else { return };
     assert_eq!(rig.dashboard()["page"], Value::Null, "no page yet");
     let dir = rig.bundle("<h1>hello</h1>");
     let r = rig.call("page_publish", json!({ "dir": dir, "who": "dev" })).unwrap();
@@ -107,7 +107,9 @@ fn a_published_page_is_the_dashboards_head_and_loads_with_its_door() {
 /// and refuses a rev that is not a number.
 #[test]
 fn page_load_of_a_revision_serves_a_live_one_and_says_gone_otherwise() {
-    let Some(rig) = Rig::start("page-rpc-rev") else { return };
+    let scope = GlobalSocket::hold();
+    let server = PrivateTmux::start(&scope, "page-rpc-rev");
+    let Some(rig) = Rig::start(&server, "page-rpc-rev") else { return };
     let dir = rig.bundle("<h1>one</h1>");
     rig.call("page_publish", json!({ "dir": dir, "who": "dev" })).unwrap();
     std::fs::write(std::path::Path::new(&dir).join("index.html"), "<h1>two</h1>").unwrap();
@@ -126,7 +128,9 @@ fn page_load_of_a_revision_serves_a_live_one_and_says_gone_otherwise() {
 
 #[test]
 fn the_publisher_is_checked_at_the_door_and_a_refusal_writes_nothing() {
-    let Some(rig) = Rig::start("page-who") else { return };
+    let scope = GlobalSocket::hold();
+    let server = PrivateTmux::start(&scope, "page-who");
+    let Some(rig) = Rig::start(&server, "page-who") else { return };
     let dir = rig.bundle("<p>x</p>");
     let e = rig.call("page_publish", json!({ "dir": dir, "who": "stranger" })).unwrap_err();
     assert!(e.contains("'stranger' is not a managed agent of this project"), "{e}");
@@ -142,7 +146,9 @@ fn the_publisher_is_checked_at_the_door_and_a_refusal_writes_nothing() {
 
 #[test]
 fn unpublish_makes_no_page_reachable_and_an_unreadable_store_is_not_no_page() {
-    let Some(rig) = Rig::start("page-down") else { return };
+    let scope = GlobalSocket::hold();
+    let server = PrivateTmux::start(&scope, "page-down");
+    let Some(rig) = Rig::start(&server, "page-down") else { return };
     let dir = rig.bundle("<p>x</p>");
     assert_eq!(rig.call("page_unpublish", json!({ "who": "dev" })).unwrap()["rev"], Value::Null);
     rig.call("page_publish", json!({ "dir": dir, "who": "dev" })).unwrap();
@@ -171,13 +177,10 @@ fn a_project_at_home_gets_no_page() {
     let home = dirs::home_dir().unwrap().canonicalize().unwrap();
     assert!(crate::fs::too_wide(&home) && crate::fs::too_wide(std::path::Path::new("/")));
     let session = format!("tmm-page-home-{}", uuid::Uuid::new_v4());
-    let ok = std::process::Command::new("tmux")
-        .args(["new-session", "-d", "-s", &session, "-n", "keep", "-c", &home.to_string_lossy(), "bash --norc --noprofile"])
-        .status().is_ok_and(|s| s.success());
+    let scope = GlobalSocket::hold();
+    let server = PrivateTmux::start(&scope, "page-home");
+    let ok = server.run(&["new-session", "-d", "-s", &session, "-n", "keep", "-c", &home.to_string_lossy(), "bash --norc --noprofile"]).is_ok();
     if !ok { eprintln!("no tmux server — skipping"); return; }
-    struct Kill(String);
-    impl Drop for Kill { fn drop(&mut self) { let _ = std::process::Command::new("tmux").args(["kill-session", "-t", &format!("={}", self.0)]).status(); } }
-    let _kill = Kill(session.clone());
     crate::projects::adopt(&session, Some("home-proj")).expect("adopt");
     let project = crate::projects::project_for_session(&session).unwrap().unwrap();
     assert_eq!(std::path::Path::new(&project.path).canonicalize().unwrap(), home, "the project's folder IS home");

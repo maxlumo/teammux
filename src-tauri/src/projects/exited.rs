@@ -172,14 +172,16 @@ mod tests {
     /// fake CLI (a program named `codex`) that runs and then exits.
     #[test]
     fn a_managed_cli_that_exited_to_the_shell_is_not_running_and_one_not_seen_yet_is_starting() {
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "exited-a_managed_cli");
         crate::projects::tests::use_test_store();
         let session = format!("tmm-exited-{}", uuid::Uuid::new_v4());
         let ws = crate::config::test_scratch("tmm-exited-ws");
-        struct Teardown(String, std::path::PathBuf);
+        // The workspace; the session ends with the private server.
+        struct Teardown(std::path::PathBuf);
         impl Drop for Teardown {
             fn drop(&mut self) {
-                let _ = std::process::Command::new("tmux").args(["kill-session", "-t", &format!("={}", self.0)]).stderr(std::process::Stdio::null()).status();
-                let _ = std::fs::remove_dir_all(&self.1);
+                let _ = std::fs::remove_dir_all(&self.0);
             }
         }
         let home = ws.join(".tmm/agents/dev");
@@ -189,16 +191,13 @@ mod tests {
         // the pane's agent is derived from, and it exits on its own.
         let cli = ws.join("codex");
         std::fs::copy("/bin/sleep", &cli).unwrap();
-        let created = std::process::Command::new("tmux")
-            .args(["new-session", "-d", "-s", &session, "-n", "dev", "-c", &ws.to_string_lossy(), "sh"])
-            .status()
-            .is_ok_and(|s| s.success());
+        let created = server.run(&["new-session", "-d", "-s", &session, "-n", "dev", "-c", &ws.to_string_lossy(), "sh"]).is_ok();
         if !created {
             eprintln!("no tmux server — skipping");
             let _ = std::fs::remove_dir_all(&ws);
             return;
         }
-        let _teardown = Teardown(session.clone(), ws.clone());
+        let _teardown = Teardown(ws.clone());
         crate::projects::adopt(&session, Some("exited-test")).expect("adopt");
         let w = ws.to_string_lossy().to_string();
         let script = home.join("launch-dev.sh");

@@ -40,31 +40,25 @@ mod tests {
 
     impl Drop for Rig {
         fn drop(&mut self) {
-            let _ = std::process::Command::new("tmux").args(["kill-session", "-t", &format!("={}", self.session)]).stderr(std::process::Stdio::null()).status();
             let _ = std::fs::remove_dir_all(&self.ws);
             let _ = std::fs::remove_dir_all(&self.root);
         }
     }
 
     impl Rig {
-        fn new(tag: &str) -> Option<Rig> {
+        fn new(server: &crate::tmux::test_support::PrivateTmux, tag: &str) -> Option<Rig> {
             crate::projects::tests::use_test_store();
             let session = format!("tmm-177-{tag}-{}", uuid::Uuid::new_v4());
             let ws = crate::config::test_scratch("tmm-177-ws");
             std::fs::create_dir_all(ws.join(".tmm/agents/omp-2")).unwrap();
             std::fs::write(ws.join(".tmm/agents/omp-2/launch.json"), "{}").unwrap();
-            let created = std::process::Command::new("tmux")
-                .args(["new-session", "-d", "-s", &session, "-n", "omp-2", "-c", &ws.to_string_lossy(), "sleep 60"])
-                .status()
-                .is_ok_and(|s| s.success());
+            let created = server.run(&["new-session", "-d", "-s", &session, "-n", "omp-2", "-c", &ws.to_string_lossy(), "sleep 60"]).is_ok();
             if !created {
                 eprintln!("no tmux server — skipping");
                 let _ = std::fs::remove_dir_all(&ws);
                 return None;
             }
-            let pane_id = String::from_utf8(
-                std::process::Command::new("tmux").args(["display-message", "-p", "-t", &session, "#{pane_id}"]).output().unwrap().stdout,
-            ).unwrap().trim().to_string();
+            let pane_id = server.run(&["display-message", "-p", "-t", &session, "#{pane_id}"]).unwrap().trim().to_string();
             let root = crate::config::test_scratch("tmm-177-hub");
             std::fs::create_dir_all(root.join("inbox")).unwrap();
             let hub = AgentNotificationHub::load_at(root.clone());
@@ -114,7 +108,9 @@ mod tests {
     /// window's conversation stays the one a restart resumes.
     #[test]
     fn a_sub_agent_ending_after_the_window_never_becomes_its_conversation() {
-        let Some(rig) = Rig::new("late") else { return };
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "177-late");
+        let Some(rig) = Rig::new(&server, "late") else { return };
         rig.feed(prompt());
         rig.feed(stop("the window's own answer", WINDOW));
         assert_eq!(rig.remembered().as_deref(), Some(WINDOW));
@@ -128,7 +124,9 @@ mod tests {
     /// turn, then the window's own Stop.
     #[test]
     fn a_sub_agent_inside_the_turn_leaves_the_windows_conversation() {
-        let Some(rig) = Rig::new("inner") else { return };
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "177-inner");
+        let Some(rig) = Rig::new(&server, "inner") else { return };
         rig.feed(start(WINDOW));
         rig.feed(prompt());
         rig.feed(child(start(CHILD)));
@@ -144,7 +142,9 @@ mod tests {
     /// reply; the window's own final is, once.
     #[test]
     fn a_sub_agents_final_is_never_posted_as_the_agents_reply() {
-        let Some(rig) = Rig::new("reply") else { return };
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "177-reply");
+        let Some(rig) = Rig::new(&server, "reply") else { return };
         rig.feed(prompt());
         rig.feed(child(start(CHILD)));
         rig.feed(child(stop("sub-done", CHILD)));

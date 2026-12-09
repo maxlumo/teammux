@@ -67,36 +67,31 @@ mod tests {
     /// with its marker. Past that it is refused, and the room says so once.
     #[test]
     fn an_oversized_hook_payload_still_ends_its_turn_and_a_runaway_one_is_said() {
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "big-hook");
         crate::projects::tests::use_test_store();
         let session = format!("tmm-big-{}", uuid::Uuid::new_v4());
         let ws = crate::config::test_scratch("tmm-big-ws");
-        struct Teardown(String, Vec<std::path::PathBuf>);
+        struct Teardown(Vec<std::path::PathBuf>);
         impl Drop for Teardown {
             fn drop(&mut self) {
-                let _ = std::process::Command::new("tmux").args(["kill-session", "-t", &format!("={}", self.0)]).stderr(std::process::Stdio::null()).status();
-                for d in &self.1 {
+                for d in &self.0 {
                     let _ = std::fs::remove_dir_all(d);
                 }
             }
         }
         std::fs::create_dir_all(ws.join(".tmm/agents/dev")).unwrap();
         std::fs::write(ws.join(".tmm/agents/dev/launch.json"), "{}").unwrap();
-        let created = std::process::Command::new("tmux")
-            .args(["new-session", "-d", "-s", &session, "-n", "dev", "-c", &ws.to_string_lossy(), "sleep 60"])
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
+        let created = server.run(&["new-session", "-d", "-s", &session, "-n", "dev", "-c", &ws.to_string_lossy(), "sleep 60"]).is_ok();
         if !created {
             eprintln!("no tmux server — skipping");
             let _ = std::fs::remove_dir_all(&ws);
             return;
         }
         let root = crate::config::test_scratch("tmm-big-hub");
-        let _teardown = Teardown(session.clone(), vec![ws.clone(), root.clone()]);
+        let _teardown = Teardown(vec![ws.clone(), root.clone()]);
         assert!(crate::projects::adopt(&session, Some("big-test")).is_ok(), "the project is adopted");
-        let pane_id = String::from_utf8(
-            std::process::Command::new("tmux").args(["display-message", "-p", "-t", &session, "#{pane_id}"]).output().unwrap().stdout,
-        ).unwrap().trim().to_string();
+        let pane_id = server.run(&["display-message", "-p", "-t", &session, "#{pane_id}"]).unwrap().trim().to_string();
         struct Real;
         impl RoomPoster for Real {
             fn post_final(&self, session: &str, agent: &str, _end: Option<i64>, body: &str, reply_to: &[String]) -> Result<(), String> {
@@ -147,32 +142,30 @@ mod tests {
     /// neither posts; only one this gateway owns gets the one line.
     #[test]
     fn an_oversized_envelope_is_attributed_before_any_notice() {
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "big-own");
         crate::projects::tests::use_test_store();
         let session = format!("tmm-bigown-{}", uuid::Uuid::new_v4());
         let ws = crate::config::test_scratch("tmm-bigown-ws");
-        struct Teardown(String, Vec<std::path::PathBuf>);
+        struct Teardown(Vec<std::path::PathBuf>);
         impl Drop for Teardown {
             fn drop(&mut self) {
-                let _ = std::process::Command::new("tmux").args(["kill-session", "-t", &format!("={}", self.0)]).stderr(std::process::Stdio::null()).status();
-                for d in &self.1 {
+                for d in &self.0 {
                     let _ = std::fs::remove_dir_all(d);
                 }
             }
         }
         std::fs::create_dir_all(ws.join(".tmm/agents/dev")).unwrap();
         std::fs::write(ws.join(".tmm/agents/dev/launch.json"), "{}").unwrap();
-        let created = std::process::Command::new("tmux")
-            .args(["new-session", "-d", "-s", &session, "-n", "dev", "-c", &ws.to_string_lossy(), "sleep 60"])
-            .status()
-            .is_ok_and(|s| s.success());
+        let created = server.run(&["new-session", "-d", "-s", &session, "-n", "dev", "-c", &ws.to_string_lossy(), "sleep 60"]).is_ok();
         let root = crate::config::test_scratch("tmm-bigown-hub");
-        let _teardown = Teardown(session.clone(), vec![ws.clone(), root.clone()]);
+        let _teardown = Teardown(vec![ws.clone(), root.clone()]);
         if !created {
             eprintln!("no tmux server — skipping");
             return;
         }
         crate::projects::adopt(&session, Some("bigown-test")).expect("adopt");
-        let pane_id = String::from_utf8(std::process::Command::new("tmux").args(["display-message", "-p", "-t", &session, "#{pane_id}"]).output().unwrap().stdout).unwrap().trim().to_string();
+        let pane_id = server.run(&["display-message", "-p", "-t", &session, "#{pane_id}"]).unwrap().trim().to_string();
         struct Count(std::sync::Mutex<usize>);
         impl RoomPoster for Count {
             fn post_final(&self, _: &str, _: &str, _end: Option<i64>, _: &str, _: &[String]) -> Result<(), String> {

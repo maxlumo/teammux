@@ -10,12 +10,13 @@
 
 use super::hub_rpc::handle_hub_request;
 use super::test_util::req;
+use crate::tmux::test_support::{GlobalSocket, PrivateTmux};
 
-struct Teardown(String, std::path::PathBuf);
+/// The workspace; the session ends with the test's private server.
+struct Teardown(std::path::PathBuf);
 impl Drop for Teardown {
     fn drop(&mut self) {
-        let _ = std::process::Command::new("tmux").args(["kill-session", "-t", &format!("={}", self.0)]).stderr(std::process::Stdio::null()).status();
-        let _ = std::fs::remove_dir_all(&self.1);
+        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 
@@ -66,7 +67,7 @@ struct Rig {
 }
 
 impl Rig {
-    fn start(tag: &str) -> Option<Rig> {
+    fn start(server: &PrivateTmux, tag: &str) -> Option<Rig> {
         crate::projects::tests::use_test_store();
         crate::projects::telemetry::PERSIST_IN_TEST.with(|p| p.set(true));
         let session = format!("tmm-{tag}-{}", uuid::Uuid::new_v4());
@@ -77,16 +78,13 @@ impl Rig {
         std::fs::write(&fake, FAKE).unwrap();
         let cmd = format!("python3 {}", fake.display());
         crate::projects::spawn::LaunchRecipe { backend: "codex", env: &[], cmd: &cmd, spawned_by: "", team: None, agent_def: "", member: "", from_member: "", input_mode: "" }.write(&home).unwrap();
-        let created = std::process::Command::new("tmux")
-            .args(["new-session", "-d", "-x", "200", "-y", "50", "-s", &session, "-n", "dev", "-c", &ws.to_string_lossy(), "bash --norc --noprofile"])
-            .status()
-            .is_ok_and(|s| s.success());
+        let created = server.run(&["new-session", "-d", "-x", "200", "-y", "50", "-s", &session, "-n", "dev", "-c", &ws.to_string_lossy(), "bash --norc --noprofile"]).is_ok();
         if !created {
             eprintln!("no tmux server — skipping");
             let _ = std::fs::remove_dir_all(&ws);
             return None;
         }
-        let rig = Rig { target: format!("{session}:dev"), _teardown: Teardown(session.clone(), ws.clone()), session };
+        let rig = Rig { target: format!("{session}:dev"), _teardown: Teardown(ws.clone()), session };
         crate::tmux::new_named_window(&rig.session, "keep", &ws.to_string_lossy()).unwrap();
         crate::projects::adopt(&rig.session, Some(tag)).expect("adopt project");
         crate::tmux::send_command(&rig.target, &cmd).unwrap();
@@ -120,7 +118,9 @@ impl Rig {
 
 #[test]
 fn a_line_to_a_codex_with_its_picker_open_is_held_and_typed_once_the_composer_is_back() {
-    let Some(rig) = Rig::start("held-picker") else { return };
+    let scope = GlobalSocket::hold();
+    let server = PrivateTmux::start(&scope, "held-picker");
+    let Some(rig) = Rig::start(&server, "held-picker") else { return };
 
     // A person opens /new's picker in the pane.
     rig.keys(&["/new", "Enter"]);
@@ -153,7 +153,9 @@ fn a_line_to_a_codex_with_its_picker_open_is_held_and_typed_once_the_composer_is
 
 #[test]
 fn a_line_to_a_codex_at_its_composer_is_typed_at_once() {
-    let Some(rig) = Rig::start("open-composer") else { return };
+    let scope = GlobalSocket::hold();
+    let server = PrivateTmux::start(&scope, "open-composer");
+    let Some(rig) = Rig::start(&server, "open-composer") else { return };
     rig.post("@dev straight in");
     crate::test_wait::until_saying("typed at once", std::time::Duration::from_millis(10000), || rig.lines("SUBMIT:").iter().any(|l| l.contains("straight in")), || format!("{:?}", rig.screen()));
     assert_eq!(rig.held(), 0);
@@ -172,7 +174,9 @@ fn a_screen_that_cannot_be_read_holds_until_a_read_shows_the_composer() {
             crate::projects::delivery::picker_hold::FAIL_CAPTURE.store(false, SeqCst);
         }
     }
-    let Some(rig) = Rig::start("held-unread") else { return };
+    let scope = GlobalSocket::hold();
+    let server = PrivateTmux::start(&scope, "held-unread");
+    let Some(rig) = Rig::start(&server, "held-unread") else { return };
     let _restore = Restore;
     rig.keys(&["/new", "Enter"]);
     crate::test_wait::until_saying("the picker is open", std::time::Duration::from_millis(5000), || rig.screen().contains("enter select"), || format!("{:?}", rig.screen()));

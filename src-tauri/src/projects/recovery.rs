@@ -1311,6 +1311,8 @@ mod tests {
     /// nothing. Cleanup is a `tmux::Scratch` taken before anything exists.
     #[test]
     fn a_managed_claude_pane_showing_the_503_gets_one_continue() {
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "rec-a_managed_clau");
         super::super::tests::use_test_store();
         let mut scratch = crate::tmux::Scratch::new("rec-claude");
         let session = scratch.session("s");
@@ -1326,15 +1328,13 @@ mod tests {
         std::fs::write(&quoted, "[tmm chat 2026-09-29 11:28] human: [board #280] ● API Error: 503 Bedrock is unable to process your request. This is a server-side issue, usually temporary — try again in a moment. If it persists, check your Amazon Bedrock service status.\n").unwrap();
         // The pane prints the capture, then reads its input (what `continue` lands in).
         let show = |f: &std::path::Path| format!("cat {}; cat", f.display());
-        let ok = std::process::Command::new("tmux")
-            .args(["new-session", "-d", "-x", "57", "-y", "36", "-s", &session, "-n", "cl", "-c", &ws.to_string_lossy(), &show(&paint)])
-            .status().map(|s| s.success()).unwrap_or(false);
+        let ok = server.run(&["new-session", "-d", "-x", "57", "-y", "36", "-s", &session, "-n", "cl", "-c", &ws.to_string_lossy(), &show(&paint)]).is_ok();
         if !ok {
             eprintln!("no tmux server — skipping");
             return;
         }
         for (name, file) in [("quoted", &quoted), ("ki", &paint)] {
-            std::process::Command::new("tmux").args(["new-window", "-d", "-t", &session, "-n", name, "-c", &ws.to_string_lossy(), &show(file)]).status().unwrap();
+            server.run(&["new-window", "-d", "-t", &session, "-n", name, "-c", &ws.to_string_lossy(), &show(file)]).unwrap();
         }
         super::super::adopt(&session, Some("rec-claude-test")).expect("adopt");
         for (w, f) in [("cl", &paint), ("quoted", &quoted), ("ki", &paint)] { crate::test_wait::painted(&format!("{session}:{w}"), f); }
@@ -1360,6 +1360,8 @@ mod tests {
     /// the FIRST attempt (a spent attempt would wait out its 30 s backoff).
     #[test]
     fn a_restoring_window_painting_a_transient_error_gets_no_continue_and_keeps_its_budget() {
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "rec-a_restoring_wi");
         super::super::tests::use_test_store();
         let mut scratch = crate::tmux::Scratch::new("rec-hold");
         let session = scratch.session("s");
@@ -1370,9 +1372,7 @@ mod tests {
         let paint = ws.join("paint.txt");
         std::fs::write(&paint, CLAUDE_503_NARROW).unwrap();
         let show = format!("cat {}; cat", paint.display());
-        let ok = std::process::Command::new("tmux")
-            .args(["new-session", "-d", "-x", "57", "-y", "36", "-s", &session, "-n", "cl", "-c", &ws.to_string_lossy(), &show])
-            .status().map(|s| s.success()).unwrap_or(false);
+        let ok = server.run(&["new-session", "-d", "-x", "57", "-y", "36", "-s", &session, "-n", "cl", "-c", &ws.to_string_lossy(), &show]).is_ok();
         if !ok {
             eprintln!("no tmux server — skipping");
             return;
@@ -1488,6 +1488,8 @@ mod tests {
     /// same 401 above the next prompt (history) keeps its open turn.
     #[test]
     fn a_managed_pane_whose_newest_paint_needs_a_person_ends_its_turn_once_and_gets_nothing_typed() {
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "rec-a_managed_pane");
         super::super::tests::use_test_store();
         let mut scratch = crate::tmux::Scratch::new("rec-person");
         let session = scratch.session("s");
@@ -1505,15 +1507,13 @@ mod tests {
         }
         // The pane prints its capture, then reads its input (where a typed line would land).
         let show = |name: &str| format!("cat {}; cat", ws.join(format!("{name}.txt")).display());
-        let ok = std::process::Command::new("tmux")
-            .args(["new-session", "-d", "-x", "80", "-y", "40", "-s", &session, "-n", "cx", "-c", &ws.to_string_lossy(), &show("cx")])
-            .status().map(|s| s.success()).unwrap_or(false);
+        let ok = server.run(&["new-session", "-d", "-x", "80", "-y", "40", "-s", &session, "-n", "cx", "-c", &ws.to_string_lossy(), &show("cx")]).is_ok();
         if !ok {
             eprintln!("no tmux server — skipping");
             return;
         }
         for name in ["ki", "old"] {
-            std::process::Command::new("tmux").args(["new-window", "-d", "-t", &session, "-n", name, "-c", &ws.to_string_lossy(), &show(name)]).status().unwrap();
+            server.run(&["new-window", "-d", "-t", &session, "-n", name, "-c", &ws.to_string_lossy(), &show(name)]).unwrap();
         }
         super::super::adopt(&session, Some("rec-person-test")).expect("adopt");
         for (name, _, _) in &screens {
@@ -1552,6 +1552,8 @@ mod tests {
     /// A real tmux window, a real managed home.
     #[test]
     fn a_codex_turn_its_rollout_ended_on_an_error_is_ended_once_and_only_a_provider_failure_is_said() {
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "rec-a_codex_turn_i");
         use super::super::telemetry as tm;
         super::super::tests::use_test_store();
         let mut scratch = crate::tmux::Scratch::new("rec-provider");
@@ -1576,9 +1578,7 @@ mod tests {
         std::fs::write(home.join("launch.json"), serde_json::json!({ "backend": "codex", "cmd": "codex", "team": "" }).to_string()).unwrap();
         std::fs::write(ws.join("cx.txt"), "\u{203a} Ask Codex to do anything\n\n  GPT-6.1-Sol high \u{b7} ~/w\n  ? for shortcuts\n").unwrap();
         let show = format!("cat {}; cat", ws.join("cx.txt").display());
-        let ok = std::process::Command::new("tmux")
-            .args(["new-session", "-d", "-x", "80", "-y", "40", "-s", &session, "-n", "cx", "-c", &ws.to_string_lossy(), &show])
-            .status().map(|s| s.success()).unwrap_or(false);
+        let ok = server.run(&["new-session", "-d", "-x", "80", "-y", "40", "-s", &session, "-n", "cx", "-c", &ws.to_string_lossy(), &show]).is_ok();
         if !ok {
             eprintln!("no tmux server — skipping");
             return;
@@ -1702,6 +1702,8 @@ mod tests {
     ///    incident on a new turn is its own.
     #[test]
     fn a_capped_incident_ends_a_turn_only_while_its_error_is_attributable() {
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "rec-a_capped_incid");
         use super::super::telemetry as tm;
         super::super::tests::use_test_store();
         let mut scratch = crate::tmux::Scratch::new("rec-capped");
@@ -1736,15 +1738,13 @@ mod tests {
             std::fs::write(ws.join(format!("{name}.txt")), screen).unwrap();
         }
         let show = |name: &str| format!("cat {}; cat", ws.join(format!("{name}.txt")).display());
-        let ok = std::process::Command::new("tmux")
-            .args(["new-session", "-d", "-x", "80", "-y", "40", "-s", &session, "-n", "ki", "-c", &ws.to_string_lossy(), &show("ki")])
-            .status().map(|s| s.success()).unwrap_or(false);
+        let ok = server.run(&["new-session", "-d", "-x", "80", "-y", "40", "-s", &session, "-n", "ki", "-c", &ws.to_string_lossy(), &show("ki")]).is_ok();
         if !ok {
             eprintln!("no tmux server — skipping");
             return;
         }
         for name in ["kp", "kh", "cl", "kr", "kq"] {
-            std::process::Command::new("tmux").args(["new-window", "-d", "-t", &session, "-n", name, "-c", &ws.to_string_lossy(), &show(name)]).status().unwrap();
+            server.run(&["new-window", "-d", "-t", &session, "-n", name, "-c", &ws.to_string_lossy(), &show(name)]).unwrap();
         }
         super::super::adopt(&session, Some("rec-capped-test")).expect("adopt");
         // Each window has an open turn and its cap reached (three ladders).
@@ -1800,7 +1800,7 @@ mod tests {
         // D again: a later independent incident (a new Request ID) on a new turn.
         tm::record_prompt(&session, "ki", "[tmm chat 2026-10-16 02:42] human: @ki C");
         std::fs::write(ws.join("ki2.txt"), HIGH_TRAFFIC_SCREEN.replace("ef8dd12f-668e-4cdb-a8a7-7ecc7baa4146", "0a1b2c3d-4e5f-6071-8293-a4b5c6d7e8f9")).unwrap();
-        std::process::Command::new("tmux").args(["respawn-pane", "-k", "-t", &format!("{session}:ki"), &format!("cat {}; cat", ws.join("ki2.txt").display())]).status().unwrap();
+        server.run(&["respawn-pane", "-k", "-t", &format!("{session}:ki"), &format!("cat {}; cat", ws.join("ki2.txt").display())]).unwrap();
         crate::test_wait::painted(&format!("{session}:ki"), &ws.join("ki2.txt"));
         // The moved version settles over one tick first (board #473,
         // `Tracker::bind`): a new failure is read on the second.
@@ -3212,6 +3212,8 @@ mod tests {
     /// whole budget, so once it is idle the first attempt goes at once.
     #[test]
     fn a_managed_kiro_pane_painting_a_network_error_gets_one_continue_and_a_busy_one_none() {
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "rec-a_managed_kiro");
         super::super::tests::use_test_store();
         let mut scratch = crate::tmux::Scratch::new("rec-473");
         let session = scratch.session("s");
@@ -3226,20 +3228,18 @@ mod tests {
         let busy = ws.join("busy.txt");
         std::fs::write(&busy, KIRO_234_CONN_SCREEN.replace(KIRO_IDLE_LINE, KIRO_234_WORKING)).unwrap();
         let show = |f: &std::path::Path| format!("cat {}; cat", f.display());
-        let ok = std::process::Command::new("tmux")
-            .args(["new-session", "-d", "-x", "80", "-y", "40", "-s", &session, "-n", "conn", "-c", &ws.to_string_lossy(), &show(&idle)])
-            .status().map(|s| s.success()).unwrap_or(false);
+        let ok = server.run(&["new-session", "-d", "-x", "80", "-y", "40", "-s", &session, "-n", "conn", "-c", &ws.to_string_lossy(), &show(&idle)]).is_ok();
         if !ok {
             eprintln!("no tmux server — skipping");
             return;
         }
-        std::process::Command::new("tmux").args(["new-window", "-d", "-t", &session, "-n", "flip", "-c", &ws.to_string_lossy(), &show(&busy)]).status().unwrap();
+        server.run(&["new-window", "-d", "-t", &session, "-n", "flip", "-c", &ws.to_string_lossy(), &show(&busy)]).unwrap();
         // The live incident's screen and R10: the turn line hard-wrapped
         // (reviewer P1-A), each eligible.
         for (name, text) in [("live", KIRO_234_CONN_LIVE_SCREEN_COMPOSED), ("wrap", KIRO_234_CONN_WRAPPED_TURN), ("spill", KIRO_234_NET_SPILL_R12)] {
             let f = ws.join(format!("{name}.txt"));
             std::fs::write(&f, text).unwrap();
-            std::process::Command::new("tmux").args(["new-window", "-d", "-t", &session, "-n", name, "-c", &ws.to_string_lossy(), &show(&f)]).status().unwrap();
+            server.run(&["new-window", "-d", "-t", &session, "-n", name, "-c", &ws.to_string_lossy(), &show(&f)]).unwrap();
         }
         super::super::adopt(&session, Some("rec-473-test")).expect("adopt");
         for (w, f) in [("conn", idle.clone()), ("flip", busy.clone()), ("live", ws.join("live.txt")), ("wrap", ws.join("wrap.txt")), ("spill", ws.join("spill.txt"))] { crate::test_wait::painted(&format!("{session}:{w}"), &f); }
@@ -3259,7 +3259,7 @@ mod tests {
         got.sort();
         assert_eq!(got, ["auto-continue 1/4 — connection interrupted in conn", "auto-continue 1/4 — connection interrupted in live", "auto-continue 1/4 — connection interrupted in wrap", "auto-continue 1/4 — network error in spill"], "one send each over two ticks, named");
         // The busy pane's turn ends: the same error is now the newest block.
-        std::process::Command::new("tmux").args(["respawn-pane", "-k", "-t", &format!("{session}:flip"), &show(&idle)]).status().unwrap();
+        server.run(&["respawn-pane", "-k", "-t", &format!("{session}:flip"), &show(&idle)]).unwrap();
         crate::test_wait::painted(&format!("{session}:flip"), &idle);
         check_once();
         crate::test_wait::got(&format!("{session}:flip"));
@@ -3273,6 +3273,8 @@ mod tests {
     /// the FIRST attempt at once.
     #[test]
     fn a_turn_fact_between_the_decision_and_the_send_cancels_it_at_no_cost() {
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "rec-a_turn_fact_be");
         super::super::tests::use_test_store();
         let mut scratch = crate::tmux::Scratch::new("rec-473s");
         let session = scratch.session("s");
@@ -3282,9 +3284,7 @@ mod tests {
         std::fs::write(home.join("launch.json"), serde_json::json!({ "backend": "kiro", "cmd": "kiro", "team": "" }).to_string()).unwrap();
         let idle = ws.join("idle.txt");
         std::fs::write(&idle, KIRO_234_CONN_SCREEN).unwrap();
-        let ok = std::process::Command::new("tmux")
-            .args(["new-session", "-d", "-x", "80", "-y", "40", "-s", &session, "-n", "st", "-c", &ws.to_string_lossy(), &format!("cat {}; cat", idle.display())])
-            .status().map(|s| s.success()).unwrap_or(false);
+        let ok = server.run(&["new-session", "-d", "-x", "80", "-y", "40", "-s", &session, "-n", "st", "-c", &ws.to_string_lossy(), &format!("cat {}; cat", idle.display())]).is_ok();
         if !ok {
             eprintln!("no tmux server — skipping");
             return;
@@ -3366,6 +3366,8 @@ mod tests {
     /// tool call) is said once as "took effect", from a busy screen.
     #[test]
     fn a_confirmed_incident_through_a_busy_screen_and_back_types_nothing_more() {
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "rec-a_confirmed_in");
         super::super::tests::use_test_store();
         let mut scratch = crate::tmux::Scratch::new("rec-473c");
         let session = scratch.session("s");
@@ -3378,16 +3380,14 @@ mod tests {
         let busy = ws.join("busy.txt");
         std::fs::write(&busy, KIRO_234_CONN_SCREEN.replace(KIRO_IDLE_LINE, KIRO_234_WORKING)).unwrap();
         let show = |f: &std::path::Path| format!("cat {}; cat", f.display());
-        let ok = std::process::Command::new("tmux")
-            .args(["new-session", "-d", "-x", "80", "-y", "40", "-s", &session, "-n", "cf", "-c", &ws.to_string_lossy(), &show(&idle)])
-            .status().map(|s| s.success()).unwrap_or(false);
+        let ok = server.run(&["new-session", "-d", "-x", "80", "-y", "40", "-s", &session, "-n", "cf", "-c", &ws.to_string_lossy(), &show(&idle)]).is_ok();
         if !ok {
             eprintln!("no tmux server — skipping");
             return;
         }
         super::super::adopt(&session, Some("rec-473c-test")).expect("adopt");
         let respawn = |f: &std::path::Path| {
-            std::process::Command::new("tmux").args(["respawn-pane", "-k", "-t", &format!("{session}:cf"), &show(f)]).status().unwrap();
+            server.run(&["respawn-pane", "-k", "-t", &format!("{session}:cf"), &show(f)]).unwrap();
             crate::test_wait::painted(&format!("{session}:cf"), f);
         };
         let notes = || -> Vec<String> {
@@ -3427,6 +3427,8 @@ mod tests {
     /// effect" is never said, because nothing progressed.
     #[test]
     fn a_persistent_outage_reaches_needs_a_person_in_a_short_and_a_tall_pane() {
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "rec-a_persistent_o");
         use super::super::telemetry as tm;
         let first = ROWA_2.find("▸ Time: 0s\n─").unwrap();
         let second = first + '▸'.len_utf8() + ROWA_2[first + '▸'.len_utf8()..].find("▸ Time: 0s").unwrap();
@@ -3449,9 +3451,7 @@ mod tests {
                 std::fs::write(&f, &screens[n]).unwrap();
                 format!("cat {}; cat", f.display())
             };
-            let ok = std::process::Command::new("tmux")
-                .args(["new-session", "-d", "-x", "80", "-y", &rows.to_string(), "-s", &session, "-n", "kr", "-c", &ws.to_string_lossy(), &file(0)])
-                .status().map(|s| s.success()).unwrap_or(false);
+            let ok = server.run(&["new-session", "-d", "-x", "80", "-y", &rows.to_string(), "-s", &session, "-n", "kr", "-c", &ws.to_string_lossy(), &file(0)]).is_ok();
             if !ok {
                 eprintln!("no tmux server — skipping");
                 return;
@@ -3467,7 +3467,7 @@ mod tests {
             for n in 1..4 {
                 // kiro accepts our continue; the resumed turn fails again.
                 tm::record_prompt(&session, "kr", "continue");
-                std::process::Command::new("tmux").args(["respawn-pane", "-k", "-t", &format!("{session}:kr"), &file(n)]).status().unwrap();
+                server.run(&["respawn-pane", "-k", "-t", &format!("{session}:kr"), &file(n)]).unwrap();
                 crate::test_wait::painted(&format!("{session}:kr"), &ws.join(format!("s{n}.txt")));
                 check_once();
                 assert_eq!(notes().len(), n, "{rows} rows, failure {}: the moved turn settles first", n + 1);
@@ -3492,6 +3492,8 @@ mod tests {
     /// the new paint shows; it waits out its backoff.
     #[test]
     fn a_redrawn_error_with_no_turn_fact_is_the_same_incident() {
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "rec-a_redrawn_erro");
         use super::super::telemetry as tm;
         super::super::tests::use_test_store();
         let mut scratch = crate::tmux::Scratch::new("rec-473r");
@@ -3505,9 +3507,7 @@ mod tests {
             std::fs::write(&f, text).unwrap();
             format!("cat {}; cat", f.display())
         };
-        let ok = std::process::Command::new("tmux")
-            .args(["new-session", "-d", "-x", "80", "-y", "40", "-s", &session, "-n", "kr", "-c", &ws.to_string_lossy(), &file("a.txt", ROWA_2)])
-            .status().map(|s| s.success()).unwrap_or(false);
+        let ok = server.run(&["new-session", "-d", "-x", "80", "-y", "40", "-s", &session, "-n", "kr", "-c", &ws.to_string_lossy(), &file("a.txt", ROWA_2)]).is_ok();
         if !ok {
             eprintln!("no tmux server — skipping");
             return;
@@ -3518,8 +3518,8 @@ mod tests {
         check_once();
         assert_eq!(notes(), 1);
         for (name, text, rows) in [("b.txt", ROWA_1, "24"), ("c.txt", ROWA_3, "52"), ("d.txt", ROWA_2, "40")] {
-            std::process::Command::new("tmux").args(["resize-window", "-t", &format!("{session}:kr"), "-y", rows]).status().unwrap();
-            std::process::Command::new("tmux").args(["respawn-pane", "-k", "-t", &format!("{session}:kr"), &file(name, text)]).status().unwrap();
+            server.run(&["resize-window", "-t", &format!("{session}:kr"), "-y", rows]).unwrap();
+            server.run(&["respawn-pane", "-k", "-t", &format!("{session}:kr"), &file(name, text)]).unwrap();
             crate::test_wait::painted(&format!("{session}:kr"), &ws.join(name));
             check_once();
             check_once();
@@ -3609,6 +3609,8 @@ mod tests {
     /// new ladder, tick after tick.
     #[test]
     fn an_exhausted_gated_incident_stays_silent_after_its_end() {
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "rec-an_exhausted_g");
         use super::super::telemetry as tm;
         super::super::tests::use_test_store();
         let mut scratch = crate::tmux::Scratch::new("rec-473x");
@@ -3619,9 +3621,7 @@ mod tests {
         std::fs::write(home.join("launch.json"), serde_json::json!({ "backend": "kiro", "cmd": "kiro", "team": "" }).to_string()).unwrap();
         let idle = ws.join("idle.txt");
         std::fs::write(&idle, KIRO_234_CONN_SCREEN).unwrap();
-        let ok = std::process::Command::new("tmux")
-            .args(["new-session", "-d", "-x", "80", "-y", "40", "-s", &session, "-n", "kx", "-c", &ws.to_string_lossy(), &format!("cat {}; cat", idle.display())])
-            .status().map(|s| s.success()).unwrap_or(false);
+        let ok = server.run(&["new-session", "-d", "-x", "80", "-y", "40", "-s", &session, "-n", "kx", "-c", &ws.to_string_lossy(), &format!("cat {}; cat", idle.display())]).is_ok();
         if !ok {
             eprintln!("no tmux server — skipping");
             return;
@@ -3658,6 +3658,8 @@ mod tests {
     /// said.
     #[test]
     fn a_progressed_incident_through_busy_and_back_types_nothing() {
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "rec-a_progressed_i");
         use super::super::telemetry as tm;
         super::super::tests::use_test_store();
         let mut scratch = crate::tmux::Scratch::new("rec-473p");
@@ -3671,16 +3673,14 @@ mod tests {
         let busy = ws.join("busy.txt");
         std::fs::write(&busy, KIRO_234_CONN_SCREEN.replace(KIRO_IDLE_LINE, KIRO_234_WORKING)).unwrap();
         let show = |f: &std::path::Path| format!("cat {}; cat", f.display());
-        let ok = std::process::Command::new("tmux")
-            .args(["new-session", "-d", "-x", "80", "-y", "40", "-s", &session, "-n", "kp", "-c", &ws.to_string_lossy(), &show(&idle)])
-            .status().map(|s| s.success()).unwrap_or(false);
+        let ok = server.run(&["new-session", "-d", "-x", "80", "-y", "40", "-s", &session, "-n", "kp", "-c", &ws.to_string_lossy(), &show(&idle)]).is_ok();
         if !ok {
             eprintln!("no tmux server — skipping");
             return;
         }
         super::super::adopt(&session, Some("rec-473p-test")).expect("adopt");
         let respawn = |f: &std::path::Path| {
-            std::process::Command::new("tmux").args(["respawn-pane", "-k", "-t", &format!("{session}:kp"), &show(f)]).status().unwrap();
+            server.run(&["respawn-pane", "-k", "-t", &format!("{session}:kp"), &show(f)]).unwrap();
             crate::test_wait::painted(&format!("{session}:kp"), f);
         };
         let notes = || tm::recent_events(&session, 0).into_iter().filter(|e| e.text.starts_with("auto-continue")).map(|e| e.text).collect::<Vec<_>>();
@@ -3755,6 +3755,8 @@ mod tests {
     /// later prompt's failure are new incidents, one send each.
     #[test]
     fn a_confirmed_incident_survives_display_only_changes_and_a_new_failure_is_its_own() {
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "rec-a_confirmed_in");
         use super::super::telemetry as tm;
         super::super::tests::use_test_store();
         let mut scratch = crate::tmux::Scratch::new("rec-473d");
@@ -3768,16 +3770,14 @@ mod tests {
             std::fs::write(&f, text).unwrap();
             format!("cat {}; cat", f.display())
         };
-        let ok = std::process::Command::new("tmux")
-            .args(["new-session", "-d", "-x", "80", "-y", "40", "-s", &session, "-n", "kd", "-c", &ws.to_string_lossy(), &file("idle.txt", KIRO_234_CONN_SCREEN)])
-            .status().map(|s| s.success()).unwrap_or(false);
+        let ok = server.run(&["new-session", "-d", "-x", "80", "-y", "40", "-s", &session, "-n", "kd", "-c", &ws.to_string_lossy(), &file("idle.txt", KIRO_234_CONN_SCREEN)]).is_ok();
         if !ok {
             eprintln!("no tmux server — skipping");
             return;
         }
         super::super::adopt(&session, Some("rec-473d-test")).expect("adopt");
         let respawn = |cmd: String| {
-            std::process::Command::new("tmux").args(["respawn-pane", "-k", "-t", &format!("{session}:kd"), &cmd]).status().unwrap();
+            server.run(&["respawn-pane", "-k", "-t", &format!("{session}:kd"), &cmd]).unwrap();
             crate::test_wait::painted(&format!("{session}:kd"), std::path::Path::new(cmd.trim_start_matches("cat ").trim_end_matches("; cat")));
         };
         let sends = || tm::recent_events(&session, 0).into_iter().filter(|e| e.text.starts_with("auto-continue 1/4")).count();
@@ -3839,6 +3839,8 @@ mod tests {
     /// confirmation it is the same incident: zero further sends.
     #[test]
     fn a_taller_window_re_exposing_an_older_error_is_no_new_failure() {
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "rec-a_taller_windo");
         use super::super::telemetry as tm;
         super::super::tests::use_test_store();
         let mut scratch = crate::tmux::Scratch::new("rec-473g");
@@ -3850,11 +3852,9 @@ mod tests {
         // An older high-traffic error with its Request ID, then the R2 screen.
         let f = ws.join("screen.txt");
         std::fs::write(&f, format!("{KIRO_228_WIDE}\n{KIRO_234_CONN_SCREEN}")).unwrap();
-        let ok = std::process::Command::new("tmux")
-            // No echo: our `continue` must not repaint the screen, so the same
-            // old error stays the newest block once the window grows.
-            .args(["new-session", "-d", "-x", "80", "-y", "30", "-s", &session, "-n", "kg", "-c", &ws.to_string_lossy(), &format!("stty -echo; cat {}; sleep 100000", f.display())])
-            .status().map(|s| s.success()).unwrap_or(false);
+        // No echo: our `continue` must not repaint the screen, so the same
+        // old error stays the newest block once the window grows.
+        let ok = server.run(&["new-session", "-d", "-x", "80", "-y", "30", "-s", &session, "-n", "kg", "-c", &ws.to_string_lossy(), &format!("stty -echo; cat {}; sleep 100000", f.display())]).is_ok();
         if !ok {
             eprintln!("no tmux server — skipping");
             return;
@@ -3873,7 +3873,7 @@ mod tests {
         tm::record_tool(&session, "kg", "execute_bash", "ls");
         check_once();
         assert_eq!(incident_confirmed_for_test(&session, "kg"), Some(true));
-        std::process::Command::new("tmux").args(["resize-window", "-t", &target, "-y", "60"]).status().unwrap();
+        server.run(&["resize-window", "-t", &target, "-y", "60"]).unwrap();
         crate::test_wait::until("the 60-row capture shows the older Request ID", std::time::Duration::from_secs(10), || visible().contains(older));
         let grown = visible();
         let reading = reading_within("kiro", &grown, 400).expect("still an error screen");
@@ -4031,6 +4031,8 @@ mod tests {
     /// said; a tool call after the send confirms it, said once.
     #[test]
     fn a_pre_send_tool_fact_confirms_nothing_through_check_once() {
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "rec-a_pre_send_too");
         use super::super::telemetry as tm;
         super::super::tests::use_test_store();
         let mut scratch = crate::tmux::Scratch::new("rec-473f");
@@ -4041,9 +4043,7 @@ mod tests {
         std::fs::write(home.join("launch.json"), serde_json::json!({ "backend": "kiro", "cmd": "kiro", "team": "" }).to_string()).unwrap();
         let idle = ws.join("idle.txt");
         std::fs::write(&idle, KIRO_234_CONN_SCREEN).unwrap();
-        let ok = std::process::Command::new("tmux")
-            .args(["new-session", "-d", "-x", "80", "-y", "40", "-s", &session, "-n", "kf", "-c", &ws.to_string_lossy(), &format!("cat {}; cat", idle.display())])
-            .status().map(|s| s.success()).unwrap_or(false);
+        let ok = server.run(&["new-session", "-d", "-x", "80", "-y", "40", "-s", &session, "-n", "kf", "-c", &ws.to_string_lossy(), &format!("cat {}; cat", idle.display())]).is_ok();
         if !ok {
             eprintln!("no tmux server — skipping");
             return;

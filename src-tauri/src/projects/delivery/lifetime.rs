@@ -268,6 +268,8 @@ mod tests {
     struct Lifetime {
         scratch: crate::tmux::Scratch,
         s: String,
+        /// The test's private server, named on this rig's own tmux calls.
+        socket: String,
     }
     const STAND_IN: &str = "bash -c 'exec -a kiro-cli cat'";
     /// The stand-in has exec'd in the session's dev pane (board #142: a fixed 200 ms stood for it).
@@ -278,10 +280,10 @@ mod tests {
         });
     }
     impl Lifetime {
-        fn new(tag: &str) -> Option<Self> {
-            Self::with_mode(tag, "queue")
+        fn new(server: &crate::tmux::test_support::PrivateTmux, tag: &str) -> Option<Self> {
+            Self::with_mode(server, tag, "queue")
         }
-        fn with_mode(tag: &str, mode: &str) -> Option<Self> {
+        fn with_mode(server: &crate::tmux::test_support::PrivateTmux, tag: &str, mode: &str) -> Option<Self> {
             let mut scratch = crate::tmux::Scratch::new(tag);
             let s = scratch.session("s");
             agent_with_recipe(&scratch, &s, "dev", "kiro", mode);
@@ -289,11 +291,11 @@ mod tests {
             crate::projects::exited::RUNNING_IN_TEST.with(|r| r.set(true));
             picker_hold::COMPOSER_IN_TEST.with(|c| c.set(true));
             let path = scratch.path();
-            if !std::process::Command::new("tmux").args(["new-session", "-d", "-s", &s, "-n", "keep", "-c", &path, "cat"]).status().is_ok_and(|st| st.success()) {
+            if server.run(&["new-session", "-d", "-s", &s, "-n", "keep", "-c", &path, "cat"]).is_err() {
                 eprintln!("no tmux server — skipping");
                 return None;
             }
-            let me = Lifetime { scratch, s };
+            let me = Lifetime { scratch, s, socket: server.socket().to_string() };
             me.window(None);
             Some(me)
         }
@@ -353,7 +355,9 @@ mod tests {
     /// never typed the old line, and the remove said why at once.
     #[test]
     fn a_line_held_for_a_removed_agent_never_reaches_a_same_name_replacement() {
-        let Some(t) = Lifetime::new("held-rm") else { return };
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "lt-a_line_held_fo");
+        let Some(t) = Lifetime::new(&server, "held-rm") else { return };
         t.hold("OLD-LINE-116");
         crate::projects::managed::agent_remove(&t.s, "dev").expect("removed");
         assert_eq!(held(&t.s, "dev"), 0, "dropped in the remove's own call");
@@ -371,7 +375,9 @@ mod tests {
     /// is another one; a row held before v40 (no lifetime) is typed as before.
     #[test]
     fn a_held_line_is_typed_only_into_the_lifetime_it_was_held_for() {
-        let Some(t) = Lifetime::new("held-life") else { return };
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "lt-a_held_line_is");
+        let Some(t) = Lifetime::new(&server, "held-life") else { return };
         let before = t.home().expect("a lifetime");
         t.hold("OLD-LIFE-116");
         assert_eq!(telemetry::held_rows(&t.s, "dev")[0].home.as_deref(), Some(before.as_str()), "stamped when held");
@@ -392,7 +398,9 @@ mod tests {
     /// pane resolves, its lifetime does not match, nothing is typed, said.
     #[test]
     fn an_immediate_line_paused_across_a_replacement_reaches_nobody() {
-        let Some(t) = Lifetime::new("imm-life") else { return };
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "lt-an_immediate_l");
+        let Some(t) = Lifetime::new(&server, "imm-life") else { return };
         let home = t.home().unwrap();
         let target = t.target();
         let (s, scratch_path, index) = (t.s.clone(), t.scratch.path(), t.index());
@@ -419,7 +427,9 @@ mod tests {
     /// with the old window; the new pane gets nothing.
     #[test]
     fn a_flush_paused_after_its_check_never_types_into_the_replacement() {
-        let Some(t) = Lifetime::new("flush-paused") else { return };
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "lt-a_flush_paused");
+        let Some(t) = Lifetime::new(&server, "flush-paused") else { return };
         t.hold("PAUSED-116");
         end(&t.s, "dev");
         let (s, scratch_path, index) = (t.s.clone(), t.scratch.path(), t.index());
@@ -449,7 +459,9 @@ mod tests {
     /// nothing.
     #[test]
     fn a_line_for_an_unreadable_lifetime_is_refused_never_held_unbound() {
-        let Some(t) = Lifetime::new("held-unchecked") else { return };
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "lt-a_line_for_an");
+        let Some(t) = Lifetime::new(&server, "held-unchecked") else { return };
         busy(&t.s, "dev");
         let target = t.target();
         t.unreadable(true);
@@ -472,8 +484,10 @@ mod tests {
     /// typed once. The queue control: the same through a queue flush.
     #[test]
     fn an_unreadable_lifetime_at_the_write_keeps_the_held_row_in_steer_and_queue() {
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "lt-an_unreadable");
         for mode in ["steer", "queue"] {
-            let Some(t) = Lifetime::with_mode(&format!("late-{mode}"), mode) else { return };
+            let Some(t) = Lifetime::with_mode(&server, &format!("late-{mode}"), mode) else { return };
             let home = t.home().unwrap();
             busy(&t.s, "dev");
             telemetry::record_held_for(&t.s, "dev", "[tmm chat 03:04] human: @dev LATE-116", 0, "", Some(&home)).unwrap();
@@ -511,7 +525,9 @@ mod tests {
     /// server, pane and process. Typed once; nothing kept; nothing said.
     #[test]
     fn a_steer_flush_writes_under_its_one_observation_once() {
-        let Some(t) = Lifetime::with_mode("post-steer", "steer") else { return };
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "lt-a_steer_flush");
+        let Some(t) = Lifetime::with_mode(&server, "post-steer", "steer") else { return };
         let home = t.home().unwrap();
         busy(&t.s, "dev");
         telemetry::record_held_for(&t.s, "dev", "[tmm chat 03:05] human: @dev BOUND-116", 0, "", Some(&home)).unwrap();
@@ -595,8 +611,10 @@ mod tests {
     /// again: not into the new process, not after the turn ends.
     #[test]
     fn a_held_steer_line_refused_after_its_retire_is_said_once_and_never_retyped() {
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "lt-a_held_steer_l");
         for at in ["text", "enter"] {
-            let Some(t) = Lifetime::with_mode(&format!("steer-retired-{at}"), "steer") else { return };
+            let Some(t) = Lifetime::with_mode(&server, &format!("steer-retired-{at}"), "steer") else { return };
             let (pane, run, log) = logging_stand_in(&t);
             let home = t.home().unwrap();
             busy(&t.s, "dev");
@@ -637,7 +655,7 @@ mod tests {
     /// NEW server whose `dev` pane gets the same `%N`; the write resumes. The
     /// new pane runs a stand-in that prints every byte it reads
     /// (`key:<od -c>`), so even a lone Enter shows.
-    fn replace_server(s: &str, path: &str) {
+    fn replace_server(s: &str, path: &str, socket: &str) {
         let before = crate::tmux::server_incarnation().ok();
         let old_home = crate::projects::asks::home_id(s, "dev").ok().flatten();
         let old_pane = crate::tmux::run_tmux(&["display-message", "-p", "-t", &format!("={s}:dev"), "#{pane_id}"]).unwrap_or_default();
@@ -653,7 +671,7 @@ mod tests {
         std::fs::write(home.join("launch.json"), serde_json::json!({ "backend": "kiro", "input_mode": "queue", "cmd": "x" }).to_string()).unwrap();
         let keys = std::path::Path::new(path).join("keys117.sh");
         std::fs::write(&keys, "stty raw -echo\nwhile :; do k=$(dd bs=1 count=1 2>/dev/null | od -An -c | tr -d ' '); printf 'key:%s\\r\\n' \"$k\"; done\n").unwrap();
-        assert!(std::process::Command::new("tmux").args(["new-session", "-d", "-s", s, "-n", "keep", "-c", path, "cat"]).status().is_ok_and(|st| st.success()));
+        assert!(crate::tmux::run_tmux_on(Some(socket), &["new-session", "-d", "-s", s, "-n", "keep", "-c", path, "cat"]).is_ok());
         crate::tmux::run_tmux(&["new-window", "-d", "-t", &format!("={s}:"), "-n", "dev", "-c", path, &format!("bash -c 'exec -a kiro-cli bash {}'", keys.display())]).unwrap();
         reading(&format!("={s}:dev"));
         let after = crate::tmux::server_incarnation().ok();
@@ -670,13 +688,15 @@ mod tests {
 
     #[test]
     fn a_line_paused_after_its_check_never_reaches_a_new_servers_pane() {
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "lt-a_line_paused");
         let mut typed_into = Vec::new();
         for case in ["immediate", "held", "enter"] {
-            let Some(t) = Lifetime::new(&format!("srv-{case}")) else { return };
+            let Some(t) = Lifetime::new(&server, &format!("srv-{case}")) else { return };
             let home = t.home().unwrap();
             let target = t.target();
-            let (s, path) = (t.s.clone(), t.scratch.path());
-            let replace: Box<dyn FnOnce()> = Box::new(move || replace_server(&s, &path));
+            let (s, path, socket) = (t.s.clone(), t.scratch.path(), t.socket.clone());
+            let replace: Box<dyn FnOnce()> = Box::new(move || replace_server(&s, &path, &socket));
             let line = format!("[tmm chat 16:50] human: @dev SERVER-{case}-117");
             match case {
                 "immediate" => {
@@ -724,8 +744,10 @@ mod tests {
     /// once into any one process.
     #[test]
     fn a_write_refused_between_text_and_enter_reaches_the_new_process_once() {
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "lt-a_write_refuse");
         for mode in ["queue", "steer"] {
-            let Some(t) = Lifetime::with_mode(&format!("proc-{mode}"), mode) else { return };
+            let Some(t) = Lifetime::with_mode(&server, &format!("proc-{mode}"), mode) else { return };
             let (pane, run, log) = logging_stand_in(&t);
             let home = t.home().unwrap();
             let old = crate::tmux::pane_format(&pane, "#{pane_pid}").unwrap();
@@ -764,7 +786,9 @@ mod tests {
     /// held line is kept and typed once too.
     #[test]
     fn a_restart_and_a_rename_keep_the_lifetime_and_get_their_line_once() {
-        let Some(t) = Lifetime::new("restart-life") else { return };
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "lt-a_restart_and");
+        let Some(t) = Lifetime::new(&server, "restart-life") else { return };
         let home = t.home().unwrap();
         t.hold("RESTARTED-116");
         let index = t.index();

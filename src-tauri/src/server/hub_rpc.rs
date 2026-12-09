@@ -3659,6 +3659,8 @@ mod tests {
     /// process). Every window is `cat`, so a pane shows what was typed.
     #[test]
     fn a_join_is_typed_to_the_teams_current_members_only() {
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "hub-a_join_is_type");
         crate::projects::tests::use_test_store();
         let tag = uuid::Uuid::new_v4().simple().to_string()[..8].to_string();
         let session = format!("tmm-join-{tag}");
@@ -3670,17 +3672,15 @@ mod tests {
             let recipe = serde_json::json!({ "backend": "kiro", "cmd": format!("kiro-cli chat --agent {name}"), "team": team, "member": member });
             std::fs::write(home.join("launch.json"), recipe.to_string()).unwrap();
         }
-        let created = std::process::Command::new("tmux")
-            .args(["new-session", "-d", "-s", &session, "-n", "lead", "-c", &ws.to_string_lossy(), "cat"])
-            .status().map(|s| s.success()).unwrap_or(false);
+        let created = server.run(&["new-session", "-d", "-s", &session, "-n", "lead", "-c", &ws.to_string_lossy(), "cat"]).is_ok();
         if !created {
             eprintln!("no tmux server — skipping");
             let _ = std::fs::remove_dir_all(&ws);
             return;
         }
-        let _cleanup = KillOnDrop(session.clone(), ws.clone());
+        let _cleanup = Cleanup(ws.clone());
         for (name, _, _) in &windows[1..] {
-            assert!(std::process::Command::new("tmux").args(["new-window", "-d", "-t", &format!("={session}:"), "-n", name, "-c", &ws.to_string_lossy(), "cat"]).status().unwrap().success());
+            assert!(server.run(&["new-window", "-d", "-t", &format!("={session}:"), "-n", name, "-c", &ws.to_string_lossy(), "cat"]).is_ok());
         }
         crate::projects::adopt(&session, Some("join-live-test")).expect("adopt project");
         let pid = |name: &str| crate::tmux::run_tmux(&["display-message", "-p", "-t", &format!("{session}:{name}"), "#{pane_pid}"]).unwrap_or_default();
@@ -3717,6 +3717,8 @@ mod tests {
     /// cannot be moved; a team not here is refused before anything changes.
     #[test]
     fn a_move_is_told_to_the_mover_and_both_teams_and_restarts_nobody() {
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "hub-a_move_is_told");
         crate::projects::tests::use_test_store();
         let tag = uuid::Uuid::new_v4().simple().to_string()[..8].to_string();
         let session = format!("tmm-move-{tag}");
@@ -3728,17 +3730,15 @@ mod tests {
             let recipe = serde_json::json!({ "backend": "kiro", "cmd": format!("kiro-cli chat --agent {name}"), "team": team, "member": member, "agent_def": name });
             std::fs::write(home.join("launch.json"), recipe.to_string()).unwrap();
         }
-        let created = std::process::Command::new("tmux")
-            .args(["new-session", "-d", "-s", &session, "-n", "lead", "-c", &ws.to_string_lossy(), "cat"])
-            .status().map(|s| s.success()).unwrap_or(false);
+        let created = server.run(&["new-session", "-d", "-s", &session, "-n", "lead", "-c", &ws.to_string_lossy(), "cat"]).is_ok();
         if !created {
             eprintln!("no tmux server — skipping");
             let _ = std::fs::remove_dir_all(&ws);
             return;
         }
-        let _cleanup = KillOnDrop(session.clone(), ws.clone());
+        let _cleanup = Cleanup(ws.clone());
         for (name, _, _) in &windows[1..] {
-            assert!(std::process::Command::new("tmux").args(["new-window", "-d", "-t", &format!("={session}:"), "-n", name, "-c", &ws.to_string_lossy(), "cat"]).status().unwrap().success());
+            assert!(server.run(&["new-window", "-d", "-t", &format!("={session}:"), "-n", name, "-c", &ws.to_string_lossy(), "cat"]).is_ok());
         }
         crate::projects::adopt(&session, Some("move-live-test")).expect("adopt project");
         let pid = |name: &str| crate::tmux::run_tmux(&["display-message", "-p", "-t", &format!("{session}:{name}"), "#{pane_pid}"]).unwrap_or_default();
@@ -3795,6 +3795,8 @@ mod tests {
     /// And one agent's announcements wait their turn.
     #[test]
     fn an_announcement_tells_the_difference_and_an_overtaken_move_says_nothing() {
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "hub-an_announcemen");
         crate::projects::tests::use_test_store();
         let tag = uuid::Uuid::new_v4().simple().to_string()[..8].to_string();
         let session = format!("tmm-mvrev-{tag}");
@@ -3806,17 +3808,15 @@ mod tests {
             let recipe = serde_json::json!({ "backend": "kiro", "cmd": format!("kiro-cli chat --agent {name}"), "team": team, "member": member, "agent_def": name });
             std::fs::write(home.join("launch.json"), recipe.to_string()).unwrap();
         }
-        let created = std::process::Command::new("tmux")
-            .args(["new-session", "-d", "-s", &session, "-n", "lead", "-c", &ws.to_string_lossy(), "cat"])
-            .status().map(|s| s.success()).unwrap_or(false);
+        let created = server.run(&["new-session", "-d", "-s", &session, "-n", "lead", "-c", &ws.to_string_lossy(), "cat"]).is_ok();
         if !created {
             eprintln!("no tmux server — skipping");
             let _ = std::fs::remove_dir_all(&ws);
             return;
         }
-        let _cleanup = KillOnDrop(session.clone(), ws.clone());
+        let _cleanup = Cleanup(ws.clone());
         for (name, _, _) in &windows[1..] {
-            assert!(std::process::Command::new("tmux").args(["new-window", "-d", "-t", &format!("={session}:"), "-n", name, "-c", &ws.to_string_lossy(), "cat"]).status().unwrap().success());
+            assert!(server.run(&["new-window", "-d", "-t", &format!("={session}:"), "-n", name, "-c", &ws.to_string_lossy(), "cat"]).is_ok());
         }
         crate::projects::adopt(&session, Some("mvrev-live-test")).expect("adopt project");
         let pane = |name: &str| crate::tmux::capture_pane_plain(&format!("{session}:{name}"), Some(0)).unwrap_or_default();
@@ -5111,6 +5111,8 @@ mod tests {
     /// runs is `stopped`; one it never declared is `unknown`.
     #[test]
     fn a_live_pane_that_refuses_is_not_offline_but_a_stopped_slot_is() {
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "hub-a_live_pane_th");
         crate::projects::tests::use_test_store();
         let tag = uuid::Uuid::new_v4().simple().to_string()[..8].to_string();
         let session = format!("tmm-offl-{tag}");
@@ -5121,17 +5123,13 @@ mod tests {
             std::fs::create_dir_all(&home).unwrap();
             std::fs::write(home.join("launch.json"), &recipe).unwrap();
         }
-        let created = std::process::Command::new("tmux")
-            .args(["new-session", "-d", "-s", &session, "-n", "dev", "-c", &ws.to_string_lossy(), "cat"])
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
+        let created = server.run(&["new-session", "-d", "-s", &session, "-n", "dev", "-c", &ws.to_string_lossy(), "cat"]).is_ok();
         if !created {
             eprintln!("no tmux server — skipping");
             let _ = std::fs::remove_dir_all(&ws);
             return;
         }
-        let _cleanup = KillOnDrop(session.clone(), ws.clone());
+        let _cleanup = Cleanup(ws.clone());
         crate::projects::adopt(&session, Some("offline-live-test")).expect("adopt project");
         let target = format!("{session}:dev");
         let post = |body: &str| {
@@ -5221,6 +5219,8 @@ mod tests {
 
     #[test]
     fn every_addressing_door_resolves_old_current_and_physical_names() {
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "hub-every_addressi");
         crate::projects::tests::use_test_store();
         let tag = uuid::Uuid::new_v4().simple().to_string()[..8].to_string();
         let session = format!("tmm-label-{tag}");
@@ -5231,13 +5231,13 @@ mod tests {
             std::fs::create_dir_all(&home).unwrap();
             std::fs::write(home.join("launch.json"), &recipe).unwrap();
         }
-        let tmux = |args: &[&str]| std::process::Command::new("tmux").args(args).status().map(|s| s.success()).unwrap_or(false);
+        let tmux = |args: &[&str]| server.run(args).is_ok();
         if !tmux(&["new-session", "-d", "-s", &session, "-n", "dev", "-c", &ws.to_string_lossy(), "cat"]) {
             eprintln!("no tmux server — skipping");
             let _ = std::fs::remove_dir_all(&ws);
             return;
         }
-        let _cleanup = KillOnDrop(session.clone(), ws.clone());
+        let _cleanup = Cleanup(ws.clone());
         assert!(tmux(&["new-window", "-d", "-t", &session, "-n", "lead", "-c", &ws.to_string_lossy(), "cat"]));
         crate::projects::adopt(&session, Some("label-doors-test")).expect("adopt project");
         let call = |method: &str, params: serde_json::Value| {
@@ -5589,55 +5589,38 @@ mod tests {
         assert!(!delivered_chat_line("human", "@solo decide", None).text.contains("[tmm team context"));
     }
 
-    /// Kills the test session and removes its workspace when dropped, so a
-    /// test that fails part-way leaves no live session for the server on the
-    /// same tmux to adopt as a project (2026-09-27, the #250 negative controls).
-    struct KillOnDrop(String, std::path::PathBuf);
-    impl Drop for KillOnDrop {
+    /// Removes the test's workspace when dropped; its session ends with the
+    /// test's private server (board #229), so a test that fails part-way
+    /// leaves no live session for the server on the same tmux to adopt as a
+    /// project (2026-09-27, the #250 negative controls).
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
         fn drop(&mut self) {
-            let _ = std::process::Command::new("tmux").args(["kill-session", "-t", &format!("={}", self.0)]).stderr(std::process::Stdio::null()).status();
-            let _ = std::fs::remove_dir_all(&self.1);
+            let _ = std::fs::remove_dir_all(&self.0);
         }
     }
 
     /// Board #42 (orchestrator 13:03): the guard is what tears a session
     /// down, so an assertion that fails part-way still leaves nothing on the
     /// tmux server. The 11:59 leak came from a trailing `kill-session` that a
-    /// panic skipped.
+    /// panic skipped. Since #229 that guard is the private server's own drop.
     #[test]
     fn a_test_that_panics_part_way_leaves_no_session_behind() {
+        use crate::tmux::{run_tmux_on, test_support::PrivateServer};
         let session = format!("tmm-guard-pin-{}", uuid::Uuid::new_v4());
         let ws = crate::config::test_scratch("tmm-guard-pin-ws");
-        let created = std::process::Command::new("tmux")
-            .args(["new-session", "-d", "-s", &session, "-c", &ws.to_string_lossy(), "cat"])
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
-        if !created {
-            eprintln!("no tmux server — skipping");
-            let _ = std::fs::remove_dir_all(&ws);
-            return;
-        }
-        // Owns the session from its creation (#61 R1), so a failing check
-        // below cannot leave it behind; the guard under test is the one inside
-        // the unwind, and this one only drops after the assertions.
-        let _owner = KillOnDrop(session.clone(), ws.clone());
-        let alive = |name: &str| {
-            std::process::Command::new("tmux")
-                .args(["has-session", "-t", &format!("={name}")])
-                .stderr(std::process::Stdio::null())
-                .status()
-                .map(|s| s.success())
-                .unwrap_or(false)
-        };
-        assert!(alive(&session), "the session exists before the panic");
-        let (name, dir) = (session.clone(), ws.clone());
-        let outcome = std::panic::catch_unwind(move || {
-            let _teardown = KillOnDrop(name, dir);
+        let socket = std::sync::Mutex::new(String::new());
+        let alive = |sock: &str| run_tmux_on(Some(sock), &["has-session", "-t", &format!("={session}")]).is_ok();
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let server = PrivateServer::new("guard-pin");
+            let _teardown = Cleanup(ws.clone());
+            *socket.lock().unwrap() = server.socket.clone();
+            server.run(&["new-session", "-d", "-s", &session, "-c", &ws.to_string_lossy(), "cat"]).expect("the private server starts");
+            assert!(alive(&server.socket), "the session exists before the panic");
             panic!("an assertion failing part-way");
-        });
+        }));
         assert!(outcome.is_err(), "the body did panic");
-        assert!(!alive(&session), "the panic still tore the session down");
+        assert!(!alive(&socket.lock().unwrap()), "the panic still tore the session down");
         assert!(!ws.exists(), "and its workspace");
     }
 
@@ -5648,6 +5631,8 @@ mod tests {
     /// paste failed or landed in the other pane.
     #[test]
     fn concurrent_multiline_mentions_to_two_panes_each_arrive_whole() {
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "hub-concurrent_mul");
         crate::projects::tests::use_test_store();
         let session = format!("tmm-paste-hub-{}", uuid::Uuid::new_v4());
         let ws = crate::config::test_scratch("tmm-paste-hub-ws");
@@ -5660,11 +5645,7 @@ mod tests {
             )
             .unwrap();
         }
-        let created = std::process::Command::new("tmux")
-            .args(["new-session", "-d", "-s", &session, "-n", "lead", "-c", &ws.to_string_lossy(), "cat"])
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
+        let created = server.run(&["new-session", "-d", "-s", &session, "-n", "lead", "-c", &ws.to_string_lossy(), "cat"]).is_ok();
         if !created {
             eprintln!("no tmux server — skipping");
             let _ = std::fs::remove_dir_all(&ws);
@@ -5672,11 +5653,8 @@ mod tests {
         }
         // The session exists from here on: guard it before any later step
         // can panic (validator, #251 — a failed new-window used to leak it).
-        let _cleanup = KillOnDrop(session.clone(), ws.clone());
-        std::process::Command::new("tmux")
-            .args(["new-window", "-d", "-t", &session, "-n", "solo", "-c", &ws.to_string_lossy(), "cat"])
-            .status()
-            .unwrap();
+        let _cleanup = Cleanup(ws.clone());
+        server.run(&["new-window", "-d", "-t", &session, "-n", "solo", "-c", &ws.to_string_lossy(), "cat"]).unwrap();
         crate::projects::adopt(&session, Some("paste-hub-test")).expect("adopt project");
         let posts: Vec<_> = ["lead", "solo"]
             .into_iter()
@@ -5723,6 +5701,8 @@ mod tests {
     /// typed by `send_command` directly with `@` (no guard), is picked.
     #[test]
     fn a_kiro_delivery_types_no_at_so_its_file_picker_never_takes_the_enter() {
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "hub-a_kiro_deliver");
         crate::projects::tests::use_test_store();
         let session = format!("tmm-picker-{}", uuid::Uuid::new_v4());
         let ws = crate::config::test_scratch("tmm-picker-ws");
@@ -5766,17 +5746,13 @@ while True:
     if c == b'@' and at is None: at = time.time()
 ").unwrap();
         let run = format!("bash -c 'exec -a kiro-cli python3 {}'", fake.display());
-        let created = std::process::Command::new("tmux")
-            .args(["new-session", "-d", "-x", "200", "-y", "50", "-s", &session, "-n", "engineer", "-c", &ws.to_string_lossy(), &run])
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
+        let created = server.run(&["new-session", "-d", "-x", "200", "-y", "50", "-s", &session, "-n", "engineer", "-c", &ws.to_string_lossy(), &run]).is_ok();
         if !created {
             eprintln!("no tmux server — skipping");
             let _ = std::fs::remove_dir_all(&ws);
             return;
         }
-        let _cleanup = KillOnDrop(session.clone(), ws.clone());
+        let _cleanup = Cleanup(ws.clone());
         crate::projects::adopt(&session, Some("picker-test")).expect("adopt project");
         let target = format!("{session}:engineer");
         let screen = || crate::tmux::capture_pane_plain(&target, Some(200)).unwrap_or_default();
@@ -5840,6 +5816,8 @@ while True:
     /// `send_command` with `@` is completed.
     #[test]
     fn an_omp_delivery_types_no_at_so_its_file_completion_never_takes_the_enter() {
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "hub-an_omp_deliver");
         crate::projects::tests::use_test_store();
         let session = format!("tmm-ompat-{}", uuid::Uuid::new_v4());
         let ws = crate::config::test_scratch("tmm-ompat-ws");
@@ -5878,17 +5856,13 @@ while True:
     buf += c
 ").unwrap();
         let run = format!("bash -c 'exec -a omp python3 {}'", fake.display());
-        let created = std::process::Command::new("tmux")
-            .args(["new-session", "-d", "-x", "200", "-y", "50", "-s", &session, "-n", "dev", "-c", &ws.to_string_lossy(), &run])
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
+        let created = server.run(&["new-session", "-d", "-x", "200", "-y", "50", "-s", &session, "-n", "dev", "-c", &ws.to_string_lossy(), &run]).is_ok();
         if !created {
             eprintln!("no tmux server — skipping");
             let _ = std::fs::remove_dir_all(&ws);
             return;
         }
-        let _cleanup = KillOnDrop(session.clone(), ws.clone());
+        let _cleanup = Cleanup(ws.clone());
         crate::projects::adopt(&session, Some("omp-at-test")).expect("adopt project");
         let target = format!("{session}:dev");
         let screen = || crate::tmux::capture_pane_plain(&target, Some(200)).unwrap_or_default();
@@ -5932,6 +5906,8 @@ while True:
     /// target pane.
     #[test]
     fn the_sending_agent_is_told_once_but_not_a_self_wake_or_a_human() {
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "hub-the_sending_ag");
         crate::projects::tests::use_test_store();
         let session = format!("tmm-unconf-{}", uuid::Uuid::new_v4());
         let ws = crate::config::test_scratch("tmm-unconf-ws");
@@ -5940,19 +5916,15 @@ while True:
             std::fs::create_dir_all(&home).unwrap();
             std::fs::write(home.join("launch.json"), serde_json::json!({ "backend": "kiro", "cmd": format!("kiro-cli chat --agent {name}"), "team": "" }).to_string()).unwrap();
         }
-        let created = std::process::Command::new("tmux")
-            .args(["new-session", "-d", "-s", &session, "-n", "lead", "-c", &ws.to_string_lossy(), "cat"])
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
+        let created = server.run(&["new-session", "-d", "-s", &session, "-n", "lead", "-c", &ws.to_string_lossy(), "cat"]).is_ok();
         if !created {
             eprintln!("no tmux server — skipping");
             let _ = std::fs::remove_dir_all(&ws);
             return;
         }
-        let _cleanup = KillOnDrop(session.clone(), ws.clone());
+        let _cleanup = Cleanup(ws.clone());
         for name in ["dev", "qa", "engineer"] {
-            std::process::Command::new("tmux").args(["new-window", "-d", "-t", &session, "-n", name, "-c", &ws.to_string_lossy(), "cat"]).status().unwrap();
+            server.run(&["new-window", "-d", "-t", &session, "-n", name, "-c", &ws.to_string_lossy(), "cat"]).unwrap();
         }
         crate::projects::adopt(&session, Some("unconf-test")).expect("adopt project");
         let call = |m: &str, params: serde_json::Value| handle_hub_request(&req(m, params), None);
@@ -6004,6 +5976,8 @@ while True:
     /// delivered as usual.
     #[test]
     fn a_mention_to_a_pane_in_copy_mode_warns_at_once_and_owes_nothing() {
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "hub-a_mention_to_a");
         crate::projects::tests::use_test_store();
         let session = format!("tmm-copymode-hub-{}", uuid::Uuid::new_v4());
         let ws = crate::config::test_scratch("tmm-copymode-hub-ws");
@@ -6016,11 +5990,7 @@ while True:
             )
             .unwrap();
         }
-        let created = std::process::Command::new("tmux")
-            .args(["new-session", "-d", "-s", &session, "-n", "lead", "-c", &ws.to_string_lossy(), "cat"])
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
+        let created = server.run(&["new-session", "-d", "-s", &session, "-n", "lead", "-c", &ws.to_string_lossy(), "cat"]).is_ok();
         if !created {
             eprintln!("no tmux server — skipping");
             let _ = std::fs::remove_dir_all(&ws);
@@ -6028,11 +5998,8 @@ while True:
         }
         // The session exists from here on: guard it before any later step
         // can panic (validator, #251 — a failed new-window used to leak it).
-        let _cleanup = KillOnDrop(session.clone(), ws.clone());
-        std::process::Command::new("tmux")
-            .args(["new-window", "-d", "-t", &session, "-n", "solo", "-c", &ws.to_string_lossy(), "cat"])
-            .status()
-            .unwrap();
+        let _cleanup = Cleanup(ws.clone());
+        server.run(&["new-window", "-d", "-t", &session, "-n", "solo", "-c", &ws.to_string_lossy(), "cat"]).unwrap();
         crate::projects::adopt(&session, Some("copymode-hub-test")).expect("adopt project");
         let lead = format!("{session}:lead");
         crate::tmux::run_tmux(&["copy-mode", "-t", &lead]).unwrap();
@@ -6070,23 +6037,21 @@ while True:
     /// with the hold gone, the same command is typed.
     #[test]
     fn a_command_into_a_window_a_restore_holds_is_refused() {
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "hub-a_command_into");
         crate::projects::tests::use_test_store();
         let session = format!("tmm-cmd-held-{}", uuid::Uuid::new_v4());
         let ws = crate::config::test_scratch("tmm-cmd-held-ws");
         let home = ws.join(".tmm/agents/lead");
         std::fs::create_dir_all(&home).unwrap();
         std::fs::write(home.join("launch.json"), serde_json::json!({ "backend": "kiro", "cmd": "kiro-cli chat --agent lead", "team": "" }).to_string()).unwrap();
-        let created = std::process::Command::new("tmux")
-            .args(["new-session", "-d", "-s", &session, "-n", "lead", "-c", &ws.to_string_lossy(), "cat"])
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
+        let created = server.run(&["new-session", "-d", "-s", &session, "-n", "lead", "-c", &ws.to_string_lossy(), "cat"]).is_ok();
         if !created {
             eprintln!("no tmux server — skipping");
             let _ = std::fs::remove_dir_all(&ws);
             return;
         }
-        let _cleanup = KillOnDrop(session.clone(), ws.clone());
+        let _cleanup = Cleanup(ws.clone());
         crate::projects::adopt(&session, Some("cmd-held-test")).expect("adopt project");
         let id = crate::projects::project_for_session(&session).unwrap().unwrap().id;
         let socket = crate::projects::restore::socket_key();
@@ -6140,25 +6105,23 @@ while True:
     /// and the new process gets neither the text nor the Enter.
     #[test]
     fn every_input_branch_types_a_released_slot_only_into_its_bound_pane() {
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "hub-every_input_br");
         crate::projects::tests::use_test_store();
         let session = format!("tmm-bound-{}", uuid::Uuid::new_v4());
         let ws = crate::config::test_scratch("tmm-bound-ws");
         let home = ws.join(".tmm/agents/lead");
         std::fs::create_dir_all(&home).unwrap();
         std::fs::write(home.join("launch.json"), serde_json::json!({ "backend": "claude", "cmd": "claude", "team": "" }).to_string()).unwrap();
-        let created = std::process::Command::new("tmux")
-            .args(["new-session", "-d", "-s", &session, "-n", "lead", "-c", &ws.to_string_lossy(), "cat"])
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
+        let created = server.run(&["new-session", "-d", "-s", &session, "-n", "lead", "-c", &ws.to_string_lossy(), "cat"]).is_ok();
         if !created {
             eprintln!("no tmux server — skipping");
             let _ = std::fs::remove_dir_all(&ws);
             return;
         }
-        let _cleanup = KillOnDrop(session.clone(), ws.clone());
+        let _cleanup = Cleanup(ws.clone());
         let elsewhere = format!("{session}-elsewhere");
-        let _cleanup2 = KillOnDrop(elsewhere.clone(), ws.clone());
+        let _cleanup2 = Cleanup(ws.clone());
         crate::tmux::run_tmux(&["new-window", "-d", "-t", &format!("={session}:"), "-n", "spare", "cat"]).unwrap();
         crate::projects::adopt(&session, Some("bound-test")).expect("adopt project");
         let id = crate::projects::project_for_session(&session).unwrap().unwrap().id;
@@ -6311,6 +6274,8 @@ while True:
     /// is posted only once the key went in.
     #[test]
     fn the_mode_toggle_and_the_interrupt_go_through_the_send_door() {
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "hub-the_mode_toggl");
         crate::projects::tests::use_test_store();
         let session = format!("tmm-door-{}", uuid::Uuid::new_v4());
         let ws = crate::config::test_scratch("tmm-door-ws");
@@ -6325,17 +6290,13 @@ while True:
         // argv[0] says kiro-cli: the pane reads as a kiro pane, as `exec -a`
         // makes it in the #260 detection fixture.
         let run = format!("bash -c 'exec -a kiro-cli bash {}'", keys.display());
-        let created = std::process::Command::new("tmux")
-            .args(["new-session", "-d", "-s", &session, "-n", "lead", "-c", &ws.to_string_lossy(), &run])
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
+        let created = server.run(&["new-session", "-d", "-s", &session, "-n", "lead", "-c", &ws.to_string_lossy(), &run]).is_ok();
         if !created {
             eprintln!("no tmux server — skipping");
             let _ = std::fs::remove_dir_all(&ws);
             return;
         }
-        let _cleanup = KillOnDrop(session.clone(), ws.clone());
+        let _cleanup = Cleanup(ws.clone());
         crate::projects::adopt(&session, Some("door-test")).expect("adopt project");
         let id = crate::projects::project_for_session(&session).unwrap().unwrap().id;
         let socket = crate::projects::restore::socket_key();
@@ -6484,6 +6445,8 @@ while True:
     /// at once, stays out of the held batch, and owns only its receipt row.
     #[test]
     fn a_command_to_a_busy_queue_mode_agent_is_typed_now_never_held() {
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "hub-a_command_to_a");
         crate::projects::tests::use_test_store();
         let session = format!("tmm-cmd-busy-{}", uuid::Uuid::new_v4());
         let ws = crate::config::test_scratch("tmm-cmd-busy-ws");
@@ -6494,17 +6457,13 @@ while True:
             serde_json::json!({ "backend": "kiro", "cmd": "kiro-cli chat --agent lead", "team": "", "input_mode": "queue" }).to_string(),
         )
         .unwrap();
-        let created = std::process::Command::new("tmux")
-            .args(["new-session", "-d", "-s", &session, "-n", "lead", "-c", &ws.to_string_lossy(), "cat"])
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
+        let created = server.run(&["new-session", "-d", "-s", &session, "-n", "lead", "-c", &ws.to_string_lossy(), "cat"]).is_ok();
         if !created {
             eprintln!("no tmux server — skipping");
             let _ = std::fs::remove_dir_all(&ws);
             return;
         }
-        let _cleanup = KillOnDrop(session.clone(), ws.clone());
+        let _cleanup = Cleanup(ws.clone());
         crate::projects::adopt(&session, Some("cmd-busy-test")).expect("adopt project");
         // A turn is open: lead is running, so chat lines are held (#257).
         crate::projects::telemetry::record_prompt(&session, "lead", "a long task");
@@ -6537,6 +6496,8 @@ while True:
     /// verbatim as before, and a kiro agent is untouched by all of it.
     #[test]
     fn a_dsh_agents_model_effort_and_new_are_run_by_the_app_not_typed() {
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "hub-a_dsh_agents_m");
         crate::projects::tests::use_test_store();
         let session = format!("tmm-cmd-dsh-{}", uuid::Uuid::new_v4());
         let ws = crate::config::test_scratch("tmm-cmd-dsh-ws");
@@ -6550,13 +6511,11 @@ while True:
         let kiro_home = ws.join(".tmm/agents/kirow");
         std::fs::create_dir_all(&kiro_home).unwrap();
         std::fs::write(kiro_home.join("launch.json"), serde_json::json!({ "backend": "kiro", "cmd": "kiro-cli chat --agent kirow", "team": "" }).to_string()).unwrap();
-        let created = std::process::Command::new("tmux")
-            .args(["new-session", "-d", "-s", &session, "-n", &name, "-c", &ws.to_string_lossy(), "cat"])
-            .status().map(|s| s.success()).unwrap_or(false)
-            && std::process::Command::new("tmux").args(["new-window", "-d", "-t", &session, "-n", "kirow", "-c", &ws.to_string_lossy(), "cat"]).status().map(|s| s.success()).unwrap_or(false);
+        let created = server.run(&["new-session", "-d", "-s", &session, "-n", &name, "-c", &ws.to_string_lossy(), "cat"]).is_ok()
+            && server.run(&["new-window", "-d", "-t", &session, "-n", "kirow", "-c", &ws.to_string_lossy(), "cat"]).is_ok();
         // Taken before the skip check (#61 review R2): new-window is chained into
         // `created`, so a session can exist even when `created` is false.
-        let _cleanup = KillOnDrop(session.clone(), ws.clone());
+        let _cleanup = Cleanup(ws.clone());
         if !created {
             eprintln!("no tmux server — skipping");
             let _ = std::fs::remove_dir_all(&ws);
@@ -6604,6 +6563,8 @@ while True:
     /// the window that was not run, and the success is not reported alone.
     #[test]
     fn an_all_command_that_one_window_could_not_apply_says_so() {
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "hub-an_all_command");
         if unsafe { libc::geteuid() } == 0 {
             eprintln!("skipped: root writes through a read-only directory");
             return;
@@ -6623,13 +6584,11 @@ while True:
             std::fs::write(home.join("launch.json"), serde_json::json!({ "backend": "dsh", "agent_def": n, "team": "" }).to_string()).unwrap();
         }
         let bad_profile = ws.join(".tmm/agents").join(&bad).join("dsh/profiles/tmm");
-        let created = std::process::Command::new("tmux")
-            .args(["new-session", "-d", "-s", &session, "-n", &good, "-c", &ws.to_string_lossy(), "cat"])
-            .status().map(|s| s.success()).unwrap_or(false)
-            && std::process::Command::new("tmux").args(["new-window", "-d", "-t", &session, "-n", &bad, "-c", &ws.to_string_lossy(), "cat"]).status().map(|s| s.success()).unwrap_or(false);
+        let created = server.run(&["new-session", "-d", "-s", &session, "-n", &good, "-c", &ws.to_string_lossy(), "cat"]).is_ok()
+            && server.run(&["new-window", "-d", "-t", &session, "-n", &bad, "-c", &ws.to_string_lossy(), "cat"]).is_ok();
         // Taken before the skip check (#61 review R2): new-window is chained into
         // `created`, so a session can exist even when `created` is false.
-        let _cleanup = KillOnDrop(session.clone(), ws.clone());
+        let _cleanup = Cleanup(ws.clone());
         if !created {
             eprintln!("no tmux server — skipping");
             let _ = std::fs::remove_dir_all(&ws);
@@ -6656,6 +6615,8 @@ while True:
     /// call (no `from`) still records as the human.
     #[test]
     fn an_agents_command_names_it_skips_it_and_is_refused_to_itself() {
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "hub-an_agents_comm");
         crate::projects::tests::use_test_store();
         let session = format!("tmm-cmd-from-{}", uuid::Uuid::new_v4());
         let ws = crate::config::test_scratch("tmm-cmd-from-ws");
@@ -6668,21 +6629,14 @@ while True:
             )
             .unwrap();
         }
-        let created = std::process::Command::new("tmux")
-            .args(["new-session", "-d", "-s", &session, "-n", "lead", "-c", &ws.to_string_lossy(), "cat"])
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
+        let created = server.run(&["new-session", "-d", "-s", &session, "-n", "lead", "-c", &ws.to_string_lossy(), "cat"]).is_ok();
         if !created {
             eprintln!("no tmux server — skipping");
             let _ = std::fs::remove_dir_all(&ws);
             return;
         }
-        let _cleanup = KillOnDrop(session.clone(), ws.clone());
-        std::process::Command::new("tmux")
-            .args(["new-window", "-d", "-t", &session, "-n", "dev", "-c", &ws.to_string_lossy(), "cat"])
-            .status()
-            .unwrap();
+        let _cleanup = Cleanup(ws.clone());
+        server.run(&["new-window", "-d", "-t", &session, "-n", "dev", "-c", &ws.to_string_lossy(), "cat"]).unwrap();
         crate::projects::adopt(&session, Some("cmd-from-test")).expect("adopt project");
         let call = |params: serde_json::Value| handle_hub_request(&req("hub_command", params), None);
         let one = call(serde_json::json!({ "session": session, "agent": "dev", "text": "/compact", "from": "lead" }));
@@ -6724,6 +6678,8 @@ while True:
     /// (dsh's `/model`) is refused for `when_idle`, never run behind a turn.
     #[test]
     fn a_when_idle_command_waits_for_the_turn_end_and_is_said_twice() {
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "hub-a_when_idle_co");
         crate::projects::tests::use_test_store();
         let session = format!("tmm-whenidle-{}", uuid::Uuid::new_v4());
         let ws = crate::config::test_scratch("tmm-whenidle-ws");
@@ -6732,17 +6688,15 @@ while True:
             std::fs::create_dir_all(&home).unwrap();
             std::fs::write(home.join("launch.json"), serde_json::json!({ "backend": backend, "cmd": format!("{backend} {name}"), "team": "" }).to_string()).unwrap();
         }
-        let created = std::process::Command::new("tmux")
-            .args(["new-session", "-d", "-s", &session, "-n", "lead", "-c", &ws.to_string_lossy(), "cat"])
-            .status().map(|s| s.success()).unwrap_or(false);
+        let created = server.run(&["new-session", "-d", "-s", &session, "-n", "lead", "-c", &ws.to_string_lossy(), "cat"]).is_ok();
         if !created {
             eprintln!("no tmux server — skipping");
             let _ = std::fs::remove_dir_all(&ws);
             return;
         }
-        let _cleanup = KillOnDrop(session.clone(), ws.clone());
+        let _cleanup = Cleanup(ws.clone());
         for name in ["dev", "ds"] {
-            std::process::Command::new("tmux").args(["new-window", "-d", "-t", &session, "-n", name, "-c", &ws.to_string_lossy(), "cat"]).status().unwrap();
+            server.run(&["new-window", "-d", "-t", &session, "-n", name, "-c", &ws.to_string_lossy(), "cat"]).unwrap();
         }
         crate::projects::adopt(&session, Some("whenidle-test")).expect("adopt project");
         let call = |params: serde_json::Value| handle_hub_request(&req("hub_command", params), None);
@@ -6782,6 +6736,8 @@ while True:
     /// fire of the same wake does nothing (claimed).
     #[test]
     fn a_fired_wake_reaches_its_own_sender_once() {
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "hub-a_fired_wake_r");
         crate::projects::tests::use_test_store();
         let session = format!("tmm-wake-{}", uuid::Uuid::new_v4());
         let ws = crate::config::test_scratch("tmm-wake-ws");
@@ -6794,21 +6750,14 @@ while True:
             )
             .unwrap();
         }
-        let created = std::process::Command::new("tmux")
-            .args(["new-session", "-d", "-s", &session, "-n", "dev", "-c", &ws.to_string_lossy(), "cat"])
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
+        let created = server.run(&["new-session", "-d", "-s", &session, "-n", "dev", "-c", &ws.to_string_lossy(), "cat"]).is_ok();
         if !created {
             eprintln!("no tmux server — skipping");
             let _ = std::fs::remove_dir_all(&ws);
             return;
         }
-        let _cleanup = KillOnDrop(session.clone(), ws.clone());
-        std::process::Command::new("tmux")
-            .args(["new-window", "-d", "-t", &session, "-n", "lead", "-c", &ws.to_string_lossy(), "cat"])
-            .status()
-            .unwrap();
+        let _cleanup = Cleanup(ws.clone());
+        server.run(&["new-window", "-d", "-t", &session, "-n", "lead", "-c", &ws.to_string_lossy(), "cat"]).unwrap();
         crate::projects::adopt(&session, Some("wake-test")).expect("adopt project");
         let control = handle_hub_request(&req("hub_post", serde_json::json!({ "session": session, "from": "dev", "body": "@dev note to self now" })), None);
         assert!(control.error.is_none(), "{:?}", control.error.map(|e| e.message));
@@ -6860,6 +6809,8 @@ while True:
     /// pane of the project's current session and room.
     #[test]
     fn a_wake_follows_two_renames_and_fires_once_into_the_real_pane() {
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "hub-a_wake_follows");
         crate::projects::tests::use_test_store();
         let tag = uuid::Uuid::new_v4().simple().to_string()[..8].to_string();
         let session = format!("tmm-wren-{tag}");
@@ -6867,20 +6818,16 @@ while True:
         let home = ws.join(".tmm/agents/dev");
         std::fs::create_dir_all(&home).unwrap();
         std::fs::write(home.join("launch.json"), serde_json::json!({ "backend": "kiro", "cmd": "kiro-cli chat --agent dev", "team": "" }).to_string()).unwrap();
-        let created = std::process::Command::new("tmux")
-            .args(["new-session", "-d", "-s", &session, "-n", "dev", "-c", &ws.to_string_lossy(), "cat"])
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
+        let created = server.run(&["new-session", "-d", "-s", &session, "-n", "dev", "-c", &ws.to_string_lossy(), "cat"]).is_ok();
         if !created {
             eprintln!("no tmux server — skipping");
             let _ = std::fs::remove_dir_all(&ws);
             return;
         }
         let (b, c) = (format!("tmm-wren-b-{tag}"), format!("tmm-wren-c-{tag}"));
-        let _cleanup = KillOnDrop(session.clone(), ws.clone());
-        let _cleanup_b = KillOnDrop(b.clone(), ws.clone());
-        let _cleanup_c = KillOnDrop(c.clone(), ws.clone());
+        let _cleanup = Cleanup(ws.clone());
+        let _cleanup_b = Cleanup(ws.clone());
+        let _cleanup_c = Cleanup(ws.clone());
         crate::projects::adopt(&session, Some("wake-rename-test")).expect("adopt project");
         let id = crate::projects::project_for_session(&session).unwrap().expect("tracked").id;
         let call = |m: &str, params: serde_json::Value| handle_hub_request(&req(m, params), None);
@@ -6926,6 +6873,8 @@ while True:
     /// RPC error — nothing ran, so there is no success to repeat — and warns.
     #[test]
     fn a_command_to_all_with_one_pane_in_copy_mode_warns_for_it_and_runs_the_rest() {
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "hub-a_command_to_a");
         crate::projects::tests::use_test_store();
         let session = format!("tmm-copymode-cmd-{}", uuid::Uuid::new_v4());
         let ws = crate::config::test_scratch("tmm-copymode-cmd-ws");
@@ -6938,11 +6887,7 @@ while True:
             )
             .unwrap();
         }
-        let created = std::process::Command::new("tmux")
-            .args(["new-session", "-d", "-s", &session, "-n", "lead", "-c", &ws.to_string_lossy(), "cat"])
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
+        let created = server.run(&["new-session", "-d", "-s", &session, "-n", "lead", "-c", &ws.to_string_lossy(), "cat"]).is_ok();
         if !created {
             eprintln!("no tmux server — skipping");
             let _ = std::fs::remove_dir_all(&ws);
@@ -6950,11 +6895,8 @@ while True:
         }
         // The session exists from here on: guard it before any later step
         // can panic (validator, #251 — a failed new-window used to leak it).
-        let _cleanup = KillOnDrop(session.clone(), ws.clone());
-        std::process::Command::new("tmux")
-            .args(["new-window", "-d", "-t", &session, "-n", "solo", "-c", &ws.to_string_lossy(), "cat"])
-            .status()
-            .unwrap();
+        let _cleanup = Cleanup(ws.clone());
+        server.run(&["new-window", "-d", "-t", &session, "-n", "solo", "-c", &ws.to_string_lossy(), "cat"]).unwrap();
         crate::projects::adopt(&session, Some("copymode-cmd-test")).expect("adopt project");
         let lead = format!("{session}:lead");
         crate::tmux::run_tmux(&["copy-mode", "-t", &lead]).unwrap();
@@ -6996,6 +6938,8 @@ while True:
     /// punctuation around a real address — reaches bob.
     #[test]
     fn an_in_word_at_delivers_to_nobody_but_a_bracketed_address_does() {
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "hub-an_in_word_at");
         crate::projects::tests::use_test_store();
         let session = format!("tmm-inword-{}", uuid::Uuid::new_v4());
         let ws = crate::config::test_scratch("tmm-inword-ws");
@@ -7006,17 +6950,13 @@ while True:
             serde_json::json!({ "backend": "kiro", "cmd": "kiro-cli chat --agent bob", "team": "" }).to_string(),
         )
         .unwrap();
-        let created = std::process::Command::new("tmux")
-            .args(["new-session", "-d", "-s", &session, "-n", "bob", "-c", &ws.to_string_lossy(), "cat"])
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
+        let created = server.run(&["new-session", "-d", "-s", &session, "-n", "bob", "-c", &ws.to_string_lossy(), "cat"]).is_ok();
         if !created {
             eprintln!("no tmux server — skipping");
             let _ = std::fs::remove_dir_all(&ws);
             return;
         }
-        let _cleanup = KillOnDrop(session.clone(), ws.clone());
+        let _cleanup = Cleanup(ws.clone());
         crate::projects::adopt(&session, Some("inword-test")).expect("adopt project");
         let post = |body: &str| {
             let r = handle_hub_request(&req("hub_post", serde_json::json!({ "session": session, "from": "human", "body": body })), None);
@@ -7037,6 +6977,8 @@ while True:
 
     #[test]
     fn mention_delivery_adds_context_only_to_the_team_member() {
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "hub-mention_delive");
         crate::projects::tests::use_test_store();
         // The guard exists before anything it cleans (#268/#269, validator
         // 12:38): every exit path, a panic included, kills and removes.
@@ -7057,22 +6999,15 @@ while True:
             )
             .unwrap();
         }
-        let created = std::process::Command::new("tmux")
-            .args([
+        let created = server.run(&[
                 "new-session", "-d", "-s", &session, "-n", "lead", "-c",
                 &ws.to_string_lossy(), "cat",
-            ])
-            .status()
-            .map(|status| status.success())
-            .unwrap_or(false);
+            ]).is_ok();
         if !created {
             eprintln!("no tmux server — skipping");
             return;
         }
-        std::process::Command::new("tmux")
-            .args(["new-window", "-d", "-t", &session, "-n", "solo", "-c", &ws.to_string_lossy(), "cat"])
-            .status()
-            .unwrap();
+        server.run(&["new-window", "-d", "-t", &session, "-n", "solo", "-c", &ws.to_string_lossy(), "cat"]).unwrap();
         crate::projects::adopt(&session, Some("team-context-test")).expect("adopt project");
         let room = project_room(&session).unwrap();
         // Room history BEFORE the current message — the catch-up the team
@@ -7131,6 +7066,8 @@ while True:
     /// cannot: the note actually reaches INPUT through `deliver_chat_line`.
     #[test]
     fn a_board_reply_is_persisted_and_typed_into_the_assignees_pane() {
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "hub-a_board_reply");
         crate::projects::tests::use_test_store();
         let session = format!("tmm-board-reply-{}", uuid::Uuid::new_v4());
         let ws = crate::config::test_scratch("tmm-board-reply-ws");
@@ -7141,21 +7078,17 @@ while True:
             r#"{"backend":"kiro","cmd":"kiro-cli chat --agent dev"}"#,
         )
         .unwrap();
-        let created = std::process::Command::new("tmux")
-            .args([
+        let created = server.run(&[
                 "new-session", "-d", "-s", &session, "-n", "dev", "-c",
                 &ws.to_string_lossy(), "cat",
-            ])
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
+            ]).is_ok();
         if !created {
             eprintln!("no tmux server — skipping");
             let _ = std::fs::remove_dir_all(&ws);
             return;
         }
         // Torn down on drop, also when an assertion fails part-way (board #61).
-        let _teardown = KillOnDrop(session.clone(), ws.clone());
+        let _teardown = Cleanup(ws.clone());
         crate::projects::adopt(&session, Some("board-reply-test")).expect("adopt test project");
         let issue_id = crate::projects::board_save(
             &session,
@@ -7192,24 +7125,22 @@ while True:
     /// both.
     #[test]
     fn each_reply_notice_names_the_exact_note_even_when_another_lands_first() {
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "hub-each_reply_not");
         crate::projects::tests::use_test_store();
         let session = format!("tmm-note-ref-{}", uuid::Uuid::new_v4());
         let ws = crate::config::test_scratch("tmm-note-ref-ws");
         let home = ws.join(".tmm/agents/dev");
         std::fs::create_dir_all(&home).unwrap();
         std::fs::write(home.join("launch.json"), r#"{"backend":"kiro","cmd":"kiro-cli chat --agent dev"}"#).unwrap();
-        let created = std::process::Command::new("tmux")
-            .args(["new-session", "-d", "-s", &session, "-n", "dev", "-c", &ws.to_string_lossy(), "cat"])
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
+        let created = server.run(&["new-session", "-d", "-s", &session, "-n", "dev", "-c", &ws.to_string_lossy(), "cat"]).is_ok();
         if !created {
             eprintln!("no tmux server — skipping");
             let _ = std::fs::remove_dir_all(&ws);
             return;
         }
         // Torn down on drop, also when an assertion fails part-way.
-        let _teardown = KillOnDrop(session.clone(), ws.clone());
+        let _teardown = Cleanup(ws.clone());
         crate::projects::adopt(&session, Some("note-ref-test")).expect("adopt test project");
         let id = crate::projects::board_save(&session, None, Some("Ref"), Some("b"), None, Some("dev"), "orchestrator").unwrap();
         for (who, body) in [("validator", "SHIP at abc123"), ("reviewer", "P1: the cap is silent")] {
@@ -7242,6 +7173,8 @@ while True:
     /// an issue its assignee also filed, one status change is ONE line.
     #[test]
     fn a_ship_reaches_each_party_with_each_meaning_exactly_once() {
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "hub-a_ship_reaches");
         crate::projects::tests::use_test_store();
         let session = format!("tmm-ship-once-{}", uuid::Uuid::new_v4());
         let ws = crate::config::test_scratch("tmm-ship-once-ws");
@@ -7250,22 +7183,15 @@ while True:
             std::fs::create_dir_all(&home).unwrap();
             std::fs::write(home.join("launch.json"), format!(r#"{{"backend":"kiro","cmd":"kiro-cli chat --agent {name}"}}"#)).unwrap();
         }
-        let created = std::process::Command::new("tmux")
-            .args(["new-session", "-d", "-s", &session, "-n", "dev", "-c", &ws.to_string_lossy(), "cat"])
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
+        let created = server.run(&["new-session", "-d", "-s", &session, "-n", "dev", "-c", &ws.to_string_lossy(), "cat"]).is_ok();
         if !created {
             eprintln!("no tmux server — skipping");
             let _ = std::fs::remove_dir_all(&ws);
             return;
         }
         // Torn down on drop, taken before any other step that can fail (#61).
-        let _teardown = KillOnDrop(session.clone(), ws.clone());
-        std::process::Command::new("tmux")
-            .args(["new-window", "-d", "-t", &session, "-n", "lead", "-c", &ws.to_string_lossy(), "cat"])
-            .status()
-            .unwrap();
+        let _teardown = Cleanup(ws.clone());
+        server.run(&["new-window", "-d", "-t", &session, "-n", "lead", "-c", &ws.to_string_lossy(), "cat"]).unwrap();
         crate::projects::adopt(&session, Some("ship-once-test")).expect("adopt test project");
         let call = |method: &str, params: serde_json::Value| {
             let r = handle_hub_request(&req(method, params), None);
@@ -7314,6 +7240,8 @@ while True:
     /// The flagless call is left exactly as it was.
     #[test]
     fn a_notified_note_announces_once_and_leaves_the_flagless_note_alone() {
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "hub-a_notified_not");
         crate::projects::tests::use_test_store();
         let session = format!("tmm-note-notify-{}", uuid::Uuid::new_v4());
         let ws = crate::config::test_scratch("tmm-note-notify-ws");
@@ -7327,11 +7255,7 @@ while True:
             )
             .unwrap();
         }
-        let created = std::process::Command::new("tmux")
-            .args(["new-session", "-d", "-s", &session, "-n", "dev", "-c", &ws.to_string_lossy(), "cat"])
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
+        let created = server.run(&["new-session", "-d", "-s", &session, "-n", "dev", "-c", &ws.to_string_lossy(), "cat"]).is_ok();
         if !created {
             eprintln!("no tmux server — skipping");
             let _ = std::fs::remove_dir_all(&ws);
@@ -7339,11 +7263,8 @@ while True:
         }
         // Torn down on drop, taken before any other step that can fail (board
         // #61: a trailing kill-session, then a failing new-window, left it).
-        let _teardown = KillOnDrop(session.clone(), ws.clone());
-        std::process::Command::new("tmux")
-            .args(["new-window", "-d", "-t", &session, "-n", "lead", "-c", &ws.to_string_lossy(), "cat"])
-            .status()
-            .unwrap();
+        let _teardown = Cleanup(ws.clone());
+        server.run(&["new-window", "-d", "-t", &session, "-n", "lead", "-c", &ws.to_string_lossy(), "cat"]).unwrap();
         crate::projects::adopt(&session, Some("note-notify-test")).expect("adopt test project");
         let id = crate::projects::board_save(&session, None, Some("Notify"), Some("b"), None, Some("dev"), "human").unwrap();
 
@@ -7431,6 +7352,8 @@ while True:
     }
     #[test]
     fn stopping_a_managed_agent_kills_the_window_and_says_so() {
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "hub-stopping_a_man");
         crate::projects::tests::use_test_store();
         let session = format!("tmm-stop-{}", std::process::id());
         let ws = crate::config::test_scratch("tmm-stop-ws");
@@ -7438,18 +7361,14 @@ while True:
         std::fs::write(ws.join(".tmm/agents/dev/launch.json"), "{}").unwrap();
         // Start it IN the workspace: `adopt` derives the project path from the
         // panes' cwd, so this is what makes managed_home resolve to <ws>/.tmm.
-        let created = std::process::Command::new("tmux")
-            .args(["new-session", "-d", "-s", &session, "-n", "dev", "-c",
-                   &ws.to_string_lossy(), "sleep 60"])
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
+        let created = server.run(&["new-session", "-d", "-s", &session, "-n", "dev", "-c",
+                   &ws.to_string_lossy(), "sleep 60"]).is_ok();
         if !created {
             eprintln!("no tmux server — skipping");
             return;
         }
         // Torn down on drop, also when an assertion fails part-way (board #61).
-        let _teardown = KillOnDrop(session.clone(), ws.clone());
+        let _teardown = Cleanup(ws.clone());
         // A project must claim the session for managed_home to resolve.
         let created_project = crate::projects::adopt(&session, Some("stop-test")).is_ok();
 
@@ -7494,6 +7413,8 @@ while True:
     /// records no extra end.
     #[test]
     fn a_restart_mid_turn_ends_the_turn_and_its_held_line_reaches_the_new_cli_once() {
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "hub-a_restart_mid");
         crate::projects::tests::use_test_store();
         let session = format!("tmm-restart-turn-{}", uuid::Uuid::new_v4());
         let ws = crate::config::test_scratch("tmm-restart-turn-ws");
@@ -7521,16 +7442,13 @@ while True:
         crate::projects::spawn::LaunchRecipe {
             backend: "codex", env: &[], cmd: &cmd, spawned_by: "", team: None, agent_def: "", member: "", from_member: "", input_mode: "queue",
         }.write(&home).unwrap();
-        let created = std::process::Command::new("tmux")
-            .args(["new-session", "-d", "-x", "200", "-y", "50", "-s", &session, "-n", "dev", "-c", &ws.to_string_lossy(), &format!("bash -c '{cmd}'")])
-            .status()
-            .is_ok_and(|s| s.success());
+        let created = server.run(&["new-session", "-d", "-x", "200", "-y", "50", "-s", &session, "-n", "dev", "-c", &ws.to_string_lossy(), &format!("bash -c '{cmd}'")]).is_ok();
         if !created {
             eprintln!("no tmux server — skipping");
             let _ = std::fs::remove_dir_all(&ws);
             return;
         }
-        let _cleanup = KillOnDrop(session.clone(), ws.clone());
+        let _cleanup = Cleanup(ws.clone());
         crate::tmux::new_named_window(&session, "keep", &ws.to_string_lossy()).unwrap();
         crate::projects::adopt(&session, Some("restart-turn-test")).expect("adopt project");
         let target = format!("{session}:dev");
@@ -7616,7 +7534,7 @@ while True:
     /// open, and a line from `lead` typed into it (claude: a row; kiro steer: a steered event).
     /// A running hub is registered so the restart's drain has an inbox to read.
     #[allow(clippy::type_complexity)]
-    fn restart_inflight_case(backend: &str, input_mode: &str, ready: &str, word: &str) -> Option<(String, std::path::PathBuf, Box<dyn Fn() -> Vec<String>>, RunningHub)> {
+    fn restart_inflight_case(server: &crate::tmux::test_support::PrivateTmux, backend: &str, input_mode: &str, ready: &str, word: &str) -> Option<(String, std::path::PathBuf, Box<dyn Fn() -> Vec<String>>, RunningHub)> {
         crate::projects::tests::use_test_store();
         crate::projects::telemetry::PERSIST_IN_TEST.with(|p| p.set(true));
         let session = format!("tmm-inflight-{}", uuid::Uuid::new_v4());
@@ -7642,10 +7560,7 @@ while True:
         crate::projects::spawn::LaunchRecipe {
             backend, env: &[], cmd: &cmd, spawned_by: "", team: None, agent_def: "", member: "", from_member: "", input_mode,
         }.write(&home).unwrap();
-        let created = std::process::Command::new("tmux")
-            .args(["new-session", "-d", "-x", "200", "-y", "50", "-s", &session, "-n", "dev", "-c", &ws.to_string_lossy(), &format!("bash -c '{cmd}'")])
-            .status()
-            .is_ok_and(|s| s.success());
+        let created = server.run(&["new-session", "-d", "-x", "200", "-y", "50", "-s", &session, "-n", "dev", "-c", &ws.to_string_lossy(), &format!("bash -c '{cmd}'")]).is_ok();
         if !created {
             eprintln!("no tmux server — skipping");
             let _ = std::fs::remove_dir_all(&ws);
@@ -7680,8 +7595,10 @@ while True:
     /// unconfirmed sweep has nothing left to say twice.
     #[test]
     fn a_busy_line_that_never_echoed_is_reported_once_and_never_retyped() {
-        let Some((session, ws, submits, _hub)) = restart_inflight_case("claude", "", "bypass permissions on", "CLAUDEWORD") else { return };
-        let _cleanup = KillOnDrop(session.clone(), ws);
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "hub-a_busy_line_th");
+        let Some((session, ws, submits, _hub)) = restart_inflight_case(&server, "claude", "", "bypass permissions on", "CLAUDEWORD") else { return };
+        let _cleanup = Cleanup(ws);
         let target = format!("{session}:dev");
         let ready = || crate::tmux::capture_pane_plain(&target, Some(200)).unwrap_or_default().contains("bypass permissions on");
         let lost = || rooms::history_page(&project_room(&session).unwrap(), None, 50)["messages"].as_array().unwrap().iter()
@@ -7722,8 +7639,10 @@ while True:
     /// never typed again. The fake echoes at queue time as 2.1.319 does.
     #[test]
     fn a_busy_claude_line_echoed_at_queue_time_is_reported_not_retyped_after_a_restart() {
-        let Some((session, ws, submits, _hub)) = restart_inflight_case("claude", "", "bypass permissions on", "QUEUEWORD") else { return };
-        let _cleanup = KillOnDrop(session.clone(), ws);
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "hub-a_busy_claude");
+        let Some((session, ws, submits, _hub)) = restart_inflight_case(&server, "claude", "", "bypass permissions on", "QUEUEWORD") else { return };
+        let _cleanup = Cleanup(ws);
         let typed = submits().into_iter().find(|l| l.contains("QUEUEWORD")).unwrap().trim_start_matches("SUBMIT:").trim_end().to_string();
         assert!(crate::projects::telemetry::record_prompt(&session, "dev", &typed), "the queue-time echo settles the row");
         assert!(crate::projects::telemetry::pending_receipts(&session, "dev").is_empty());
@@ -7749,8 +7668,10 @@ while True:
     /// never typed again.
     #[test]
     fn a_receipt_the_drain_keeps_makes_the_line_unknown_not_retyped() {
-        let Some((session, ws, submits, _hub)) = restart_inflight_case("claude", "", "bypass permissions on", "RETAINWORD") else { return };
-        let _cleanup = KillOnDrop(session.clone(), ws.clone());
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "hub-a_receipt_the");
+        let Some((session, ws, submits, _hub)) = restart_inflight_case(&server, "claude", "", "bypass permissions on", "RETAINWORD") else { return };
+        let _cleanup = Cleanup(ws.clone());
         let root = ws.join("notifications");
         let hub = crate::agent_notifications::AgentNotificationHub::load_at(root.clone());
         hub.register();
@@ -7791,11 +7712,13 @@ while True:
     /// and reported exactly once.
     #[test]
     fn a_receipt_the_drain_cannot_use_never_causes_a_retype_in_any_order() {
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "hub-a_receipt_the");
         let cases = ["a half-written receipt", "a mode-000 receipt", "an unlistable inbox", "no running hub", "loop_first", "refused_then_retry"];
         for (i, case) in cases.into_iter().enumerate() {
             let word = format!("ANYORDER{i}");
-            let Some((session, ws, submits, _hub)) = restart_inflight_case("claude", "", "bypass permissions on", &word) else { return };
-            let _cleanup = KillOnDrop(session.clone(), ws.clone());
+            let Some((session, ws, submits, _hub)) = restart_inflight_case(&server, "claude", "", "bypass permissions on", &word) else { return };
+            let _cleanup = Cleanup(ws.clone());
             struct Reset;
             impl Drop for Reset {
                 fn drop(&mut self) {
@@ -7850,9 +7773,11 @@ while True:
     /// (no-row) kiro case is the same: one saved record after the recovery.
     #[test]
     fn a_record_that_cannot_be_written_refuses_the_kill_and_the_next_restart_reports_once() {
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "hub-a_record_that");
         for (backend, mode, ready, word) in [("claude", "", "bypass permissions on", "FAILWORD"), ("kiro", "steer", "ask a question or describe a task", "FAILSTEER")] {
-            let Some((session, ws, submits, _hub)) = restart_inflight_case(backend, mode, ready, word) else { return };
-            let _cleanup = KillOnDrop(session.clone(), ws);
+            let Some((session, ws, submits, _hub)) = restart_inflight_case(&server, backend, mode, ready, word) else { return };
+            let _cleanup = Cleanup(ws);
             struct Reset;
             impl Drop for Reset {
                 fn drop(&mut self) {
@@ -7892,8 +7817,10 @@ while True:
     /// inside the killed turn it proves only "queued" (option A), so it is reported once.
     #[test]
     fn an_echo_still_in_the_inbox_at_a_restart_settles_its_row_first() {
-        let Some((session, ws, submits, _hub)) = restart_inflight_case("claude", "", "bypass permissions on", "DRAINWORD") else { return };
-        let _cleanup = KillOnDrop(session.clone(), ws.clone());
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "hub-an_echo_still");
+        let Some((session, ws, submits, _hub)) = restart_inflight_case(&server, "claude", "", "bypass permissions on", "DRAINWORD") else { return };
+        let _cleanup = Cleanup(ws.clone());
         let root = ws.join("notifications");
         let hub = crate::agent_notifications::AgentNotificationHub::load_at(root.clone());
         hub.register();
@@ -7933,8 +7860,10 @@ while True:
 
     #[test]
     fn a_line_steered_into_a_busy_kiro_is_reported_once_and_never_retyped_after_a_restart() {
-        let Some((session, ws, submits, _hub)) = restart_inflight_case("kiro", "steer", "ask a question or describe a task", "KAPPAWORD") else { return };
-        let _cleanup = KillOnDrop(session.clone(), ws.clone());
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "hub-a_line_steered");
+        let Some((session, ws, submits, _hub)) = restart_inflight_case(&server, "kiro", "steer", "ask a question or describe a task", "KAPPAWORD") else { return };
+        let _cleanup = Cleanup(ws.clone());
         // The sender is a live managed agent: it gets ONE notice in its own pane.
         let lead_home = ws.join(".tmm/agents/lead");
         std::fs::create_dir_all(&lead_home).unwrap();
@@ -7973,6 +7902,8 @@ while True:
     /// lines held; once the screen proves ready, the next trigger types them.
     #[test]
     fn a_restarted_window_that_never_shows_ready_is_typed_nothing() {
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "hub-a_restarted_wi");
         crate::projects::tests::use_test_store();
         let session = format!("tmm-never-ready-{}", uuid::Uuid::new_v4());
         let ws = crate::config::test_scratch("tmm-never-ready-ws");
@@ -7999,16 +7930,13 @@ while True:
         crate::projects::spawn::LaunchRecipe {
             backend: "codex", env: &[], cmd: &cmd, spawned_by: "", team: None, agent_def: "", member: "", from_member: "", input_mode: "queue",
         }.write(&home).unwrap();
-        let created = std::process::Command::new("tmux")
-            .args(["new-session", "-d", "-x", "200", "-y", "50", "-s", &session, "-n", "dev", "-c", &ws.to_string_lossy(), &format!("bash -c '{cmd}'")])
-            .status()
-            .is_ok_and(|s| s.success());
+        let created = server.run(&["new-session", "-d", "-x", "200", "-y", "50", "-s", &session, "-n", "dev", "-c", &ws.to_string_lossy(), &format!("bash -c '{cmd}'")]).is_ok();
         if !created {
             eprintln!("no tmux server — skipping");
             let _ = std::fs::remove_dir_all(&ws);
             return;
         }
-        let _cleanup = KillOnDrop(session.clone(), ws.clone());
+        let _cleanup = Cleanup(ws.clone());
         crate::tmux::new_named_window(&session, "keep", &ws.to_string_lossy()).unwrap();
         crate::projects::adopt(&session, Some("never-ready-test")).expect("adopt project");
         let target = format!("{session}:dev");
@@ -8050,10 +7978,11 @@ while True:
         session: String,
         ws: std::path::PathBuf,
         gate: std::path::PathBuf,
-        _cleanup: KillOnDrop,
+        socket: String,
+        _cleanup: Cleanup,
     }
     impl Booting {
-        fn new(tag: &str) -> Option<Booting> {
+        fn new(server: &crate::tmux::test_support::PrivateTmux, tag: &str) -> Option<Booting> {
             crate::projects::tests::use_test_store();
             let session = format!("tmm-{tag}-{}", uuid::Uuid::new_v4());
             let ws = crate::config::test_scratch(&format!("tmm-{tag}-ws"));
@@ -8078,14 +8007,12 @@ while True:
             crate::projects::spawn::LaunchRecipe {
                 backend: "codex", env: &[], cmd: &Self::cmd(&ws), spawned_by: "", team: None, agent_def: "", member: "", from_member: "", input_mode: "queue",
             }.write(&home).unwrap();
-            let created = std::process::Command::new("tmux")
-                .args(["new-session", "-d", "-x", "200", "-y", "50", "-s", &session, "-n", "keep", "-c", &ws.to_string_lossy(), "sleep 600"])
-                .status().is_ok_and(|s| s.success());
+            let created = server.run(&["new-session", "-d", "-x", "200", "-y", "50", "-s", &session, "-n", "keep", "-c", &ws.to_string_lossy(), "sleep 600"]).is_ok();
             if !created {
                 eprintln!("no tmux server — skipping");
                 return None;
             }
-            let b = Booting { session: session.clone(), ws: ws.clone(), gate, _cleanup: KillOnDrop(session.clone(), ws.clone()) };
+            let b = Booting { session: session.clone(), ws: ws.clone(), gate, socket: server.socket().to_string(), _cleanup: Cleanup(ws.clone()) };
             b.window(); // adopted with its agent slot, as a spawned agent is
             crate::projects::adopt(&session, Some(tag)).expect("adopt project");
             Some(b)
@@ -8093,10 +8020,9 @@ while True:
         fn cmd(ws: &std::path::Path) -> String { format!("exec -a codex python3 {}", ws.join("cli.py").display()) }
         /// A fresh window `dev` running the fake (a new pane).
         fn window(&self) {
-            let _ = std::process::Command::new("tmux").args(["kill-window", "-t", &format!("{}:dev", self.session)]).status();
-            assert!(std::process::Command::new("tmux")
-                .args(["new-window", "-d", "-t", &self.session, "-n", "dev", "-c", &self.ws.to_string_lossy(), &format!("bash -c '{}'", Self::cmd(&self.ws))])
-                .status().is_ok_and(|s| s.success()));
+            let on = |args: &[&str]| crate::tmux::run_tmux_on(Some(&self.socket), args);
+            let _ = crate::tmux::run_tmux_on(Some(&self.socket), &["kill-window", "-t", &format!("{}:dev", self.session)]);
+            assert!(on(&["new-window", "-d", "-t", &self.session, "-n", "dev", "-c", &self.ws.to_string_lossy(), &format!("bash -c '{}'", Self::cmd(&self.ws))]).is_ok());
         }
         fn ready(&self, on: bool) { if on { std::fs::write(&self.gate, "").unwrap() } else { let _ = std::fs::remove_file(&self.gate); } }
         fn screen(&self) -> String { crate::tmux::capture_pane_plain(&format!("{}:dev", self.session), Some(200)).unwrap_or_default() }
@@ -8117,8 +8043,10 @@ while True:
     /// none (codex→omp): no hold is written and an old one is retired, so a line is typed.
     #[test]
     fn a_start_onto_a_backend_without_a_ready_screen_holds_nothing_and_clears_an_old_hold() {
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "hub-a_start_onto_a");
         use crate::backends::Backend;
-        let Some(b) = Booting::new("to-omp") else { return };
+        let Some(b) = Booting::new(&server, "to-omp") else { return };
         b.ready(true);
         b.window();
         b.up();
@@ -8139,9 +8067,11 @@ while True:
     /// and the held line is typed once. No screen releases it, ready-looking or not.
     #[test]
     fn a_pi_start_is_released_by_its_own_session_start_only() {
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "hub-a_pi_start_is");
         use crate::backends::Backend;
         use crate::projects::delivery::Produced;
-        let Some(b) = Booting::new("pi-edge") else { return };
+        let Some(b) = Booting::new(&server, "pi-edge") else { return };
         let home = b.ws.join(".tmm/agents/dev");
         crate::projects::spawn::LaunchRecipe {
             backend: "pi", env: &[], cmd: &Booting::cmd(&b.ws), spawned_by: "", team: None, agent_def: "", member: "", from_member: "", input_mode: "queue",
@@ -8186,8 +8116,10 @@ while True:
     /// are one step. A is released between its watch's last poll and the effect: no line.
     #[test]
     fn a_pi_start_released_at_its_deadline_boundary_posts_nothing() {
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "hub-a_pi_start_rel");
         use crate::backends::Backend;
-        let Some(b) = Booting::new("pi-boundary") else { return };
+        let Some(b) = Booting::new(&server, "pi-boundary") else { return };
         let home = b.ws.join(".tmm/agents/dev");
         crate::projects::spawn::LaunchRecipe {
             backend: "pi", env: &[], cmd: &Booting::cmd(&b.ws), spawned_by: "", team: None, agent_def: "", member: "", from_member: "", input_mode: "queue",
@@ -8225,9 +8157,11 @@ while True:
     /// until B's own edge, and then once.
     #[test]
     fn a_restart_inside_a_pi_release_is_never_released_by_the_old_start() {
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "hub-a_restart_insi");
         use crate::backends::Backend;
         use crate::projects::delivery::Produced;
-        let Some(b) = Booting::new("pi-race") else { return };
+        let Some(b) = Booting::new(&server, "pi-race") else { return };
         let home = b.ws.join(".tmm/agents/dev");
         crate::projects::spawn::LaunchRecipe {
             backend: "pi", env: &[], cmd: &Booting::cmd(&b.ws), spawned_by: "", team: None, agent_def: "", member: "", from_member: "", input_mode: "queue",
@@ -8242,15 +8176,14 @@ while True:
         b.ready(true);
         // B, a restart, is started from inside A's critical section and must wait for it.
         let restart: std::sync::Arc<std::sync::Mutex<Option<std::thread::JoinHandle<Option<String>>>>> = Default::default();
-        let (session, ws, slot) = (b.session.clone(), b.ws.clone(), restart.clone());
+        let (session, ws, slot, socket) = (b.session.clone(), b.ws.clone(), restart.clone(), b.socket.clone());
         *crate::projects::delivery::AFTER_PANE_OBSERVED.lock().unwrap() = Some(Box::new(move || {
-            let (session, ws, at_lock) = (session.clone(), ws.clone(), crate::projects::delivery::REPLACE_AT_LOCK.load(std::sync::atomic::Ordering::SeqCst));
+            let (session, ws, socket, at_lock) = (session.clone(), ws.clone(), socket.clone(), crate::projects::delivery::REPLACE_AT_LOCK.load(std::sync::atomic::Ordering::SeqCst));
             *slot.lock().unwrap() = Some(std::thread::spawn(move || {
                 crate::projects::delivery::replace_cli(&session, "dev", Some(Backend::Pi), || {
-                    let _ = std::process::Command::new("tmux").args(["kill-window", "-t", &format!("{session}:dev")]).status();
-                    std::process::Command::new("tmux")
-                        .args(["new-window", "-d", "-t", &session, "-n", "dev", "-c", &ws.to_string_lossy(), &format!("bash -c '{}'", Booting::cmd(&ws))])
-                        .status().map(|_| ()).map_err(|e| e.to_string())
+                    let _ = crate::tmux::run_tmux_on(Some(&socket), &["kill-window", "-t", &format!("{session}:dev")]);
+                    crate::tmux::run_tmux_on(Some(&socket), &["new-window", "-d", "-t", &session, "-n", "dev", "-c", &ws.to_string_lossy(), &format!("bash -c '{}'", Booting::cmd(&ws))])
+                        .map(|_| ())
                 }).unwrap()
             }));
             crate::test_wait::until("B is at the window lock", std::time::Duration::from_secs(10), || crate::projects::delivery::REPLACE_AT_LOCK.load(std::sync::atomic::Ordering::SeqCst) > at_lock);
@@ -8282,9 +8215,11 @@ while True:
     /// may be retired.
     #[test]
     fn a_mark_written_during_a_pi_release_is_not_the_one_it_retires() {
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "hub-a_mark_written");
         use crate::backends::Backend;
         use crate::projects::delivery::Produced;
-        let Some(b) = Booting::new("pi-snap") else { return };
+        let Some(b) = Booting::new(&server, "pi-snap") else { return };
         let home = b.ws.join(".tmm/agents/dev");
         crate::projects::spawn::LaunchRecipe {
             backend: "pi", env: &[], cmd: &Booting::cmd(&b.ws), spawned_by: "", team: None, agent_def: "", member: "", from_member: "", input_mode: "queue",
@@ -8312,8 +8247,10 @@ while True:
     /// and B's own watch reports B once.
     #[test]
     fn a_pi_deadline_watch_speaks_only_for_its_own_start() {
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "hub-a_pi_deadline");
         use crate::backends::Backend;
-        let Some(b) = Booting::new("pi-watch") else { return };
+        let Some(b) = Booting::new(&server, "pi-watch") else { return };
         let home = b.ws.join(".tmm/agents/dev");
         crate::projects::spawn::LaunchRecipe {
             backend: "pi", env: &[], cmd: &Booting::cmd(&b.ws), spawned_by: "", team: None, agent_def: "", member: "", from_member: "", input_mode: "queue",
@@ -8348,8 +8285,10 @@ while True:
     /// while the new CLI is not ready is held, never typed into whatever the pane shows.
     #[test]
     fn a_start_onto_a_backend_with_a_ready_screen_holds_even_when_the_old_recipe_had_none() {
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "hub-a_start_onto_a");
         use crate::backends::Backend;
-        let Some(b) = Booting::new("to-ready") else { return };
+        let Some(b) = Booting::new(&server, "to-ready") else { return };
         let home = b.ws.join(".tmm/agents/dev");
         crate::projects::spawn::LaunchRecipe {
             backend: "omp", env: &[], cmd: &Booting::cmd(&b.ws), spawned_by: "", team: None, agent_def: "", member: "", from_member: "", input_mode: "queue",
@@ -8369,6 +8308,8 @@ while True:
     /// shell, and a line sent to it is not typed.
     #[test]
     fn a_definition_saved_between_the_two_reads_refuses_the_start_and_leaves_it_stopped() {
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "hub-a_definition_s");
         crate::projects::tests::use_test_store();
         let name = format!("rf46{}", &uuid::Uuid::new_v4().simple().to_string()[..6]);
         let save = |backend: &str| crate::projects::registry_save(&serde_json::json!({ "name": name, "backend": backend, "model": "", "effort": "", "system": "x", "skills": "[]", "mcp": "[]" })).unwrap();
@@ -8380,12 +8321,10 @@ while True:
         let cmd = "exec -a omp sleep 600";
         crate::projects::spawn::LaunchRecipe { backend: "omp", env: &[], cmd, spawned_by: "", team: None, agent_def: &name, member: "", from_member: "", input_mode: "" }.write(&home).unwrap();
         let recipe = std::fs::read_to_string(home.join("launch.json")).unwrap();
-        let created = std::process::Command::new("tmux")
-            .args(["new-session", "-d", "-s", &session, "-n", "keep", "-c", &ws.to_string_lossy(), "sleep 600"])
-            .status().is_ok_and(|s| s.success());
+        let created = server.run(&["new-session", "-d", "-s", &session, "-n", "keep", "-c", &ws.to_string_lossy(), "sleep 600"]).is_ok();
         if !created { eprintln!("no tmux server — skipping"); return; }
-        let _cleanup = KillOnDrop(session.clone(), ws.clone());
-        assert!(std::process::Command::new("tmux").args(["new-window", "-d", "-t", &session, "-n", &name, "-c", &ws.to_string_lossy(), &format!("bash -c '{cmd}'")]).status().is_ok_and(|s| s.success()));
+        let _cleanup = Cleanup(ws.clone());
+        assert!(server.run(&["new-window", "-d", "-t", &session, "-n", &name, "-c", &ws.to_string_lossy(), &format!("bash -c '{cmd}'")]).is_ok());
         crate::projects::adopt(&session, Some("rf46-test")).expect("adopt");
         // The save lands between the backend's read and the render.
         let n2 = name.clone();
@@ -8413,7 +8352,9 @@ while True:
     /// ready screen ends in exactly one room line at the timeout, and nothing is typed.
     #[test]
     fn a_restart_that_never_becomes_ready_says_so_once_in_the_room_and_types_nothing() {
-        let Some(b) = Booting::new("never-ready") else { return };
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "hub-a_restart_that");
+        let Some(b) = Booting::new(&server, "never-ready") else { return };
         b.window(); // gate off: the fake never paints ready
         *crate::projects::delivery::START_TIMEOUT_IN_TEST.lock().unwrap() = Some(std::time::Duration::from_secs(2));
         struct Reset;
@@ -8434,7 +8375,9 @@ while True:
     /// of the OLD pane, neither clears THIS start's hold nor types anything.
     #[test]
     fn a_stale_ready_answer_neither_clears_the_new_hold_nor_types() {
-        let Some(b) = Booting::new("stale-ready") else { return };
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "hub-a_stale_ready");
+        let Some(b) = Booting::new(&server, "stale-ready") else { return };
         b.ready(true);
         b.window(); // the OLD CLI's pane, showing ready furniture
         b.up();
@@ -8475,7 +8418,9 @@ while True:
     /// once it is, the line goes out with no Hub read (the re-armed watcher).
     #[test]
     fn a_gateway_restart_during_the_boot_keeps_the_hold_and_releases_on_ready() {
-        let Some(b) = Booting::new("boot-recover") else { return };
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "hub-a_gateway_rest");
+        let Some(b) = Booting::new(&server, "boot-recover") else { return };
         b.ready(true);
         b.window();
         b.up();
@@ -8506,7 +8451,9 @@ while True:
     /// releases once. Only a CONFIRMED-absent window retires the hold.
     #[test]
     fn a_failed_launch_that_left_its_window_keeps_the_hold() {
-        let Some(b) = Booting::new("failed-launch") else { return };
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "hub-a_failed_launc");
+        let Some(b) = Booting::new(&server, "failed-launch") else { return };
         b.ready(true);
         b.window();
         b.up();
@@ -8534,7 +8481,7 @@ while True:
         assert_eq!(b.submitted("LAMBDAWORD"), 1);
         // A failed start with NO window retires ITS OWN hold...
         let old = crate::projects::delivery::begin_start(&b.session, "dev", crate::projects::delivery::recipe_backend(&b.session, "dev")).unwrap();
-        let _ = std::process::Command::new("tmux").args(["kill-window", "-t", &format!("{}:dev", b.session)]).status();
+        let _ = server.run(&["kill-window", "-t", &format!("{}:dev", b.session)]);
         // ...and never a NEWER start's (round 3, P1-R1 cleanup): a start that
         // marked the window after the old one cannot lose its hold to it.
         let newer = crate::projects::delivery::begin_start(&b.session, "dev", crate::projects::delivery::recipe_backend(&b.session, "dev")).unwrap();
@@ -8553,7 +8500,9 @@ while True:
     /// caller is told, as validator saw live: "held: the window is restarting".)
     #[test]
     fn a_lock_free_writer_types_nothing_into_a_restarting_window() {
-        let Some(b) = Booting::new("lockfree-writer") else { return };
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "hub-a_lock_free_wr");
+        let Some(b) = Booting::new(&server, "lockfree-writer") else { return };
         b.ready(true);
         b.window();
         b.up();
@@ -8586,8 +8535,10 @@ while True:
     /// the window lock (round 3's door).
     #[test]
     fn a_lock_free_writer_paused_after_its_hold_check_never_reaches_the_replacement() {
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "hub-a_lock_free_wr");
         for entry in ["command", "recovery"] {
-            let Some(b) = Booting::new(&format!("lockfree-{entry}")) else { return };
+            let Some(b) = Booting::new(&server, &format!("lockfree-{entry}")) else { return };
             b.ready(true);
             b.window();
             b.up();
@@ -8629,7 +8580,9 @@ while True:
     /// fallback to a reusable address, and nothing is typed.
     #[test]
     fn a_write_whose_pane_cannot_be_identified_is_refused() {
-        let Some(b) = Booting::new("unidentified") else { return };
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "hub-a_write_whose");
+        let Some(b) = Booting::new(&server, "unidentified") else { return };
         b.ready(true);
         b.window();
         b.up();
@@ -8650,7 +8603,9 @@ while True:
     /// before any kill: the old CLI, its turn and its held line are untouched.
     #[test]
     fn a_restart_whose_hold_cannot_be_written_kills_nothing() {
-        let Some(b) = Booting::new("hold-write-fails") else { return };
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "hub-a_restart_whos");
+        let Some(b) = Booting::new(&server, "hold-write-fails") else { return };
         b.ready(true);
         b.window();
         b.up();
@@ -8676,7 +8631,9 @@ while True:
     /// before it is ready, and a line held behind it goes exactly once after.
     #[test]
     fn a_send_paused_at_the_final_write_never_reaches_the_replacement() {
-        let Some(b) = Booting::new("late-send") else { return };
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "hub-a_send_paused");
+        let Some(b) = Booting::new(&server, "late-send") else { return };
         b.ready(true);
         b.window();
         b.up();
@@ -8726,6 +8683,8 @@ while True:
     /// fallback path, where a Stop recorded while the launch runs survives.
     #[test]
     fn a_clean_start_clears_the_stop_it_found_and_a_later_stop_survives() {
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "hub-a_clean_start");
         crate::projects::tests::use_test_store();
         let session = format!("tmm-start-{}", std::process::id());
         let ws = crate::config::test_scratch("tmm-start-ws");
@@ -8744,13 +8703,10 @@ while True:
         }
         .write(&home)
         .unwrap();
-        let created = std::process::Command::new("tmux")
-            .args(["new-session", "-d", "-s", &session, "-n", "dev", "-c", &ws.to_string_lossy(), "sleep 600"])
-            .status()
-            .is_ok_and(|s| s.success());
+        let created = server.run(&["new-session", "-d", "-s", &session, "-n", "dev", "-c", &ws.to_string_lossy(), "sleep 600"]).is_ok();
         assert!(created, "the isolated test tmux starts a session");
         // Torn down on drop, also when an assertion fails part-way (board #61).
-        let _teardown = KillOnDrop(session.clone(), ws.clone());
+        let _teardown = Cleanup(ws.clone());
         // A second window keeps the session alive while dev is stopped.
         crate::tmux::new_named_window(&session, "keep", &ws.to_string_lossy()).unwrap();
         crate::projects::adopt(&session, Some("start-test")).unwrap();
@@ -9066,23 +9022,21 @@ while True:
     /// interrupt 的状态在消息列表里也要展示出来").
     #[test]
     fn interrupting_a_managed_agent_leaves_the_window_and_says_so() {
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "hub-interrupting_a");
         crate::projects::tests::use_test_store();
         let session = format!("tmm-int-{}", std::process::id());
         let ws = crate::config::test_scratch("tmm-int-ws");
         std::fs::create_dir_all(ws.join(".tmm/agents/dev")).unwrap();
         std::fs::write(ws.join(".tmm/agents/dev/launch.json"), "{}").unwrap();
-        let created = std::process::Command::new("tmux")
-            .args(["new-session", "-d", "-s", &session, "-n", "dev", "-c",
-                   &ws.to_string_lossy(), "sleep 60"])
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
+        let created = server.run(&["new-session", "-d", "-s", &session, "-n", "dev", "-c",
+                   &ws.to_string_lossy(), "sleep 60"]).is_ok();
         if !created {
             eprintln!("no tmux server — skipping");
             return;
         }
         // Cleanup even when an assertion panics (#251).
-        let _cleanup = KillOnDrop(session.clone(), ws.clone());
+        let _cleanup = Cleanup(ws.clone());
         let created_project = crate::projects::adopt(&session, Some("int-test")).is_ok();
         // A turn is OPEN on that window: the state we are interrupting, with
         // a requester on its reply edge.
@@ -9130,6 +9084,8 @@ while True:
     /// from pane activity, and the sidebar had no state for either.
     #[test]
     fn the_first_agent_read_after_a_restart_derives_from_the_log() {
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "hub-the_first_agen");
         use telemetry::PERSIST_IN_TEST;
         crate::projects::tests::use_test_store();
         let session = format!("tmm-394-{}", uuid::Uuid::new_v4().simple());
@@ -9140,12 +9096,12 @@ while True:
                 r#"{"backend":"kiro","cmd":"kiro-cli chat --agent x","team":""}"#).unwrap();
         }
         let dir = ws.to_string_lossy().to_string();
-        let tmux = |args: &[&str]| std::process::Command::new("tmux").args(args).status().map(|s| s.success()).unwrap_or(false);
+        let tmux = |args: &[&str]| server.run(args).is_ok();
         if !tmux(&["new-session", "-d", "-s", &session, "-n", "dev", "-c", &dir, "sleep 120"]) {
             eprintln!("no tmux server — skipping");
             return;
         }
-        let _cleanup = KillOnDrop(session.clone(), ws.clone());
+        let _cleanup = Cleanup(ws.clone());
         assert!(tmux(&["new-window", "-d", "-t", &format!("={session}:"), "-n", "aux", "-c", &dir, "sleep 120"]));
         crate::projects::adopt(&session, Some(&format!("r394-{}", &session[8..16]))).expect("adopt");
 
@@ -9284,15 +9240,13 @@ while True:
     /// the same window, the same home, the same definition and spawner.
     #[test]
     fn a_restart_before_the_slot_settles_brings_the_agent_back_in_its_own_home() {
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "hub-a_restart_befo");
         crate::projects::tests::use_test_store();
         let mut scratch = crate::tmux::Scratch::new("restart-fallback");
         let session = scratch.session("s");
         let ws = std::path::PathBuf::from(scratch.path());
-        let created = std::process::Command::new("tmux")
-            .args(["new-session", "-d", "-s", &session, "-n", "lead", "-c", &ws.to_string_lossy(), "cat"])
-            .status()
-            .map(|status| status.success())
-            .unwrap_or(false);
+        let created = server.run(&["new-session", "-d", "-s", &session, "-n", "lead", "-c", &ws.to_string_lossy(), "cat"]).is_ok();
         if !created {
             eprintln!("no tmux server — skipping");
             return;
@@ -9331,15 +9285,13 @@ while True:
     /// marks nothing, so its lines are typed as before.
     #[test]
     fn a_fresh_spawn_holds_its_lines_only_for_a_backend_with_a_ready_edge() {
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "hub-a_fresh_spawn");
         crate::projects::tests::use_test_store();
         let mut scratch = crate::tmux::Scratch::new("spawn-hold");
         let session = scratch.session("s");
         let ws = std::path::PathBuf::from(scratch.path());
-        let created = std::process::Command::new("tmux")
-            .args(["new-session", "-d", "-s", &session, "-n", "lead", "-c", &ws.to_string_lossy(), "cat"])
-            .status()
-            .map(|status| status.success())
-            .unwrap_or(false);
+        let created = server.run(&["new-session", "-d", "-s", &session, "-n", "lead", "-c", &ws.to_string_lossy(), "cat"]).is_ok();
         if !created {
             eprintln!("no tmux server — skipping");
             return;

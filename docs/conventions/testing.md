@@ -279,6 +279,72 @@ the isolated runner. `docker/live/live-check.sh`, which calls bare `tmux`
 throughout, refuses to start unless its image's marker `/etc/teammux-live-rig`
 exists (pinned in `scripts/live-docker.test.ts`).
 
+### A Rust test reaches tmux only through a server it names (board #229)
+
+Found on #215 (ruling 215-2, reviewer note 11 (d)), measured 2026-12-09 on
+main `5d12acb5`: 182 bare `Command::new("tmux")` calls in test code, a
+`new-session` and a teardown `kill-session -t =<name>` in most tests
+(`projects/exited.rs:181` was the first one named). A bare `tmux` reaches
+whatever server the process resolves, so on a host it is the owner's. Now each
+such test holds `GlobalSocket::hold()` + `PrivateTmux::start(&scope, tag)`
+(`tmux::test_support`), makes its sessions with `server.run(&["new-session", …])`,
+and has no teardown kill: the private server's drop ends every session by its
+own socket, on a pass and on a panic alike. A rig struct that makes the session
+takes `&PrivateTmux` (it cannot own it: `PrivateTmux` borrows the scope), or
+keeps `server.socket()` for calls made from a `'static` closure
+(`run_tmux_on(Some(&socket), …)`). The scope is opened at the top of the test,
+so a `tmux::Scratch` made after it drops first, while the global still names
+the private server.
+
+`tmux_socket_pin_tests.rs` (`every_tmux_launch_and_destroy_is_counted_in_the_table`)
+holds it by COUNTING, not by reading calls (rulings 229-6 and 229-7, after
+three rounds of a reader of Rust and shell that each missed an ordinary shape).
+Its property: no tmux launch and no tmux destroy enters or leaves a source file
+uncounted. It proves nothing about a call; every change shows as a number in
+one table, and the table's diff is the review.
+
+- **Scope:** every `.rs` file under `src-tauri` but the build artefacts in
+  `src-tauri/target` and `src-tauri/gen` (excluded by those paths, so a `gen/`
+  or `target/` elsewhere is read), and every file under `scripts/`. There is no
+  "is this test code" question; product files are counted too.
+  `docker/live/live-check.sh` is outside it: it has #220's own pin in
+  `scripts/live-docker.test.ts`.
+- **Basis:** the RAW text, comments, strings and the row's own file included,
+  so that anyone reproduces a count with grep:
+  - verb: `grep -o -E 'kill-(server|session|window)' <file> | wc -l` (every
+    occurrence, inside a longer string too);
+  - door: `grep -o -w -E 'kill_(session|window|server)' <file> | wc -l`
+    (definitions, calls and mentions alike);
+  - launch: `grep -o 'Command::new([^)]*tmux' <file> | wc -l` (the argument
+    text, to the first `)` on that line, says tmux; matches do not overlap, so
+    a launch nested in another's argument is one; `find_tmux(` is not counted
+    on its own).
+- **The table** (`TABLE`): file, class, count, and what the occurrences are, in
+  words: private (on a server the test names), global #231 (a destroy through
+  the global socket, which #231 removes), data (never run), product, or a
+  comment; where kinds are mixed the words give the split and the row checks
+  the sum. The words are a DECLARATION read in review, not something the row
+  proves. Any count that differs in either direction, a file the table names
+  that holds none, or a file that holds one the table does not name, fails
+  naming file, class, expected and found. A legitimate new private kill in a
+  test is one number and its words changed in the same commit.
+
+Two test groups are NOT moved by #229: `main.rs`'s bin fixture (`TestSession`;
+a bin target cannot reach the lib's `cfg(test)` helpers) and `tmux.rs`'s
+`concurrent_sends_to_one_pane_never_interleave`. Their bare call became a call
+through the product's global door, a change of spelling only; they reach the
+default server exactly as before, inside the isolated runner, and are #231's
+(their table words say global #231). `scripts/scratch-env.mjs` counts nothing:
+its one tmux call is a creation, by a dev tool, with `TMUX*` stripped on its
+own `TMUX_TMPDIR`.
+
+The limit: a verb built at run time, a destroy through a helper whose name is
+not a door (a test that destroys through the product's RPC, say), and a
+`Command::new(` whose argument is on the next line or names its program by a
+variable that does not say tmux (in the tree: `tmux_guard_tests.rs`'s
+`real()`) are tokens the row does not have. The count is DEFINED by the grep
+lines above; the table is compared with grep whenever it changes.
+
 ## No test runs on this host; live checks run in Docker (board #55)
 
 Owner, 2026-11-06 15:07: no test may change this machine's configuration, and

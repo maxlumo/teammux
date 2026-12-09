@@ -52,12 +52,10 @@ mod tests {
         }
         /// Start `command` as this session's only pane.
         fn spawn(&self, command: &str) {
-            let ok = std::process::Command::new("tmux")
-                .args(["new-session", "-d", "-s", &self.name, command])
-                .status()
-                .unwrap()
-                .success();
-            assert!(ok, "Failed to create session {}", self.name);
+            // Through the lib's door, on the server the rest of this guard uses (a bin test cannot
+            // reach the lib's cfg(test) private-server helpers; its global destroys are #231's).
+            let ok = tmux::new_session(&self.name, None, Some(command));
+            assert!(ok.is_ok(), "Failed to create session {}: {ok:?}", self.name);
         }
         fn kill(&self) { let _ = tmux::kill_session(&self.name); }
 

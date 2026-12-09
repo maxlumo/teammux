@@ -22,33 +22,30 @@ mod tests {
         }
         crate::projects::telemetry::PERSIST_IN_TEST.with(|p| p.set(true));
         let _marks = Marks;
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "121-final");
         let session = format!("tmm-121-final-{}", uuid::Uuid::new_v4());
         let ws = crate::config::test_scratch("tmm-121-final-ws");
         std::fs::create_dir_all(ws.join(".tmm/agents/dev")).unwrap();
         std::fs::write(ws.join(".tmm/agents/dev/launch.json"), "{}").unwrap();
-        let created = std::process::Command::new("tmux")
-            .args(["new-session", "-d", "-s", &session, "-n", "dev", "-c", &ws.to_string_lossy(), "sleep 60"])
-            .status()
-            .is_ok_and(|s| s.success());
+        let created = server.run(&["new-session", "-d", "-s", &session, "-n", "dev", "-c", &ws.to_string_lossy(), "sleep 60"]).is_ok();
         if !created {
             eprintln!("no tmux server — skipping");
             let _ = std::fs::remove_dir_all(&ws);
             return;
         }
-        struct Teardown(String, std::path::PathBuf);
+        // The workspace; the session ends with the private server.
+        struct Teardown(std::path::PathBuf);
         impl Drop for Teardown {
             fn drop(&mut self) {
-                let _ = std::process::Command::new("tmux").args(["kill-session", "-t", &format!("={}", self.0)]).stderr(std::process::Stdio::null()).status();
-                let _ = std::fs::remove_dir_all(&self.1);
+                let _ = std::fs::remove_dir_all(&self.0);
             }
         }
         let root = crate::config::test_scratch("tmm-121-final-hub");
-        let _teardown = Teardown(session.clone(), ws.clone());
+        let _teardown = Teardown(ws.clone());
         assert!(crate::projects::adopt(&session, Some("final-121")).is_ok(), "the project is adopted");
         let room = crate::projects::rooms::session_room(&session).unwrap();
-        let pane_id = String::from_utf8(
-            std::process::Command::new("tmux").args(["display-message", "-p", "-t", &session, "#{pane_id}"]).output().unwrap().stdout,
-        ).unwrap().trim().to_string();
+        let pane_id = server.run(&["display-message", "-p", "-t", &session, "#{pane_id}"]).unwrap().trim().to_string();
         struct Real;
         impl RoomPoster for Real {
             fn post_final(&self, session: &str, agent: &str, _end: Option<i64>, body: &str, reply_to: &[String]) -> Result<(), String> {

@@ -828,24 +828,23 @@ mod tests {
             crate::server::post_final_for_test(session, agent, end, body, reply_to, |target, _| self.3.lock().unwrap().push(target.to_string()))
         }
     }
-    struct Teardown(String, Vec<std::path::PathBuf>);
+    struct Teardown(Vec<std::path::PathBuf>);
     impl Drop for Teardown {
         fn drop(&mut self) {
             telemetry::PERSIST_IN_TEST.with(|p| p.set(false));
-            let _ = std::process::Command::new("tmux").args(["kill-session", "-t", &format!("={}", self.0)]).status();
-            for d in &self.1 { let _ = std::fs::remove_dir_all(d); }
+            for d in &self.0 { let _ = std::fs::remove_dir_all(d); }
         }
     }
     impl OrderRig {
-        fn start(posts: Vec<Result<(), String>>) -> OrderRig {
-            Self::start_with("[tmm chat 2026-12-03 10:50] lead: @dev a task", posts)
+        fn start(server: &crate::tmux::test_support::PrivateTmux, posts: Vec<Result<(), String>>) -> OrderRig {
+            Self::start_with(server, "[tmm chat 2026-12-03 10:50] lead: @dev a task", posts)
         }
         /// The rig, its turn opened by `prompt` (board #193: who asked).
-        fn start_with(prompt: &str, posts: Vec<Result<(), String>>) -> OrderRig {
-            Self::start_as("claude", prompt, posts)
+        fn start_with(server: &crate::tmux::test_support::PrivateTmux, prompt: &str, posts: Vec<Result<(), String>>) -> OrderRig {
+            Self::start_as(server, "claude", prompt, posts)
         }
         /// The rig for `backend` (board #193: kiro, whose Stop carries no reply text).
-        fn start_as(backend: &'static str, prompt: &str, posts: Vec<Result<(), String>>) -> OrderRig {
+        fn start_as(server: &crate::tmux::test_support::PrivateTmux, backend: &'static str, prompt: &str, posts: Vec<Result<(), String>>) -> OrderRig {
             use serde_json::json;
             crate::projects::tests::use_test_store();
             telemetry::PERSIST_IN_TEST.with(|p| p.set(true));
@@ -854,12 +853,12 @@ mod tests {
             let ws = crate::config::test_scratch("tmm-67-order-ws");
             std::fs::create_dir_all(ws.join(".tmm/agents/dev")).unwrap();
             std::fs::write(ws.join(".tmm/agents/dev/launch.json"), json!({ "backend": backend, "input_mode": "queue", "cmd": "x" }).to_string()).unwrap();
-            let made = std::process::Command::new("tmux").args(["new-session", "-d", "-s", &session, "-n", "dev", "-c", &ws.to_string_lossy(), "sleep 60"]).status();
-            assert!(made.map(|s| s.success()).unwrap_or(false), "a tmux server is required");
+            let made = server.run(&["new-session", "-d", "-s", &session, "-n", "dev", "-c", &ws.to_string_lossy(), "sleep 60"]);
+            assert!(made.is_ok(), "a tmux server is required");
             let root = crate::config::test_scratch("tmm-67-order-hub");
-            let _t = Teardown(session.clone(), vec![ws.clone(), root.clone()]);
+            let _t = Teardown(vec![ws.clone(), root.clone()]);
             assert!(crate::projects::adopt(&session, Some("order-67")).is_ok());
-            let pane_id = String::from_utf8(std::process::Command::new("tmux").args(["display-message", "-p", "-t", &session, "#{pane_id}"]).output().unwrap().stdout).unwrap().trim().to_string();
+            let pane_id = server.run(&["display-message", "-p", "-t", &session, "#{pane_id}"]).unwrap().trim().to_string();
             let gate = std::sync::Arc::new(Gate(session.clone(), Mutex::new(Vec::new()), Mutex::new(posts), Mutex::new(Vec::new())));
             let hub = Self::hub(&root, Some(&gate));
             let mut rig = OrderRig { backend, session, root, pane_id, n: std::cell::Cell::new(0), gate, hub, held: 0, _t };
@@ -929,7 +928,9 @@ mod tests {
     /// Measured red on bdeb9994: the poster saw `typed /compact` before the reply.
     #[test]
     fn a_held_command_is_not_typed_between_the_end_fact_and_the_final_reply() {
-        let rig = OrderRig::start(vec![Ok(())]);
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "wi-a_held_command");
+        let rig = OrderRig::start(&server, vec![Ok(())]);
         rig.stop("done");
         assert_eq!(rig.seen(), ["reply recorded"], "nothing typed between the end fact and the reply");
         assert_eq!((rig.replies(), typed()), (1, vec!["/compact".to_string()]), "one reply, then one command");
@@ -940,7 +941,9 @@ mod tests {
     /// and the retry writes the row: exactly one room reply, then one command.
     #[test]
     fn a_failed_reply_keeps_the_command_held_until_its_retry_records_it() {
-        let rig = OrderRig::start(vec![Err("the room is read-only".into()), Ok(())]);
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "wi-a_failed_reply");
+        let rig = OrderRig::start(&server, vec![Err("the room is read-only".into()), Ok(())]);
         rig.stop("done");
         assert_eq!(rig.seen(), ["reply refused"], "the competing flush typed nothing");
         super::super::flush_idle(&rig.session);
@@ -956,7 +959,9 @@ mod tests {
     /// and the envelope is kept; the next pass writes end + obligation, posts the reply, then one command.
     #[test]
     fn a_failed_owed_end_records_nothing_until_its_retry() {
-        let rig = OrderRig::start(vec![Ok(())]);
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "wi-a_failed_owed");
+        let rig = OrderRig::start(&server, vec![Ok(())]);
         let trigger = "temp.fail_owed_end";
         telemetry::exec_test_sql(&format!("CREATE TEMP TRIGGER {} BEFORE INSERT ON activity WHEN NEW.via = '{}' BEGIN SELECT RAISE(ABORT, 'test: the end row failed'); END;", trigger.trim_start_matches("temp."), telemetry::OWES_REPLY));
         rig.stop("done");
@@ -978,7 +983,9 @@ mod tests {
     /// the room has no reply for it; the replayed Stop posts, then exactly one command.
     #[test]
     fn a_restart_between_the_end_fact_and_the_reply_types_nothing_until_the_replay_posts() {
-        let mut rig = OrderRig::start(vec![Ok(())]);
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "wi-a_restart_betw");
+        let mut rig = OrderRig::start(&server, vec![Ok(())]);
         crate::agent_notifications::crash_next_for_test("after_end");
         rig.stop("done");
         assert!(rig.seen().is_empty(), "control: the gateway died before the post");
@@ -999,7 +1006,9 @@ mod tests {
     /// once. The requesters come from the log: an end that still owes its reply has not closed the edge.
     #[test]
     fn a_replay_after_a_crash_past_the_end_row_answers_the_turns_requester() {
-        let mut rig = OrderRig::start(vec![Ok(())]);
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "wi-a_replay_after");
+        let mut rig = OrderRig::start(&server, vec![Ok(())]);
         crate::agent_notifications::crash_next_for_test("after_end");
         rig.stop("done");
         assert!(rig.seen().is_empty(), "control: the gateway died before the post");
@@ -1012,7 +1021,9 @@ mod tests {
     /// again before ITS post; the next replay still folds the turn the unanswered ends closed: one reply, `lead`.
     #[test]
     fn a_second_crash_during_the_replay_still_answers_the_turns_requester() {
-        let mut rig = OrderRig::start(vec![Ok(())]);
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "wi-a_second_crash");
+        let mut rig = OrderRig::start(&server, vec![Ok(())]);
         crate::agent_notifications::crash_next_for_test("after_end");
         rig.stop("done");
         rig.hub = OrderRig::hub(&rig.root, Some(&rig.gate));
@@ -1033,7 +1044,9 @@ mod tests {
     /// (`which`: the end's `via`, or the turn's prompt rows) fails once. The Stop is kept with nothing written,
     /// posted or typed, and the next pass answers the same end's requester once.
     fn a_refused_read_on_the_replay_keeps_the_stop(which: &'static str) {
-        let mut rig = OrderRig::start(vec![Ok(())]);
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "wi-refused");
+        let mut rig = OrderRig::start(&server, vec![Ok(())]);
         crate::agent_notifications::crash_next_for_test("after_end");
         rig.stop("done");
         let end = telemetry::end_row(&rig.session, "dev");
@@ -1061,7 +1074,9 @@ mod tests {
     /// fence reads Replaced (the consumer then drops the Stop, as for a write); with the hold present it retries.
     #[test]
     fn a_retry_under_a_replaced_restore_generation_retries_nothing() {
-        let rig = OrderRig::start(vec![Ok(())]);
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "wi-a_retry_under");
+        let rig = OrderRig::start(&server, vec![Ok(())]);
         crate::agent_notifications::crash_next_for_test("after_end");
         rig.stop("done");
         let end = telemetry::end_row(&rig.session, "dev").expect("the end is recorded");
@@ -1080,7 +1095,9 @@ mod tests {
     /// separately, DISAPPEARS) before a fresh hub replays the Stop: the room gets the ORIGINAL text once, `lead`
     /// is answered once, the end is the same, and the held command is typed after the reply.
     fn a_kiro_replay_posts_the_text_its_first_pass_read(later: Option<&str>) {
-        let mut rig = OrderRig::start_as("kiro", "[tmm chat 2026-12-03 10:50] lead: @dev a task", vec![Ok(())]);
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "wi-kiroreplay");
+        let mut rig = OrderRig::start_as(&server, "kiro", "[tmm chat 2026-12-03 10:50] lead: @dev a task", vec![Ok(())]);
         rig.kiro_session(Some("the original answer"));
         crate::agent_notifications::crash_next_for_test("after_end");
         rig.feed(serde_json::json!({"hook_event_name": "stop", "session_id": "c1"}));
@@ -1109,8 +1126,10 @@ mod tests {
     /// answers `lead` once and discharges the end.
     #[test]
     fn a_stop_near_the_readers_ceiling_is_not_made_unreadable_by_keeping_its_body() {
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "wi-a_stop_near_th");
         const CEILING: usize = 8 * 1024 * 1024;
-        let mut rig = OrderRig::start_as("kiro", "[tmm chat 2026-12-03 10:50] lead: @dev a task", vec![Ok(())]);
+        let mut rig = OrderRig::start_as(&server, "kiro", "[tmm chat 2026-12-03 10:50] lead: @dev a task", vec![Ok(())]);
         rig.kiro_session(Some("the original answer"));
         let stop = |pad: usize| serde_json::json!({"hook_event_name": "stop", "session_id": "c1", "pad": "x".repeat(pad)});
         let size = |pad: usize| serde_json::to_vec(&serde_json::json!({"backend": "kiro", "pane_id": rig.pane_id, "payload": stop(pad)})).unwrap().len();
@@ -1134,12 +1153,14 @@ mod tests {
     /// Board #193 ruling 193-6: a body over the room's bound is kept as the BOUNDED text the room stores; its
     /// replay (the session file gone) posts exactly what the no-crash path posts for the same body, `expected`.
     fn a_long_kiro_body_replays_as_the_rooms_text(long: &str, expected: &str) {
-        let plain = OrderRig::start_as("kiro", "[tmm chat 2026-12-03 10:50] lead: @dev a task", vec![Ok(())]);
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "wi-longkiro");
+        let plain = OrderRig::start_as(&server, "kiro", "[tmm chat 2026-12-03 10:50] lead: @dev a task", vec![Ok(())]);
         plain.kiro_session(Some(long));
         plain.feed(serde_json::json!({"hook_event_name": "stop", "session_id": "c1"}));
         assert_eq!(plain.bodies(), [expected], "control: the no-crash path posts the bounded text");
         drop(plain);
-        let mut rig = OrderRig::start_as("kiro", "[tmm chat 2026-12-03 10:50] lead: @dev a task", vec![Ok(())]);
+        let mut rig = OrderRig::start_as(&server, "kiro", "[tmm chat 2026-12-03 10:50] lead: @dev a task", vec![Ok(())]);
         rig.kiro_session(Some(long));
         crate::agent_notifications::crash_next_for_test("after_end");
         rig.feed(serde_json::json!({"hook_event_name": "stop", "session_id": "c1"}));
@@ -1164,7 +1185,9 @@ mod tests {
     /// written (no end, no reply), the Stop is kept, and the next pass keeps it, records the end, and posts once.
     #[test]
     fn a_kiro_body_that_cannot_be_kept_writes_nothing_until_it_can() {
-        let rig = OrderRig::start_as("kiro", "[tmm chat 2026-12-03 10:50] lead: @dev a task", vec![Ok(())]);
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "wi-a_kiro_body_th");
+        let rig = OrderRig::start_as(&server, "kiro", "[tmm chat 2026-12-03 10:50] lead: @dev a task", vec![Ok(())]);
         rig.kiro_session(Some("the original answer"));
         crate::agent_notifications::replay::refuse_next_keep_for_test();
         rig.feed(serde_json::json!({"hook_event_name": "stop", "session_id": "c1"}));
@@ -1180,7 +1203,9 @@ mod tests {
     /// Stop"), and once the log reads again the same end is answered once.
     #[test]
     fn a_replay_on_an_unknown_turn_keeps_the_stop() {
-        let mut rig = OrderRig::start(vec![Ok(())]);
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "wi-a_replay_on_an");
+        let mut rig = OrderRig::start(&server, vec![Ok(())]);
         crate::agent_notifications::crash_next_for_test("after_end");
         rig.stop("done");
         let end = telemetry::end_row(&rig.session, "dev");
@@ -1203,7 +1228,9 @@ mod tests {
     /// owing for ever and the held command still goes.
     #[test]
     fn a_replayed_stop_with_no_reply_left_releases_its_end() {
-        let mut rig = OrderRig::start(vec![Ok(())]);
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "wi-a_replayed_sto");
+        let mut rig = OrderRig::start(&server, vec![Ok(())]);
         crate::agent_notifications::crash_next_for_test("after_end");
         rig.stop("done");
         let end = telemetry::end_row(&rig.session, "dev").expect("the end is recorded");
@@ -1226,7 +1253,9 @@ mod tests {
     /// end, so the room gets one reply and `lead` one line, and the window still has one end row.
     #[test]
     fn a_failed_post_then_a_restart_retries_the_same_end() {
-        let mut rig = OrderRig::start(vec![Err("the room is read-only".into()), Ok(())]);
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "wi-a_failed_post");
+        let mut rig = OrderRig::start(&server, vec![Err("the room is read-only".into()), Ok(())]);
         rig.stop("done");
         let end = telemetry::end_row(&rig.session, "dev").expect("the end is recorded");
         rig.hub = OrderRig::hub(&rig.root, Some(&rig.gate));
@@ -1242,11 +1271,13 @@ mod tests {
     /// idle with an end that still owes its reply; the replay then answers `lead` once.
     #[test]
     fn the_provider_tick_posts_nothing_while_an_end_still_owes() {
-        let open = OrderRig::start(vec![Ok(())]);
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "wi-the_provider_t");
+        let open = OrderRig::start(&server, vec![Ok(())]);
         assert!(crate::projects::recovery::commit_provider_for_test(&open.session, "dev", "t1", "no credit left"));
         assert_eq!((open.seen().iter().filter(|l| *l == "reply recorded").count(), open.answered()), (1, vec!["lead".to_string()]), "control: an open turn's notice is posted to lead");
         drop(open);
-        let mut rig = OrderRig::start(vec![Ok(())]);
+        let mut rig = OrderRig::start(&server, vec![Ok(())]);
         crate::agent_notifications::crash_next_for_test("after_end");
         rig.stop("done");
         crate::projects::recovery::commit_provider_for_test(&rig.session, "dev", "t2", "no credit left");
@@ -1260,7 +1291,9 @@ mod tests {
     /// is replayed by the new hub as a first pass: one reply, to `lead`.
     #[test]
     fn a_replay_after_a_crash_before_the_end_row_answers_the_turns_requester() {
-        let mut rig = OrderRig::start(vec![Ok(())]);
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "wi-a_replay_after");
+        let mut rig = OrderRig::start(&server, vec![Ok(())]);
         crate::agent_notifications::keep_next_envelope_for_test();
         rig.stop("done");
         assert_eq!(telemetry::end_row(&rig.session, "dev"), None, "control: no end was recorded");
@@ -1275,7 +1308,9 @@ mod tests {
     /// the end owes, the window is idle and a provider notice read is unchanged from main (note 5 (a)).
     #[test]
     fn a_prompt_behind_a_retained_stop_is_recorded_after_its_replay() {
-        let mut rig = OrderRig::start(vec![Ok(()), Ok(())]);
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "wi-a_prompt_behin");
+        let mut rig = OrderRig::start(&server, vec![Ok(()), Ok(())]);
         crate::agent_notifications::crash_next_for_test("after_end");
         rig.stop("done");
         assert_eq!(crate::projects::telemetry::derive(&rig.session, "dev", 0).state, "idle", "an owing end leaves the window idle");
@@ -1293,7 +1328,9 @@ mod tests {
     /// first pass and by a replay past the end row alike.
     #[test]
     fn a_turn_with_no_requester_records_its_reply_and_types_it_to_no_one() {
-        let mut rig = OrderRig::start_with("look at the logs", vec![Ok(()), Ok(())]);
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "wi-a_turn_with_no");
+        let mut rig = OrderRig::start_with(&server, "look at the logs", vec![Ok(()), Ok(())]);
         crate::agent_notifications::crash_next_for_test("after_end");
         rig.stop("done");
         rig.hub = OrderRig::hub(&rig.root, Some(&rig.gate));
@@ -1304,7 +1341,9 @@ mod tests {
     /// Board #193: a turn that carried two requesters' lines, replayed past the end row: each is answered once.
     #[test]
     fn a_replay_after_a_crash_past_the_end_row_answers_both_requesters_once() {
-        let mut rig = OrderRig::start(vec![Ok(())]);
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "wi-a_replay_after");
+        let mut rig = OrderRig::start(&server, vec![Ok(())]);
         rig.prompt("[tmm chat 2026-12-03 10:51] maker: @dev and this");
         crate::agent_notifications::crash_next_for_test("after_end");
         rig.stop("done");
@@ -1318,7 +1357,9 @@ mod tests {
     /// to the first turn's.
     #[test]
     fn an_answered_end_closes_the_edge_and_the_next_turn_answers_only_its_own_requester() {
-        let mut rig = OrderRig::start(vec![Ok(()), Ok(())]);
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "wi-an_answered_en");
+        let mut rig = OrderRig::start(&server, vec![Ok(()), Ok(())]);
         rig.stop("done");
         assert_eq!(rig.answered(), ["lead"], "control: the first turn answered lead");
         rig.hub = OrderRig::hub(&rig.root, Some(&rig.gate));
@@ -1333,7 +1374,9 @@ mod tests {
     /// reply, then one command.
     #[test]
     fn a_reply_with_no_poster_installed_is_owed_until_one_records_it() {
-        let mut rig = OrderRig::start(vec![Ok(())]);
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "wi-a_reply_with_n");
+        let mut rig = OrderRig::start(&server, vec![Ok(())]);
         rig.hub = OrderRig::hub(&rig.root, None);
         rig.stop("done");
         super::super::flush_on_start();
@@ -1351,7 +1394,9 @@ mod tests {
     /// command to the idle agent is typed at once, and a start flush after the purge types nothing extra.
     #[test]
     fn a_purged_reply_stays_discharged() {
-        let rig = OrderRig::start(vec![Ok(())]);
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "wi-a_purged_reply");
+        let rig = OrderRig::start(&server, vec![Ok(())]);
         rig.stop("done");
         assert_eq!((rig.replies(), typed()), (1, vec!["/compact".to_string()]), "control: one reply, one command");
         cancel_command(&rig.session, rig.held, "human").expect("the typed /compact stops waiting for its effect");
@@ -1372,7 +1417,9 @@ mod tests {
     /// The window's launch.json naming another backend changes nothing: the backend is the one at the end.
     #[test]
     fn a_replied_model_turn_records_the_envelopes_backend_and_a_command_turn_does_not() {
-        let rig = OrderRig::start(vec![Ok(()), Ok(())]);
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "wi-a_replied_mode");
+        let rig = OrderRig::start(&server, vec![Ok(()), Ok(())]);
         let ws = crate::projects::managed_home(&rig.session, "dev").expect("dev is managed");
         std::fs::write(ws.join("launch.json"), serde_json::json!({ "backend": "codex", "input_mode": "queue", "cmd": "x" }).to_string()).unwrap();
         let by = |row: i64| crate::projects::with_store(|st| st.activity_answered_by(row)).unwrap();
@@ -1395,7 +1442,9 @@ mod tests {
     /// flush types nothing extra, and a new command to the idle agent is typed at once.
     #[test]
     fn a_notice_posted_after_an_ends_reply_leaves_that_end_discharged() {
-        let rig = OrderRig::start(vec![Ok(())]);
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "wi-a_notice_poste");
+        let rig = OrderRig::start(&server, vec![Ok(())]);
         rig.stop("done");
         assert_eq!((rig.replies(), typed()), (1, vec!["/compact".to_string()]), "control: one reply, one command");
         let row = telemetry::end_row(&rig.session, "dev").unwrap();
@@ -1413,7 +1462,9 @@ mod tests {
     /// Ruling 67-3 (c): an end with no reply at all (nothing to post) releases the command at its flush.
     #[test]
     fn an_end_with_no_reply_releases_the_held_command() {
-        let rig = OrderRig::start(vec![]);
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "wi-an_end_with_no");
+        let rig = OrderRig::start(&server, vec![]);
         rig.stop("");
         assert!(rig.seen().is_empty(), "nothing was posted");
         assert_eq!(typed(), ["/compact"], "released by the end's own flush");

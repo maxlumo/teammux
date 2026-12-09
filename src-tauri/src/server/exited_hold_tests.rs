@@ -7,12 +7,13 @@
 
 use super::hub_rpc::handle_hub_request;
 use super::test_util::req;
+use crate::tmux::test_support::{GlobalSocket, PrivateTmux};
 
-struct Teardown(String, std::path::PathBuf);
+/// The workspace; the session ends with the test's private server.
+struct Teardown(std::path::PathBuf);
 impl Drop for Teardown {
     fn drop(&mut self) {
-        let _ = std::process::Command::new("tmux").args(["kill-session", "-t", &format!("={}", self.0)]).stderr(std::process::Stdio::null()).status();
-        let _ = std::fs::remove_dir_all(&self.1);
+        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 
@@ -25,7 +26,7 @@ struct Rig {
 }
 
 impl Rig {
-    fn start(tag: &str) -> Option<Rig> {
+    fn start(server: &PrivateTmux, tag: &str) -> Option<Rig> {
         crate::projects::tests::use_test_store();
         crate::projects::telemetry::PERSIST_IN_TEST.with(|p| p.set(true));
         let session = format!("tmm-{tag}-{}", uuid::Uuid::new_v4());
@@ -51,16 +52,13 @@ while True:
 ").unwrap();
         let cmd = format!("python3 {}", fake.display());
         crate::projects::spawn::LaunchRecipe { backend: "codex", env: &[], cmd: &cmd, spawned_by: "", team: None, agent_def: "", member: "", from_member: "", input_mode: "" }.write(&home).unwrap();
-        let created = std::process::Command::new("tmux")
-            .args(["new-session", "-d", "-x", "200", "-y", "50", "-s", &session, "-n", "dev", "-c", &ws.to_string_lossy(), "bash --norc --noprofile"])
-            .status()
-            .is_ok_and(|s| s.success());
+        let created = server.run(&["new-session", "-d", "-x", "200", "-y", "50", "-s", &session, "-n", "dev", "-c", &ws.to_string_lossy(), "bash --norc --noprofile"]).is_ok();
         if !created {
             eprintln!("no tmux server — skipping");
             let _ = std::fs::remove_dir_all(&ws);
             return None;
         }
-        let rig = Rig { target: format!("{session}:dev"), _teardown: Teardown(session.clone(), ws.clone()), session, ws };
+        let rig = Rig { target: format!("{session}:dev"), _teardown: Teardown(ws.clone()), session, ws };
         crate::tmux::new_named_window(&rig.session, "keep", &rig.ws.to_string_lossy()).unwrap();
         crate::projects::adopt(&rig.session, Some(tag)).expect("adopt project");
         // The CLI runs, then exits to the shell it was typed into.
@@ -113,7 +111,9 @@ while True:
 
 #[test]
 fn a_line_to_an_agent_whose_cli_exited_is_held_and_reaches_it_after_a_restart() {
-    let Some(rig) = Rig::start("held-exit") else { return };
+    let scope = GlobalSocket::hold();
+    let server = PrivateTmux::start(&scope, "held-exit");
+    let Some(rig) = Rig::start(&server, "held-exit") else { return };
 
     // A line whose body would run a command in a shell is held, not typed.
     let marker = rig.ws.join("marker");
@@ -163,7 +163,9 @@ fn a_failed_read_of_the_cli_state_holds_the_line_and_never_types_it() {
             crate::projects::exited::PANE_READ_FAILS_IN_TEST.store(false, std::sync::atomic::Ordering::Relaxed);
         }
     }
-    let Some(rig) = Rig::start("held-unread") else { return };
+    let scope = GlobalSocket::hold();
+    let server = PrivateTmux::start(&scope, "held-unread");
+    let Some(rig) = Rig::start(&server, "held-unread") else { return };
     let _clear = Clear;
     let marker = rig.ws.join("marker");
 

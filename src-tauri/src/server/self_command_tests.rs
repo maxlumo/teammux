@@ -6,18 +6,19 @@
 use super::hub_rpc::handle_hub_request;
 use super::test_util::req;
 use crate::projects::{delivery, telemetry};
+use crate::tmux::test_support::{GlobalSocket, PrivateTmux};
 use serde_json::json;
 
-struct Teardown(String, std::path::PathBuf);
+/// The workspace; the session ends with the test's private server.
+struct Teardown(std::path::PathBuf);
 impl Drop for Teardown {
     fn drop(&mut self) {
-        let _ = std::process::Command::new("tmux").args(["kill-session", "-t", &format!("={}", self.0)]).stderr(std::process::Stdio::null()).status();
-        let _ = std::fs::remove_dir_all(&self.1);
+        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 
-/// A project with one `cat` window per `(name, backend)`; `None` without a tmux server.
-fn rig(tag: &str, agents: &[(&str, &str)]) -> Option<(String, Teardown)> {
+/// A project with one `cat` window per `(name, backend)` on the test's private server; `None` when it cannot start.
+fn rig(server: &PrivateTmux, tag: &str, agents: &[(&str, &str)]) -> Option<(String, Teardown)> {
     crate::projects::tests::use_test_store();
     let session = format!("tmm-67-{tag}-{}", uuid::Uuid::new_v4());
     let ws = crate::config::test_scratch(&format!("tmm-67-{tag}-ws"));
@@ -28,15 +29,14 @@ fn rig(tag: &str, agents: &[(&str, &str)]) -> Option<(String, Teardown)> {
         crate::projects::spawn::LaunchRecipe { backend, env: &[], cmd: &cmd, spawned_by: "", team: None, agent_def: "", member: "", from_member: "", input_mode: "queue" }.write(&home).unwrap();
     }
     let (first, _) = agents[0];
-    let made = std::process::Command::new("tmux").args(["new-session", "-d", "-s", &session, "-n", first, "-c", &ws.to_string_lossy(), "cat"]).status();
-    if !made.map(|s| s.success()).unwrap_or(false) {
+    if server.run(&["new-session", "-d", "-s", &session, "-n", first, "-c", &ws.to_string_lossy(), "cat"]).is_err() {
         eprintln!("no tmux server — skipping");
         let _ = std::fs::remove_dir_all(&ws);
         return None;
     }
-    let teardown = Teardown(session.clone(), ws.clone());
+    let teardown = Teardown(ws.clone());
     for (name, _) in &agents[1..] {
-        std::process::Command::new("tmux").args(["new-window", "-d", "-t", &session, "-n", name, "-c", &ws.to_string_lossy(), "cat"]).status().unwrap();
+        server.run(&["new-window", "-d", "-t", &session, "-n", name, "-c", &ws.to_string_lossy(), "cat"]).unwrap();
     }
     crate::projects::adopt(&session, Some(&format!("self-{tag}"))).expect("adopt project");
     Some((session, teardown))
@@ -69,7 +69,9 @@ fn end_turn(session: &str, window: &str) {
 /// server decides on the pane's turn facts, never on who called.
 #[test]
 fn an_agents_own_context_command_waits_for_its_turn_end_or_goes_now_when_idle() {
-    let Some((s, _t)) = rig("own", &[("lead", "pi")]) else { return };
+    let scope = GlobalSocket::hold();
+    let server = PrivateTmux::start(&scope, "67-own");
+    let Some((s, _t)) = rig(&server, "own", &[("lead", "pi")]) else { return };
     telemetry::record_prompt(&s, "lead", "[tmm chat 2026-12-03 11:00] human: @lead a task");
     let held = command(&s, "lead", "/compact", "lead", true).expect("a context command for itself is accepted");
     assert_eq!(held["sent"], json!([]));
@@ -93,7 +95,9 @@ fn an_agents_own_context_command_waits_for_its_turn_end_or_goes_now_when_idle() 
 /// Nothing is typed into the sender's pane by any refusal.
 #[test]
 fn a_self_command_is_refused_unless_it_is_a_context_command_held_for_the_idle_edge() {
-    let Some((s, _t)) = rig("refuse", &[("lead", "pi"), ("ds", "dsh"), ("dev", "pi"), ("ki", "kiro")]) else { return };
+    let scope = GlobalSocket::hold();
+    let server = PrivateTmux::start(&scope, "67-refuse");
+    let Some((s, _t)) = rig(&server, "refuse", &[("lead", "pi"), ("ds", "dsh"), ("dev", "pi"), ("ki", "kiro")]) else { return };
     let form = "tmm send \"@lead /compact\" --when-idle";
     let idle = command(&s, "lead", "/compact", "lead", false).unwrap_err();
     assert!(idle.contains("cannot send a command to itself") && idle.contains(form), "{idle}");
@@ -117,7 +121,9 @@ fn a_self_command_is_refused_unless_it_is_a_context_command_held_for_the_idle_ed
 /// turn's end, and the line sent after it waits behind the command: before < /compact < after.
 #[test]
 fn a_self_command_keeps_its_place_between_earlier_and_later_lines() {
-    let Some((s, _t)) = rig("order", &[("lead", "pi")]) else { return };
+    let scope = GlobalSocket::hold();
+    let server = PrivateTmux::start(&scope, "67-order");
+    let Some((s, _t)) = rig(&server, "order", &[("lead", "pi")]) else { return };
     let post = |body: &str| handle_hub_request(&req("hub_post", json!({ "session": s, "body": body, "from": "human" })), None);
     telemetry::record_prompt(&s, "lead", "[tmm chat 2026-12-03 11:02] human: @lead a task");
     assert!(post("@lead before").error.is_none());
@@ -141,7 +147,9 @@ fn a_self_command_keeps_its_place_between_earlier_and_later_lines() {
 /// effect pi does not report.
 #[test]
 fn after_an_agents_own_new_the_next_delivery_is_typed_as_any_delivery() {
-    let Some((s, _t)) = rig("new", &[("lead", "pi")]) else { return };
+    let scope = GlobalSocket::hold();
+    let server = PrivateTmux::start(&scope, "67-new");
+    let Some((s, _t)) = rig(&server, "new", &[("lead", "pi")]) else { return };
     telemetry::record_prompt(&s, "lead", "[tmm chat 2026-12-03 11:03] human: @lead a task");
     command(&s, "lead", "/new", "lead", true).expect("pi's /new is a context command");
     end_turn(&s, "lead");

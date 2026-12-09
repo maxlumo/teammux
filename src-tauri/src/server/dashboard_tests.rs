@@ -5,12 +5,13 @@
 use super::hub_rpc::handle_hub_request;
 use super::test_util::req;
 use serde_json::{json, Value};
+use crate::tmux::test_support::{GlobalSocket, PrivateTmux};
 
-struct Teardown(String, std::path::PathBuf);
+/// The workspace; the session ends with the test's private server.
+struct Teardown(std::path::PathBuf);
 impl Drop for Teardown {
     fn drop(&mut self) {
-        let _ = std::process::Command::new("tmux").args(["kill-session", "-t", &format!("={}", self.0)]).stderr(std::process::Stdio::null()).status();
-        let _ = std::fs::remove_dir_all(&self.1);
+        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 
@@ -41,7 +42,7 @@ struct Rig {
 
 impl Rig {
     /// A managed codex window `dev` whose fake CLI is running and ready.
-    fn start(tag: &str) -> Option<Rig> {
+    fn start(server: &PrivateTmux, tag: &str) -> Option<Rig> {
         crate::projects::tests::use_test_store();
         crate::projects::telemetry::PERSIST_IN_TEST.with(|p| p.set(true));
         let session = format!("tmm-{tag}-{}", uuid::Uuid::new_v4());
@@ -51,16 +52,13 @@ impl Rig {
         std::fs::write(&fake, FAKE_CODEX).unwrap();
         let cmd = format!("python3 {}", fake.display());
         Self::make_home(&ws, &cmd);
-        let created = std::process::Command::new("tmux")
-            .args(["new-session", "-d", "-x", "200", "-y", "50", "-s", &session, "-n", "dev", "-c", &ws.to_string_lossy(), "bash --norc --noprofile"])
-            .status()
-            .is_ok_and(|s| s.success());
+        let created = server.run(&["new-session", "-d", "-x", "200", "-y", "50", "-s", &session, "-n", "dev", "-c", &ws.to_string_lossy(), "bash --norc --noprofile"]).is_ok();
         if !created {
             eprintln!("no tmux server — skipping");
             let _ = std::fs::remove_dir_all(&ws);
             return None;
         }
-        let rig = Rig { target: format!("{session}:dev"), _teardown: Teardown(session.clone(), ws.clone()), session, ws, cmd };
+        let rig = Rig { target: format!("{session}:dev"), _teardown: Teardown(ws.clone()), session, ws, cmd };
         crate::tmux::new_named_window(&rig.session, "keep", &rig.ws.to_string_lossy()).unwrap();
         crate::projects::adopt(&rig.session, Some(tag)).expect("adopt project");
         crate::tmux::send_command(&rig.target, &rig.cmd).unwrap();
@@ -110,7 +108,9 @@ impl Rig {
 /// the last 24 h by done_at (an older done issue is left out).
 #[test]
 fn the_dashboard_is_one_derived_answer() {
-    let Some(rig) = Rig::start("dash-read") else { return };
+    let scope = GlobalSocket::hold();
+    let server = PrivateTmux::start(&scope, "dash-read");
+    let Some(rig) = Rig::start(&server, "dash-read") else { return };
     // A managed home with no window: stopped, only counted.
     let gone = rig.ws.join(".tmm/agents/gone");
     std::fs::create_dir_all(&gone).unwrap();
@@ -151,7 +151,9 @@ fn the_dashboard_is_one_derived_answer() {
 /// a closed ask does not count.
 #[test]
 fn every_rooms_open_asks_are_counted_in_one_read() {
-    let Some(rig) = Rig::start("dash-counts") else { return };
+    let scope = GlobalSocket::hold();
+    let server = PrivateTmux::start(&scope, "dash-counts");
+    let Some(rig) = Rig::start(&server, "dash-counts") else { return };
     let a = rig.call("hub_ask", json!({ "from": "dev", "question": "one" })).unwrap();
     rig.call("hub_ask", json!({ "from": "dev", "question": "two" })).unwrap();
     rig.call("hub_ask_dismiss", json!({ "seq": a["ask"]["seq"] })).unwrap();
@@ -165,7 +167,9 @@ fn every_rooms_open_asks_are_counted_in_one_read() {
 /// lists it with managed=false).
 #[test]
 fn a_hand_started_cli_window_is_not_a_dashboard_agent() {
-    let Some(rig) = Rig::start("dash-manual") else { return };
+    let scope = GlobalSocket::hold();
+    let server = PrivateTmux::start(&scope, "dash-manual");
+    let Some(rig) = Rig::start(&server, "dash-manual") else { return };
     // A second fake codex, started by hand: detected as an agent CLI, no home.
     crate::tmux::new_named_window(&rig.session, "manual", &rig.ws.to_string_lossy()).unwrap();
     crate::tmux::send_command(&format!("{}:manual", rig.session), &rig.cmd).unwrap();
@@ -184,7 +188,9 @@ fn a_hand_started_cli_window_is_not_a_dashboard_agent() {
 /// read answers.
 #[test]
 fn an_unreadable_agents_directory_is_an_error_not_zero_stopped() {
-    let Some(rig) = Rig::start("dash-unread") else { return };
+    let scope = GlobalSocket::hold();
+    let server = PrivateTmux::start(&scope, "dash-unread");
+    let Some(rig) = Rig::start(&server, "dash-unread") else { return };
     let agents = rig.ws.join(".tmm/agents");
     *crate::projects::managed::read_seam::AFTER.lock().unwrap() = Some((agents.clone(), 0));
     let e = rig.call("hub_dashboard", json!({}));
@@ -199,7 +205,9 @@ fn an_unreadable_agents_directory_is_an_error_not_zero_stopped() {
 /// real answer: no live agents, every managed home stopped.
 #[test]
 fn a_failed_pane_listing_is_an_error_and_an_absent_session_counts_its_homes_stopped() {
-    let Some(rig) = Rig::start("dash-panes") else { return };
+    let scope = GlobalSocket::hold();
+    let server = PrivateTmux::start(&scope, "dash-panes");
+    let Some(rig) = Rig::start(&server, "dash-panes") else { return };
     let room = super::hub_rpc::project_room(&rig.session).unwrap();
     let ws = || crate::projects::project_for_session(&rig.session);
     let (failed, fws) = super::hub_rpc::roster_with(&rig.session, ws(), |_| Err("error connecting to /tmp/x (Permission denied)".to_string()));
@@ -220,7 +228,9 @@ fn a_failed_pane_listing_is_an_error_and_an_absent_session_counts_its_homes_stop
 /// dashboard has no second project read to disagree with it.
 #[test]
 fn a_failed_project_read_in_the_fold_refuses_the_dashboard() {
-    let Some(rig) = Rig::start("dash-project") else { return };
+    let scope = GlobalSocket::hold();
+    let server = PrivateTmux::start(&scope, "dash-project");
+    let Some(rig) = Rig::start(&server, "dash-project") else { return };
     let room = super::hub_rpc::project_room(&rig.session).unwrap();
     let (roster, ws) = super::hub_rpc::roster_with(&rig.session, Err("state.db: database is locked".to_string()), crate::tmux::list_panes);
     assert_eq!((roster["panes"].as_str(), ws.as_deref()), (Some("failed"), None), "{roster}");
@@ -237,7 +247,9 @@ fn a_failed_project_read_in_the_fold_refuses_the_dashboard() {
 /// session: 'failed', never "all stopped". A consistent fold answers.
 #[test]
 fn a_fold_listing_another_session_than_its_projects_is_no_reading() {
-    let Some(rig) = Rig::start("dash-alias") else { return };
+    let scope = GlobalSocket::hold();
+    let server = PrivateTmux::start(&scope, "dash-alias");
+    let Some(rig) = Rig::start(&server, "dash-alias") else { return };
     let room = super::hub_rpc::project_room(&rig.session).unwrap();
     let mut project = crate::projects::project_for_session(&rig.session).unwrap().unwrap();
     project.session = format!("{}-renamed", rig.session);
@@ -256,7 +268,9 @@ fn a_fold_listing_another_session_than_its_projects_is_no_reading() {
 /// (as after a rename) is read there.
 #[test]
 fn the_dashboard_reads_the_room_of_the_folds_project_row() {
-    let Some(rig) = Rig::start("dash-room") else { return };
+    let scope = GlobalSocket::hold();
+    let server = PrivateTmux::start(&scope, "dash-room");
+    let Some(rig) = Rig::start(&server, "dash-room") else { return };
     let mut project = crate::projects::project_for_session(&rig.session).unwrap().unwrap();
     project.room = format!("proj:{}-before-rename", rig.session);
     let home = crate::projects::asks::home_id(&rig.session, "dev").unwrap().unwrap();
@@ -277,7 +291,9 @@ fn the_dashboard_reads_the_room_of_the_folds_project_row() {
 #[test]
 fn an_unreadable_marker_of_a_live_agent_is_no_reading() {
     use std::os::unix::fs::PermissionsExt;
-    let Some(rig) = Rig::start("dash-marker") else { return };
+    let scope = GlobalSocket::hold();
+    let server = PrivateTmux::start(&scope, "dash-marker");
+    let Some(rig) = Rig::start(&server, "dash-marker") else { return };
     let home = rig.ws.join(".tmm/agents/dev");
     std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o000)).unwrap();
     let r = rig.call("hub_dashboard", json!({}));
@@ -294,7 +310,9 @@ fn an_unreadable_marker_of_a_live_agent_is_no_reading() {
 #[test]
 fn an_unreadable_stopped_home_is_an_error_not_a_smaller_count() {
     use std::os::unix::fs::PermissionsExt;
-    let Some(rig) = Rig::start("dash-home") else { return };
+    let scope = GlobalSocket::hold();
+    let server = PrivateTmux::start(&scope, "dash-home");
+    let Some(rig) = Rig::start(&server, "dash-home") else { return };
     let gone = rig.ws.join(".tmm/agents/gone");
     std::fs::create_dir_all(&gone).unwrap();
     crate::projects::spawn::LaunchRecipe { backend: "codex", env: &[], cmd: "codex", spawned_by: "", team: None, agent_def: "", member: "", from_member: "", input_mode: "" }.write(&gone).unwrap();
@@ -312,7 +330,9 @@ fn an_unreadable_stopped_home_is_an_error_not_a_smaller_count() {
 /// cannot make the row unmanaged behind an 'ok'.
 #[test]
 fn the_fold_builds_rows_from_one_marker_observation() {
-    let Some(rig) = Rig::start("dash-once") else { return };
+    let scope = GlobalSocket::hold();
+    let server = PrivateTmux::start(&scope, "dash-once");
+    let Some(rig) = Rig::start(&server, "dash-once") else { return };
     let reads = std::cell::RefCell::new(std::collections::HashMap::<String, usize>::new());
     let marker = |ws: &str, name: &str| {
         let mut r = reads.borrow_mut();
@@ -335,7 +355,9 @@ fn the_fold_builds_rows_from_one_marker_observation() {
 #[test]
 fn a_managed_home_with_an_unreadable_recipe_is_still_counted() {
     use std::os::unix::fs::PermissionsExt;
-    let Some(rig) = Rig::start("dash-recipe") else { return };
+    let scope = GlobalSocket::hold();
+    let server = PrivateTmux::start(&scope, "dash-recipe");
+    let Some(rig) = Rig::start(&server, "dash-recipe") else { return };
     crate::tmux::run_tmux(&["send-keys", "-t", &rig.target, "C-c"]).unwrap();
     crate::test_wait::until_saying("the CLI exited to the shell", std::time::Duration::from_millis(10000), || rig.agent().is_none(), String::new);
     let recipe = rig.ws.join(".tmm/agents/dev/launch.json");
@@ -358,7 +380,9 @@ fn a_managed_home_with_an_unreadable_recipe_is_still_counted() {
 /// so hub_dashboard still answers, correctly.
 #[test]
 fn the_dashboard_reads_each_home_marker_once() {
-    let Some(rig) = Rig::start("dash-once-all") else { return };
+    let scope = GlobalSocket::hold();
+    let server = PrivateTmux::start(&scope, "dash-once-all");
+    let Some(rig) = Rig::start(&server, "dash-once-all") else { return };
     let gone = rig.ws.join(".tmm/agents/gone");
     std::fs::create_dir_all(&gone).unwrap();
     crate::projects::spawn::LaunchRecipe { backend: "codex", env: &[], cmd: "codex", spawned_by: "", team: None, agent_def: "", member: "", from_member: "", input_mode: "" }.write(&gone).unwrap();
@@ -403,7 +427,9 @@ fn the_dashboard_reads_each_home_marker_once() {
 /// after it, and a newer malformed status-looking row does not hide it.
 #[test]
 fn the_latest_status_survives_traffic_and_a_malformed_newer_candidate() {
-    let Some(rig) = Rig::start("dash-status") else { return };
+    let scope = GlobalSocket::hold();
+    let server = PrivateTmux::start(&scope, "dash-status");
+    let Some(rig) = Rig::start(&server, "dash-status") else { return };
     let room = super::hub_rpc::project_room(&rig.session).unwrap();
     crate::projects::telemetry::record_prompt(&rig.session, "dev", "build it"); // board #149: an open turn
     rig.call("hub_post", json!({ "from": "dev", "body": "compiled the store", "status": true })).unwrap();
@@ -423,7 +449,9 @@ fn the_latest_status_survives_traffic_and_a_malformed_newer_candidate() {
 /// case. The figure is written in dashboard.md; the bound here is generous.
 #[test]
 fn the_latest_status_read_cost_on_a_real_sized_room() {
-    let Some(rig) = Rig::start("dash-cost") else { return };
+    let scope = GlobalSocket::hold();
+    let server = PrivateTmux::start(&scope, "dash-cost");
+    let Some(rig) = Rig::start(&server, "dash-cost") else { return };
     let room = super::hub_rpc::project_room(&rig.session).unwrap();
     // Board #149: the line belongs to the open turn, so the seeded clock starts at it (the OLDEST row
     // is still the status line: the order is the rows', not the clock's).
@@ -464,7 +492,9 @@ fn status_at(rig: &Rig, ts: i64, text: &str) {
 
 #[test]
 fn the_owners_case_a_status_from_earlier_work_is_not_shown_in_a_new_turn() {
-    let Some(rig) = Rig::start("dash-149-owner") else { return };
+    let scope = GlobalSocket::hold();
+    let server = PrivateTmux::start(&scope, "dash-149-owner");
+    let Some(rig) = Rig::start(&server, "dash-149-owner") else { return };
     let s = rig.session.clone();
     // 7 h ago, on #145: its last status line; that turn ended.
     status_at(&rig, crate::projects::rooms::now_ms() - 7 * 3600 * 1000, "#145 own Docker modules green");
@@ -479,7 +509,9 @@ fn the_owners_case_a_status_from_earlier_work_is_not_shown_in_a_new_turn() {
 
 #[test]
 fn a_status_sent_in_the_open_turn_is_shown_also_while_it_waits_on_an_ask() {
-    let Some(rig) = Rig::start("dash-149-turn") else { return };
+    let scope = GlobalSocket::hold();
+    let server = PrivateTmux::start(&scope, "dash-149-turn");
+    let Some(rig) = Rig::start(&server, "dash-149-turn") else { return };
     let s = rig.session.clone();
     crate::projects::telemetry::record_prompt(&s, "dev", "build it");
     rig.call("hub_post", json!({ "from": "dev", "body": "compiling the store", "status": true })).unwrap();
@@ -492,7 +524,9 @@ fn a_status_sent_in_the_open_turn_is_shown_also_while_it_waits_on_an_ask() {
 
 #[test]
 fn an_agent_with_no_open_turn_shows_no_status_line() {
-    let Some(rig) = Rig::start("dash-149-rest") else { return };
+    let scope = GlobalSocket::hold();
+    let server = PrivateTmux::start(&scope, "dash-149-rest");
+    let Some(rig) = Rig::start(&server, "dash-149-rest") else { return };
     let s = rig.session.clone();
     crate::projects::telemetry::record_prompt(&s, "dev", "build it");
     rig.call("hub_post", json!({ "from": "dev", "body": "done with it", "status": true })).unwrap();
@@ -505,7 +539,9 @@ fn an_agent_with_no_open_turn_shows_no_status_line() {
 
 #[test]
 fn an_issue_handed_to_the_agent_after_its_status_hides_that_status() {
-    let Some(rig) = Rig::start("dash-149-handoff") else { return };
+    let scope = GlobalSocket::hold();
+    let server = PrivateTmux::start(&scope, "dash-149-handoff");
+    let Some(rig) = Rig::start(&server, "dash-149-handoff") else { return };
     let s = rig.session.clone();
     crate::projects::telemetry::record_prompt(&s, "dev", "build it");
     // The line at the very start of the open turn (its millisecond), so the hand-off below is later.
@@ -525,7 +561,9 @@ fn an_issue_handed_to_the_agent_after_its_status_hides_that_status() {
 
 #[test]
 fn a_self_taken_issue_has_no_hand_off_so_the_turn_alone_decides() {
-    let Some(rig) = Rig::start("dash-149-take") else { return };
+    let scope = GlobalSocket::hold();
+    let server = PrivateTmux::start(&scope, "dash-149-take");
+    let Some(rig) = Rig::start(&server, "dash-149-take") else { return };
     let s = rig.session.clone();
     crate::projects::telemetry::record_prompt(&s, "dev", "build it");
     rig.call("hub_post", json!({ "from": "dev", "body": "picking the next one", "status": true })).unwrap();
@@ -545,7 +583,9 @@ fn the_rule_reads_milliseconds_a_line_sent_just_before_the_turn_in_its_second_is
     assert!(!status_is_current(1_795_600_000_700, 0, None), "no open turn");
     assert!(!status_is_current(1_795_600_000_700, 1_795_600_000_630, Some(1_795_600_000_701)), "1 ms before the hand-off");
     assert!(status_is_current(1_795_600_000_701, 1_795_600_000_630, Some(1_795_600_000_701)), "at the hand-off");
-    let Some(rig) = Rig::start("dash-149-ms") else { return };
+    let scope = GlobalSocket::hold();
+    let server = PrivateTmux::start(&scope, "dash-149-ms");
+    let Some(rig) = Rig::start(&server, "dash-149-ms") else { return };
     crate::projects::telemetry::record_prompt(&rig.session, "dev", "build it");
     let roster = rig.call("hub_agents", json!({})).unwrap();
     let turn = roster["agents"].as_array().unwrap().iter().find(|a| a["name"] == "dev").unwrap()["turn_ms"].as_i64().unwrap_or(0);
