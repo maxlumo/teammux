@@ -171,3 +171,38 @@ fn a_team_of_nine_saves_under_the_default_cap_and_is_refused_at_8() {
     assert_eq!((saved.is_ok(), crate::config::AGENT_CAP_NOTES.with(|n| n.get())), (true, 1), "one note, and the save goes at 16");
     teams_delete("lu178").ok();
 }
+
+/// Board #216 (acceptance 3): the recommended team the repository ships (assets/teams/dev.json, which INSTALL.md
+/// step 7 saves) passes the server's own team validation with each member's base set to any backend's default
+/// agent, as the installing agent fills it in; with its base left empty it is refused, so a skipped pick never
+/// saves a team that cannot start.
+#[test]
+fn the_shipped_recommended_team_saves_on_every_backends_default_agent() {
+    crate::projects::tests::use_test_store();
+    let file: Value = serde_json::from_str(include_str!("../../../assets/teams/dev.json")).expect("assets/teams/dev.json parses");
+    assert_eq!(file["name"], "dev");
+    let names: Vec<&str> = file["members"].as_array().unwrap().iter().map(|m| m["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["leader", "builder", "validator", "reviewer"]);
+    for m in file["members"].as_array().unwrap() {
+        assert_eq!((m["base"].as_str(), m["model"].as_str()), (Some(""), Some("")), "left for the installing agent: {}", m["name"]);
+        assert!(!m["role"].as_str().unwrap().trim().is_empty(), "{} has its role", m["name"]);
+    }
+    let with_base = |base: &str| {
+        let mut members = file["members"].clone();
+        for m in members.as_array_mut().unwrap() { m["base"] = json!(base); }
+        json!({ "name": "dev-216", "description": file["description"], "members": members.to_string() })
+    };
+    for backend in crate::backends::Backend::NAMES {
+        // On a fresh install the base is the backend's seeded default agent, named after it (measured in the #216 rig
+        // with `codex` and `pi`). The shared test store's seed may have been edited by another row, so each backend
+        // gets a definition of its own here.
+        let base = format!("tg216-{backend}");
+        registry_save(&json!({ "name": base, "backend": backend, "system": "x", "skills": "[]", "mcp": "[]" })).unwrap();
+        teams_delete("dev-216").ok();
+        teams_save(&with_base(&base)).unwrap_or_else(|e| panic!("{backend}: {e}"));
+        let saved = team_get("dev-216").unwrap().unwrap();
+        assert_eq!(saved.description, file["description"].as_str().unwrap(), "{backend}");
+    }
+    teams_delete("dev-216").ok();
+    assert!(teams_save(&with_base("")).is_err(), "an empty base is refused");
+}

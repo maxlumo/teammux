@@ -2,7 +2,7 @@
 
 Runtime configuration of the WebSocket server and the Team feature. Build and dev-loop settings are in `../conventions/development.md`.
 
-`tmm setup` writes the connection keys interactively (board #323; the first `tmm gateway` asks too when the file is absent), keeping every other key and comment and saving paths absolute; a file it cannot read or parse is left untouched and stops the command. File: `<config>/config.toml`, the configuration directory chosen as described under *Where the configuration lives* — token, host, port, tmux_socket, tls_cert, tls_key, scrollback, disconnect_grace_secs, kiro_engine, agent_cap, ui_dir, restore_on_start, trusted_proxies.
+`tmm setup --host <addr> [--replace]` sets the listen address with no question (board #216: creates the file with a token if there is none, never replaces another address without `--replace`, never prints the token). `tmm setup` writes the connection keys interactively (board #323; the first `tmm gateway` asks too when the file is absent), keeping every other key and comment and saving paths absolute; a file it cannot read or parse is left untouched and stops the command. File: `<config>/config.toml`, the configuration directory chosen as described under *Where the configuration lives* — token, host, port, tmux_socket, tls_cert, tls_key, scrollback, disconnect_grace_secs, kiro_engine, agent_cap, ui_dir, restore_on_start, trusted_proxies.
 
 ```toml
 token = "auto-generated-uuid"  # written on first launch

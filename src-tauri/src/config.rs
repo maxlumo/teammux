@@ -194,6 +194,10 @@ fn config_path() -> PathBuf {
     dirs_next().join("config.toml")
 }
 
+/// The listen address when neither the file nor `HOST` names one: every network (`tmm setup --host` names it when it
+/// refuses a file with no host, board #216 ruling 216-16).
+pub const DEFAULT_HOST: &str = "0.0.0.0";
+
 /// The configuration directory: `<base>/teammux` on a fresh install, and
 /// `<base>/tmux-mobile` on an install that already has one (board #472, B1).
 /// ONE directory per process, chosen by [`init_root`] (or on first use) and
@@ -483,7 +487,7 @@ impl Config {
         Config {
             host: env("HOST")
                 .or(file_cfg.host)
-                .unwrap_or("0.0.0.0".into()),
+                .unwrap_or(DEFAULT_HOST.into()),
             port: env("PORT")
                 .and_then(|p| p.parse().ok())
                 .or(file_cfg.port)

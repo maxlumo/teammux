@@ -52,11 +52,11 @@ const LINES: Array<[RegExp, RegExp, string]> = [
   [/^docs\/design-docs\/features\/pwa-install\.md$/u, /they said tmux-mobile/u, 'what the manifest said before the rename'],
   [/^docs\/design-docs\/features\/tmm-cli\.md$/u, /Contents\/MacOS/u, 'the bundle\'s binary names'],
   [/^docs\/reference\/config\.md$/u, /behavior\(s\)|reverse_proxy/u, 'steps against the owner\'s live CloudFront and Caddy, worded as they show'],
-  [/^docs\/reference\/install\.md$/u, /TmuxMobile\.app/u, 'the move from the old app bundle'],
+  [/^INSTALL\.md$/u, /TmuxMobile\.app/u, 'the move from the old app bundle'],
   [/^scripts\/(?:dev-ports|dev-stack|gateway-update)\.mjs$/u, /_LEGACY = 'TMUX_MOBILE_|`TMUX_MOBILE_/u, 'the legacy names of the renamed variables, still read (B2)'],
   [/^scripts\/env-names\.mjs$/u, /tmux-mobile|TMUX_MOBILE_/u, 'the module that reads the legacy names'],
   [/^scripts\/env-names\.test\.ts$/u, /TMUX_MOBILE_/u, 'the test of the legacy names'],
-  [/^docs\/(?:conventions\/development|reference\/install)\.md$/u, /TMUX_MOBILE_/u, 'one sentence saying the old names are still read'],
+  [/^(?:docs\/conventions\/development|INSTALL)\.md$/u, /TMUX_MOBILE_/u, 'one sentence saying the old names are still read'],
   [/^src-tauri\/src\/main\.rs$/u, /TMUX_MOBILE_TEST_12345/u, 'a test sentinel string'],
   [/^src-tauri\/src\/lib\.rs$/u, /<Downloads>\/TmuxMobile\//u, 'the Android downloads folder, an owner decision'],
   [/^src\/lib\/files\/Files\.mount\.test\.ts$/u, /TmuxMobile\\\//u, 'the Android downloads folder in a test'],
@@ -97,7 +97,7 @@ export const TEAMMAX: Table = {
   words: [],
   lines: [
     [/^docs\/design-docs\/features\/pwa-install\.md$/u, /The name became \*\*Teammax\*\*|say Teammax\./u, 'what the manifest said from #196 to #205'],
-    [/^docs\/reference\/install\.md$/u, /`Teammax\.app`|`Teammax gateway` from board #196/u, 'the app and the unit text a Mac or a host moves from'],
+    [/^(?:INSTALL|docs\/conventions\/development)\.md$/u, /`Teammax\.app`|`Teammax gateway` from board #196/u, 'the app and the unit text a Mac or a host moves from'],
     [/^(?:AGENTS|CLAUDE)\.md$/u, /what still says Teammax/u, 'the link to the list'],
   ],
 };
@@ -117,7 +117,7 @@ export const TEAMMUX_SHOWN: Table = {
   words: [],
   lines: [
     [/./u, /rename to Teammux|The name Teammux|say Teammux; they said|became Teammux|Teammax, Teammux or tmux-mobile/u, 'the history of the first rename'],
-    [/^docs\/reference\/install\.md$/u, /`Teammux\.app`|`Teammux gateway` before it|ls -id \/Applications\/Teammux\.app/u, 'the app, its folder check and the unit text a Mac or a host moves from'],
+    [/^(?:INSTALL|docs\/conventions\/development)\.md$/u, /`Teammux\.app`|`Teammux gateway` before it|ls -id \/Applications\/Teammux\.app/u, 'the app, its folder check and the unit text a Mac or a host moves from'],
   ],
 };
 
@@ -211,7 +211,7 @@ test('Teammax and the shown Teammux are checked by context, by occurrence and by
   assert.equal(max('src/lib/app/Settings.svelte', '<h2>Team<span class="accent">max</span></h2>').length, 1, 'and on the connect card');
   assert.deepEqual(max('src/lib/app/Preferences.svelte', '<a href="https://github.com/maxlumo/teammax">x</a>'), ['src/lib/app/Preferences.svelte:1: https://github.com/maxlumo/teammax'], 'the #196 repository address');
   assert.equal(max('docs/exec-plans/x.md', 'the Teammax server').length, 0, 'history keeps its name');
-  assert.deepEqual(max('docs/reference/install.md', 'or `Teammax.app` (the name from board #196); open Teammax now'), ['docs/reference/install.md:1: Teammax'], 'the app moved from passes, a displayed one beside it does not');
+  assert.deepEqual(max('INSTALL.md', 'or `Teammax.app` (the name from board #196); open Teammax now'), ['INSTALL.md:1: Teammax'], 'the app moved from passes, a displayed one beside it does not');
   // the shown Teammux: case-exact
   assert.equal(shown('README.md', 'Teammux connects those sessions').length, 1, 'the pre-#196 spelling in prose');
   assert.equal(shown('src/App.svelte', '<span class="brand-text">Team<span class="brand-accent">mux</span></span>').length, 1, 'the pre-#196 two-tone mark');
@@ -220,8 +220,8 @@ test('Teammax and the shown Teammux are checked by context, by occurrence and by
   assert.equal(shown('README.md', 'TeamMux connects those sessions').length, 0, 'the name');
   assert.equal(shown('README.md', 'a token in `~/.config/teammux/config.toml`, set TEAMMUX_DEV_HOST').length, 0, 'the identifier and the variables are never read');
   assert.deepEqual(shown('README.md', 'see `~/.config/teammux/Teammux-notes.txt`'), ['README.md:1: ~/.config/teammux/Teammux-notes.txt'], 'one token: the identifier passes, the shown spelling in it does not');
-  assert.deepEqual(shown('docs/reference/install.md', 'the rename to Teammux, board #472'), [], 'the history phrase');
-  assert.deepEqual(shown('docs/reference/install.md', 'the rename to Teammux, board #472; open Teammux now'), ['docs/reference/install.md:1: Teammux'], 'a displayed one beside it is red');
+  assert.deepEqual(shown('INSTALL.md', 'the rename to Teammux, board #472'), [], 'the history phrase');
+  assert.deepEqual(shown('INSTALL.md', 'the rename to Teammux, board #472; open Teammux now'), ['INSTALL.md:1: Teammux'], 'a displayed one beside it is red');
   assert.equal(shown('src/lib/core/i18n.svelte.ts', "installTitle: 'Install Teammux',").length, 1, 'a UI string');
   // the accepted price (ruling 205-1 (3)): lowercase product copy is the identifier's spelling, and is not caught
   assert.equal(shown('README.md', 'install the teammux app').length, 0);
@@ -304,11 +304,11 @@ test('the installed-app names say TeamMux and the identifiers beside them did no
   assert.match(gradle, /applicationId = "com\.tmuxmobile\.dev"/u);
 });
 
-// Review HOLD on 2d734b2b: a sweep turned install.md's "delete the old app (… Teammax.app)" into "… TeamMux.app",
+// Review HOLD on 2d734b2b: a sweep turned install.md's (now INSTALL.md's) "delete the old app (… Teammax.app)" into "… TeamMux.app",
 // so the Mac guide told a person to delete the NEW bundle. The step that deletes names only older bundles, and
 // says never to delete TeamMux.app, nor anything by the spelling Teammux.app (one folder on a case-insensitive volume).
 test('the Mac migration never tells a person to delete the new app (board #205)', () => {
-  const doc = readFileSync('docs/reference/install.md', 'utf8');
+  const doc = readFileSync('INSTALL.md', 'utf8');
   const del = /^4\. Only then delete[^\n]*$/mu.exec(doc)?.[0] ?? '';
   assert.ok(del, 'the deleting step is there');
   assert.match(del, /`TmuxMobile\.app` or `Teammax\.app`/u, 'it names the older bundles');

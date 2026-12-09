@@ -1,0 +1,300 @@
+// Board #216 (acceptance 3): INSTALL.md is the one install guide, and an agent follows it word for word, so the
+// guide cannot drift from the product silently. Every `tmm` command it names is a command `tmm --help` lists, every
+// flag it passes is one tmm knows, the team file it points at exists, and the token is never read by the agent.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, readFileSync } from 'node:fs';
+
+const guide = readFileSync('INSTALL.md', 'utf8');
+const tmm = readFileSync('src-tauri/src/bin/tmm.rs', 'utf8');
+const usage = /const USAGE: &str = r#"([\s\S]*?)"#;/u.exec(tmm)?.[1] ?? '';
+
+/** Every `tmm …` invocation in the guide: in code blocks (a line, or after `;`/`&&`) and in inline code. */
+function invocations(text: string): string[] {
+  const out: string[] = [];
+  for (const block of text.matchAll(/```bash\n([\s\S]*?)```/gu)) {
+    for (const line of block[1]!.split('\n')) {
+      for (const m of line.replace(/#.*$/u, '').matchAll(/(?:^|[;&|(]\s*)(tmm(?: [^;&|#)]*)?)/gu)) out.push(m[1]!.trim());
+    }
+  }
+  for (const m of text.matchAll(/`(tmm [^`]*)`/gu)) out.push(m[1]!);
+  return out;
+}
+/** The verb path of an invocation: the words before its first flag, quote, path or placeholder. */
+const verb = (inv: string) => inv.split(/\s+/u).slice(1).filter((_, i, a) => a.slice(0, i + 1).every((w) => /^[a-z][a-z-]*$/u.test(w))).join(' ');
+
+test('the guide names only tmm commands that tmm --help lists (#216)', () => {
+  assert.ok(usage.length > 1000, 'the usage text is found');
+  const verbs = [...new Set(invocations(guide).map(verb))];
+  assert.ok(verbs.includes('teams save') && verbs.includes('spawn') && verbs.includes('gateway status'), verbs.join(', '));
+  // An ENTRY of the usage: `tmm <verb>` followed by its arguments (`<`, `[`, `-`, `|`), its description (two spaces)
+  // or the line's end, so `tmm project` (a group) is not taken for `tmm project start`.
+  // A last word may be one of an entry's alternatives (`tmm prompt show|path`).
+  const listed = (v: string) => {
+    if (!v) return false;
+    const words = v.split(' '), last = words.pop()!, head = words.length ? `${words.join(' ')} ` : '';
+    return new RegExp(`^\\s*tmm ${head}(?:[a-z-]+\\|)*${last}(?:\\|[a-z-]+)*(?=\\s+[<\\[|-]|\\s{2,}|\\s*$)`, 'mu').test(usage);
+  };
+  for (const v of verbs) {
+    // Trailing words can be the command's own arguments (`tmm project up first`): the longest prefix tmm lists counts.
+    const words = v.split(' ');
+    const found = words.map((_, i) => words.slice(0, words.length - i).join(' ')).find(listed);
+    assert.ok(found, `tmm ${v} is not in tmm --help`);
+  }
+});
+
+test('every flag the guide passes to tmm is one tmm knows (#216)', () => {
+  for (const inv of invocations(guide)) {
+    for (const f of inv.matchAll(/(?:^|\s)--([a-z][a-z-]*)/gu)) {
+      assert.match(tmm, new RegExp(`"${f[1]}"|--${f[1]}\\b`, 'u'), `${inv}: --${f[1]}`);
+    }
+  }
+});
+
+test('the team file the guide saves exists, and the guide saves it through the existing door (#216, ruling 216-1 (iv))', () => {
+  assert.match(guide, /assets\/teams\/dev\.json/u);
+  assert.ok(existsSync('assets/teams/dev.json'));
+  assert.match(guide, /tmm teams save --name dev --description "[^\n]*" --def "\$\(cat members\.json\)"/u);
+  assert.match(guide, /do not overwrite it; ask the person/u, 'an existing team named dev is not overwritten (ruling 216-2)');
+});
+
+test('the agent never reads the token, and the gateway listens on this machine unless the person says otherwise (#216, ruling 216-1 (v), (vii))', () => {
+  for (const block of guide.matchAll(/```bash\n([\s\S]*?)```/gu)) assert.doesNotMatch(block[1]!, /--show-token/u, 'no code block runs it');
+  const lines = guide.split('\n').filter((l) => l.includes('--show-token'));
+  assert.ok(lines.length > 0);
+  for (const l of lines) assert.match(l, /Never run|do not read it yourself|their own/u, l);
+  // Ruling 216-8 (validator note 31): tmm sets the host; the guide never writes config.toml itself.
+  assert.match(guide, /^   out=\$\(tmm setup --host 127\.0\.0\.1 2>&1\); echo "\$out"; tmm gateway status \| grep -E '\^\(config\|listen\) '$/mu);
+  // An existing install's address is the person's: nothing is set there at all (216-16, withdrawing 216-9's branch).
+  assert.match(guide, /Both other answers: that TeamMux is the person's\. Write nothing to it and run no `tmm setup` and no `tmm gateway`\n {5}command that starts, stops, installs or uninstalls anything\. \*\*PERSON \(decision\):\*\*/u);
+  for (const block of [...guide.matchAll(/```bash\n([\s\S]*?)```/gu)].map((m) => m[1]!)) {
+    // The one mention: item 2's existence test, which reads nothing.
+    assert.doesNotMatch(block.replace('[ -e "$root/config.toml" ]', ''), /config\.toml|\$cfg|printf 'host|mktemp/u, `a block that writes or reads the config itself:\n${block}`);
+  }
+  assert.match(guide, /\*\*PERSON \(decision\):\*\* ask whether a phone or another computer must reach this machine/u);
+});
+
+test('INSTALL.md is the one install guide: the old file is gone and README points at it (#216, ruling 216-1 (ii))', () => {
+  assert.equal(existsSync('docs/reference/install.md'), false);
+  assert.match(readFileSync('README.md', 'utf8'), /\[INSTALL\.md\]\(INSTALL\.md\)/u);
+  assert.match(readFileSync('AGENTS.md', 'utf8'), /\]\(INSTALL\.md\)/u);
+  assert.match(readFileSync('docs/conventions/development.md', 'utf8'), /^### Switching a dev host to the gateway$/mu, 'the dev-host runbook moved');
+});
+
+test('Node: kept when 22+ is on the PATH; a downloaded archive is unpacked only on a SHA-256 match, and a mismatch is its own branch that ends the block non-zero before pnpm (#216, rulings 216-4 (1))', () => {
+  const block = [...guide.matchAll(/```bash\n([\s\S]*?)```/gu)].map((m) => m[1]!).find((b) => b.includes('SHASUMS256')) ?? '';
+  assert.match(block, /tar -xf "\/tmp\/\$file" -C "\$T\/node"/u, 'into the install\u2019s own prefix, never the person\u2019s ~/.local (216-5 P2-3)');
+  assert.ok(block, 'the Node block');
+  assert.match(block, /^if node -e 'process\.exit\(\+process\.versions\.node\.split\("\."\)\[0\] >= 22 \? 0 : 1\)' 2>\/dev\/null && command -v corepack >\/dev\/null; then$/mu, 'keep the person\u2019s Node only with its corepack (216-9 (2))');
+  assert.doesNotMatch(block, /curl[^\n]*\|\s*tar/u, 'never piped straight into tar');
+  assert.match(block, /if \[ -n "\$want" \] && \[ "\$got" = "\$want" \]; then\n\s*mkdir -p "\$T\/node" && tar -xf/u, 'unpacked only on a match');
+  assert.match(block, /echo "NODE CHECKSUM MISMATCH: \$\{file:-no archive\} want=\$\{want:-none\} got=\$\{got:-none\}"; false\n\s*fi\nfi\n?$/u, 'its own branch: names the archive and both sums, and the block ends non-zero');
+  assert.doesNotMatch(block, /corepack enable/u, 'pnpm is a later block');
+  assert.match(guide, /`NODE CHECKSUM MISMATCH` \(it then ends with a non-zero exit\)[^\n]*\n[^\n]*stop here and tell the person[^\n]*Do not go on to pnpm,\nand do not try another address\./u);
+});
+
+test('step 6 continues on the same own-unverified exception as step 7 (#216, ruling 216-4 (2), 216-3)', () => {
+  assert.match(guide, /Continue when at least one row is ready, or when your own\n  CLI's row is `unverified` \(step 7, rule 1/u);
+  assert.match(guide, /Whether it works for an agent the\n   gateway starts is proved only by the first answer at the end of this step/u, 'the first answer is named as the proof (216-5 P2-1)');
+});
+
+// The #216 rig (codex installing, 2026-12-08): the guide's success check `tmm --version` printed the usage and exited 5,
+// so the agent stopped there. A check the guide names must be one tmm answers.
+test('the guide never checks the build with a tmm flag tmm does not have (#216 rig)', () => {
+  assert.doesNotMatch(guide, /tmm --version|tmm help\b|tmm --help/u, 'none of these exits 0 (measured: exit 5)');
+  assert.match(guide, /test -x src-tauri\/target\/release\/tmm && echo built/u);
+});
+
+// Ruling 216-5 P1 / 216-7 (1), validator notes 15 and 19: the status lines read the config FILE, so the success of
+// "this machine only" is what the KERNEL bound; the detached fallback starts the way the service does (file-only),
+// and an exported HOST/PORT/TOKEN is the person's decision.
+test('step 4 checks the kernel\u2019s listener, starts detached as the service does, and stops on anything else (#216)', () => {
+  const step4 = guide.slice(guide.indexOf('### 4. Start the gateway'), guide.indexOf('### 5. '));
+  // Validator note 29: the check printed TOKEN's value into the agent's output; it names the variables only.
+  // Ruling 216-11 (P2): presence, so an exported-but-empty value is named too, and no value is ever expanded.
+
+  assert.doesNotMatch(guide, /env \| grep|printenv TOKEN|echo "?\$TOKEN/u, 'no command of the guide prints a variable\u2019s value');
+  assert.match(step4, /setsid -f tmm gateway start --service /u, 'the file-only start');
+  // The port is the listen line's DIGITS (ruling 216-12: a TLS install prints ':9899 (TLS)').
+  for (const m of step4.matchAll(/port=\$\(tmm gateway status \| sed -n '([^']*)'\)/gu)) {
+    assert.equal(m[1], 's/^listen .*:\\([0-9][0-9]*\\).*/\\1/p', 'the digits only');
+  }
+  assert.equal([...step4.matchAll(/port=\$\(tmm gateway status/gu)].length, 1, 'the check');
+  assert.match(step4, /ss -ltnH "sport = :\$port"/u);
+  assert.match(step4, /lsof -nP -iTCP:"\$port" -sTCP:LISTEN/u);
+  // Ruling 216-11 (P1): a pattern kill matched two real gateways of one person; the stop names THIS install's.
+  assert.doesNotMatch(guide, /\bpkill\b|\bkillall\b|kill -[0-9A-Z]* *\$\(pgrep|pgrep/u, 'no pattern kill anywhere');
+  // Ruling 216-15 (1), validator note 60: two gateways of one person on 127.0.0.1:9911 and 127.0.0.2:9911, and a
+  // port-only match with 'head -1' took the other one. The stop matches the listen line's ADDRESS and port, and
+  // needs exactly one owner; none or several: nothing is signalled.
+  // The one stop (ruling 216-19: step 4 and Removing both call it), in env.sh; step 4 calls it behind teammux_created.
+  const stop = /^teammux_stop_listener\(\) \{\n([\s\S]*?)\n\}$/mu.exec(/cat > "\$T\/env\.sh" <<'EOF_ENV'\n([\s\S]*?)EOF_ENV/u.exec(guide)?.[1] ?? '')?.[1] ?? '';
+  assert.match(step4, /^ {3}teammux_created && teammux_stop_listener$/mu);
+  assert.equal([...guide.matchAll(/\bkill "/gu)].length, 1, 'one signal in the whole guide, inside the stop');
+  assert.doesNotMatch(stop, /head -1|head -n/u, 'no first-of-the-candidates');
+  assert.match(stop, /lst=\$\(tmm gateway status \| sed -n 's\/\^listen  \*\\\(\[\^ \]\*\\\)\.\*\/\\1\/p'\); host=\$\{lst%:\*\}; port=\$\{lst##\*:\}/u, 'the listen line\u2019s address and port');
+  assert.match(stop, /ss -ltnpH "sport = :\$port" \| awk -v a="\$addr" '\$4 == a' \| grep -o 'pid=\[0-9\]\*' \| cut -d= -f2 \| sort -u/u, 'every owner of that exact address');
+  assert.match(stop, /lsof -nP -iTCP@"\$addr" -sTCP:LISTEN -t \| sort -u/u);
+  assert.match(stop, /if \[ "\$n" = 1 \] && \[ "\$cmd" = "tmm gateway start --service" \]; then kill "\$pids"/u, 'one owner, and its command line is the gateway\u2019s');
+  assert.match(stop, /else echo "NOT STOPPED: [^"]*"; false; fi/u, 'otherwise signal nothing');
+  // Ruling 216-12 (a): the list is numbered in order in the text the agent reads.
+  assert.deepEqual([...step4.matchAll(/^(\d)\. /gmu)].map((m) => m[1]), ['1', '2', '3', '4', '5', '6']);
+  assert.doesNotMatch(guide, /gateway\.pid/u);
+  assert.doesNotMatch(step4, /tmm gateway start(?! --service)/u, 'never the environment-reading foreground start');
+  assert.match(step4, /0100007F:26AB/u);
+  assert.match(step4, /Check what the kernel bound, not what tmm says/u);
+  assert.match(step4, /\*\*On any other listener than the one the person decided: stop the gateway and tell the person\*\*; go no further\./u);
+  assert.doesNotMatch(step4, /Success: `tmm gateway status` has a line `gateway   answering at/u, 'the dialled address is not the check');
+});
+
+// Ruling 216-7 (2), validator note 19: a failed clone never leads to a build in whatever was already there.
+test('step 3 builds only in a directory it just cloned or the person chose, each command after the last succeeded (#216)', () => {
+  const block = [...guide.matchAll(/```bash\n([\s\S]*?)```/gu)].map((m) => m[1]!).find((b) => b.includes('git clone')) ?? '';
+  assert.match(block, /^\. ~\/\.teammux-tools\/env\.sh\ngit clone --depth 1 https:\/\/github\.com\/maxlumo\/teammux\.git ~\/teammux && [^\n]*&&\ncd ~\/teammux && pnpm install --frozen-lockfile && pnpm run build:server &&\ntest -x src-tauri\/target\/release\/tmm && echo built\n$/u);
+  assert.match(guide, /Anything else at `~\/teammux`: stop and ask; never build in a\ndirectory this step did not just clone or the person chose\./u);
+});
+
+// Ruling 216-5 P2-2/P2-3: the install edits none of the person's shell files, overwrites nothing of theirs, and
+// Removing lists everything it added.
+test('rustup edits no shell file and runs only without cargo; Removing lists everything the install added (#216)', () => {
+  assert.match(guide, /if ! command -v cargo >\/dev\/null; then\n\s*curl -fsSL https:\/\/sh\.rustup\.rs \| sh -s -- -y --profile minimal --no-modify-path/u);
+  assert.doesNotMatch(guide, /rustup\.rs \| sh -s -- -y --profile minimal(?! --no-modify-path)/u);
+  assert.match(guide, /None of them edits the person's\nshell startup files\./u);
+  const removing = guide.slice(guide.indexOf('## Removing'));
+  for (const item of ['checkout ~/teammux', '~/.teammux-tools', 'rustup self uninstall', 'disable-linger', 'tmm project delete first', 'tmm gateway uninstall']) {
+    assert.ok(removing.includes(item), item);
+  }
+});
+
+// Ruling 216-8 (validator note 29): the guide never runs a command whose OUTPUT can carry a secret's value: what an
+// agent's command prints goes into its transcript, and so to its model provider.
+test('no code block of the guide prints a secret: no env listing, no printed variable, no token, no config line (#216)', () => {
+  const blocks = [...guide.matchAll(/```bash\n([\s\S]*?)```/gu)].map((m) => m[1]!);
+  const inline = [...guide.matchAll(/`([^`\n]*)`/gu)].map((m) => m[1]!).filter((c) => /^(for |env|printenv|grep|cat|tmm|awk) ?/u.test(c))
+    // The person's own command, named in prose (another row pins that the agent never runs it).
+    .filter((c) => c !== 'tmm gateway status --show-token');
+  for (const code of [...blocks, ...inline]) {
+    const lines = code.split('\n').map((l) => l.replace(/#.*$/u, ''));
+    for (const l of lines) {
+      // The one allowed env reading: sed keeps the NAME of each TMM_ variable and drops its value.
+      const named = l.replace(/env \| sed -n 's\/\^\\\(TMM_\[A-Za-z0-9_\]\*\\\)=\.\*\/\\1( is set)?\/p'/gu, '');
+      assert.doesNotMatch(named, /(^|[;&|($]\s*)env(\s*$|\s*\|)/u, `an env listing: ${l}`);
+      assert.doesNotMatch(l.replace(/printenv (?:"\$n"|XDG_CONFIG_HOME) >\/dev\/null/gu, ''), /printenv/u, `a printed variable: ${l}`);
+      assert.doesNotMatch(l, /\$\{?TOKEN\b/u, `TOKEN expanded: ${l}`);
+      assert.doesNotMatch(l, /--show-token/u, `the token: ${l}`);
+      // The config is read only by tmm, or copied into the private temp file, never to the output.
+      assert.doesNotMatch(l.replace(/cat "\$cfg"; \} > "\$tmp"/gu, ''), /\bcat\b[^|>]*(config\.toml|\$cfg)/u, `the config printed: ${l}`);
+      assert.doesNotMatch(l, /\bgrep\b(?! -q)[^|]*(config\.toml|"\$cfg")/u, `a config line printed: ${l}`);
+    }
+  }
+  assert.match(guide, /\(names only, presence only, even when empty; never print a value: a\ntoken is a secret\)/u);
+});
+
+// Ruling 216-10: step 7 states ONE rule, in step 6's words.
+test('step 7 states one rule for which CLIs count, the same as step 6 (#216)', () => {
+  assert.doesNotMatch(guide, /use only rows whose `state` is/u);
+  assert.match(guide, /use the rows whose `state` is `ready`\nor `answered`, and your own CLI when its row is `unverified`/u);
+});
+
+// Ruling 216-13 (validator note 48): with TMM_SERVER/TMM_TOKEN inherited, the install's writes reached ANOTHER gateway.
+test('the install runs in one shell without any variable by which tmm picks a server, a token or an identity, and checks it reaches this install before writing (#216)', () => {
+  const config = readFileSync('src-tauri/src/config.rs', 'utf8');
+  const overrides = /pub const ENV_OVERRIDES: &\[&str\] = &\[([^\]]*)\]/u.exec(config)?.[1]!.match(/"([A-Z_]+)"/gu)!.map((q) => q.slice(1, -1));
+  assert.ok(overrides.includes('TOKEN') && overrides.includes('HOST'), 'the product\u2019s list');
+  const step1 = guide.slice(guide.indexOf('### 1. Check what is here'), guide.indexOf('### 2. '));
+  const named = /for n in ([A-Z_ ]+); do printenv "\$n" >\/dev\/null && echo "\$n is set"; done/u.exec(step1)?.[1]!.split(' ');
+  assert.deepEqual([...named].sort(), [...overrides].sort(), 'step 1 names exactly the product\u2019s config overrides');
+  assert.match(step1, /env \| sed -n 's\/\^\\\(TMM_\[A-Za-z0-9_\]\*\\\)=\.\*\/\\1 is set\/p'/u, 'and every TMM_ variable, by name');
+  // Every TMM_ variable the tmm binary reads is covered by that prefix (a new one cannot be missed).
+  const bin = ['src-tauri/src/bin/tmm.rs', ...['backends_cmd', 'setup_cmd', 'log_search', 'dashboard_cmd'].map((m) => `src-tauri/src/bin/tmm/${m}.rs`)].map((f) => readFileSync(f, 'utf8')).join('\n');
+  const reads = new Set([...bin.matchAll(/env(?:::var(?:_os)?)?\("([A-Z_]+)"\)/gu)].map((m) => m[1]!).filter((n) => /^TMM_|^TOKEN$|^HOST$|^PORT$/u.test(n)));
+  for (const n of reads) assert.ok(n.startsWith('TMM_') || overrides.includes(n), n);
+  const envsh = /cat > "\$T\/env\.sh" <<'EOF_ENV'\n([\s\S]*?)EOF_ENV/u.exec(guide)?.[1] ?? '';
+  assert.match(envsh, new RegExp(`^unset ${overrides.join(' ')}$`, 'mu'), 'env.sh unsets the same list');
+  assert.match(envsh, /^unset \$\(env \| sed -n 's\/\^\\\(TMM_\[A-Za-z0-9_\]\*\\\)=\.\*\/\\1\/p'\)$/mu, 'and every TMM_ variable');
+  // From env.sh on, every block begins in that shell.
+  const after = guide.slice(guide.indexOf("cat > \"$T/env.sh\""), guide.indexOf('## For a person'));
+  const blocks = [...after.matchAll(/```bash\n([\s\S]*?)```/gu)].map((m) => m[1]!).slice(1);
+  assert.ok(blocks.length >= 8);
+  for (const b of blocks) assert.match(b, /^\s*\. ~\/\.teammux-tools\/env\.sh\n/u, b);
+  // The positive check, before step 5's first write.
+  const step5 = guide.slice(guide.indexOf('### 5. A project'), guide.indexOf('### 6. '));
+  assert.ok(step5.indexOf('tmm prompt path') < step5.indexOf('tmm project create'), 'checked before the first write');
+  assert.match(step5, /if \[ -n "\$here" \] && \[ "\$there" = "\$here\/AGENTS\.md" \]; then echo "tmm reaches this install"\nelse echo "NOT THIS INSTALL: [^"]*"; false; fi/u);
+  assert.match(step5, /On `NOT THIS INSTALL`: stop and tell the person; write nothing/u);
+});
+
+// Rulings 216-15 (2) and 216-16, validator notes 60, 68 and 70: an inherited XDG_CONFIG_HOME naming another, running
+// TeamMux let 'project create' write into its database; a token-only existing config got its host written while its
+// gateway stayed on 0.0.0.0, and the guide then told the agent to uninstall that gateway. The install is 'ours' only
+// when 'tmm setup --host' CREATED the config, or the person said yes to the TeamMux already there.
+test('the guide decides new or existing before any write; every write needs the created-or-person\u2019s-yes fact, and only a created install is started or stopped (#216)', () => {
+  const step1 = guide.slice(guide.indexOf('### 1. Check what is here'), guide.indexOf('### 2. '));
+  assert.match(step1, /printenv XDG_CONFIG_HOME >\/dev\/null && echo "XDG_CONFIG_HOME is set: it decides where TeamMux keeps its configuration"/u);
+  const envsh = /cat > "\$T\/env\.sh" <<'EOF_ENV'\n([\s\S]*?)EOF_ENV/u.exec(guide)?.[1] ?? '';
+  // Ruling 216-18 (validator note 79): a 'created' marker left by an earlier run let this run's guards pass with no
+  // consent in this run. The guards read THIS RUN's decision only; step 1 clears it; the receipt is Removing's.
+  assert.match(envsh, /^teammux_created\(\) \{ [^\n]*grep -qsxF "created \$r" ~\/\.teammux-tools\/run && return 0;[^\n]*return 1; \}$/mu, 'started or stopped: created or continued in this run');
+  assert.match(envsh, /^teammux_ours\(\) \{ [^\n]*grep -qsxF -e "created \$r" -e "team \$r" ~\/\.teammux-tools\/run && return 0;[^\n]*return 1; \}$/mu);
+  assert.match(envsh, /^teammux_receipt\(\) \{ [^\n]*grep -qsxF "\$r" ~\/\.teammux-tools\/created && return 0;[^\n]*return 1; \}$/mu);
+  for (const f of ['teammux_created', 'teammux_ours']) {
+    assert.doesNotMatch(/^[^\n]*$/mu.exec(envsh.slice(envsh.indexOf(`${f}() {`)))![0], /\/created\b/u, `${f} never reads the receipt`);
+  }
+  // Ruling 216-21 (validator note 90): with an unwritable tools directory 'rm -f' failed and the block still returned
+  // 0, so the old decision stayed. The clear is CHECKED, first, and the step goes no further without it.
+  assert.match(step1, /```bash\nrm -f ~\/\.teammux-tools\/run; if \[ -e ~\/\.teammux-tools\/run \]; then echo "NOT CLEARED: [^"]*"; false\nelse uname -sm; command -v [^\n]*; fi\n```/u, 'step 1 clears this run\u2019s decision first, checked');
+  // Rulings 216-19/216-20: the 'continue an earlier run' road is gone: two writes, each checked (216-21).
+  const writes = [...guide.matchAll(/[^\n]*> ~\/\.teammux-tools\/run\b[^\n]*/gu)].map((m) => m[0]);
+  assert.equal(writes.length, 2, 'written only at the gate: created by this run, the team only');
+  for (const w of writes) assert.match(w, /\} 2>\/dev\/null \|\| \{ echo "NOT RECORDED: [^"]*"; false; \}/u, `a write that failed stops: ${w}`);
+  assert.doesNotMatch(guide, /echo "created \$\(teammux_root\)"|continue that install|RESUME/u);
+  assert.match(guide, /The guide never deletes, moves or rewrites a\n {5}configuration directory\./u);
+  assert.doesNotMatch(guide, /rm -rf -- "\$r"|rm -rf "\$r"|rm -rf "\$\(teammux_root\)"/u, 'no config directory removal');
+  const step4 = guide.slice(guide.indexOf('### 4. Start the gateway'), guide.indexOf('### 5. '));
+  const decide = step4.indexOf('echo "EXISTING: a TeamMux already lives in $root"');
+  assert.ok(decide > 0 && decide < step4.indexOf('tmm setup --host'), 'decided before the first write');
+  assert.match(step4, /elif \[ -e "\$root\/config\.toml" \] \|\| tmm gateway status \| grep -q '\^gateway   answering'; then/u, 'a config or an answering gateway');
+  // 'created' is recorded only on the door's Created line, whose words are the product's.
+  const setup = readFileSync('src-tauri/src/gateway/setup.rs', 'utf8');
+  assert.ok(setup.includes('HostSet::Created => println!("\u2713 wrote {} with host = \\"{host}\\" and a new token (not shown)"'), 'the product\u2019s Created line');
+  assert.match(step4, /case \$out in \*'and a new token \(not shown\)'\*\) r=\$\(teammux_root\); \{ echo "created \$r" > ~\/\.teammux-tools\/run && echo "\$r" >> ~\/\.teammux-tools\/created; \} 2>\/dev\/null \|\| \{ echo "NOT RECORDED: [^"]*"; false; \};; \*\) echo "NOT CREATED: stop"; false;; esac/u);
+  // EARLIER RUN and EXISTING are offered the same two things: the team as it is, or leave (rulings 216-19, 216-20).
+  assert.match(step4, /\*\*The team in it, as it is:\*\*[\s\S]{0,300}`\. ~\/\.teammux-tools\/env\.sh; \{ echo "team \$\(teammux_root\)" > ~\/\.teammux-tools\/run; \}[^`]*`\.\n {5}- \*\*Leave it\*\* \(or no answer\): stop\.\n/u);
+  // Every command of the agent's section that writes a config, starts, stops or removes a gateway runs behind
+  // teammux_created; every write to the install's data behind teammux_ours, chained so a refusal stops the rest.
+  // Ruling 216-17 (P2-1, the reviewer's note 78): Removing is read too; an agent asked to remove the install would
+  // otherwise uninstall the service of an existing TeamMux it only added a team to.
+  const agent = guide.slice(guide.indexOf('### 4. Start the gateway'), guide.indexOf('## For a person')) + guide.slice(guide.indexOf('## Removing'));
+  // Runnable code: the blocks, and the inline commands that begin in the install's shell (prose names commands too).
+  const code = [...[...agent.matchAll(/```bash\n([\s\S]*?)```/gu)].map((m) => m[1]!),
+    ...[...agent.matchAll(/`([^`\n]*)`/gu)].map((m) => m[1]!).filter((c) => c.startsWith('. ~/.teammux-tools/env.sh;'))]
+    .map((c) => c.replace(/^ {3}/gmu, '').replace(/  +#[^\n']*$/gmu, '').replace(/&&\n/gu, '&& '));
+  const gated = (re: RegExp, gate: string) => {
+    let seen = 0;
+    for (const c of code) {
+      // A block whose one command is 'gate && { … }' is gated whole.
+      const whole = new RegExp(`^\\. ~/\\.teammux-tools/env\\.sh\\n${gate} && \\{\\n[\\s\\S]*\\n\\}\\n$`, 'u').test(c);
+      for (const l of c.split('\n')) {
+        if (!re.test(l) || l.includes('out=$(tmm setup --host 127.0.0.1 2>&1); echo "$out"')) continue; // item 3's creating call records the fact
+        seen++;
+        const head = l.slice(0, l.search(re));
+        assert.ok(whole || (head.includes(`${gate} && `) && !/;|\|\|/u.test(head.slice(head.lastIndexOf(gate)))), `${gate} before: ${l}`);
+      }
+    }
+    return seen;
+  };
+  // Removing keys on the RECEIPT (a later run has no decision of its own); everything before it on this run's.
+  const removing = guide.slice(guide.indexOf('## Removing'));
+  const before = code.filter((c) => !removing.includes(c.trim().split('\n').pop()!));
+  const after = code.filter((c) => removing.includes(c.trim().split('\n').pop()!));
+  const gatedIn = (cs: string[], re: RegExp, gate: string) => { const keep = code.splice(0, code.length, ...cs); try { return gated(re, gate); } finally { code.splice(0, code.length, ...keep); } };
+  assert.ok(gatedIn(before, /tmm setup --host|tmm gateway(?: uninstall| *$)|setsid -f tmm gateway start|teammux_stop_listener/u, 'teammux_created') >= 5);
+  assert.ok(gatedIn(before, /tmm project (?:create|up)|tmm teams save|tmm spawn|tmm send/u, 'teammux_ours') >= 3, 'the project, the team and its agents, the first message');
+  assert.ok(gatedIn(after, /tmm gateway uninstall|teammux_stop_listener/u, 'teammux_receipt') >= 2, 'Removing: the service and the detached gateway only of an install this guide created');
+  assert.ok(gatedIn(after, /tmm project delete/u, 'grep -qxF "project first $(teammux_root)" ~/.teammux-tools/added.txt') >= 1, 'Removing: the project only when added.txt lists it');
+  assert.match(removing, /its service, its gateway and its configuration are\nthe person's: leave them/u);
+  // The receipt alone grants nothing: the decide block reads it only inside the EXISTING branch, to tell the person.
+  const decideBlock = [...step4.matchAll(/```bash\n([\s\S]*?)```/gu)].map((m) => m[1]!).find((b) => b.includes('EXISTING:')) ?? '';
+  assert.match(decideBlock, /elif \[ -e "\$root\/config\.toml" \] [^\n]*; then\n\s*if grep -qsxF "\$root" ~\/\.teammux-tools\/created; then echo "EARLIER RUN: [^"]*"\n\s*else echo "EXISTING: [^"]*"; fi; false\n/u);
+  assert.doesNotMatch(guide, /RESUME/u);
+});

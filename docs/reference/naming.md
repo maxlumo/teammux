@@ -43,14 +43,14 @@ the rendered brand is pinned by `App.shell.mount.test.ts`.
 |---|---|---|
 | `docs/exec-plans/`, dated incident text | docs | A record of what each board saw under the name it had |
 | "The name became **Teammax** … say Teammax." | pwa-install.md | What the manifest said from #196 to #205 |
-| `Teammax.app`, `Teammax gateway` from board #196 | install.md | The app and the unit text a Mac or a host moves from |
+| `Teammax.app`, `Teammax gateway` from board #196 | INSTALL.md | The app and the unit text a Mac or a host moves from |
 | "what still says Teammax" | AGENTS.md (the link to this list) | The list's own name |
 
 A Mac that installed the Teammax DMG has `Teammax.app`; the TeamMux DMG installs `TeamMux.app` beside it,
 and on a default (case-insensitive) volume it REPLACES a `Teammux.app` rather than sitting beside it,
-because the two names differ only by case (inferred, not measured on a Mac; install.md). The bundle id did
+because the two names differ only by case (inferred, not measured on a Mac; INSTALL.md). The bundle id did
 not change in any step, so the saved servers are shared, and the gateway service names whichever app's
-`tmm` installed it until it is re-pointed (install.md, moving from an older app name). An installed unit's
+`tmm` installed it until it is re-pointed (INSTALL.md, moving from an older app name). An installed unit's
 `Description=Teammax gateway` (or `Teammux gateway`) stays ours (`unit_identity` reads only `ExecStart` and
 `Environment`); the next `tmm gateway install` writes `TeamMux gateway` once.
 
@@ -78,4 +78,4 @@ and `Teammax_<version>_<arch>.dmg`; now `TeamMux.app` and `TeamMux_<version>_<ar
 launcher label and its Settings > Apps entry. The identifiers in the table did not,
 so a new Android build installs over the old one, and on a Mac the new app shares
 the saved servers; the one thing that needs the owner's hands is the gateway
-service's path, in [install.md](install.md).
+service's path, in [INSTALL.md](../../INSTALL.md).

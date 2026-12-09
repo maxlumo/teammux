@@ -37,6 +37,12 @@ use restore_text::restore_text;
 use backends_text::{backends_text, models_text};
 #[path = "tmm/backends_cmd.rs"]
 mod backends_cmd;
+#[path = "tmm/setup_cmd.rs"]
+mod setup_cmd;
+use setup_cmd::cmd_setup;
+#[path = "tmm/log_search.rs"]
+mod log_search;
+use log_search::{log_before, log_search_params, search_flag_example, search_flag_without_grep};
 
 const EXIT_OK: i32 = 0;
 const EXIT_ERR: i32 = 1;
@@ -158,6 +164,9 @@ USAGE (human or agent — self-management):
                                       ensure it and print its pane target, or kill it
   tmm setup                           choose port, listen address, tmux socket, token, TLS
                                       (config.toml; asked on the first tmm gateway too)
+  tmm setup --host <addr> [--replace]  set the listen address with no question (127.0.0.1 = this machine
+                                      only); creates config.toml if there is none; another address already
+                                      set is kept and named unless --replace; never prints the token
   tmm gateway                         ensure this machine's gateway service is installed and
                                       running (launchd agent / systemd user unit)
   tmm gateway start                   run the gateway in the foreground (what the service runs)
@@ -445,11 +454,7 @@ async fn main() {
     // `tmm setup` (board #323): before Config::load, which would create
     // config.toml with a token and so make every run look like a second one.
     if pos[0] == "setup" {
-        match tmux_mobile::gateway::setup::run_interactive() {
-            Ok(tmux_mobile::gateway::setup::FirstRun::Cancelled) => std::process::exit(EXIT_ERR),
-            Ok(_) => {}
-            Err(e) => fail(EXIT_ERR, &format!("setup: {e}")),
-        }
+        cmd_setup(&flags);
         return;
     }
 
@@ -2705,57 +2710,6 @@ fn only_missing(only: &[String], answer: &Value) -> Vec<String> {
     only.iter().filter(|n| !named(n)).cloned().collect()
 }
 
-/// A flag that only narrows a SEARCH, given without `--grep`: `tmm log --from bob` would
-/// print the plain log and say nothing, the worst answer to a narrowing that was asked
-/// for (board #432, validator). `--global` already failed this way; `--all` and
-/// `--from` join it.
-fn search_flag_without_grep(flags: &std::collections::HashMap<String, Option<String>>) -> Option<&'static str> {
-    ["global", "all", "from"].into_iter().find(|f| flags.contains_key(*f))
-}
-
-/// How a narrowing flag is written in an example: `--from` takes a sender name.
-fn search_flag_example(flag: &str) -> String {
-    if flag == "from" { "--from kiro".to_string() } else { format!("--{flag}") }
-}
-
-/// `tmm log --grep … --from <name>`: the sender to narrow to (board #432). `--from` with no
-/// value or an empty one is a usage error: running the search for EVERYONE would answer a
-/// question nobody asked. (`--from --all` never gets here: the splitter refuses a value that
-/// is the next flag, so there is one reading of what is a flag, not a second guess here.)
-fn log_from(flags: &std::collections::HashMap<String, Option<String>>) -> Result<Option<String>, String> {
-    let Some(value) = flags.get("from") else { return Ok(None) };
-    match value.as_deref().map(str::trim) {
-        Some(name) if !name.is_empty() => Ok(Some(name.to_string())),
-        _ => Err("--from needs a sender name: tmm log --grep \"deploy\" --from kiro".to_string()),
-    }
-}
-
-/// The `hub_search` request for `tmm log --grep`, built from the parsed flags in ONE place so a
-/// test sees every field that goes on the wire (board #432: `from` was once parsed and never
-/// sent). `--all`: every term must match (default any); `--global`: every project's room;
-/// `--from <name>`: only that sender's messages (the Hub's agent filter).
-fn log_search_params(session: &str, terms: &[String], flags: &std::collections::HashMap<String, Option<String>>, limit: i64) -> Result<serde_json::Value, String> {
-    let mut params = json!({ "session": session, "grep": terms, "global": flags.contains_key("global"), "all": flags.contains_key("all"), "limit": limit });
-    if let Some(from) = log_from(flags)? { params["from"] = json!(from); }
-    if flags.contains_key("files") { params["files"] = json!(true); }
-    if let Some(before) = log_before(flags)? { params["before_seq"] = json!(before); }
-    Ok(params)
-}
-
-/// `--before N`: the cursor an earlier `--files` run printed, so a list longer than one run's page
-/// budget can be read on (board #432 review). It means nothing without `--files`, which is a
-/// usage error whether or not `--grep` is there, never a flag the plain log quietly ignores.
-fn log_before(flags: &std::collections::HashMap<String, Option<String>>) -> Result<Option<i64>, String> {
-    let Some(before) = flags.get("before") else { return Ok(None) };
-    if !flags.contains_key("files") {
-        return Err("--before continues a --files list: tmm log --files --before 1234".to_string());
-    }
-    match before.as_deref().and_then(|b| b.parse::<i64>().ok()).filter(|b| *b > 0) {
-        Some(b) => Ok(Some(b)),
-        None => Err("--before needs the number a --files run printed: tmm log --files --before 1234".to_string()),
-    }
-}
-
 /// The file rows of a `hub_search` answer made with `files`. A gateway that predates Files mode
 /// ignores the parameter and answers with `messages`; that is "this gateway cannot", never an
 /// empty list (board #432 review).
@@ -2816,7 +2770,7 @@ const VALUED: &[&str] = &["project", "agent", "server", "output", "since", "limi
                           "ref", "source", "description", "def", "grep", "image", "notify", "body", "assignee", "team", "join", "file",
                           "in", "at", "to", "code", "signal", "re", "as", "from", "before", "lines", "cols", "note", "args-json", "test",
                           "expect", "message-file", "blocked-by", "only", "seq", "cancel", "option", "recommend", "issue",
-                          "base", "member", "role"];
+                          "base", "member", "role", "host"];
 
 /// An argument is a flag only if it has a flag's SHAPE: `-x`, `--name`, `--name=value`, a letter
 /// first and then letters, digits, `_` or `-` (board #456). Anything else that begins with `-`
@@ -3024,7 +2978,7 @@ const VERB_FLAGS: &[VerbFlags] = &[
     VerbFlags { key: "mcp add", ctx: false, flags: &["def"] },
     VerbFlags { key: "mcp call", ctx: false, flags: &["args-json"] },
     VerbFlags { key: "ui", ctx: false, flags: &["open"] },
-    VerbFlags { key: "setup", ctx: false, flags: &[] },
+    VerbFlags { key: "setup", ctx: false, flags: &["host", "replace"] },
     VerbFlags { key: "claude-statusline", ctx: false, flags: &[] },
 ];
 
@@ -5270,8 +5224,11 @@ mod flags_contract {
         // A near miss of a real flag of THIS verb.
         let e = check(&pos_of("log"), &flags_for(&[("limt", true)])).unwrap_err();
         assert!(e.contains("did you mean --limit?"), "{e}");
-        let e = check(&pos_of("setup"), &flags_for(&[("x", false)])).unwrap_err();
+        let e = check(&pos_of("claude-statusline"), &flags_for(&[("x", false)])).unwrap_err();
         assert!(e.contains("it takes no flags"), "{e}");
+        // Board #216: setup takes --host and --replace, and names them for a miss.
+        let e = check(&pos_of("setup"), &flags_for(&[("hots", true)])).unwrap_err();
+        assert!(e.contains("did you mean --host?"), "{e}");
         // Never the value.
         let e = check(&pos_of("board list"), &flags_for(&[("secret", true)])).unwrap_err();
         assert!(!e.contains("\"v\"") && e.contains("--secret"), "{e}");
@@ -5356,15 +5313,16 @@ mod flags_contract {
         static ALL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
         ALL.get_or_init(|| {
             let all = include_str!("tmm.rs");
-            let cmd = include_str!("tmm/backends_cmd.rs");
-            format!("{}\n{}", &all[..all.find("#[cfg(test)]\nmod tests {").expect("the unit tests start here")], &cmd[..cmd.find("#[cfg(test)]").unwrap_or(cmd.len())])
+            let mods = [include_str!("tmm/backends_cmd.rs"), include_str!("tmm/setup_cmd.rs"), include_str!("tmm/log_search.rs")];
+            let rest: Vec<&str> = mods.iter().map(|m| &m[..m.find("#[cfg(test)]").unwrap_or(m.len())]).collect();
+            format!("{}\n{}", &all[..all.find("#[cfg(test)]\nmod tests {").expect("the unit tests start here")], rest.join("\n"))
         })
     }
 
     /// The text of `fn name(`, from its signature to the closing brace at column 0.
     fn function<'a>(src: &'a str, name: &str) -> &'a str {
         let name = name.rsplit("::").next().unwrap_or(name);
-        let head = [format!("\nfn {name}("), format!("\nasync fn {name}("), format!("\npub(super) async fn {name}(")].iter().find_map(|h| src.find(h.as_str())).unwrap_or_else(|| panic!("fn {name}"));
+        let head = [format!("\nfn {name}("), format!("\nasync fn {name}("), format!("\npub(super) async fn {name}("), format!("\npub(super) fn {name}(")].iter().find_map(|h| src.find(h.as_str())).unwrap_or_else(|| panic!("fn {name}"));
         let rest = &src[head + 1..];
         &rest[..rest.find("\n}\n").expect("fn end") + 2]
     }

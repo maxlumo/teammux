@@ -256,7 +256,7 @@ export async function gatewayUpdate({
     forgetReceipt(tmm);
     const code = await run(tmm, ['gateway', 'restart']);
     if (code !== 0) {
-      warn('[gateway:update] gateway restart FAILED — the gateway runs whatever that left running, which is not recorded as deployed, so the next run deploys again. If the service is not installed, this host has not migrated yet: docs/reference/install.md § Switching a dev host to the gateway.');
+      warn('[gateway:update] gateway restart FAILED — the gateway runs whatever that left running, which is not recorded as deployed, so the next run deploys again. If the service is not installed, this host has not migrated yet: docs/conventions/development.md § Switching a dev host to the gateway.');
       return code;
     }
     restarted = true;
@@ -274,8 +274,8 @@ export async function gatewayUpdate({
     // deploys instead of re-reporting the same fault (ruling 3, #343 17:26).
     forgetReceipt(tmm);
     warn(restarted
-      ? '[gateway:update] the restart was accepted, but this machine\'s gateway does not answer — see the status above. NOTHING is recorded as deployed; fix the service (tmm gateway, or docs/reference/install.md) and run this again.'
-      : '[gateway:update] nothing needed deploying, but this machine\'s gateway does not answer — see the status above. Nothing is recorded as deployed any more, so the next run deploys; fix the service (tmm gateway, or the runbook in docs/reference/install.md) first.');
+      ? '[gateway:update] the restart was accepted, but this machine\'s gateway does not answer — see the status above. NOTHING is recorded as deployed; fix the service (tmm gateway, or docs/conventions/development.md § Switching a dev host to the gateway) and run this again.'
+      : '[gateway:update] nothing needed deploying, but this machine\'s gateway does not answer — see the status above. Nothing is recorded as deployed any more, so the next run deploys; fix the service (tmm gateway, or the runbook in docs/conventions/development.md § Switching a dev host to the gateway) first.');
     return state;
   }
   if (restarted) {

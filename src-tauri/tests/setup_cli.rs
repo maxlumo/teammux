@@ -161,3 +161,83 @@ fn paths_answered_relative_are_absolute_for_the_service() {
     let _ = srv.wait();
     assert!(log.contains(&format!("listening on wss://127.0.0.1:{port}")), "the service started from / found its TLS files: {log}");
 }
+
+/// Board #216 (ruling 216-8): `tmm setup --host` through the REAL CLI, in an isolated root: the five cases, the two
+/// spellings the guide's shell edit broke (a config path with a space, an indented host line), the token never on
+/// the output, the file 0600 and byte-for-byte unchanged when nothing is written.
+#[test]
+fn setup_host_sets_the_listen_address_with_no_question_and_never_overwrites_another() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmm = env!("CARGO_BIN_EXE_tmm");
+    let w = World::new("host");
+    // A config root whose path holds a space (validator note 31: the guide's awk cut it).
+    let spaced = w.root.join("has space");
+    std::fs::create_dir_all(&spaced).unwrap();
+    let run = |args: &[&str]| {
+        let mut c = w.cmd(tmm);
+        c.env("XDG_CONFIG_HOME", &spaced).args(args);
+        let o = c.output().unwrap();
+        (o.status.code().unwrap_or(-1), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)))
+    };
+    let cfg = spaced.join("teammux/config.toml");
+    // 1. No config: created, with this host and a token that is not printed.
+    let (code, out) = run(&["setup", "--host", "127.0.0.1"]);
+    assert_eq!(code, 0, "{out}");
+    let text = std::fs::read_to_string(&cfg).unwrap();
+    let file: toml::Table = toml::from_str(&text).unwrap();
+    assert_eq!(file["host"].as_str(), Some("127.0.0.1"), "{text}");
+    let token = file["token"].as_str().unwrap().to_string();
+    assert!(!token.is_empty() && !out.contains(&token), "the token is not printed: {out}");
+    assert_eq!(std::fs::metadata(&cfg).unwrap().permissions().mode() & 0o777, 0o600);
+    // 2. The same host: nothing written.
+    let before = std::fs::read(&cfg).unwrap();
+    let (code, out) = run(&["setup", "--host", "127.0.0.1"]);
+    assert_eq!((code, std::fs::read(&cfg).unwrap() == before), (0, true), "{out}");
+    assert!(out.contains("already"), "{out}");
+    // 3. Another host: refused, named, nothing written; 4. --replace changes only the host.
+    let wide = format!("host = \"0.0.0.0\"\ntoken = \"{token}\"\n# a comment of the person's\n");
+    std::fs::write(&cfg, &wide).unwrap();
+    let (code, out) = run(&["setup", "--host", "127.0.0.1"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("already says host = \"0.0.0.0\"") && out.contains("--replace") && !out.contains(&token), "{out}");
+    assert_eq!(std::fs::read_to_string(&cfg).unwrap(), wide, "byte for byte");
+    let (code, out) = run(&["setup", "--host", "127.0.0.1", "--replace"]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(std::fs::read_to_string(&cfg).unwrap(), wide.replace("0.0.0.0", "127.0.0.1"), "only the host changed");
+    // 5. An indented host line is a host (the guide's grep missed it and prepended a second one).
+    let indented = format!("  host = \"0.0.0.0\"\ntoken = \"{token}\"\n");
+    std::fs::write(&cfg, &indented).unwrap();
+    let (code, _) = run(&["setup", "--host", "127.0.0.1"]);
+    assert_eq!((code, std::fs::read_to_string(&cfg).unwrap()), (1, indented));
+    // An existing file with no host (a first launch's token-only config, its gateway on 0.0.0.0): an existing install,
+    // refused byte for byte with the address in effect and --replace named (ruling 216-16); with --replace, set at
+    // the top level, the table kept.
+    let token_only = format!("token = \"{token}\"\n\n[extra]\nkey = 1\n");
+    std::fs::write(&cfg, &token_only).unwrap();
+    let (code, out) = run(&["setup", "--host", "127.0.0.1"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("has no host, so \"0.0.0.0\" is in effect") && out.contains("--replace") && !out.contains(&token), "{out}");
+    assert_eq!(std::fs::read_to_string(&cfg).unwrap(), token_only, "byte for byte");
+    let (code, out) = run(&["setup", "--host", "127.0.0.1", "--replace"]);
+    assert_eq!(code, 0, "{out}");
+    let file: toml::Table = toml::from_str(&std::fs::read_to_string(&cfg).unwrap()).unwrap();
+    assert_eq!(file["host"].as_str(), Some("127.0.0.1"));
+    // An exported TOKEN (measured on #216: a first start then wrote no token into the file): the new file still gets
+    // a token of its own, never the environment's, and neither is printed.
+    std::fs::remove_file(&cfg).unwrap();
+    let mut c = w.cmd(tmm);
+    let o = c.env("XDG_CONFIG_HOME", &spaced).env("TOKEN", "synthetic-216-env").args(["setup", "--host", "127.0.0.1"]).output().unwrap();
+    let out = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    assert_eq!(o.status.code(), Some(0), "{out}");
+    let file: toml::Table = toml::from_str(&std::fs::read_to_string(&cfg).unwrap()).unwrap();
+    let own = file["token"].as_str().unwrap().to_string();
+    assert!(!own.is_empty() && own != "synthetic-216-env" && !out.contains("synthetic-216-env") && !out.contains(&own), "{out}");
+    // The same ADDRESS in another spelling is the same (ruling 216-14, validator note 52): exit 0, nothing written.
+    std::fs::write(&cfg, format!("host = \"0:0:0:0:0:0:0:1\"\ntoken = \"{own}\"\n")).unwrap();
+    let before = std::fs::read(&cfg).unwrap();
+    let (code, out) = run(&["setup", "--host", "::1"]);
+    assert_eq!((code, std::fs::read(&cfg).unwrap() == before), (0, true), "{out}");
+    // Not an address: refused, nothing written.
+    let (code, out) = run(&["setup", "--host", "my-laptop"]);
+    assert!(code != 0 && out.contains("an IP address"), "{out}");
+}

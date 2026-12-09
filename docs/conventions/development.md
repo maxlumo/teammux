@@ -251,8 +251,8 @@ good by the installed gateway, and the old `dev` preflight (both ports) would
 have refused to start the frontend at all.
 
 The switch itself — for this host and any machine still on the old chain — is
-the runbook in
-[install.md § Switching a dev host](../reference/install.md#switching-a-dev-host-to-the-gateway).
+the runbook in [§ Switching a dev host to the gateway](#switching-a-dev-host-to-the-gateway) below
+(it lived in install.md until board #216 made INSTALL.md the one install guide).
 
 **The watcher is still there, for a machine with no gateway**:
 `TEAMMUX_DEV_WITH_SERVER=1 pnpm run dev:all` puts
@@ -373,6 +373,205 @@ directory the dev server never reads, and is left as it is.
 not exist afterwards; pinned on a scratch root with the real config's plugins), so the
 `build:android` runs in the launch checkout are not a second writer next to the supervised server.
 
+
+### Switching a dev host to the gateway
+
+A machine that has been developing TeamMux for a while starts its backend
+from `scripts/dev-server-watch.sh` inside `tmux-mobile-dev.service`: that
+watcher's `server` IS the gateway binary, just not under the gateway's own
+unit, so `tmm gateway status` says "not installed" while something answers on
+the port. Board #343 splits the two jobs — vite stays in the dev unit, the
+backend becomes `tmux-mobile-gateway.service`, and `pnpm run gateway:update`
+rebuilds and restarts it after each merge to main.
+
+Run these steps yourself (an agent does not restart your stack), in this order:
+`tmm gateway install` REFUSES while anything else holds the port, which is
+deliberate — a second instance could only fail, and an answering stranger would
+hide that.
+
+1. **See what you have.** `tmm gateway status` should say the service is not
+   installed while a gateway answers; `systemctl --user cat
+   tmux-mobile-gateway.service` should find no file.
+
+2. **Stop the whole old supervision chain**, not just whatever holds a port.
+   The chain is the unit → `scripts/dev-stack.mjs` → `scripts/dev-server-watch.sh`
+   → `server`: kill only the server and the watcher starts another one, and a
+   momentarily free port proves nothing.
+
+   First read the unit AS CONFIGURED, drop-ins included:
+
+   ```bash
+   systemctl --user cat tmux-mobile-dev.service
+   ```
+
+   **Your tmux server is probably INSIDE this unit's cgroup.** The gateway
+   that ran `tmm project up` was the watcher's child, and a tmux server
+   inherits the cgroup of whoever forked it — so the server holding every
+   agent pane you have may be a member of `tmux-mobile-dev.service`. See for
+   yourself before touching anything:
+
+   ```bash
+   systemd-cgls --user-unit tmux-mobile-dev.service   # is `tmux` listed under it?
+   ```
+
+   This host carries a `cutover.conf` drop-in with `KillMode=none` and
+   `Restart=no`. Per `systemd.kill(5)`, `none` kills NOTHING on stop (it only
+   runs `ExecStop`), `process` signals the main process alone, and the
+   default, `control-group`, kills every process in the cgroup — which, if
+   tmux is in there, is your tmux server and every agent in it (incident
+   risk #3, board #350; the 05:51 and 07:12 incidents of 2026-10-12 were the
+   same loss by other hands). So **do NOT remove the drop-in** while tmux
+   shows in that cgroup: `KillMode=none` is the only thing standing between
+   `systemctl --user stop` and your sessions. Keep it until the tmux server
+   has been restarted outside the unit. That restart is YOUR maintenance
+   window, not a step of this runbook: a reboot, or a deliberate
+   `tmux kill-server` — which ends every session and every shell in them,
+   and `tmm project up` afterwards recreates only the declared project
+   windows and agents, not arbitrary shells or their state — once the GATEWAY
+   unit carries `KillMode=process` (step 5 installs one that does).
+   Stop the unit and then terminate `dev-stack.mjs` yourself — it handles
+   `SIGTERM` by stopping each service's process group, escalating to `SIGKILL`
+   after 5 s; it never signals tmux:
+
+   ```bash
+   systemctl --user stop tmux-mobile-dev.service
+   systemd-cgls --user-unit tmux-mobile-dev.service          # the authority: what is left in the cgroup
+   pgrep -fa "$PWD/scripts/dev-stack.mjs|$PWD/scripts/dev-server-watch.sh|$PWD/src-tauri/target/release/server"
+   kill <the dev-stack.mjs pid>    # top-down: the supervisor first, never the
+   #                                 server alone; re-run pgrep until it is empty
+   ```
+
+   The cgroup listing is what decides, and the `pgrep` is scoped to THIS
+   checkout's paths: the question is whether this unit's chain is gone, not
+   whether the machine runs nothing of that shape. Never `pkill` by a broad
+   pattern — other agents' builds and servers run on this host. Only once this
+   unit's processes are gone and both ports stay free is the chain down:
+
+   ```bash
+   ss -ltn | grep -E '5173|9899'   # expect nothing, and again a few seconds later
+   ```
+
+   A surviving watcher would otherwise race `install` for the port, or relink
+   `target/release` under the new gateway.
+
+3. **Write the port and the listen address into `config.toml`.** The service
+   reads that file ALONE, and the `HOST`/`PORT` the watcher passed came from
+   its environment, which never reaches it. Skip this and the gateway comes up on
+   the defaults — `0.0.0.0:9899`, reachable from your whole network instead of
+   loopback-only.
+
+   ```bash
+   tmm setup
+   #   Port [9899]:                     ← Enter
+   #   Listen on [0.0.0.0]: 127.0.0.1   ← what the watcher passed; loopback only
+   #   tmux socket …:                   ← Enter (empty = tmux's default, as today)
+   #   Keep the existing token? [y]:    ← Enter; a new token re-pairs every saved client
+   #   TLS certificate …:               ← see below
+   ```
+
+   It edits the file in place with `toml_edit`: your token, `team_rules` and
+   `kiro_engine` stay, comments and all.
+
+   On TLS, Enter is not "no TLS": with a certificate already in the file Enter
+   KEEPS it and `-` clears it. Check `config.toml` and decide deliberately. The
+   dev loop needs plain `ws`/`http` on the loopback hop — Vite's proxy speaks
+   nothing else, and the watcher used to force it by passing empty
+   `TLS_CERT`/`TLS_KEY`, which the gateway does not read. So either confirm
+   `tls_cert`/`tls_key` are empty (clear them with `-`), or keep TLS and
+   configure the proxy to match; do not leave a certificate set and expect the
+   plain hop to work.
+
+4. **Build the binary the service will run.** The watcher built `--bins`
+   WITHOUT `embed-ui`, so the `tmm` sitting in `target/release` right now
+   carries no web UI: installed as it is, the gateway serves none and `tmm ui`
+   says so until the first `build:server` (that is also what
+   `pnpm run gateway:update` would fix afterwards). Build it here, with nothing
+   watching the tree to relink a UI-less copy over it:
+
+   ```bash
+   pnpm run build:server
+   ```
+
+5. **Install the gateway** with the `tmm` of this checkout:
+
+   ```bash
+   ~/.local/bin/tmm gateway install
+   ```
+
+   It writes `~/.config/systemd/user/tmux-mobile-gateway.service` with
+   `ExecStart=<repo>/src-tauri/target/release/tmm gateway start --service`,
+   runs `daemon-reload` and `enable --now`, and returns only once OUR gateway
+   answers. `~/.local/bin/tmm` is a symlink to that same file, so the identity
+   the unit records (this `tmm`, this config root) survives every rebuild.
+
+   The unit carries `KillMode=process` (board #350): a restart of the gateway
+   — which `pnpm run gateway:update` does after every merge — signals the
+   gateway alone, and the tmux servers it forked live on. A unit installed
+   before #350 lacks the line; `tmm gateway status` says so (reading the
+   manager's EFFECTIVE value, drop-ins included), and a plain
+   `tmm gateway install` protects it in place — write, `daemon-reload`, read
+   back — with nothing stopped or restarted (measured: systemd applies a
+   changed `KillMode=` to a running unit on reload). Until the manager
+   reports `KillMode=process`, every `tmm` path that would stop the running
+   gateway — `gateway restart`, so `gateway:update` too, and `uninstall` —
+   refuses and names this step.
+
+   The unit also carries `OOMPolicy=continue` (board #438). The tmux servers
+   the gateway forks, and every agent pane under them, inherit its cgroup by
+   ordinary process inheritance (`KillMode=process` only keeps a stop of the
+   gateway from signalling them), so `systemctl status` shows every pane's
+   memory under the gateway, not the gateway's own. When the kernel's OOM
+   killer picks a process in that cgroup (2026-10-20: a 49 GB python render in
+   a pane, twice), a unit with `OOMPolicy=stop` is stopped for it. The default
+   comes from the manager's `DefaultOOMPolicy`; on this host it was `stop`.
+   With `continue` the gateway keeps running and only the killed process is
+   lost. It does not make the gateway itself immune to being the OOM victim.
+   The gateway also ignores SIGXFSZ (board #34): under a file-size limit
+   (`RLIMIT_FSIZE`), a write past it fails with EFBIG on that request alone
+   instead of the signal's default, which terminates the whole gateway.
+   A unit from before #438 gains the line the way `KillMode` was added: a
+   plain `tmm gateway install` writes it, runs `daemon-reload` and reads the
+   manager's value back, with nothing restarted. The running manager's value
+   is the authority; the file only declares what the next load applies. Only a
+   read-back of `continue` is reported as in effect. A different value (a
+   drop-in) or an answer that cannot be read is an install error that stops
+   nothing and is finished by running `install` again; `status` shows the
+   policy on an `oom` line and warns in both cases. A running manager whose own answer has no such property (systemd before
+   v243) is told so by the install; the `systemctl` client's version is never
+   used for that. launchd has no equivalent, so the macOS agent is unchanged.
+
+6. **Start the frontend again.** The dev unit needs no edit — `dev-stack.mjs`
+   is vite alone by default since #343:
+
+   ```bash
+   systemctl --user restart tmux-mobile-dev.service
+   ```
+
+7. **Verify.** `tmm gateway status` now says the service is installed and
+   running and that the gateway answers at `ws://127.0.0.1:9899` (this
+   machine); `ss -ltn | grep -E '5173|9899'` shows both; `tmm ui` prints the
+   URL the gateway itself serves; open the app.
+
+From then on, after every merge to main: `pnpm run gateway:update`. It runs
+`pnpm run build:server`, then restarts the gateway unless the binary is already
+the one the gateway is running — the receipt beside the binary
+(`.tmm-gateway-deployed.json`, naming the binary, the config root and the
+service, as the service's own identity does) records a deploy the gateway was
+then seen answering with, written after that check and dropped before any
+restart that could change what runs. A build's output alone cannot say what is
+running: after a failed restart the next build produces the same bytes, and
+"nothing changed" would skip the deploy for good. So a failed build leaves the
+running gateway alone, a restart that is not confirmed records nothing and is
+tried again next run, and exit 0 — with the commit it prints — means this
+machine's gateway answered as ours after everything that run did. It supports the default Cargo layout only:
+a `CARGO_TARGET_DIR`, a `--target`, or a `target-dir` in a cargo config moves
+the artifact, and the run stops and asks you to name it with
+`TEAMMUX_GATEWAY_TMM` (the old `TMUX_MOBILE_GATEWAY_TMM` is still read) rather than hash one file and restart another.
+
+**One restart after each rename.** The unit text carries `Description=TeamMux gateway` now (board #205; `Teammax gateway` from board #196, `Teammux gateway` before it); a unit installed earlier has the old text, which is not part of the unit's identity (`unit_identity` reads only `ExecStart` and `Environment`), so it is still ours. `tmm gateway install` compares the whole file, so on an existing host the next explicit install plans an Update, which stops the running gateway and starts it again once (`KillMode=process` keeps the tmux servers and the agents). Nothing else changes, and `pnpm run gateway:update` restarts the gateway anyway.
+
+To go back: `tmm gateway uninstall`, then run the dev stack with the watcher
+again (`TEAMMUX_DEV_WITH_SERVER=1`).
 
 ## Build targets
 

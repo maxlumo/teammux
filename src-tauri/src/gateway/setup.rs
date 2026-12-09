@@ -307,6 +307,83 @@ pub fn first_run() -> Result<FirstRun, String> {
     step_here(false)
 }
 
+/// What `tmm setup --host <addr> [--replace]` did (board #216, ruling 216-8): the one non-interactive door to the
+/// listen address, so an installing agent never edits config.toml in a shell (a path with a space and an indented
+/// `host` line both broke the guide's edit, validator note 31).
+#[derive(Debug, PartialEq, Eq)]
+pub enum HostSet {
+    /// No config.toml: created with the defaults a first start makes (a token, a machine id) and this host.
+    Created,
+    /// The file had no host and `--replace` was given: set (every other key and comment kept).
+    Set,
+    /// The file exists with no host and `--replace` was not given: nothing written (an existing install's address,
+    /// in effect the default, is the person's: ruling 216-16, withdrawing 216-9's 'no host -> set').
+    Unset,
+    /// The file already says this host: nothing written.
+    Same,
+    /// The file says ANOTHER host and `--replace` was not given: nothing written. Carries the file's host.
+    Different(String),
+    /// `--replace`: the other host was replaced by this one. Carries the old one.
+    Replaced(String),
+}
+
+/// The decision and the new text for `existing` (None = no file), pure: `host` must be an IP address, the file must
+/// parse, and the result is checked against the one schema. A new file gets `new_token()`; an existing token is
+/// never touched.
+pub fn host_edit(existing: Option<&str>, host: &str, replace: bool, new_token: &dyn Fn() -> String) -> Result<(HostSet, Option<String>), String> {
+    host.parse::<std::net::IpAddr>().map_err(|_| format!("--host takes an IP address, e.g. 127.0.0.1 or 0.0.0.0 (got {host:?}); nothing was written"))?;
+    let text = existing.unwrap_or_default();
+    crate::config::validate_file(text).map_err(|e| format!("config.toml does not parse ({e}); nothing was written"))?;
+    let mut doc: toml_edit::DocumentMut = text.parse().map_err(|_| "config.toml is not valid TOML — nothing was written".to_string())?;
+    let now = doc.get("host").and_then(|v| v.as_str()).map(str::to_string).filter(|h| !h.is_empty());
+    // ADDRESSES, not spellings (ruling 216-14, validator note 52: a non-canonical IPv6 of the same address).
+    let wanted: std::net::IpAddr = host.parse().expect("parsed above");
+    let outcome = match (&now, existing) {
+        (Some(h), _) if h.parse::<std::net::IpAddr>().ok() == Some(wanted) => return Ok((HostSet::Same, None)),
+        (Some(h), _) if !replace => return Ok((HostSet::Different(h.clone()), None)),
+        (Some(h), _) => HostSet::Replaced(h.clone()),
+        (None, None) => HostSet::Created,
+        (None, Some(_)) if !replace => return Ok((HostSet::Unset, None)),
+        (None, Some(_)) => HostSet::Set,
+    };
+    doc["host"] = toml_edit::value(host);
+    if outcome == HostSet::Created {
+        // The file's own token, never one from the environment: the service reads the file only.
+        doc["token"] = toml_edit::value(new_token());
+    }
+    let next = doc.to_string();
+    crate::config::validate_file(&next)?;
+    Ok((outcome, Some(next)))
+}
+
+/// `tmm setup --host <addr> [--replace]`: no question, no token printed. `Ok(false)` = refused (another host is set
+/// and `--replace` was not given), with the reason already said.
+pub fn run_host(host: &str, replace: bool) -> Result<bool, String> {
+    let path = crate::config::config_file();
+    let existing = read_existing(&path)?;
+    // Measured on #216: a first start made by Config::load with TOKEN exported wrote no token to the file, so the
+    // new file's token is made here (the file is what the service reads).
+    let (outcome, next) = host_edit(existing.as_deref(), host, replace, &|| uuid::Uuid::new_v4().to_string())?;
+    if let Some(text) = next {
+        write_0600(&path, &text)?;
+    }
+    match &outcome {
+        HostSet::Created => println!("✓ wrote {} with host = \"{host}\" and a new token (not shown)", path.display()),
+        HostSet::Set => println!("✓ {}: host = \"{host}\" (the rest unchanged)", path.display()),
+        HostSet::Same => println!("✓ {}: host is already \"{host}\"; nothing written", path.display()),
+        HostSet::Replaced(old) => println!("✓ {}: host \"{old}\" replaced by \"{host}\"", path.display()),
+        HostSet::Unset => {
+            eprintln!("setup: {} exists and has no host, so \"{}\" is in effect; nothing was written. To change it: tmm setup --host {host} --replace", path.display(), crate::config::DEFAULT_HOST);
+            return Ok(false);
+        }
+        HostSet::Different(old) => {
+            eprintln!("setup: {} already says host = \"{old}\"; nothing was written. To change it: tmm setup --host {host} --replace", path.display());
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -480,4 +557,33 @@ mod tests {
         assert!(absolute("~bob/s", Path::new("/x"), Some(Path::new("/home/u"))).is_err());
         std::fs::remove_dir_all(&d).ok();
     }
+    /// Board #216 (ruling 216-8): the five cases of `--host`, and the two spellings the guide's shell edit broke.
+    #[test]
+    fn setting_the_host_creates_sets_keeps_refuses_or_replaces_and_never_touches_the_token() {
+        let (o, t) = host_edit(None, "127.0.0.1", false, &|| "fresh-token".into()).unwrap();
+        assert_eq!(o, HostSet::Created);
+        assert_eq!(t.as_deref(), Some("host = \"127.0.0.1\"\ntoken = \"fresh-token\"\n"));
+        let file = "# mine\ntoken = \"secret-t\"\n\n[tls]\n";
+        // An existing file with no host is an existing install: refused without --replace (ruling 216-16).
+        assert_eq!(host_edit(Some(file), "127.0.0.1", false, &|| unreachable!()).unwrap(), (HostSet::Unset, None));
+        let (o, t) = host_edit(Some(file), "127.0.0.1", true, &|| unreachable!()).unwrap();
+        assert_eq!(o, HostSet::Set);
+        let t = t.unwrap();
+        assert!(t.contains("# mine") && t.contains("token = \"secret-t\""), "{t}");
+        let parsed: toml::Table = toml::from_str(&t).unwrap();
+        assert_eq!(parsed["host"].as_str(), Some("127.0.0.1"), "a top-level key, not under [tls]: {t}");
+        assert!(parsed["tls"].as_table().unwrap().get("host").is_none());
+        assert_eq!(host_edit(Some("host = \"127.0.0.1\"\ntoken = \"x\"\n"), "127.0.0.1", false, &|| unreachable!()).unwrap(), (HostSet::Same, None));
+        assert_eq!(host_edit(Some("host = \"0.0.0.0\"\ntoken = \"x\"\n"), "127.0.0.1", false, &|| unreachable!()).unwrap(), (HostSet::Different("0.0.0.0".into()), None), "another host: nothing written");
+        let (o, t) = host_edit(Some("host = \"0.0.0.0\"\ntoken = \"x\"\n"), "127.0.0.1", true, &|| unreachable!()).unwrap();
+        assert_eq!((o, t.as_deref()), (HostSet::Replaced("0.0.0.0".into()), Some("host = \"127.0.0.1\"\ntoken = \"x\"\n")));
+        // Validator note 31: an indented host line is a host (the guide's grep missed it and prepended a second one).
+        assert_eq!(host_edit(Some("  host = \"0.0.0.0\"\ntoken = \"x\"\n"), "127.0.0.1", false, &|| unreachable!()).unwrap(), (HostSet::Different("0.0.0.0".into()), None));
+        // The same address in another spelling is the same (ruling 216-14): nothing written.
+        assert_eq!(host_edit(Some("host = \"0:0:0:0:0:0:0:1\"\ntoken = \"x\"\n"), "::1", false, &|| unreachable!()).unwrap(), (HostSet::Same, None));
+        assert_eq!(host_edit(Some("host = \"::1\"\ntoken = \"x\"\n"), "0000::0001", false, &|| unreachable!()).unwrap(), (HostSet::Same, None));
+        assert!(host_edit(Some(file), "localhost", false, &|| unreachable!()).unwrap_err().contains("an IP address"));
+        assert!(host_edit(Some("host = [\n"), "127.0.0.1", false, &|| unreachable!()).unwrap_err().contains("does not parse"));
+    }
+
 }

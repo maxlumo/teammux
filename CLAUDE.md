@@ -127,7 +127,7 @@ Each links to the doc that holds the reason and the details.
 - [tmm CLI (the agent's hands)](docs/design-docs/features/tmm-cli.md) · [Agent teams (§ in agents overview)](docs/design-docs/features/agents-overview.md#agent-teams-board-74) · [Hub feed](docs/design-docs/features/hub-feed.md) · [Hub composer](docs/design-docs/features/hub-composer.md) · [Task board](docs/design-docs/features/board.md) · [Asks (an agent's question to the person)](docs/design-docs/features/asks.md) · [Dashboard read](docs/design-docs/features/dashboard.md) · [Adding an agent backend (checklist)](docs/guidance/adding-a-backend.md)
 
 ### Conventions, reference, history
-- [Development (commands, dev loop, build gotchas)](docs/conventions/development.md) · [Frontend conventions](docs/conventions/frontend.md) · [Testing](docs/conventions/testing.md)
+- [INSTALL.md (the one install guide, written so an agent can install TeamMux and set up the recommended team, `assets/teams/dev.json`)](INSTALL.md) · [Development (commands, dev loop, build gotchas)](docs/conventions/development.md) · [Frontend conventions](docs/conventions/frontend.md) · [Testing](docs/conventions/testing.md)
 - [Configuration reference](docs/reference/config.md) · [Backend module map](docs/reference/backend-map.md) · [Naming (TeamMux, and what still says Teammax, Teammux or tmux-mobile)](docs/reference/naming.md) · [Commit ids rewritten on 2026-12-03 (old → new)](docs/reference/commit-ids-2026-12-03.md)
 - [Execution plans (history)](docs/exec-plans/)
 

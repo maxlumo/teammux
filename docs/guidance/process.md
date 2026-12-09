@@ -200,8 +200,8 @@ when the branch is on main, cherry-pick when main has moved under it
 (rebase requests go back to the implementer only when a conflict needs
 their judgement). The implementer never merges its own work — a deletion
 merged ahead of review on 2026-09-09 was accepted only because tests and a
-grep backed it. **Once a host has switched to the gateway (install.md §
-Switching a dev host), every merge is followed by `pnpm run gateway:update` in
+grep backed it. **Once a host has switched to the gateway (development.md §
+Switching a dev host to the gateway), every merge is followed by `pnpm run gateway:update` in
 the launch checkout** (board #343): nothing watches the sources for the
 gateway, so the running backend stays on the pre-merge binary until someone
 says now. It rebuilds, restarts only when the binary differs from the one the
