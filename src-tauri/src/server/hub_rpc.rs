@@ -35,6 +35,9 @@ pub(super) mod dashboard;
 mod brief;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod release;
+/// One agent's own settings, each through one RPC: queue/steer (board #271), kiro's engine (board #226).
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod agent_settings;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use brief::{board_assign_brief, board_assign_pointer};
 use brief::BRIEF_KIND;
@@ -903,32 +906,8 @@ fn dispatch_hub(req: &Request, notifications: Option<&crate::agent_notifications
             let l = crate::projects::names::rename(session, agent, label).map_err(RpcError::InvalidParams)?;
             Ok(serde_json::json!({ "agent": l.agent, "label": l.label, "aliases": l.aliases }))
         }
-        "hub_agent_input_mode" => {
-            let agent: &str = &live_agent(session, p)?;
-            let mode = param(p, "mode")?;
-            if !matches!(mode, "queue" | "steer") {
-                return Err(RpcError::InvalidParams(format!("mode must be queue or steer, not '{mode}'")));
-            }
-            if crate::projects::managed_home(session, agent).is_none() {
-                return Err(RpcError::InvalidParams(format!("'{agent}' is not an agent this app started")));
-            }
-            let key = agent_backend(session, agent).and_then(|b| b.live_input_toggle()).ok_or_else(|| {
-                RpcError::InvalidParams(format!("'{agent}' cannot switch queue/steer while it runs"))
-            })?;
-            // The delivery target, so the switch serializes with every line
-            // typed into this pane: the window's delivery lock (the one the
-            // mode is read under, validator 04:48), then its send lock (04:31).
-            let Some(target) = crate::projects::delivery::agent_target(session, agent) else {
-                return Err(RpcError::InvalidParams(format!("no live window named '{agent}' in session '{session}'")));
-            };
-            let want = if mode == "steer" { "steer" } else { "queue" };
-            let changed = crate::projects::delivery::switch_input_mode(session, agent, &target, want, key)
-                .map_err(|e| RpcError::Internal(format!("{agent}: {e}")))?;
-            if changed {
-                let _ = rooms::post(&room, agent, &format!("[tmm] switched {agent} — {mode} mode (this session)"));
-            }
-            Ok(serde_json::json!({ "agent": agent, "mode": mode, "changed": changed }))
-        }
+        "hub_agent_input_mode" => agent_settings::input_mode(session, p, &room),
+        "hub_agent_engine" => agent_settings::engine(session, p, &room),
 
         // Eject an agent from the project: stop it, drop its slot, remove its
         // isolated home. Stop is the pause button, this is the delete button.

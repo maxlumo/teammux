@@ -7,7 +7,6 @@
 use serde_json::{json, Value};
 use std::path::Path;
 
-use super::launch_engine_is_v3;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use super::VERSION_PROGRAM;
 
@@ -16,6 +15,39 @@ use super::VERSION_PROGRAM;
 /// only)"). A managed pane is unattended, so the menu parked every relaunched
 /// agent whose isolated home had never answered it.
 pub(crate) const TRUST_WORKSPACE: &str = "--trust-workspace";
+
+/// THE engine of one managed kiro agent (board #226, ruling 226-7 (A)): ONE declared fact, read by this one
+/// function. The declaration is the agent's own home settings key `chat.agentEngine` (kiro's own key, ours to write,
+/// `ENGINE_KEY`), written at the agent's SPAWN from the app-wide door and afterwards only by a person's move
+/// (`set_agent_engine`); a start never rewrites it from the door, so changing `kiro_engine` moves nobody (a move
+/// loses the conversation: V3 never resumes a V2 one, measured on #226). An agent spawned before #226 keeps what
+/// its last launch actually carried, read from the stored shapes in this order: the settings key (every home since
+/// #207 holds the engine its last start ran); else its recipe's line, through the ONE line parser `line_engine`
+/// (`--v3` or `--agent-engine v3`: v3; `--v2` or `--agent-engine v2`: v2); else a recipe whose line names neither
+/// flag: v2 (such a line ran v2: before kiro-cli 3 no flag was v2, #215). `None`: no settings and no recipe, a NEW
+/// agent: the caller takes the app-wide door.
+pub(crate) fn agent_engine(home: &Path) -> Option<String> {
+    let settings = std::fs::read_to_string(home.join("settings").join("cli.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok());
+    if let Some(e) = settings.as_ref().and_then(|v| v.get(super::ENGINE_KEY)).and_then(Value::as_str).filter(|e| matches!(*e, "v2" | "v3")) {
+        return Some(e.to_string());
+    }
+    let cmd = std::fs::read_to_string(home.join("launch.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|r| r.get("cmd")?.as_str().map(str::to_string))?;
+    Some(line_engine(&cmd).unwrap_or("v2").to_string())
+}
+
+/// The engine of a NEW agent or of one whose home declares none: the declaration, else the app-wide door.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub(crate) fn engine_of(home: &Path) -> String {
+    agent_engine(home).unwrap_or_else(crate::config::kiro_engine)
+}
+
+/// THE line parser (board #226): the engine a kiro launch line names, or `None` when it names neither flag.
+/// Called by `agent_engine` for a stored line, and by the resume and replay of the line about to run.
+pub(crate) fn line_engine(cmd: &str) -> Option<&'static str> {
+    let tokens: Vec<&str> = cmd.split_whitespace().collect();
+    let named = |e: &str| tokens.iter().any(|t| *t == format!("--{e}")) || tokens.windows(2).any(|w| w[0] == "--agent-engine" && w[1] == e);
+    if named("v3") { Some("v3") } else if named("v2") { Some("v2") } else { None }
+}
 
 /// The launch-line segment that NAMES the managed agent's harness (board #215): ` --v2`, or ` --v3 --trust-workspace`
 /// when the app-wide engine door is open. A line that names none relies on the home's saved `chat.agentEngine`, and
@@ -26,8 +58,8 @@ pub(crate) const TRUST_WORKSPACE: &str = "--trust-workspace";
 /// new engine at its next restart (board #207). The trust flag rides with v3 because the prompt it answers is the v3
 /// engine's (board #487). `major` is an INPUT (ruling 215-12): the caller read it before any section.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-pub(crate) fn engine_flag(major: Option<u64>) -> String {
-    engine_segment_for(&crate::config::kiro_engine(), major)
+pub(crate) fn engine_flag(home: &Path, major: Option<u64>) -> String {
+    engine_segment_for(&engine_of(home), major)
 }
 
 /// The PATH a STORED line replays under: the recipe's own PATH when it recorded one (the very PATH its pane runs
@@ -92,22 +124,25 @@ pub(crate) fn replay_line_for(cmd: &str, major: Option<u64>) -> String {
     if major.is_none() {
         return cmd.to_string();
     }
-    let engine = if launch_engine_is_v3(cmd) { "v3" } else { "v2" };
+    let engine = line_engine(cmd).unwrap_or("v2");
     reconcile_engine_in(cmd, &engine_segment_for(engine, major)).unwrap_or_else(|| cmd.to_string())
 }
 
-/// Bring a launch recipe's engine segment in line with the door: every older spelling of a harness choice
+/// Bring a launch recipe's engine segment in line with the agent's declared engine (`agent_engine`; the door only for
+/// a home that declares none): every older spelling of a harness choice
 /// (`--agent-engine <x>`, `--v2`, `--v3`, `--trust-workspace`) goes, and the door's segment is put at the end, or just
 /// before a trailing `kick` (#487 P2-A) — so a recipe written before #215 names its harness at its next start (kiro
 /// refuses `--v2`/`--v3` beside `--agent-engine`). Exact token surgery on the recorded line, like
-/// `migrate_launch_model`.
+/// `migrate_launch_model`. The caller holds the home's section (board #226 (C): kiro's `refresh` writes the settings
+/// and the line under that one owner, as a move does).
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-pub(crate) fn reconcile_recipe_engine(home: &Path, major: Option<u64>) -> Result<bool, String> {
+pub(crate) fn reconcile_recipe_engine(section: &crate::projects::recipe::RecipeSection, home: &Path, major: Option<u64>) -> Result<bool, String> {
     // Through the recipe's one door (board #384): the read is inside the
     // home's section and only `cmd` changes, so a team move is never undone.
     // `major` was read by the refresh before any section (ruling 215-12): nothing is observed here.
-    let flag = engine_flag(major);
-    crate::projects::recipe::update_recipe(home, |slot| {
+    // The AGENT's declared engine (board #226), never the door's: a start moves nobody.
+    let flag = engine_flag(home, major);
+    crate::projects::recipe::update_in(section, |slot| {
         let Some(recipe) = slot.as_mut() else { return false };
         let Some(cmd) = recipe.get("cmd").and_then(Value::as_str) else { return false };
         let Some(next) = reconcile_engine_in(cmd, &flag) else { return false };
@@ -137,3 +172,73 @@ pub(crate) fn reconcile_engine_in(cmd: &str, flag: &str) -> Option<String> {
     (tokens != before).then(|| tokens.join(" "))
 }
 
+/// A person's MOVE of one agent to another engine (board #226 (B), `tmm agent engine`; ruling 226-10 (C)): the PAIR
+/// changes or nothing does. The pair is the declaration (the settings key `ENGINE_KEY`, the one door that writes it
+/// after the spawn) and the stored line (the recipe's `cmd`, which `tmm project up` and the restore replay). Both are
+/// written under the home's ONE owner, its recipe section (`recipe::recipe_section`, board #384), which every other
+/// writer of this pair holds: the spawn's materialize, the restart's `refresh_agent` (render_kiro inside it) and
+/// kiro's `refresh` (settings, reconcile, backfill). `Ok(false)` ONLY when both already say `engine`; a pair that
+/// disagrees is brought into agreement. When the second write fails the first is put back; if that fails too, the
+/// error names both paths and says they disagree. An unreadable or non-object settings file, an unreadable recipe,
+/// or a recipe with no usable line (none, no `cmd`, not a string, empty), is refused with nothing changed. The caller restarts a running agent and says the conversation starts
+/// fresh.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub(crate) fn move_engine(home: &Path, name: &str, workspace: &Path, engine: &str) -> Result<bool, String> {
+    if !matches!(engine, "v2" | "v3") {
+        return Err(format!("the engine is v2 or v3, not '{engine}'"));
+    }
+    // A separate process, read before the section (ruling 215-12).
+    let major = home_major(home, workspace);
+    let section = crate::projects::recipe::recipe_section(home);
+    let path = home.join("settings").join("cli.json");
+    // An existing settings file that cannot be read or is not a JSON object is REFUSED, never replaced: its bytes are
+    // the person's to recover (validator, #226 note 32 (5)). Absent: a new object.
+    let before = match std::fs::read_to_string(&path) {
+        Ok(t) => Some(t),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(format!("'{name}': {} cannot be read ({e}); nothing was changed", path.display())),
+    };
+    let mut root = match &before {
+        Some(t) => serde_json::from_str::<Value>(t).ok().filter(Value::is_object)
+            .ok_or_else(|| format!("'{name}': {} is not a JSON object; nothing was changed", path.display()))?,
+        None => json!({}),
+    };
+    let recipe = section.read().map_err(|e| format!("'{name}': {e}; nothing was changed"))?;
+    // A recipe the move cannot use is refused before either write (ruling 226-11 (C), validator note 53): none, no
+    // `cmd`, a `cmd` that is not a string, an empty one. Without a line there is nothing to replay, so the pair
+    // cannot be made to agree.
+    let recipe_path = home.join("launch.json");
+    let line = match recipe.as_ref().map(|r| r.get("cmd")) {
+        None => return Err(format!("'{name}': {} does not exist, so there is no line to move; nothing was changed", recipe_path.display())),
+        Some(Some(Value::String(c))) if !c.trim().is_empty() => c.as_str(),
+        Some(_) => return Err(format!("'{name}': {} holds no usable line (its cmd is missing, empty or not a string); nothing was changed", recipe_path.display())),
+    };
+    let declared = root.get(super::ENGINE_KEY).and_then(Value::as_str) == Some(engine);
+    let next_line = Some(line).filter(|c| line_engine(c).unwrap_or("v2") != engine).and_then(|c| reconcile_engine_in(c, &engine_segment_for(engine, major)));
+    if declared && next_line.is_none() {
+        return Ok(false);
+    }
+    if !declared {
+        root.as_object_mut().expect("an object").insert(super::ENGINE_KEY.into(), json!(engine));
+        std::fs::create_dir_all(home.join("settings")).map_err(|e| format!("'{name}': {e}; nothing was changed"))?;
+        super::shared::write_atomic(&path, &serde_json::to_string_pretty(&root).unwrap()).map_err(|e| format!("'{name}': {e}; nothing was changed"))?;
+    }
+    let Some(next) = next_line else { return Ok(true) };
+    let written = crate::projects::recipe::update_in(&section, |slot| {
+        if let Some(r) = slot.as_mut() {
+            r["cmd"] = json!(next);
+        }
+    });
+    let Err(e) = written else { return Ok(true) };
+    if declared {
+        return Err(format!("'{name}': {e}; nothing was changed"));
+    }
+    let undo = match &before {
+        Some(t) => super::shared::write_atomic(&path, t),
+        None => std::fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display())),
+    };
+    match undo {
+        Ok(()) => Err(format!("'{name}': {e}; nothing was changed")),
+        Err(u) => Err(format!("'{name}': {e}; putting {} back failed too ({u}), so {} and {} now DISAGREE: the settings say {engine}, the line does not", path.display(), path.display(), home.join("launch.json").display())),
+    }
+}

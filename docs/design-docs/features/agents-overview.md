@@ -572,18 +572,98 @@ was touched.
   DELETES a stale one when the model is cleared, so an old pin cannot outlive
   the config. The model still lives in CONFIG, never on the launch line.
   An unpinned model is the user's own `chat.defaultModel`, and `chat.agentEngine`
-  is always the door's (§ A managed kiro forks the user's settings, 2026-11-04).
-- **The engine door is one app-wide key**: `kiro_engine = "v2" | "v3"` in
-  `config.toml` (`KIRO_ENGINE` overrides; default v2; anything else is v2 with
-  a note). `render_kiro` ends every launch line with the segment that NAMES the
-  harness on kiro-cli 3+, ` --v2`, or ` --v3 --trust-workspace` when the door is
-  open (board #215, below; before #215, and on an older kiro, the v2 line names
-  none and v3 is spelled `--agent-engine v3`), and `refresh` reconciles the recorded `launch.json` at
-  every start (`reconcile_engine_in`: every older spelling goes, the door's
-  segment is put at the end or before a trailing `kick`), so an agent takes
-  the new engine at its NEXT restart and one scratch agent can be flipped by
-  restarting it alone. No per-agent field: that would be a schema and editor
-  change nobody asked for.
+  is the agent's own declared engine (board #226; before it, always the door's).
+- **The engine is the AGENT's, declared once; the app-wide key is the default of NEW agents** (board #226,
+  rulings 226-5 to 226-8, measured 2026-12-10 on kiro-cli 3.10.0 and 3.10.1 in the live rig, `live-check kiro-v3`).
+  `kiro_engine = "v2" | "v3"` in `config.toml` (`KIRO_ENGINE` overrides) is now the engine a SPAWN gives a new
+  agent, default **v3** (kiro removes V2 in January; anything else is v3 with a note). The agent's engine is ONE
+  declared field, its home's `settings/cli.json` key `chat.agentEngine` (kiro's own key, ours to write), written at
+  its spawn and afterwards only by a person's move; `backends::kiro::agent_engine(home)` is its one reader, and
+  render, the repair path (`ensure_kiro_settings`), the recipe reconcile and the workspace entry all follow it.
+  So **changing `kiro_engine` moves nobody**: an existing agent keeps the engine it runs on, because a move LOSES
+  its conversation (measured: after a V2 agent was moved and restarted, V3 started a fresh session beside the V2
+  store, by design, since no V2 id is ever handed to V3, #213; the agent answered a question about its earlier turn
+  only by reading the room with `tmm log`). An agent spawned before #226 keeps what its last launch carried, read
+  from its stored shape: the settings key (every home since #207 holds the engine its last start ran); else its
+  recipe line through the one parser `line_engine` (`--v3` / `--agent-engine v3`, `--v2` / `--agent-engine v2`);
+  else a line with neither flag is read as v2, #215's replay rule (`replay_line_for` spells such a line `--v2` on
+  kiro-cli 3+, where a bare `kiro-cli chat` starts V3: its banner says so). Pinned by
+  `the_engine_is_one_declared_field_with_a_fallback_for_every_stored_shape` and
+  `the_door_moves_nobody_an_existing_agent_keeps_its_engine`. `render_kiro` ends every launch line with the segment
+  that NAMES the agent's harness on kiro-cli 3+, ` --v2`, or ` --v3 --trust-workspace` (board #215, below; on an
+  older kiro the v2 line names none and v3 is spelled `--agent-engine v3`), and `refresh` reconciles the recorded
+  `launch.json` at every start to the agent's declared engine (`reconcile_engine_in`).
+- **A person moves one agent: `tmm agent engine <name> v2|v3 --yes`** (board #226 (B)). Without `--yes` nothing is
+  sent and the command says that the conversation starts fresh (exit 1); with it `hub_agent_engine` rewrites the
+  declaration (`kiro::move_engine`, through `Backend::move_engine`; a backend with one engine refuses by name), posts
+  ONE room line of its own (`[tmm] moved <name> to <engine>: its conversation starts fresh (the other engine does
+  not carry it over)`, plus `; it takes effect at its next start` for a stopped agent), and the CLI restarts a
+  running agent through `hub_agent_restart`, which posts its usual restart line: two facts, two lines (ruling
+  226-9 (9)). **The move changes the PAIR or nothing** (ruling 226-10 (C)): the declaration (the settings key) and
+  the stored line (the recipe's `cmd`, which `tmm project up` and the restore replay; `replay_line_for` takes the
+  engine from it) are written under the home's ONE owner, its recipe section (`recipe::recipe_section`), which the
+  spawn, the restart's `refresh_agent` and kiro's `refresh` hold for the same two files. When the line's write fails
+  the settings are put back byte for byte and the answer says nothing was changed; if putting back fails too, the
+  error names both paths and says they disagree. "Already runs it" (`changed: false`) is answered only when BOTH say
+  the target; a pair that disagrees is brought into agreement. An existing settings file that cannot be read or is
+  not a JSON object, an unreadable recipe, or a recipe with no usable line (none, no `cmd`, not a string, empty:
+  there is nothing to replay, so the pair cannot agree) is refused and left byte for byte. No control on the agent's card in
+  this ticket (#255). Pinned by `the_engine_move_refuses_by_name_changes_one_declaration_and_says_so_once`,
+  `a_move_changes_the_pair_or_nothing` (the recipe a symlink the one writer refuses: an error, both files
+  byte-identical, the retry not "already") and `tests/agent_engine_cli.rs`.
+- **No V2 gate** (ruling 226-10 (D), withdrawing 226-7 (C)). A start reads the kiro major as before #226 and
+  never asks whether this kiro still offers V2: that fact (its `chat --help` lists no `--v2`) has never been seen on
+  a real kiro, and the gate built for it in rounds 1 to 3 erred toward the harmful side (a truncated or unrelated
+  help refused every V2 agent and told its person to start fresh). Nothing moves silently: a kiro without V2
+  answers a V2 line with its own refusal in the pane, on every road (spawn, restart, `project up`, the restore);
+  docs/todo.md names what a person meets and the move. The gate is filed as an improvement for when such a kiro
+  exists to measure; the live rig records this kiro's real `chat --help` (stdout, stderr and exit apart) for it.
+- **What #226 measured about kiro 3.10 itself** (the live rig, the key by name through #207's door, the
+  in-container count of the key 0 with its control 1): the key alone signs in the INTERACTIVE V3 TUI of a managed
+  agent with no prompt of kiro's own; #215's line starts V3 unchanged; the prompt, tool (`execute_bash` with its
+  command) and stop hooks fire; the start hold types a brief on V3. **kiro replaces its own binary** (measured:
+  `kiro-cli --version` 3.10.0 before, 3.10.1 after, during one run; both runtimes kept under
+  `~/.local/share/kiro-cli/runtime/`); the product reads the binary's own `--version` at every start and never
+  caches it. kiro documents no per-user switch for that: its only documented update control is the enterprise
+  policy `update.baseUrl` (domain `dev.kiro.cli`) in an OS-protected, root-owned policy file
+  (kiro.dev/docs/enterprise/managed-updates, cited 2026-12-10); the product sets nothing. **What V3 writes outside
+  the managed home** (names only): `~/.local/share/kiro-cli/` (`runtime/<version>/{bun,node,tui.js,kas}`,
+  `bunfig.toml`, `run/` heartbeats and turn markers, `run-receipts/`, `knowledge_bases/<agent>_<id>/`, `feed*`,
+  `data.sqlite3`); a non-interactive run with no `KIRO_HOME` also wrote `~/.kiro/`; the managed agents wrote nothing
+  under `~/.kiro`.
+- **The rig that measures it, `live-check kiro-v3` (rulings 226-10, 226-11).** Every action (a tmm or kiro call, a
+  door change, a resize, a wait for an answer) is one `step` of the list in `docker/live/kiro-v3.sh`. A step looks at
+  the panes it names and fails WITHOUT acting if one already shows a prompt of kiro's own; then it runs its action,
+  checks its exit, looks again, and waits for the expected answer by its deadline. Every deciding command's own
+  status is read (a `tmm log` that prints the answer and fails, fails the step). The first failure marks the run
+  aborted: every later step is "not run", nothing is typed or moved, the run exits non-zero. Nothing calls tmm,
+  kiro-cli or tmux outside `step`. **No raw byte leaves the keyed run** (226-11 (B): three rounds each found another
+  spelling in which a counted export carried the key): what kiro, a pane, a hook or a tool wrote stays in the
+  container. The rig writes its own report, one fact per line, and `docker/live/kiro-export.mjs` emits it only when
+  EVERY line is one of its closed templates (step results, versions, the line's and the home's engine, the answer
+  word or `other`, the move's room line count, activity counts, states, kiro's places), refusing the whole export
+  otherwise; its stderr is discarded. Beside it, a TRIPWIRE counts the key over every staged raw byte and name: the
+  whole key and every 12-character window, over the raw bytes, over the bytes with only escape introducers and final
+  bytes removed and then every byte outside printable ASCII, and over the bytes with whole CSI sequences removed; a
+  hit is a finding: ONLY the count's line goes out, never the report, and the run fails; the report as built for
+  sending is counted too (ruling 226-12 (2)). No field of the grammar that holds data read from a run can hold 12
+  characters (a version is at most three numbers of at most three digits; a row computes this from the grammar's
+  own tables). The keyed phase (the gateway's start, the steps, the facts) runs in a CHILD whose stdout and stderr
+  are the log and which holds no other descriptor; the parent runs only the export program after it (226-12 (1)).
+  The guard is against a key ECHOED into what an agent or a person reads; a CLI that deliberately opens another
+  process's descriptors or sends the key over the network is outside it (it holds both already). A key under 12 bytes or with a byte outside
+  printable ASCII is refused before the run. Its controls (a title sequence, a no-break space, a box-drawing
+  character, a newline, an escape every 11 characters, column 44, a 12-character piece) must each count. Named limit:
+  when a live step fails, the report says which step and how, never what was on the screen; the screen is reproduced
+  with the stand-in kiro and a fake key. The real version and `chat --help` come from a SEPARATE run, `live-check
+  kiro-help`, with no credential and no network in its container, exported raw (stdout, stderr and exit apart; each
+  command limited to 60 s, an expiry recorded as exit 124);
+  `scripts/live-docker.mjs` runs it before the keyed run. Pinned by the inert tables in `scripts/live-docker.test.ts`
+  (stand-in tmm, kiro-cli, tmux and sed; each step of the list x each failure kind it can meet: a non-zero exit, a
+  prompt after the action, a prompt already there before it, no answer, a poll that exits non-zero while printing
+  the answer; zero actions after it, and none at a step whose pane showed a prompt first; the output grammar lines
+  only; a stand-in writing to descriptors 1 to 9 reaches nothing) and its export rows. `home-key` says `absent` for
+  a settings file with no engine key, `other` only for another value, `no-file` when there is no file.
 - **Every managed launch names its harness on kiro-cli 3+** (board #215,
   2026-12-09, kiro-cli 3.8.1). The leader's probe spawn stopped at "Kiro CLI
   3.0 is here … V2 no longer receives new features and will be removed in
@@ -783,9 +863,11 @@ was touched.
   of letters/digits/dots/dashes, ≤48 chars) ONLY right after the anchor —
   the `Midway:` segment (a colon) and prose lines are not models (fixtures +
   negative control in `backends/kiro.rs`).
-- **Not ours to fix, documented:** v3 never fires the tool hooks
+- **Not ours to fix, documented:** v3 (2.22.1) never fired the tool hooks
   (`preToolUse`/`postToolUse` are gated behind KAS `featureFlags.v2Hooks`), so
-  kiro's tool lane is empty on v3 while status from turn edges is unaffected;
+  kiro's tool lane was empty on v3 while status from turn edges is unaffected
+  (re-measured on kiro-cli 3.10.0, board #226: the tool hook FIRES on V3, an
+  `execute_bash` row with its command);
   in `--no-interactive` mode v3 fired no hooks at all (the TUI fires
   prompt/stop); v3 loads every `~/.kiro/skills/*` and `~/.kiro/steering/*`
   into each session regardless of `KIRO_HOME`; tmux 3.6a reports
@@ -797,7 +879,7 @@ was touched.
   in their isolated home, and the global path was never reliable for
   observation anyway (it is shadowed by the built-in `kiro_default`).
 
-**Rollout** (the owner's move, not the app's): 1) set `kiro_engine = "v3"` in
+**Rollout** (HISTORY: board #207's; since board #226 V3 is the default for new agents and an existing agent moves only by `tmm agent engine`) (the owner's move, not the app's): 1) set `kiro_engine = "v3"` in
 `config.toml` (the running server reads it at the next spawn/refresh; the
 server binary must carry #207 + #213), 2) `tmm agent restart <one scratch
 agent>` — its recipe gains ` --v3 --trust-workspace` at refresh on kiro-cli 3+ (` --agent-engine v3` before #215 and on an older kiro), its workspace
@@ -979,7 +1061,7 @@ The owner asked claude/codex/grok to match kiro ("都要和kiro我们现在支�
 Owner, 2026-11-04 10:41 and 10:55: a new managed kiro ran `auto`, not the global default model; the editor offered no kiro models; some kiros kept asking to trust; "其他的配置你全部都 fork 回来，我们只改上层可能会用到的一些，比如 skills、MCP、提示词，包括运行路径，还有我们加 hooks 的这些配置". Measured on kiro-cli 2.37.1, three causes:
 
 - **The home's `settings/cli.json` was built from our keys alone**, so the user's `chat.defaultModel` (`claude-opus-5.5` here) and every other user setting were absent and kiro started on `auto`. Now `kiro_settings_from` starts from the user's `~/.kiro/settings/cli.json`, WHOLE, and puts ours on top: the canonical keys (`kiro_cli_settings`), the definition's input mode, a pinned model, and the engine. An unpinned model keeps the user's `chat.defaultModel`; kiro's own default applies only when the user has none. `KIRO_HOME` is not read for the user's file: inside a managed pane it names that agent's home. The same carry gives the baseline default (`kiro::baseline_model`), so the editor's empty Model field says `default: claude-opus-5.5`. `ensure_kiro_settings` (every start) follows the same rule for the model key.
-- **The engine is ours, never the user's.** A home whose `chat.agentEngine` was `"v3"` while the launch line was built for the closed door (no `--trust-workspace`) parked on v3's "Trust this workspace?" at every start in a workspace the home had not trusted. Measured in a scratch tmux with the KIRO_* variables of the measuring pane removed (one earlier measurement had inherited `KIRO_AGENT_ENGINE=kas` from it and was discarded): `"v3"` without the flag asks; no key, `"v2"`, or `--trust-workspace` with any of the three does not. The workspace entry, the resume dialect and the reply reader all follow the door, so a home running another engine than the line was also broken beyond the prompt. Both writers now set `chat.agentEngine` to `config::kiro_engine()`, so a user's global `"v3"` (this host's) does not reach a v2 line; the person who wants v3 opens the door (`kiro_engine = "v3"`).
+- **The engine is ours, never the user's.** A home whose `chat.agentEngine` was `"v3"` while the launch line was built for the closed door (no `--trust-workspace`) parked on v3's "Trust this workspace?" at every start in a workspace the home had not trusted. Measured in a scratch tmux with the KIRO_* variables of the measuring pane removed (one earlier measurement had inherited `KIRO_AGENT_ENGINE=kas` from it and was discarded): `"v3"` without the flag asks; no key, `"v2"`, or `--trust-workspace` with any of the three does not. The workspace entry, the resume dialect and the reply reader all follow the door, so a home running another engine than the line was also broken beyond the prompt. Both writers set `chat.agentEngine` to the AGENT's engine (board #226: its declaration, the door only for a new agent), never the user's, so a user's global `"v3"` (this host's) does not reach a v2 line.
 - **The catalogue was asked in the gateway's environment.** kiro here is signed in by `KIRO_API_KEY`, which the user's zsh rc exports (`zshenv.secrets`); the systemd gateway has no such variable, so `chat --list-models` opened a browser login and failed (`Failed to open browser for authentication`), and `models_list` said `cli_failed`. It now runs through the readiness login shell (`readiness::kiro_models`, the helper's `kiro-models` mode: ids XOR a failure word, within the discovery budget, `MODELS_FRAME_CAP` 300 KiB; the parser is `kiro::model_list_from`, whole or not at all). A scratch gateway on this host answered 24 authoritative ids in 3.3 s; `models` still caches an Ok list for 600 s. Like Test, `--list-models` writes kiro's own `data.sqlite3`.
 
 Pinned by `a_home_forks_the_user_settings_and_ours_win`, `the_baseline_and_the_repair_path_follow_the_user_default_and_the_door` (negative control: without the engine line, red) and `kiro_models_mode_returns_the_ids_whole_or_a_word`. Live, in a temporary project on a scratch gateway: a spawned kiro's settings carried `chat.defaultModel: claude-opus-5.5` and the user's picker history, its footer said `claude-opus-5.5`, it ran a shell command and wrote a file without a prompt, and a `"v3"` planted in its settings was back to `"v2"` after `tmm agent restart` with no trust prompt.

@@ -100,6 +100,19 @@ export const CREDENTIAL_NAMES = [
   'ANTHROPIC_DEFAULT_OPUS_MODEL', 'ANTHROPIC_DEFAULT_SONNET_MODEL', 'ANTHROPIC_DEFAULT_HAIKU_MODEL', 'ANTHROPIC_DEFAULT_FABLE_MODEL',
 ];
 
+/** Board #226 (ruling 226-4): the host's kiro-cli for the kiro-v3 check: `~/.local/bin/kiro-cli`, a regular file
+ * (a link is refused, never followed), staged read-only as /stage/kiro/kiro-cli, its sha256 printed. Its data
+ * directory (~/.local/share/kiro-cli, the login store) is never staged, listed or read. Absent: [] and the
+ * in-container check fails by name. */
+export function stagedKiro(home) {
+  const src = join(home, '.local/bin/kiro-cli');
+  let st;
+  try { st = lstatSync(src); } catch (e) { if (e.code === 'ENOENT') return []; throw new Error(`${src}: ${e.code ?? e.message}`); }
+  if (!st.isFile()) throw new Error(`${src} is not a regular file (a link or a directory); refusing to mount it`);
+  console.log(`[live] kiro-cli staged read-only: ${src.replace(home, '~')}, sha256 ${createHash('sha256').update(readFileSync(src)).digest('hex')}`);
+  return [{ src, dest: 'kiro/kiro-cli' }];
+}
+
 /** The credential files the CLIs inside the rig need, measured on this host (owner 15:26: copy or
  * map them from this system): codex's provider config (config.toml, its profile layers, and
  * auth.json/.env when present) and claude's settings.json (its env block and apiKeyHelper, which is
@@ -204,10 +217,15 @@ export function mountArg({ src, dest, configs }) {
 /** `docker run` arguments for one live check: `-e NAME` (name only: Docker copies the value from
  * this process's environment) for each allow-listed name that is set, nothing of the host mounted,
  * removed at exit. `missing`: the `need`ed names that are unset or empty. */
-export function liveRunArgs({ image, env, need = [], check, stage = [] }) {
+export function liveRunArgs({ image, env, need = [], check, stage = [], turns = false }) {
   const set = (n) => typeof env[n] === 'string' && env[n] !== '';
   const args = ['run', '--rm', '--init', '--name', `tmm-live-${process.pid}`];
-  for (const n of CREDENTIAL_NAMES) if (set(n)) args.push('-e', n);
+  // Board #226: kiro-v3 gets ONLY its own key (by name) and none of the other CLIs' credentials; kiro-help (ruling
+  // 226-11 (B)) gets NO credential at all and no network, so its raw output may be exported.
+  const names = check === 'kiro-help' ? [] : check === 'kiro-v3' ? ['KIRO_API_KEY'] : CREDENTIAL_NAMES;
+  for (const n of names) if (set(n)) args.push('-e', n);
+  if (check === 'kiro-help') args.push('--network', 'none');
+  if (check === 'kiro-v3' && turns) args.push('-e', 'TMM_KIRO_TURNS=1');
   // Board #166 (ruling 1, one parser): the catalogues' (original path, staged name) pairs, as the
   // run's own argument. THIS script is the only reader of the configs' grammar; live-check.sh only
   // replaces these literal paths in its copies and fails if any assignment names anything else. A
@@ -221,7 +239,7 @@ export function liveRunArgs({ image, env, need = [], check, stage = [] }) {
 }
 
 /** What each check needs to run its turns (the in-container script skips a turn without them). */
-const NEED = { smoke: [], 'codex-models': [], 'codex-provider': [], 'codex-start': [], 'write-guard': [], pi: [], 'pi-tools': [], asks: [], 'pi-paste': [], 'pi-start': [], 'dsh-tools': [], 'omp-tools': [], 'omp-resume': ['UST_API_KEY'], 'restore-evidence': ['UST_API_KEY'], 'restore-pi': ['UST_API_KEY'], 'codex-limit': [], 'codex-picker': [], page: [] };
+const NEED = { 'kiro-v3': ['KIRO_API_KEY'], 'kiro-help': [], smoke: [], 'codex-models': [], 'codex-provider': [], 'codex-start': [], 'write-guard': [], pi: [], 'pi-tools': [], asks: [], 'pi-paste': [], 'pi-start': [], 'dsh-tools': [], 'omp-tools': [], 'omp-resume': ['UST_API_KEY'], 'restore-evidence': ['UST_API_KEY'], 'restore-pi': ['UST_API_KEY'], 'codex-limit': [], 'codex-picker': [], page: [] };
 
 async function main(args) {
   const { spawnSync } = await import('node:child_process');
@@ -235,9 +253,12 @@ async function main(args) {
   console.log(`[live] host snapshot: ${Object.keys(before).length} config, credential and link paths`);
   // Everything to stage, and every refusal (a file, or a path the mount record cannot carry), before
   // docker builds or runs anything (#166).
-  const stage = [...stagedCredentials(home), ...stagedCatalogues(home)];
+  // Board #226: kiro-v3 stages the host's kiro-cli binary alone (read-only; one ELF, never its data directory),
+  // and no other CLI's credential file.
+  const kiro = check === 'kiro-v3' || check === 'kiro-help';
+  const stage = kiro ? stagedKiro(home) : [...stagedCredentials(home), ...stagedCatalogues(home)];
   const image = 'tmm-live:local';
-  const { args: runArgs, missing } = liveRunArgs({ image, env: process.env, need: NEED[check], check, stage });
+  const { args: runArgs, missing } = liveRunArgs({ image, env: process.env, need: NEED[check], check, stage, turns: args.includes('--turns') });
   // The image's stamp (board #220, leader 16:33: rig evidence names its build): the checkout's
   // public revision as build args, the one rule e2e-docker uses (#368); it LABELS this checkout.
   const rev = sourceRevisionEnv({});
@@ -252,7 +273,12 @@ async function main(args) {
       const passed = CREDENTIAL_NAMES.filter((n) => runArgs.includes(n));
       // Credentials by NAME only; TMM_LIVE_CATALOGUES carries paths, not secrets.
       console.log(`[live] credentials passed by name: ${passed.length ? passed.join(', ') : 'none'}`);
-      code = spawnSync('docker', runArgs, { stdio: 'inherit' }).status === 0 ? 0 : 1;
+      // Ruling 226-11 (B): kiro-v3's real help comes from a run of its own with no key in it, first.
+      if (check === 'kiro-v3') {
+        console.log('[live] kiro-help: the staged kiro-cli\'s --version and chat --help, in a container with no credential and no network');
+        code = spawnSync('docker', liveRunArgs({ image, env: process.env, check: 'kiro-help', stage }).args, { stdio: 'inherit' }).status === 0 ? 0 : 1;
+      }
+      if (code === 0) code = spawnSync('docker', runArgs, { stdio: 'inherit' }).status === 0 ? 0 : 1;
     }
   } else console.error('[live] the image did not build');
   const changes = hostChanges(before, hostSnapshot(home));

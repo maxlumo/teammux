@@ -72,7 +72,7 @@ const LINES: Array<[RegExp, RegExp, string]> = [
   [/^src-tauri\/src\/config\.rs$/u, /./u, 'the root resolver and its tests: the old directory name an install made before the rename keeps (B1)'],
   [/^src-tauri\/src\/gateway\/service(?:_tests)?\.rs$/u, /join\("tmux-mobile"\)|\["teammux", "tmux-mobile"\]/u, 'test fixtures for the old directory name'],
   [/^docs\/reference\/config\.md$/u, /`tmux-mobile`/u, 'the table of which directory is chosen'],
-  [/^src-tauri\/src\/projects\/spawn\.rs$/u, /contains\("tmux-mobile"\)/u, 'the hook marker'],
+  [/^src-tauri\/src\/projects\/spawn(?:_kiro_home_tests)?\.rs$/u, /contains\("tmux-mobile"\)/u, 'the hook marker (its kiro row moved out of spawn.rs, #226)'],
   [/^src-tauri\/tests\/(?:local_socket_cli|setup_cli|project_archive_cli)\.rs$/u, /tmux-mobile/u, 'the config directory and a project name in a CLI rig'],
   [/^src\/App\.shell\.mount\.test\.ts$/u, /tmux-mobile/u, 'a project named tmux-mobile in a saved-state fixture'],
   [/^src\/lib\/hub\/AgentsPage\.mount\.test\.ts$/u, /dsh-1 .{0,3}tmux-mobile/u, 'a project name in an alert'],

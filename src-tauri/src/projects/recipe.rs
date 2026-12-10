@@ -10,6 +10,8 @@
 //!     read of the recipe through registry/team resolution, model validation
 //!     and the backend's materialize (skills, config files) to the write;
 //!   - a runtime team move, `spawn::set_agent_team`;
+//!   - a person's engine move, kiro's `move_engine` (board #226: the settings
+//!     key and the line written under the one section, or neither);
 //!   - `refresh_hooks` → kiro's `reconcile_recipe_engine`,
 //!     `migrate_launch_model` and the pre-recipe backfill.
 //!

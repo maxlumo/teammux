@@ -58,9 +58,9 @@
     }
 
     /// The baseline default reads the same carry; the repair path at every
-    /// start forces the door's engine and follows the user's default.
+    /// start keeps the home's declared engine (board #226) and follows the user's default.
     #[test]
-    fn the_baseline_and_the_repair_path_follow_the_user_default_and_the_door() {
+    fn the_baseline_and_the_repair_path_follow_the_user_default_and_keep_the_declared_engine() {
         let path = kiro_user_settings_path();
         std::fs::write(&path, r#"{"chat.defaultModel":"claude-opus-5.5","chat.agentEngine":"v3"}"#).unwrap();
         assert_eq!(baseline_model(), Ok(Some("claude-opus-5.5".into())));
@@ -70,7 +70,7 @@
         std::fs::write(home.join("settings/cli.json"), r#"{"chat.agentEngine":"v3"}"#).unwrap();
         assert!(ensure_kiro_settings(&home, "").unwrap());
         let s: Value = serde_json::from_str(&std::fs::read_to_string(home.join("settings/cli.json")).unwrap()).unwrap();
-        assert_eq!(s[ENGINE_KEY], json!(crate::config::kiro_engine()), "a home's v3 is put back to the door");
+        assert_eq!(s[ENGINE_KEY], json!("v3"), "a home's declared v3 is KEPT whatever the door says (board #226)");
         assert_eq!(s[DEFAULT_MODEL_KEY], json!("claude-opus-5.5"), "unpinned = the user's default");
         assert!(!ensure_kiro_settings(&home, "").unwrap(), "idempotent");
 
@@ -137,10 +137,13 @@
         let after = race("command kiro-cli chat --agent dev --model claude-haiku-4.5 --trust-all-tools", |h, c| migrate_launch_model(h, c).unwrap());
         assert_eq!(after["team"], "squad", "the move survives the model migration");
         assert!(!after["cmd"].as_str().unwrap().contains("--model"), "{after}");
-        // The engine line: whichever way the door is set, make it change.
-        let flag = engine_flag(None);
-        let start = if flag.is_empty() { "command kiro-cli chat --agent dev --trust-all-tools --agent-engine v3" } else { "command kiro-cli chat --agent dev --trust-all-tools" };
-        let after = race(start, |h, _| reconcile_recipe_engine(h, None).unwrap());
+        // The engine line: the home DECLARES v3 (board #226: the agent's own settings key), so a line without the flag
+        // has to change.
+        std::fs::create_dir_all(home.join("settings")).unwrap();
+        std::fs::write(home.join("settings").join("cli.json"), json!({ ENGINE_KEY: "v3" }).to_string()).unwrap();
+        let flag = engine_flag(&home, None);
+        let start = "command kiro-cli chat --agent dev --trust-all-tools";
+        let after = race(start, |h, _| reconcile_recipe_engine(&crate::projects::recipe::recipe_section(h), h, None).unwrap());
         assert_eq!(after["team"], "squad", "the move survives the engine reconcile");
         assert_eq!(after["cmd"].as_str(), reconcile_engine_in(start, &flag).as_deref());
         let _ = std::fs::remove_dir_all(home.parent().unwrap().parent().unwrap().parent().unwrap());
@@ -428,8 +431,9 @@
         let dir = crate::config::test_scratch("kiro-215-render");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        assert!(render_kiro(&def, "t", &dir, &dir, "p", &[], Some(3)).unwrap().cmd.ends_with("--trust-all-tools --v2"));
-        assert!(render_kiro(&def, "t", &dir, &dir, "p", &[], Some(2)).unwrap().cmd.ends_with("--trust-all-tools"));
+        // Board #226: a NEW agent takes the default door, V3; the render's own home then declares it.
+        assert!(render_kiro(&def, "t", &dir, &dir, "p", &[], Some(3)).unwrap().cmd.ends_with("--trust-all-tools --v3 --trust-workspace"));
+        assert!(render_kiro(&def, "t", &dir, &dir, "p", &[], Some(2)).unwrap().cmd.ends_with("--trust-all-tools --agent-engine v3 --trust-workspace"));
         let _ = std::fs::remove_dir_all(&dir);
         // Neither the render nor the pure halves observe anything.
         let kiro = include_str!("../kiro.rs");
@@ -969,8 +973,8 @@
         std::fs::write(home.join("agents").join("dev.json"), "{}").unwrap();
         let link = workspace_entry_path(&ws, "dev");
 
-        // Door closed (default): zero change to the workspace.
-        std::env::remove_var("KIRO_ENGINE");
+        // Door closed (v2; the default is v3 since board #226): zero change to the workspace.
+        std::env::set_var("KIRO_ENGINE", "v2");
         assert!(!ensure_workspace_entry(&ws, &home, "dev").unwrap());
         assert!(!link.exists() && !ws.join(".kiro").exists(), "v2 leaves no trace");
 
@@ -1073,4 +1077,156 @@
         ] {
             assert!(!super::wrapped_turn_line(bad), "{bad}");
         }
+    }
+
+    /// Board #226 (ruling 226-7 (A), 226-8 (1)): ONE declared engine per agent, read by `agent_engine`, with a
+    /// fallback for each stored shape an agent spawned before #226 can have: the settings key; else its recipe's
+    /// line through the one parser; else a line with NEITHER flag, read as v2 because that is what it ran: #215's
+    /// replay rule (`replay_line_for`) spells such a line with `--v2` on kiro-cli 3 and later, where a bare
+    /// `kiro-cli chat` starts V3 (its banner, captured on #226); no settings and no recipe: a new agent (None).
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[test]
+    fn the_engine_is_one_declared_field_with_a_fallback_for_every_stored_shape() {
+        let home = crate::config::test_scratch("tmm-kiro-226-shapes").join(".tmm/agents/dev");
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(home.join("settings")).unwrap();
+        assert_eq!(agent_engine(&home), None, "nothing stored: a new agent");
+        let recipe = |cmd: &str| std::fs::write(home.join("launch.json"), json!({ "backend": "kiro", "cmd": cmd }).to_string()).unwrap();
+        for (cmd, want) in [
+            ("command kiro-cli chat --agent dev --trust-all-tools --v3 --trust-workspace", "v3"),
+            ("command kiro-cli chat --agent dev --trust-all-tools --agent-engine v3 --trust-workspace", "v3"),
+            ("command kiro-cli chat --agent dev --trust-all-tools --v2", "v2"),
+            ("command kiro-cli chat --agent dev --trust-all-tools --agent-engine v2", "v2"),
+            ("command kiro-cli chat --agent dev --trust-all-tools", "v2"),
+            ("command kiro-cli chat --agent dev --trust-all-tools kick", "v2"),
+        ] {
+            recipe(cmd);
+            assert_eq!(agent_engine(&home).as_deref(), Some(want), "{cmd}");
+        }
+        // The neither-flag reading is #215's: its replay on kiro-cli 3 names V2.
+        assert!(replay_line_for("command kiro-cli chat --agent dev --trust-all-tools", Some(3)).ends_with("--trust-all-tools --v2"));
+        // The settings key is the declaration and wins over the line (the line is its projection).
+        recipe("command kiro-cli chat --agent dev --trust-all-tools --v2");
+        for e in ["v3", "v2"] {
+            std::fs::write(home.join("settings/cli.json"), json!({ ENGINE_KEY: e }).to_string()).unwrap();
+            assert_eq!(agent_engine(&home).as_deref(), Some(e));
+        }
+        std::fs::write(home.join("settings/cli.json"), json!({ ENGINE_KEY: "kas" }).to_string()).unwrap();
+        assert_eq!(agent_engine(&home).as_deref(), Some("v2"), "a key that is not an engine: the line's");
+        let _ = std::fs::remove_dir_all(home.parent().unwrap().parent().unwrap().parent().unwrap());
+    }
+
+    /// Board #226 (ruling 226-7 (2)): changing the app-wide door moves NOBODY: an agent declared v2 keeps its V2 line
+    /// and its settings at every start while the door says v3, and a NEW agent takes the door.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[test]
+    fn the_door_moves_nobody_an_existing_agent_keeps_its_engine() {
+        let ws = crate::config::test_scratch("tmm-kiro-226-door");
+        let home = ws.join(".tmm/agents/dev");
+        let _ = std::fs::remove_dir_all(&ws);
+        std::fs::create_dir_all(home.join("settings")).unwrap();
+        std::fs::create_dir_all(home.join("agents")).unwrap();
+        std::fs::write(home.join("agents/dev.json"), "{}").unwrap();
+        std::fs::write(home.join("settings/cli.json"), json!({ ENGINE_KEY: "v2" }).to_string()).unwrap();
+        let line = "command kiro-cli chat --agent dev --trust-all-tools --v2";
+        std::fs::write(home.join("launch.json"), json!({ "backend": "kiro", "cmd": line }).to_string()).unwrap();
+        std::env::set_var("KIRO_ENGINE", "v3");
+        assert!(!reconcile_recipe_engine(&crate::projects::recipe::recipe_section(&home), &home, Some(3)).unwrap(), "the line stays V2");
+        ensure_kiro_settings(&home, "").unwrap();
+        let s: Value = serde_json::from_str(&std::fs::read_to_string(home.join("settings/cli.json")).unwrap()).unwrap();
+        assert_eq!(s[ENGINE_KEY], json!("v2"), "the declaration stays V2");
+        assert!(!ensure_workspace_entry(&ws, &home, "dev").unwrap() && !workspace_entry_path(&ws, "dev").exists(), "no V3 workspace entry");
+        let fresh = ws.join(".tmm/agents/new");
+        assert_eq!(engine_of(&fresh), "v3", "a new agent takes the door");
+        std::env::remove_var("KIRO_ENGINE");
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+    /// Board #226 (ruling 226-7 (B)): a person's move of ONE agent rewrites its declaration (and nothing else); the
+    /// line follows at its next start; an unknown engine and a move to the engine it already runs change nothing.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[test]
+    fn a_move_rewrites_the_declaration_and_the_line_follows_at_the_next_start() {
+        let ws = crate::config::test_scratch("tmm-kiro-226-move");
+        let home = ws.join(".tmm/agents/dev");
+        let _ = std::fs::remove_dir_all(&ws);
+        std::fs::create_dir_all(home.join("settings")).unwrap();
+        std::fs::write(home.join("settings/cli.json"), json!({ ENGINE_KEY: "v2", "chat.enableTodoList": true }).to_string()).unwrap();
+        let line = "command kiro-cli chat --agent dev --trust-all-tools --v2";
+        std::fs::write(home.join("launch.json"), json!({ "backend": "kiro", "cmd": line }).to_string()).unwrap();
+        assert_eq!(move_engine(&home, "dev", &ws, "v1").unwrap_err(), "the engine is v2 or v3, not 'v1'");
+        // A settings file that is not a JSON object is refused, never replaced (validator, #226 note 32 (5)).
+        let good = std::fs::read(home.join("settings/cli.json")).unwrap();
+        std::fs::write(home.join("settings/cli.json"), "{ not json").unwrap();
+        assert!(move_engine(&home, "dev", &ws, "v3").unwrap_err().contains("is not a JSON object; nothing was changed"));
+        assert_eq!(std::fs::read_to_string(home.join("settings/cli.json")).unwrap(), "{ not json", "its bytes kept");
+        std::fs::write(home.join("settings/cli.json"), good).unwrap();
+        assert!(!move_engine(&home, "dev", &ws, "v2").unwrap(), "already V2: nothing changes");
+        assert!(move_engine(&home, "dev", &ws, "v3").unwrap());
+        // The stored line follows in the same operation (the reviewer's P2): a replay by 'project up' or the restore
+        // runs the moved engine. (The major is unknown here, so the reconcile spells v3 as it does for kiro < 3.)
+        let cmd: Value = serde_json::from_str(&std::fs::read_to_string(home.join("launch.json")).unwrap()).unwrap();
+        assert_eq!(line_engine(cmd["cmd"].as_str().unwrap()), Some("v3"), "{cmd}");
+        assert!(replay_line_for(cmd["cmd"].as_str().unwrap(), Some(3)).ends_with("--v3 --trust-workspace"), "the replay (project up, the restore) runs V3");
+        let s: Value = serde_json::from_str(&std::fs::read_to_string(home.join("settings/cli.json")).unwrap()).unwrap();
+        assert_eq!((s[ENGINE_KEY].as_str(), s["chat.enableTodoList"].as_bool()), (Some("v3"), Some(true)), "only the engine changed");
+        assert_eq!(agent_engine(&home).as_deref(), Some("v3"));
+        assert!(reconcile_recipe_engine(&crate::projects::recipe::recipe_section(&home), &home, Some(3)).unwrap(), "its next start spells it for kiro 3");
+        let cmd: Value = serde_json::from_str(&std::fs::read_to_string(home.join("launch.json")).unwrap()).unwrap();
+        assert_eq!(cmd["cmd"].as_str(), Some("command kiro-cli chat --agent dev --trust-all-tools --v3 --trust-workspace"));
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    /// Board #226 (ruling 226-10 (C), validator note 41): a move changes the PAIR (declaration + stored line) or
+    /// nothing. A recipe that is a symlink (the one writer refuses to write through it) leaves BOTH byte-identical
+    /// with an error, and a retry is not "already runs it"; a pair that disagrees is brought into agreement, and only
+    /// a pair that agrees answers unchanged.
+    #[cfg(unix)]
+    #[test]
+    fn a_move_changes_the_pair_or_nothing() {
+        let ws = crate::config::test_scratch("tmm-kiro-226-pair");
+        let home = ws.join(".tmm/agents/dev");
+        let _ = std::fs::remove_dir_all(&ws);
+        std::fs::create_dir_all(home.join("settings")).unwrap();
+        let (settings, recipe) = (home.join("settings/cli.json"), home.join("launch.json"));
+        let v2 = json!({ "backend": "kiro", "cmd": "command kiro-cli chat --agent dev --trust-all-tools --v2" }).to_string();
+        std::fs::write(&settings, json!({ ENGINE_KEY: "v2", "chat.enableTodoList": true }).to_string()).unwrap();
+        std::fs::write(ws.join("elsewhere.json"), &v2).unwrap();
+        std::os::unix::fs::symlink(ws.join("elsewhere.json"), &recipe).unwrap();
+        let (s0, r0) = (std::fs::read(&settings).unwrap(), std::fs::read(&recipe).unwrap());
+        for attempt in ["first", "retry"] {
+            let err = move_engine(&home, "dev", &ws, "v3").unwrap_err();
+            assert!(err.contains("nothing was changed"), "{attempt}: {err}");
+            assert_eq!((std::fs::read(&settings).unwrap(), std::fs::read(&recipe).unwrap()), (s0.clone(), r0.clone()), "{attempt}: both byte-identical");
+        }
+        std::fs::remove_file(&recipe).unwrap();
+        // The pair disagrees (declared v3, line v2): the move to v3 is NOT unchanged; it brings the line along.
+        std::fs::write(&recipe, &v2).unwrap();
+        std::fs::write(&settings, json!({ ENGINE_KEY: "v3" }).to_string()).unwrap();
+        assert!(move_engine(&home, "dev", &ws, "v3").unwrap(), "a disagreeing pair is moved, not reported as done");
+        let cmd: Value = serde_json::from_str(&std::fs::read_to_string(&recipe).unwrap()).unwrap();
+        assert_eq!(line_engine(cmd["cmd"].as_str().unwrap()), Some("v3"), "{cmd}");
+        let (s1, r1) = (std::fs::read(&settings).unwrap(), std::fs::read(&recipe).unwrap());
+        assert!(!move_engine(&home, "dev", &ws, "v3").unwrap(), "both say v3: unchanged");
+        assert_eq!((std::fs::read(&settings).unwrap(), std::fs::read(&recipe).unwrap()), (s1, r1), "and nothing was written");
+        // A recipe with no usable line (ruling 226-11 (C), validator note 53): refused before either write, both
+        // files byte-identical, and the retry is refused the same way (never "already runs it").
+        let good = std::fs::read(&recipe).unwrap();
+        for bad in [json!({ "backend": "kiro" }), json!({ "backend": "kiro", "cmd": 7 }), json!({ "backend": "kiro", "cmd": "  " })] {
+            std::fs::write(&recipe, bad.to_string()).unwrap();
+            std::fs::write(&settings, json!({ ENGINE_KEY: "v2" }).to_string()).unwrap();
+            let (s0, r0) = (std::fs::read(&settings).unwrap(), std::fs::read(&recipe).unwrap());
+            for attempt in ["first", "retry"] {
+                let err = move_engine(&home, "dev", &ws, "v3").unwrap_err();
+                assert!(err.contains("no usable line") && err.contains("nothing was changed"), "{bad} {attempt}: {err}");
+                assert_eq!((std::fs::read(&settings).unwrap(), std::fs::read(&recipe).unwrap()), (s0.clone(), r0.clone()), "{bad} {attempt}: both byte-identical");
+            }
+        }
+        std::fs::remove_file(&recipe).unwrap();
+        assert!(move_engine(&home, "dev", &ws, "v3").unwrap_err().contains("does not exist"), "no recipe at all: refused");
+        std::fs::write(&recipe, good).unwrap();
+        // The other way round (declared v2, line v3): the move to v3 rewrites the declaration.
+        std::fs::write(&settings, json!({ ENGINE_KEY: "v2" }).to_string()).unwrap();
+        assert!(move_engine(&home, "dev", &ws, "v3").unwrap());
+        assert_eq!(agent_engine(&home).as_deref(), Some("v3"));
+        let _ = std::fs::remove_dir_all(&ws);
     }

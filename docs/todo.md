@@ -493,3 +493,19 @@ closed; kept as the record of what the scattering looked like.
   1-minute load of about 24 beside a browser rig, green 3 of 3 alone (#172).
   `output.log` therefore orders the two streams only to within the parent's
   scheduling; a red of this row from a loaded run is re-run alone.
+
+- **A line not typed after a kiro restart, UNEXPLAINED** (board #226, rulings 226-5, 226-6). In the live rig's
+  run B (`live-check kiro-v3 --turns`, kiro-cli 3.10.0 self-updating to 3.10.1 during the run), a V2 agent moved
+  to V3 and restarted came up on V3's ready screen, and a `tmm send` to it 60 s later was NOT typed within 60 s: no
+  prompt row, the agent listed `running`, no room line. Run C, the same steps, typed and answered it. Exported in
+  run B: the frames, the recipes, the activity rows, the room, the server log; NOT exported: the launch script, the
+  hold's state and the delivery rows (added for run C). One inference, not measured: the restart raced kiro's
+  in-place update (both runs updated around the restart). Not ruled rare. The person sees, today: the agent
+  `running` in the roster and no answer; no room line names a held line in this case.
+
+- **A kiro without V2 is not detected before a V2 agent starts** (board #226, ruling 226-10 (D): the gate was
+  removed, never observed on a real kiro). What a person meets, on a kiro that no longer offers V2: a V2 agent
+  started by any road (spawn while `kiro_engine = v2`, restart, `tmm project up`, the restore) shows kiro's own
+  refusal in its pane, and no room line names the cause. The move is `tmm agent engine <name> v3 --yes` (its
+  conversation starts fresh on V3). The gate waits as an improvement until such a kiro exists to measure.
+

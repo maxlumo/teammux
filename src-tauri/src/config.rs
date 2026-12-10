@@ -90,7 +90,7 @@ fn restore_switch(path: &std::path::Path, read: std::io::Result<String>) -> Resu
 
 /// The kiro engine door, side-effect free (no token/machine-id seeding — the
 /// backend reads it at spawn/refresh time): `KIRO_ENGINE` env, else
-/// `kiro_engine` in config.toml, else "v2". Anything but v2/v3 is v2 with a
+/// `kiro_engine` in config.toml, else "v3" (board #226). Anything but v2/v3 is v3 with a
 /// note on stderr.
 pub fn kiro_engine() -> String {
     let raw = std::env::var("KIRO_ENGINE")
@@ -156,11 +156,13 @@ fn agent_cap_note(key: &str, shown: &str) -> usize {
 
 pub fn normalize_engine(raw: &str) -> String {
     match raw.trim() {
-        "" | "v2" => "v2".into(),
-        "v3" => "v3".into(),
+        // Board #226: V3 is the default for NEW managed kiro agents (kiro removes V2 in January); an existing agent
+        // keeps its own declared engine (backends::kiro::agent_engine), so this default moves nobody.
+        "" | "v3" => "v3".into(),
+        "v2" => "v2".into(),
         other => {
-            eprintln!("config: kiro_engine {other:?} is not v2|v3 — using v2");
-            "v2".into()
+            eprintln!("config: kiro_engine {other:?} is not v2|v3 — using v3");
+            "v3".into()
         }
     }
 }
@@ -326,7 +328,7 @@ fn dirs_next() -> PathBuf {
 /// `config_dir()` consumer (config.toml, AGENTS.md, the hooks helper,
 /// skills-cache, the default state.db) resolves to ONE empty temp directory
 /// created once per test process — so a test cannot forget to isolate
-/// itself, and the file defaults (`kiro_engine` = v2, no AGENTS.md, …) are
+/// itself, and the file defaults (`kiro_engine` = v3 since #226, no AGENTS.md, …) are
 /// what every test measures. Per-test opt-in had already failed once (the
 /// spawn tests once pointed the whole process at the real state.db, see
 /// `projects::tests::use_test_store`), and it failed again when the live
@@ -1483,14 +1485,15 @@ mod restore_switch_tests {
 #[cfg(test)]
 mod engine_tests {
     use super::normalize_engine;
-    /// Board #207: the kiro engine door has two positions; anything else is the default.
+    /// Board #207: the kiro engine door has two positions; anything else is the default, V3 since board #226 (the
+    /// engine of NEW agents; an existing agent keeps its own declared one).
     #[test]
     fn engine_door_is_v2_or_v3() {
-        assert_eq!(normalize_engine(""), "v2");
+        assert_eq!(normalize_engine(""), "v3", "unset: V3 for new agents (board #226)");
         assert_eq!(normalize_engine("v2"), "v2");
         assert_eq!(normalize_engine(" v3 "), "v3");
-        assert_eq!(normalize_engine("v1"), "v2", "v1 is not offered: v2");
-        assert_eq!(normalize_engine("kas"), "v2");
+        assert_eq!(normalize_engine("v1"), "v3", "v1 is not offered: the default");
+        assert_eq!(normalize_engine("kas"), "v3");
     }
 }
 

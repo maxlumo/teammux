@@ -37,6 +37,8 @@ use restore_text::restore_text;
 use backends_text::{backends_text, models_text};
 #[path = "tmm/backends_cmd.rs"]
 mod backends_cmd;
+#[path = "tmm/agent_settings_cmd.rs"]
+mod agent_settings_cmd;
 #[path = "tmm/release_cmd.rs"]
 mod release_cmd;
 #[path = "tmm/detail_text.rs"]
@@ -228,6 +230,7 @@ USAGE (human or agent — self-management):
                                       at its first run
   tmm agent interrupt <name>          cancel the turn it is running (Escape into its pane)
   tmm agent mode <name> queue|steer   switch a kiro agent's queue/steer mode for this session
+  tmm agent engine <name> v2|v3 --yes   move a kiro agent to another engine (its conversation starts fresh)
                                       (its Ctrl+S; a restart returns to the configured mode)
   tmm agent team <name> <team|->      move a running agent into a team of this project, or out
                                       (-), at runtime: the team's definition is not changed, a
@@ -1623,24 +1626,9 @@ async fn main() {
             let r = rpc(&ctx, method, json!({ "session": session, "agent": name })).await;
             if ctx.json { println!("{r}"); } else { println!("✓ {action} {name}"); }
         }
-        // Board #271: queue/steer for THIS session, the card menu's verb.
-        ("agent", rest) if rest.first().map(String::as_str) == Some("mode") => {
-            let session = need_project(&ctx);
-            let (Some(name), Some(mode)) = (rest.get(1).cloned(), rest.get(2).cloned()) else {
-                fail(EXIT_USAGE, "agent mode needs a name and a mode: tmm agent mode <name> queue|steer");
-            };
-            if !matches!(mode.as_str(), "queue" | "steer") {
-                fail(EXIT_USAGE, "agent mode is queue or steer: tmm agent mode <name> queue|steer");
-            }
-            let r = rpc(&ctx, "hub_agent_input_mode", json!({ "session": session, "agent": name, "mode": mode })).await;
-            if ctx.json {
-                println!("{r}");
-            } else if r.get("changed").and_then(|v| v.as_bool()) == Some(false) {
-                println!("✓ {name} already runs {mode} mode");
-            } else {
-                println!("✓ {name} → {mode} mode (this session; a restart returns to its configured mode)");
-            }
-        }
+        // Board #271: queue/steer for THIS session, the card menu's verb (moved to agent_settings_cmd.rs, #226).
+        ("agent", rest) if rest.first().map(String::as_str) == Some("mode") => agent_settings_cmd::mode(&ctx, &rest).await,
+        ("agent", rest) if rest.first().map(String::as_str) == Some("engine") => agent_settings_cmd::engine(&ctx, &rest, &flags).await,
         // Board #384: an existing agent's RUNTIME team, the CLI form of the
         // Hub's drag / "Move to team" / "Leave team". `-` leaves its team.
         // Needs the server to say it can (`agent_team`), checked on this
@@ -2877,6 +2865,7 @@ const VERB_FLAGS: &[VerbFlags] = &[
     VerbFlags { key: "agent interrupt", ctx: true, flags: &[] },
     VerbFlags { key: "agent release", ctx: true, flags: &["team"] },
     VerbFlags { key: "agent mode", ctx: true, flags: &[] },
+    VerbFlags { key: "agent engine", ctx: true, flags: &["yes"] },
     VerbFlags { key: "agent team", ctx: true, flags: &[] },
     VerbFlags { key: "agent fork", ctx: true, flags: &["as"] },
     VerbFlags { key: "agent rename", ctx: true, flags: &["reset"] },
@@ -5181,7 +5170,7 @@ mod flags_contract {
         static ALL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
         ALL.get_or_init(|| {
             let all = include_str!("tmm.rs");
-            let mods = [include_str!("tmm/backends_cmd.rs"), include_str!("tmm/setup_cmd.rs"), include_str!("tmm/log_search.rs"), include_str!("tmm/gateway_rotate.rs"), include_str!("tmm/gateway_devices.rs")];
+            let mods = [include_str!("tmm/backends_cmd.rs"), include_str!("tmm/agent_settings_cmd.rs"), include_str!("tmm/setup_cmd.rs"), include_str!("tmm/log_search.rs"), include_str!("tmm/gateway_rotate.rs"), include_str!("tmm/gateway_devices.rs")];
             let rest: Vec<&str> = mods.iter().map(|m| &m[..m.find("#[cfg(test)]").unwrap_or(m.len())]).collect();
             format!("{}\n{}", &all[..all.find("#[cfg(test)]\nmod tests {").expect("the unit tests start here")], rest.join("\n"))
         })
@@ -5202,7 +5191,7 @@ mod flags_contract {
         reads_seen(src, text, &mut BTreeSet::new())
     }
     fn reads_seen(src: &str, text: &str, seen: &mut BTreeSet<&'static str>) -> BTreeSet<String> {
-        const HELPERS: &[&str] = &["backends_cmd::run", "log_search_params", "log_from", "log_before", "search_flag_without_grep", "fork_as_flag", "only_flag", "spawn_params", "registry_def", "image_refs"];
+        const HELPERS: &[&str] = &["backends_cmd::run", "agent_settings_cmd::engine", "log_search_params", "log_from", "log_before", "search_flag_without_grep", "fork_as_flag", "only_flag", "spawn_params", "registry_def", "image_refs"];
         let mut found = BTreeSet::new();
         // A read may be wrapped over several lines (`flags\n    .get("limit")`): read it compacted.
         let compact = text.split_whitespace().collect::<Vec<_>>().join(" ").replace(" .get(", ".get(").replace(" .contains_key(", ".contains_key(");

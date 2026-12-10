@@ -465,6 +465,16 @@ impl Backend {
         }
     }
 
+    /// Board #226: move ONE agent of this backend to another of its engines (`tmm agent engine`): `None` when the
+    /// backend has one engine; else whether the declaration changed (false: it already runs it), or why it cannot.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub(crate) fn move_engine(self, home: &std::path::Path, name: &str, workspace: &std::path::Path, engine: &str) -> Option<Result<bool, String>> {
+        match self {
+            Backend::Kiro => Some(kiro::move_engine(home, name, workspace, engine)),
+            _ => None,
+        }
+    }
+
     /// The mode the pane RUNS now, from its screen (#271); `None` = the screen
     /// does not say (or the backend cannot switch live), and the launch
     /// recipe's start mode stands.

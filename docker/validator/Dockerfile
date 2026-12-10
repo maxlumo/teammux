@@ -100,6 +100,7 @@ RUN usermod -l tmm -d /home/tmm -m node && groupmod -n tmm node \
     && : > /etc/teammux-live-rig
 COPY --from=rust /out/tmm /out/server /usr/local/bin/
 COPY docker/live/live-check.sh /usr/local/bin/live-check
+COPY docker/live/kiro-v3.sh docker/live/kiro-export.mjs /usr/local/lib/teammux-live/
 USER tmm
 # Every CLI's no-update switch (scripts/test-rust.mjs UPDATE_SWITCHES), so nothing self-updates.
 ENV HOME=/home/tmm TERM=xterm-256color LANG=C.UTF-8 \

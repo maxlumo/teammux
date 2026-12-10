@@ -94,12 +94,21 @@
 #                      /new's picker in a git repo, then /experimental; a delivery sent while each is
 #                      open is held (the menu stays open, no worktree), and is typed and answered once
 #                      Escape closes it.
+#   live-check kiro-v3  board #226: the host's kiro-cli (read-only) with KIRO_API_KEY passed by name and given to
+#                      the product's backend key door; nothing leaves the container before the key's occurrences
+#                      in everything exported are counted (0, with a control that counts 1). Without the binary or
+#                      the key it fails by name. Without --turns: one non-interactive V3 answer and a managed V3
+#                      agent's frames with nothing typed. With --turns (5 turns): the brief path, a tool turn, and a
+#                      V2 agent kept on V2 by the app-wide switch, then moved by 'tmm agent engine … v3 --yes'.
+#                      Every action is a step that stops the run on its first failure (docker/live/kiro-v3.sh);
+#                      the export is the rig's report in a closed grammar, never a raw byte (kiro-export.mjs).
+#   live-check kiro-help  board #226: the staged kiro-cli's --version and chat --help, raw, in a run with no key.
 set -euo pipefail
 # Board #209 (incident #192, P5): this script calls bare `tmux` throughout, so run on a host it would
 # act on that host's real server. It runs only inside its image, which carries the marker.
 [ -e /etc/teammux-live-rig ] || { echo "live-check: refused: it runs only inside the Docker live rig (no /etc/teammux-live-rig here); run it with pnpm run test:live:docker" >&2; exit 2; }
 check="${1:-smoke}"
-case "$check" in smoke|codex-models|codex-provider|codex-start|write-guard|pi|pi-tools|asks|pi-paste|pi-start|dsh-tools|omp-tools|omp-resume|restore-evidence|restore-pi|codex-limit|codex-picker|page) ;; *) echo "live-check: unknown check '$check' (known: smoke, codex-models, codex-provider, codex-start, write-guard, pi, pi-tools, asks, pi-paste, pi-start, dsh-tools, omp-tools, omp-resume, restore-evidence, restore-pi, codex-limit, codex-picker, page)" >&2; exit 2 ;; esac
+case "$check" in smoke|codex-models|codex-provider|codex-start|write-guard|pi|pi-tools|asks|pi-paste|pi-start|dsh-tools|omp-tools|omp-resume|restore-evidence|restore-pi|codex-limit|codex-picker|page|kiro-v3|kiro-help) ;; *) echo "live-check: unknown check '$check' (known: smoke, codex-models, codex-provider, codex-start, write-guard, pi, pi-tools, asks, pi-paste, pi-start, dsh-tools, omp-tools, omp-resume, restore-evidence, restore-pi, codex-limit, codex-picker, page, kiro-v3, kiro-help)" >&2; exit 2 ;; esac
 
 cfg="$HOME/.config/teammux"
 mkdir -p "$cfg" /work/live
@@ -147,8 +156,53 @@ for (const n of configs) {
 process.exit(bad ? 2 : 0);
 ' || exit 2
 
+# Board #226 (ruling 226-4): kiro-v3 needs the host's kiro-cli, staged read-only at /stage/kiro/kiro-cli, and
+# KIRO_API_KEY passed by name; without either it fails by NAME, never passes having measured nothing. The key is
+# taken into an UNEXPORTED shell variable and removed from the environment before the gateway starts, so no
+# process this rig starts inherits it: it reaches a pane only through the product's backend key door (#207).
+# The rig's gateway and its one project (every check; kiro-v3 calls it inside its keyed child).
+start_gateway() {
+  server >"$HOME/server.log" 2>&1 &
+  for _ in $(seq 1 100); do tmm project list >/dev/null 2>&1 && break; sleep 0.2; done
+  tmm project create /work/live --name live >/dev/null && tmm project up live >/dev/null
+}
+
+# Board #226 (ruling 226-11 (B)): this kiro's real version and 'chat --help', in a run of their own with NO key in the
+# container at all (scripts/live-docker.mjs passes it none), so their raw text may be exported: stdout, stderr and
+# the exit status apart. Nothing else runs: no gateway, no turn.
+if [ "$check" = kiro-help ]; then
+  [ -x /stage/kiro/kiro-cli ] || { echo "live-check: kiro-help: FAIL: no kiro-cli staged at /stage/kiro/kiro-cli" >&2; exit 2; }
+  [ -z "${KIRO_API_KEY+set}" ] || { echo "live-check: kiro-help: FAIL: KIRO_API_KEY is in this container's environment; this run takes none" >&2; exit 2; }
+  install -d "$HOME/.local/bin" && install -m 755 /stage/kiro/kiro-cli "$HOME/.local/bin/kiro-cli"
+  for args in "--version" "chat --help"; do
+    # shellcheck disable=SC2086 # the two argument lists above, split on purpose
+    # A time limit (ruling 226-12 (4)): an expiry is recorded as exit 124, never a hung run.
+    rc=0; timeout 60 "$HOME/.local/bin/kiro-cli" $args >/tmp/help.out 2>/tmp/help.err || rc=$?
+    printf '===== kiro-cli %s: stdout\n' "$args"; cat /tmp/help.out
+    printf '===== kiro-cli %s: stderr\n' "$args"; cat /tmp/help.err
+    printf '===== kiro-cli %s: exit %s\n' "$args" "$rc"
+  done
+  exit 0
+fi
+
+if [ "$check" = kiro-v3 ]; then
+  [ -x /stage/kiro/kiro-cli ] || { echo "live-check: kiro-v3: FAIL: no kiro-cli staged at /stage/kiro/kiro-cli" >&2; exit 2; }
+  [ -n "${KIRO_API_KEY:-}" ] || { echo "live-check: kiro-v3: FAIL: KIRO_API_KEY is not set" >&2; exit 2; }
+  KIRO_KEY=$KIRO_API_KEY; unset KIRO_API_KEY
+  # Ruling 226-11 (B): a key the tripwire cannot count whole (under 12 bytes, or a byte outside printable ASCII) is
+  # refused before the run.
+  (export LC_ALL=C; [ "${#KIRO_KEY}" -ge 12 ] && [[ $KIRO_KEY != *[^!-~]* ]]) || { echo "live-check: kiro-v3: FAIL: KIRO_API_KEY is shorter than 12 bytes or holds a byte outside printable ASCII" >&2; exit 2; }
+  install -d "$HOME/.local/bin" && install -m 755 /stage/kiro/kiro-cli "$HOME/.local/bin/kiro-cli"
+  export PATH="$HOME/.local/bin:$PATH"
+  # The RIG's own config: kiro agents launch on V3 here (it is the container's, nothing of the host).
+  printf 'kiro_engine = "v3"\n' >> "$cfg/config.toml"
+  # Ruling 226-12 (1): the keyed phase, the gateway's start included, runs in a CHILD with no descriptor to this
+  # run's output; this shell then runs only the export program, and exits (docker/live/kiro-v3.sh).
+  . /usr/local/lib/teammux-live/kiro-v3.sh
+fi
+
 # Each CLI answers for itself at its pinned version (round 1: omp needs its Bun runtime).
-for c in claude codex omp bun pi dsh; do printf 'live-check: %s --version: %s\n' "$c" "$($c --version 2>&1 | head -1)"; done
+[ "$check" = kiro-v3 ] || for c in claude codex omp bun pi dsh; do printf 'live-check: %s --version: %s\n' "$c" "$($c --version 2>&1 | head -1)"; done
 
 if [ "$check" = dsh-tools ] || [ "$check" = write-guard ]; then
   # The stand-in answers the n-th Messages request with step n of the script: a tool_use block per
@@ -188,10 +242,8 @@ JS
   STAND_IN_STEPS=$steps node /work/stand-in.mjs & for _ in $(seq 1 50); do [ -s /work/stand-in.port ] && break; sleep 0.1; done
   export DEEPSEEK_API_KEY=not-a-key DEEPSEEK_BASE_URL="http://127.0.0.1:$(cat /work/stand-in.port)"
 fi
-server >"$HOME/server.log" 2>&1 &
-for _ in $(seq 1 100); do tmm project list >/dev/null 2>&1 && break; sleep 0.2; done
-tmm project create /work/live --name live >/dev/null
-tmm project up live >/dev/null
+start_gateway
+
 
 # The user's ~/.pi/agent in the owner's provider shape (#71 note 6), for every pi check.
 pi_user() {

@@ -128,6 +128,7 @@ tmm agent remove --team <team>       remove every member of a team in this proje
                                      joiner too (#95): one hub_team_remove; prints who went and, on stderr, each
                                      member that refused (exit 1); the team's DEFINITION stays (tmm spawn --team)
 tmm agent mode <name> queue|steer    kiro only: its Ctrl+S, this session (#271)
+tmm agent engine <name> v2|v3 --yes  kiro only: move one agent to another engine; without --yes it says the conversation starts fresh and changes nothing (#226)
 tmm agent fork <name> [--as <new>]   a NEW agent from a running one's definition (#383)
 tmm agent rename <name> <label>      show and address it as <label> in this project; the window, home and
                                      TMM_AGENT keep the physical name, old labels still reach it (#20);
@@ -846,6 +847,7 @@ a teammate:
 | A backend's key | `tmm agent backends settings <backend>`, `set <backend> <NAME>` (stdin), `unset <backend> <NAME>` | the harness card's Settings block: Set / Replace / Remove (#207; agents-overview.md § A backend's key set in the app) |
 | Model catalogue | `tmm agent backends --models [--output json]` | the agent editor's Model field: its list, the empty field's "default: <id>" label, and Retry (#511) |
 | Input mode | `tmm agent mode <name> queue\|steer` | kiro card context menu: Switch to Steer / Switch to Queue (#271) |
+| Engine | `tmm agent engine <name> v2\|v3 --yes` | none yet: a card control is #255 (#226) |
 | Runtime team | `tmm agent team <name> <team\|->` | drag the card onto a team (mouse/pen); card menu: Move to team t / Leave team t (#384) |
 | CLI command | `tmm send "@name /compact"` (`@all` = everyone else) | composer: `@name /compact` (#274, one rule: `address::slash_command` ⇄ `slashCommand`) |
 | Project | `tmm project up\|down\|archive\|unarchive\|delete <session>` | header: Open / Close / Delete (archive is the list's own action); recycle bin: Restore (#415) |

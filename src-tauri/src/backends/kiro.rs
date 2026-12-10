@@ -556,9 +556,10 @@ pub(crate) fn ensure_kiro_settings(home: &Path, model: &str) -> Result<bool, Str
         obj.insert(INTERRUPT_KEY.into(), json!("queue"));
         changed = true;
     }
-    // The engine is the door's at every start, so a home cannot run another
-    // engine than the line was built for (2026-11-04).
-    let engine = json!(crate::config::kiro_engine());
+    // The engine is the AGENT's declared one (board #226: `engine_of`, the door only for a home that declares none),
+    // the same one its line is reconciled to, so a home cannot run another engine than the line was built for
+    // (2026-11-04).
+    let engine = json!(engine_of(home));
     if obj.get(ENGINE_KEY) != Some(&engine) {
         obj.insert(ENGINE_KEY.into(), engine);
         changed = true;
@@ -909,7 +910,7 @@ pub(crate) fn workspace_entry_path(workspace: &Path, name: &str) -> std::path::P
 /// when the workspace changed; an error names the file that stands in the way.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub(crate) fn ensure_workspace_entry(workspace: &Path, home: &Path, name: &str) -> Result<bool, String> {
-    let open = crate::config::kiro_engine() == "v3";
+    let open = engine_of(home) == "v3";
     let link = workspace_entry_path(workspace, name);
     let target = home.join("agents").join(format!("{name}.json"));
     let meta = std::fs::symlink_metadata(&link).ok();
@@ -1049,7 +1050,9 @@ pub(crate) fn render_kiro(
     // user's own settings are the base (kiro_settings_from); an unreadable
     // file carries nothing rather than failing the spawn.
     let user = kiro_user_settings().ok().flatten();
-    let settings = kiro_settings_from(user.as_ref(), &crate::config::kiro_engine(), &def.input_mode, &def.model);
+    // Board #226: the agent's declared engine, read BEFORE its settings are rewritten (a spawn: the door).
+    let engine = engine_of(home);
+    let settings = kiro_settings_from(user.as_ref(), &engine, &def.input_mode, &def.model);
     shared::write_atomic(
         &home.join("settings").join("cli.json"),
         &serde_json::to_string_pretty(&Value::Object(settings)).unwrap(),
@@ -1113,7 +1116,7 @@ pub(crate) fn render_kiro(
             "command kiro-cli chat --agent {} --trust-all-tools{}{}",
             crate::shell::quote(name),
             effort_flag(def),
-            engine_flag(kiro_major),
+            engine_segment_for(&engine, kiro_major),
         ),
         confirmation: startup_confirmation(),
     })
@@ -1142,13 +1145,15 @@ pub(crate) fn refresh(home: &Path, window_name: &str, workspace: &Path, notify: 
         // Settings drift is config drift: agents spawned before queue-mode
         // (or before settings existed at all) get the canonical file on their
         // next start, same as hooks; the v3 model mirror follows the profile.
+        // The settings and the line under the home's ONE owner, its recipe section (board #226 (C)): a move
+        // (`move_engine`) holds it too, so neither half of the pair is written from a stale read.
+        let section = crate::projects::recipe::recipe_section(home);
         changed |= ensure_kiro_settings(home, &profile_model(&config))?;
         // The engine door is read at every start (board #207).
-        changed |= reconcile_recipe_engine(home, major)?;
+        changed |= reconcile_recipe_engine(&section, home, major)?;
         // The pre-recipe backfill, decided INSIDE the home's recipe section
         // (board #384): "no recipe yet" is read and acted on in one step, so
         // a spawn writing one meanwhile is never overwritten.
-        let section = crate::projects::recipe::recipe_section(home);
         if matches!(section.read(), Ok(None)) {
             // A backfill is a private write too: its failure refuses the
             // start (board #448 P1-B), it is never taken for "no change".
@@ -1158,7 +1163,7 @@ pub(crate) fn refresh(home: &Path, window_name: &str, workspace: &Path, notify: 
                 cmd: &format!(
                     "command kiro-cli chat --agent {} --trust-all-tools{} kick",
                     crate::shell::quote(window_name),
-                    engine_flag(major),
+                    engine_flag(home, major),
                 ),
                 // A backfilled recipe cannot know who spawned the agent — the
                 // provenance does not exist for pre-recipe spawns; refresh
@@ -1309,9 +1314,7 @@ const V3_SESSION_PREFIX: &str = "sess_";
 /// Whether a recorded launch line runs the v3 engine (`--agent-engine v3` or
 /// the CLI's `--v3` alias).
 pub(crate) fn launch_engine_is_v3(cmd: &str) -> bool {
-    let tokens: Vec<&str> = cmd.split_whitespace().collect();
-    tokens.iter().any(|t| *t == "--v3")
-        || tokens.windows(2).any(|w| w[0] == "--agent-engine" && w[1] == "v3")
+    line_engine(cmd) == Some("v3")
 }
 
 /// Board #67: no context command an agent may schedule for itself until one is observed to complete with no person (ruling 67-3).
