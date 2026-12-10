@@ -8,7 +8,12 @@ import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { crc32, deflateRawSync, gunzipSync, gzipSync } from 'node:zlib';
-import { ASSETS, archiveProblems, assetFor, dirProblems, ENTRIES, GZIP_HEADER, leaks, packTar, tarBytes, refusals, releaseProblems, releaseTag, RELEASE_LINE, sourceTime, stampGuide, sumsText } from './release.mjs';
+import { MODULE_PATHS } from './noise-wasm.mjs';
+
+// A Linux asset's module record that the commit's manifest agrees with (board #247), for the directory fixtures.
+const dirManifest = { image: 'rust@sha256:'.padEnd(76, '2'), rustc: 'rustc 1.99.1', wasmBindgen: 'wasm-bindgen 0.2.130' };
+const dirProof = { rebuilt: true, ...dirManifest, paths: MODULE_PATHS };
+import { ASSETS, LINUX_ASSETS, archiveProblems, assetFor, dirProblems, ENTRIES, GZIP_HEADER, leaks, packTar, tarBytes, refusals, releaseProblems, releaseTag, RELEASE_LINE, sourceTime, stampGuide, sumsText } from './release.mjs';
 
 const guide = readFileSync('INSTALL.md', 'utf8');
 const script = readFileSync('scripts/release.mjs', 'utf8');
@@ -94,13 +99,17 @@ test('--check refuses each thing that must not be published, and passes a whole 
   const base = 'https://github.com/maxlumo/teammux/releases/download';
   const h = (c: string) => c.repeat(64);
   const files: Record<string, string> = { 'tmm-linux-x86_64.tar.gz': h('a'), 'tmm-linux-aarch64.tar.gz': h('b'), 'tmm-macos-arm64.tar.gz': h('c'), 'INSTALL.md': h('d') };
-  const id = (a: string, extra = {}) => ({ asset: a, tag, commit, sha256: files[a], local: false, ...extra });
+  // Board #247: a Linux asset's identity records the module check that build ran; the Mac's says it could not.
+  const mm = { image: 'rust@sha256:'.padEnd(76, '0'), rustc: 'rustc 1.99.1', wasmBindgen: 'wasm-bindgen 0.2.130' };
+  const rebuilt = { rebuilt: true, ...mm, paths: MODULE_PATHS };
+  const id = (a: string, extra = {}) => ({ asset: a, tag, commit, sha256: files[a], local: false, built_on: a.includes('linux') ? 'linux' : 'darwin', module: a.includes('linux') ? rebuilt : { rebuilt: false, why: 'macOS' }, ...extra });
   const good = () => ({
     tag, commit, manifest: { tag, commit, local: false },
     files: { ...files },
     identities: Object.fromEntries(ASSETS.map((a) => [a, id(a)])) as Record<string, ReturnType<typeof id>>,
     sums: sumsText(files),
     guide: stampGuide(guide, `${base}/${tag}`),
+    moduleManifest: mm,
   });
   assert.deepEqual(releaseProblems(good()), [], 'a whole release');
   const one = (change: (f: ReturnType<typeof good>) => void, words: RegExp) => {
@@ -119,6 +128,31 @@ test('--check refuses each thing that must not be published, and passes a whole 
   one((f) => { delete f.identities['tmm-macos-arm64.tar.gz']; }, /has no identity file/u);
   one((f) => { f.identities['tmm-linux-x86_64.tar.gz'] = id('tmm-linux-x86_64.tar.gz', { sha256: h('9') }); }, /is not the file its identity names/u);
   assert.deepEqual(releaseProblems({ ...good(), manifest: null }), [`no manifest.json: this directory holds no release of ${tag}`]);
+  // Board #247 (rulings 247-1 (2), 247-3): each record shape that must not pass, refused by name.
+  const allProblems = (f: ReturnType<typeof good>) => releaseProblems(f).join('\n');
+  const linuxBoth = (f: ReturnType<typeof good>, extra: Record<string, unknown>) => { for (const a of LINUX_ASSETS) f.identities[a] = id(a, extra); };
+  const refuses = (change: (f: ReturnType<typeof good>) => void, words: RegExp, what: string) => { const f = good(); change(f); assert.match(allProblems(f), words, what); };
+  refuses((f) => { for (const a of LINUX_ASSETS) delete f.identities[a]; delete f.files['tmm-linux-x86_64.tar.gz']; delete f.files['tmm-linux-aarch64.tar.gz']; }, /no Linux asset's identity records the Noise module rebuilt/u, 'no Linux record');
+  refuses((f) => linuxBoth(f, { module: { rebuilt: false } }), /tmm-linux-x86_64\.tar\.gz's identity does not record the Noise module rebuilt/u, 'Linux says false');
+  // Validator note 8's three shapes: the Mac record alone claims it; a Linux boolean only; a contradictory image, no paths.
+  refuses((f) => { linuxBoth(f, { module: { rebuilt: false } }); f.identities['tmm-macos-arm64.tar.gz'] = id('tmm-macos-arm64.tar.gz', { module: rebuilt }); }, /tmm-macos-arm64\.tar\.gz's identity must record module\.rebuilt as false/u, 'Mac claims');
+  refuses((f) => linuxBoth(f, { module: { rebuilt: true } }), /records no module image[\s\S]*records no module rustc[\s\S]*records no module wasmBindgen[\s\S]*records no module paths/u, 'boolean only');
+  refuses((f) => linuxBoth(f, { module: { ...rebuilt, image: 'rust@sha256:'.padEnd(76, '1'), paths: [] } }), /records module image "rust@sha256:1+", the commit's manifest[\s\S]*records no module paths/u, 'contradictory');
+  // Ruling 247-3 (1): a Mac record whose rebuilt is absent or a string; a Linux sidecar that says it is the Mac's.
+  refuses((f) => { f.identities['tmm-macos-arm64.tar.gz'] = id('tmm-macos-arm64.tar.gz', { module: {} }); }, /must record module\.rebuilt as false .* it holds nothing/u, 'Mac absent');
+  refuses((f) => { f.identities['tmm-macos-arm64.tar.gz'] = id('tmm-macos-arm64.tar.gz', { module: { rebuilt: 'false' } }); }, /it holds "false"/u, 'Mac string');
+  refuses((f) => { f.identities['tmm-linux-x86_64.tar.gz'] = id('tmm-linux-x86_64.tar.gz', { asset: 'tmm-macos-arm64.tar.gz' }); }, /tmm-linux-x86_64\.tar\.gz's identity is not that Linux asset's own/u, 'wrong asset');
+  refuses((f) => { f.identities['tmm-linux-x86_64.tar.gz'] = id('tmm-linux-x86_64.tar.gz', { built_on: 'darwin' }); }, /is not that Linux asset's own/u, 'built elsewhere');
+  // Two Linux records must agree.
+  refuses((f) => { f.identities['tmm-linux-aarch64.tar.gz'] = id('tmm-linux-aarch64.tar.gz', { module: { ...rebuilt, rustc: 'rustc 1.98.0' } }); }, /^tmm-linux-aarch64\.tar\.gz's identity records module rustc "rustc 1\.98\.0", the commit's manifest "rustc 1\.99\.1"$/mu, 'disagree');
+  // Ruling 247-3 (2): nothing passes because two things could not be read: manifest '{}' with empty receipts.
+  refuses((f) => { Object.assign(f, { moduleManifest: {} }); linuxBoth(f, { module: { rebuilt: true } }); }, /declares no image[\s\S]*declares no rustc[\s\S]*declares no wasmBindgen/u, 'empty manifest');
+  for (const field of ['image', 'rustc', 'wasmBindgen', 'paths']) {
+    refuses((f) => { const m: Record<string, unknown> = { ...rebuilt }; delete m[field]; linuxBoth(f, { module: m }); }, new RegExp(`records no module ${field}`, 'u'), `no ${field}`);
+  }
+  // An unreadable manifest is a refusal by name.
+  refuses((f) => { Object.assign(f, { moduleManifest: { error: 'it does not parse (Unexpected end of JSON input)' } }); }, /module manifest \(src\/lib\/core\/noise\/manifest\.json\) cannot be read: it does not parse/u, 'malformed');
+  refuses((f) => { Object.assign(f, { moduleManifest: null }); }, /cannot be read: absent/u, 'absent');
   // Ruling 232-8 (2), validator note 30: an extra file in the directory, and duplicate rows with conflicting hashes.
   const all = [...ASSETS, ...ASSETS.map((a) => `${a}.json`), 'INSTALL.md', 'SHA256SUMS', 'manifest.json'];
   assert.deepEqual(releaseProblems({ ...good(), names: all }), [], 'exactly a release');
@@ -292,7 +326,7 @@ test('--sums and --check refuse each of validator\u2019s controls in a release d
     const hash = (b: Buffer) => createHash('sha256').update(b).digest('hex');
     const write = (assets: Record<string, Buffer>) => {
       const sums: Record<string, string> = {};
-      for (const [a, b] of Object.entries(assets)) { writeFileSync(join(d, a), b); sums[a] = hash(b); writeFileSync(join(d, `${a}.json`), JSON.stringify({ asset: a, tag, commit, sha256: sums[a], local: false })); }
+      for (const [a, b] of Object.entries(assets)) { writeFileSync(join(d, a), b); sums[a] = hash(b); writeFileSync(join(d, `${a}.json`), JSON.stringify({ asset: a, tag, commit, sha256: sums[a], local: false, built_on: a.includes('linux') ? 'linux' : 'darwin', module: a.includes('linux') ? dirProof : { rebuilt: false } })); }
       const stamped = stampGuide(guide, `https://github.com/maxlumo/teammux/releases/download/${tag}`);
       writeFileSync(join(d, 'INSTALL.md'), stamped); sums['INSTALL.md'] = hash(Buffer.from(stamped));
       writeFileSync(join(d, 'SHA256SUMS'), sumsText(sums));
@@ -301,7 +335,7 @@ test('--sums and --check refuse each of validator\u2019s controls in a release d
     const good = packTar(FILES, T);
     const both = (what: string, expect: RegExp | null) => {
       for (const sumsOnly of [true, false]) {
-        const p = dirProblems({ dir: d, tag, commit, mtime: T, committedGuide: guide, sumsOnly }).join('; ');
+        const p = dirProblems({ dir: d, tag, commit, mtime: T, committedGuide: guide, sumsOnly, moduleManifest: dirManifest }).join('; ');
         if (expect) assert.match(p, expect, `${what} at ${sumsOnly ? '--sums' : '--check'}`);
         else assert.equal(p, '', `${what} at ${sumsOnly ? '--sums' : '--check'}`);
       }
@@ -320,4 +354,27 @@ test('--sums and --check refuse each of validator\u2019s controls in a release d
       both(what, /^tmm-linux-x86_64\.tar\.gz: /mu);
     }
   } finally { rmSync(d, { recursive: true, force: true }); }
+});
+
+// Board #247: the module check comes BEFORE anything is built, and the release reads the ONE list of the module's
+// paths from noise-wasm.mjs (it spells none of its own).
+test('the release checks the Noise module before it builds anything, from the one list of its paths', () => {
+  const at = (needle: string) => { const i = script.indexOf(needle); assert.ok(i > 0, needle); return i; };
+  assert.match(script, /^import \{ MANIFEST, MODULE_PATHS, rebuildCheck \} from '\.\/noise-wasm\.mjs';$/mu);
+  // Ruling 247-1 (1): ONE extracted copy; the check reads it (never the checkout), after the extraction and before
+  // the release directory, the web UI and any asset.
+  assert.ok(at("git archive --format=tar HEAD | tar -x -C") < at('const module = moduleCheck(src);'), 'after the extraction');
+  assert.ok(at('const module = moduleCheck(src);') < at("mkdirSync(dir, { recursive: true });"), 'before the release directory is made');
+  assert.ok(at('const module = moduleCheck(src);') < at("run(join(src, 'node_modules/.bin/vite')"), 'before the web UI is built');
+  assert.match(script, /try \{ m = rebuildCheck\(src\); \}/u, 'the rebuild reads the copy');
+  assert.doesNotMatch(script, /rebuildCheck\(root\)/u);
+  assert.doesNotMatch(script, /crates\/noise-wasm|src\/lib\/core\/noise['/]/u, 'no path list of its own');
+  assert.match(script, /builder: image \?\? run\('rustc', \['--version'\], \{ capture: true \}\), module \}\);/u, 'every identity records it');
+});
+
+// Ruling 247-3 (3): --sums reads nothing of the module (as before #247); --check reads it and refuses by name.
+test('--sums never reads the module manifest; --check reads it from HEAD and never throws on it', () => {
+  const at = (needle: string) => { const i = script.indexOf(needle); assert.ok(i > 0, needle); return i; };
+  assert.ok(at('if (!sumsOnly) {') < at('git\', [\'show\', `HEAD:${MANIFEST}`]'), 'the read is inside the --check branch');
+  assert.match(script, /try \{ moduleManifest = shown\.status === 0 \? JSON\.parse\(shown\.stdout\) : \{ error: 'git show could not read it' \}; \} catch \(e\) \{ moduleManifest = \{ error: `it does not parse \(\$\{e\.message\}\)` \}; \}/u);
 });

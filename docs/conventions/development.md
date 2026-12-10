@@ -634,6 +634,42 @@ Where `pnpm` rewrites `pnpm-lock.yaml` on every run (the Mac host, measured
 2026-12-09), the tree is dirty the moment `pnpm run release` starts: run
 `node scripts/release.mjs` (with the same options) there instead.
 
+- **The Noise module is checked first (board #247).** On Linux, BEFORE it builds
+  anything, `pnpm run release` rebuilds the clients' committed WebAssembly module
+  in its pinned image and compares it byte for byte with the commit's
+  (`scripts/noise-wasm.mjs` `rebuildCheck`, what `pnpm run noise:wasm -- --check`
+  runs), and REFUSES the release by name on a difference, a toolchain other than
+  the manifest's, or when docker cannot run the check; each Linux asset's identity
+  file records `module: { rebuilt: true, … }`. On a Mac (its native build has no
+  docker) it says the module was NOT rebuilt there and that the Linux build of
+  the same commit is the check, and records `rebuilt: false`. `--check` refuses
+  unless an identity of this release records the module rebuilt byte for byte.
+  It reads the extracted copy of the commit the assets are built from (`git archive HEAD`), never the
+  checkout. Two lists, not one (ruling 247-2): `INPUTS` is what the manifest hashes and the identity records
+  (with the output directory, as `paths`); the WATCHED paths are what make a ticket run the rebuild check, wider
+  on purpose (the script holds the build line, and a file picked up by its presence lies under a directory here):
+<!-- watched: scripts/noise-wasm.mjs WATCHED -->
+- `crates/noise-wasm/`
+- `crates/noise-frame/`
+- `docker/noise-wasm/`
+- `src/lib/core/noise/`
+- `scripts/noise-wasm.mjs`
+<!-- /watched -->
+
+  Named limit: the script that runs the check (`scripts/release.mjs`, `scripts/noise-wasm.mjs`) is the
+  checkout's own, as the whole release is; only what it checks comes from the extracted copy.
+  `--check` takes as proof only a Linux asset's own record (its `asset` the file it sits beside, `built_on`
+  linux) whose image, rustc and wasm-bindgen are present and equal to the commit's manifest's (present too) and
+  whose paths are the release's; a Mac record must say `rebuilt: false`. `--sums` reads nothing of the module.
+  Named limit: a file cargo or the Dockerfile picks up by its presence (a `build.rs`, a `.cargo/config.toml`) is
+  watched but is not among the manifest's hashed inputs, so the offline check does not see it; the rebuild does.
+
+  Where the check runs BY ITSELF: `pnpm run release` on Linux, every time. Where a
+  person still starts it: the leader's merge gate (`pnpm run noise:wasm -- --check`)
+  for every ticket whose diff touches a WATCHED path, and the validator's run
+  for the verdict on such a ticket; `pnpm test` checks only offline (it has no
+  docker and no network), which would accept a module and manifest changed
+  together.
 - **What it builds from:** a copy of the commit (`git archive HEAD` into
   `temp/release/work/src`, the checkout's `node_modules` linked in), so the web
   UI it embeds and every build output are that commit's and stay under

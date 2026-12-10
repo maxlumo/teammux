@@ -32,6 +32,14 @@ export const MANIFEST = `${OUT}/manifest.json`;
 export const FRAME = 'crates/noise-frame';
 /** What the module is made from. */
 export const INPUTS = [DOCKERFILE, `${CRATE}/Cargo.toml`, `${CRATE}/Cargo.lock`, `${CRATE}/src/lib.rs`, `${FRAME}/Cargo.toml`, `${FRAME}/src/lib.rs`];
+/** What a release's rebuild covered, as its identity records it (board #247): the inputs and the output directory. */
+export const MODULE_PATHS = [...INPUTS, OUT];
+/** The WATCHED paths (board #247, ruling 247-2): a change under any of them means the rebuild check runs (the
+ * leader's merge gate, the verifier). Wider than INPUTS on purpose: the script holds the build line, and a file
+ * cargo or the Dockerfile picks up by its presence (a build.rs, a .cargo/config.toml) lies under a directory here
+ * without being an input the manifest hashes. development.md § Release binaries lists exactly these; a row ties
+ * them. */
+export const WATCHED = ['crates/noise-wasm/', 'crates/noise-frame/', 'docker/noise-wasm/', `${OUT}/`, 'scripts/noise-wasm.mjs'];
 /** What wasm-bindgen writes, all committed. */
 export const OUTPUTS = ['noisewasm_bg.wasm', 'noisewasm.js', 'noisewasm.d.ts', 'noisewasm_bg.wasm.d.ts'];
 
@@ -79,11 +87,12 @@ function run(cmd, args) {
   return r.stdout;
 }
 
-/** Build the module in the pinned image into a fresh scratch directory; its path and the toolchain. */
-function build() {
-  const tag = `tmm-noise-wasm:${sha(join(root, DOCKERFILE)).slice(0, 12)}`;
+/** Build the module of the tree at `at` in the pinned image into a fresh scratch directory under `root`'s
+ * temp/; its path and the toolchain. */
+function build(at = root) {
+  const tag = `tmm-noise-wasm:${sha(join(at, DOCKERFILE)).slice(0, 12)}`;
   if (spawnSync('docker', ['image', 'inspect', tag], { stdio: 'ignore' }).status !== 0) {
-    const b = spawnSync('docker', ['build', '-t', tag, join(root, 'docker/noise-wasm')], { stdio: 'inherit' });
+    const b = spawnSync('docker', ['build', '-t', tag, join(at, 'docker/noise-wasm')], { stdio: 'inherit' });
     if (b.status !== 0) throw new Error('docker build failed');
   }
   const scratchRoot = join(root, 'temp/noise-wasm');
@@ -96,36 +105,50 @@ function build() {
   // verified that digest when it pulled the base). Then `image` is the pin; otherwise it says what ran.
   const inspect = (ref, format) => spawnSync('docker', ['image', 'inspect', '--format', format, ref], { encoding: 'utf8' });
   const id = inspect(tag, '{{.Id}}').stdout.trim();
-  const pin = pinnedImage();
+  const pin = pinnedImage(at);
   const base = pin ? inspect(pin, '{{json .RepoDigests}} {{json .RootFS.Layers}}') : { status: 1, stdout: '' };
   const [digests, baseLayers] = base.status === 0 ? base.stdout.trim().split(' ').map((j) => JSON.parse(j)) : [[], null];
   const layers = JSON.parse(inspect(id, '{{json .RootFS.Layers}}').stdout || 'null');
   const fromPin = !!pin && digests.includes(pin.replace(/^[^@]*\//u, '')) && Array.isArray(baseLayers) && Array.isArray(layers) && baseLayers.every((l, i) => layers[i] === l);
   const image = fromPin ? pin : `${id} (not shown to be built from ${pin ?? 'a pinned image'})`;
   const said = run('docker', ['run', '--rm', '--user', `${process.getuid()}:${process.getgid()}`,
-    '-v', `${join(root, CRATE)}:/crates/noise-wasm:ro`, '-v', `${join(root, FRAME)}:/crates/noise-frame:ro`, '-v', `${out}:/out`, '-v', `${cargo}:/cargo`, '-e', 'CARGO_HOME=/cargo', id, 'sh', '-c',
+    '-v', `${join(at, CRATE)}:/crates/noise-wasm:ro`, '-v', `${join(at, FRAME)}:/crates/noise-frame:ro`, '-v', `${out}:/out`, '-v', `${cargo}:/cargo`, '-e', 'CARGO_HOME=/cargo', id, 'sh', '-c',
     'set -e; rustc --version; wasm-bindgen --version; cargo build -q --locked --release --target wasm32-unknown-unknown --manifest-path /crates/noise-wasm/Cargo.toml --target-dir /out/target; wasm-bindgen --target web --out-dir /out/pkg /out/target/wasm32-unknown-unknown/release/noisewasm.wasm']);
   const [rustc, wasmBindgen] = said.trim().split('\n');
   return { pkg: join(out, 'pkg'), rustc, wasmBindgen, image };
 }
 
+/** The rebuild check of the tree at `at` (`--check`, and `pnpm run release` before it builds anything, board
+ * #247): rebuild in the pinned image and compare BYTES with the committed files, the toolchain and image with the
+ * manifest's, and the offline check. `problems` is [] when the committed module is this source's. */
+export function rebuildCheck(at = root) {
+  let m;
+  // A manifest that cannot be read or parsed is a problem by name, never an exception (ruling 247-3 (3)).
+  try { m = JSON.parse(readFileSync(join(at, MANIFEST), 'utf8')); } catch (e) {
+    return { problems: [`${MANIFEST}: cannot be read or parsed (${e.message})`], rustc: null, wasmBindgen: null, image: null };
+  }
+  const b = build(at);
+  const bad = [];
+  if (b.rustc !== m.rustc) bad.push(`rustc: built with "${b.rustc}", the manifest says "${m.rustc}"`);
+  if (b.wasmBindgen !== m.wasmBindgen) bad.push(`wasm-bindgen: built with "${b.wasmBindgen}", the manifest says "${m.wasmBindgen}"`);
+  if (b.image !== m.image) bad.push(`image: built in "${b.image}", the manifest says "${m.image}"`);
+  for (const f of OUTPUTS) {
+    if (!readFileSync(join(b.pkg, f)).equals(readFileSync(join(at, OUT, f)))) bad.push(`${OUT}/${f}: the rebuild's bytes differ`);
+  }
+  bad.push(...offline(at));
+  return { problems: bad, rustc: b.rustc, wasmBindgen: b.wasmBindgen, image: b.image };
+}
+
 function main(argv) {
   const check = argv.includes('--check');
-  const b = build();
   if (check) {
-    const m = JSON.parse(readFileSync(join(root, MANIFEST), 'utf8'));
-    const bad = [];
-    if (b.rustc !== m.rustc) bad.push(`rustc: built with "${b.rustc}", the manifest says "${m.rustc}"`);
-    if (b.wasmBindgen !== m.wasmBindgen) bad.push(`wasm-bindgen: built with "${b.wasmBindgen}", the manifest says "${m.wasmBindgen}"`);
-    if (b.image !== m.image) bad.push(`image: built in "${b.image}", the manifest says "${m.image}"`);
-    for (const f of OUTPUTS) {
-      if (!readFileSync(join(b.pkg, f)).equals(readFileSync(join(root, OUT, f)))) bad.push(`${OUT}/${f}: the rebuild's bytes differ`);
-    }
-    bad.push(...offline());
+    const b = rebuildCheck();
+    const bad = b.problems;
     for (const l of bad) console.log(`noise:wasm --check: FAIL ${l}`);
     console.log(bad.length ? 'noise:wasm --check: FAILED' : `noise:wasm --check: the committed module is this source's, byte for byte (${b.rustc}; ${b.wasmBindgen})`);
     return bad.length ? 1 : 0;
   }
+  const b = build();
   mkdirSync(join(root, OUT), { recursive: true });
   for (const f of OUTPUTS) copyFileSync(join(b.pkg, f), join(root, OUT, f));
   const manifest = {

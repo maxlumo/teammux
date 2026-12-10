@@ -40,6 +40,13 @@
 // local, INSTALL.md is stamped for this tag, every asset the guide can ask for
 // is present and listed in SHA256SUMS with its hash, and each asset's identity
 // file names this commit and tag. `--sums` obeys the same refusals.
+// The Noise module (board #247): on Linux, on the ONE extracted copy of the commit the assets are built from and
+// BEFORE anything is built, it rebuilds the clients' committed WebAssembly module in its pinned image and compares
+// it byte for byte (noise-wasm.mjs rebuildCheck), and refuses on a difference or when docker cannot run it; the
+// Linux assets' identity files record that it passed (image, rustc, wasm-bindgen, paths). A Mac build cannot run
+// it (no docker) and says so; `--check` refuses unless a LINUX asset's own record of this release agrees, field by
+// present field, with the commit's own manifest (moduleProblems; a Mac record must say rebuilt: false). `--sums`
+// reads nothing of the module. The script that runs the check is the checkout's own, as the whole release is.
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
@@ -47,6 +54,7 @@ import { crc32, deflateRawSync, inflateRawSync } from 'node:zlib';
 import { homedir, userInfo } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { MANIFEST, MODULE_PATHS, rebuildCheck } from './noise-wasm.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 export const REPO_RELEASES = 'https://github.com/maxlumo/teammux/releases/download';
@@ -268,8 +276,37 @@ function buildMac(src, work, env, flags) {
   return { out: { [assetFor('Darwin', 'arm64')]: join(work, 'target', target, 'release/tmm') }, image: null };
 }
 
+/** Board #247: the module check of `pnpm run release`, before it builds anything. On Linux: docker must run, and
+ * the rebuild in the pinned image must give the committed module's bytes (noise-wasm.mjs rebuildCheck), else the
+ * release is refused by name; the record says it passed. On a Mac (no docker in its native build): said, and
+ * recorded as not rebuilt; the Linux build of the same commit is the check. */
+function moduleCheck(src) {
+  if (process.platform === 'darwin') {
+    console.log(`[release] the Noise module was NOT rebuilt on this host (the Mac's native build has no docker); the Linux build of the same commit is the check, and its identity files record it`);
+    return { rebuilt: false, why: 'not rebuilt on macOS (no docker); the Linux build of the same commit is the check' };
+  }
+  if (spawnSync('docker', ['version'], { stdio: 'ignore' }).status !== 0) {
+    console.error('[release] REFUSED: the Noise module cannot be checked here: docker does not run, and a Linux asset is never built without the check (pnpm run noise:wasm -- --check needs it)');
+    process.exit(2);
+  }
+  let m;
+  try { m = rebuildCheck(src); } catch (e) {
+    console.error(`[release] REFUSED: the Noise module's rebuild did not run: ${e.message}`);
+    process.exit(2);
+  }
+  if (m.problems.length) {
+    for (const p of m.problems) console.error(`[release] REFUSED: the Noise module: ${p}`);
+    console.error(`[release] REFUSED: the committed Noise module is not this commit's source (paths: ${MODULE_PATHS.join(', ')})`);
+    process.exit(2);
+  }
+  console.log(`[release] the Noise module is this commit's source, byte for byte (rebuilt in ${m.image}; ${m.rustc}; ${m.wasmBindgen})`);
+  return { rebuilt: true, image: m.image, rustc: m.rustc, wasmBindgen: m.wasmBindgen, paths: MODULE_PATHS };
+}
+
 /** The assets the guide can ask for (step 1's case), and what a published release holds. */
 export const ASSETS = ['tmm-linux-x86_64.tar.gz', 'tmm-linux-aarch64.tar.gz', 'tmm-macos-arm64.tar.gz'];
+/** The assets a Linux build makes, and so the only ones whose record can prove the module check (board #247). */
+export const LINUX_ASSETS = [assetFor('Linux', 'x86_64'), assetFor('Linux', 'aarch64')];
 
 /**
  * What stands between this release directory and publishing (ruling 232-6 (2)), as pure facts: `files` maps each
@@ -277,7 +314,7 @@ export const ASSETS = ['tmm-linux-x86_64.tar.gz', 'tmm-linux-aarch64.tar.gz', 't
  * text, `guide` the stamped INSTALL.md. [] when it may be published. `sumsOnly` (`--sums`, before SHA256SUMS is
  * written) checks only that every asset present belongs to this release.
  */
-export function releaseProblems({ tag, commit, manifest, files, identities, sums, guide, committedGuide = null, names = null, sumsOnly = false }) {
+export function releaseProblems({ tag, commit, manifest, files, identities, sums, guide, committedGuide = null, names = null, sumsOnly = false, moduleManifest = null }) {
   const p = [];
   // Exactly what a release holds, nothing else (ruling 232-8 (2)): what --check passes is what is uploaded.
   const allowed = new Set([...ASSETS, ...ASSETS.map((a) => `${a}.json`), 'INSTALL.md', 'SHA256SUMS', 'manifest.json']);
@@ -293,6 +330,7 @@ export function releaseProblems({ tag, commit, manifest, files, identities, sums
     else if (id.local) p.push(`${a} was built as a local test release`);
   }
   if (sumsOnly) return p;
+  p.push(...moduleProblems({ tag, commit, identities, moduleManifest }));
   const line = RELEASE_LINE.exec(guide ?? '')?.[1];
   if (line !== `${REPO_RELEASES}/${tag}`) p.push(`INSTALL.md's release line is '${line ?? 'missing'}', not ${REPO_RELEASES}/${tag}`);
   // Byte for byte the commit's guide with only that line stamped (ruling 232-9's addition): a hand edit is refused.
@@ -312,6 +350,47 @@ export function releaseProblems({ tag, commit, manifest, files, identities, sums
   return p;
 }
 
+/** The fields a module record and the commit's manifest must both hold (ruling 247-3 (2)). */
+const MODULE_FIELDS = ['image', 'rustc', 'wasmBindgen'];
+const named = (v) => (typeof v === 'string' && v !== '');
+
+/**
+ * Board #247 (rulings 247-1 (2), 247-3): what `--check` refuses about the Noise module's records, each by name.
+ * The proof is a LINUX asset's own record (its `asset` the file it sits beside, built on linux) of this tag and
+ * commit, `rebuilt: true`, whose image, rustc and wasmBindgen are PRESENT non-empty strings equal to the commit's
+ * own manifest's (also present, non-empty), and whose `paths` are exactly MODULE_PATHS; every Linux record present
+ * must be such a proof; a Mac record must hold `rebuilt` as the boolean false. Nothing passes because two things
+ * could not be read. `moduleManifest` is the commit's manifest, or `{ error }` when it cannot be read or parsed.
+ */
+export function moduleProblems({ tag, commit, identities, moduleManifest }) {
+  const p = [];
+  if (!moduleManifest || typeof moduleManifest !== 'object' || moduleManifest.error) {
+    return [`the commit's module manifest (${MANIFEST}) cannot be read: ${moduleManifest?.error ?? 'absent'}`];
+  }
+  for (const f of MODULE_FIELDS) if (!named(moduleManifest[f])) p.push(`the commit's module manifest declares no ${f}`);
+  for (const a of ASSETS.filter((x) => !LINUX_ASSETS.includes(x) && identities[x])) {
+    if (identities[a].module?.rebuilt !== false) p.push(`${a}'s identity must record module.rebuilt as false (a Mac build cannot run the check); it holds ${JSON.stringify(identities[a].module?.rebuilt) ?? 'nothing'}`);
+  }
+  if (p.length) return p;
+  const wrong = (a, id) => {
+    const w = [];
+    if (id.asset !== a || id.built_on !== 'linux') w.push(`${a}'s identity is not that Linux asset's own (asset ${JSON.stringify(id.asset)}, built on ${JSON.stringify(id.built_on)})`);
+    if (id.tag !== tag || id.commit !== commit) w.push(`${a}'s identity is not of ${tag} at ${commit}`);
+    if (id.module?.rebuilt !== true) w.push(`${a}'s identity does not record the Noise module rebuilt`);
+    for (const f of MODULE_FIELDS) {
+      if (!named(id.module?.[f])) w.push(`${a}'s identity records no module ${f}`);
+      else if (id.module[f] !== moduleManifest[f]) w.push(`${a}'s identity records module ${f} "${id.module[f]}", the commit's manifest "${moduleManifest[f]}"`);
+    }
+    if (!Array.isArray(id.module?.paths) || !id.module.paths.length) w.push(`${a}'s identity records no module paths`);
+    else if (JSON.stringify(id.module.paths) !== JSON.stringify(MODULE_PATHS)) w.push(`${a}'s identity records other module paths than the release's`);
+    return w;
+  };
+  const linux = LINUX_ASSETS.filter((a) => identities[a]);
+  if (!linux.length) return [`no Linux asset's identity records the Noise module rebuilt byte for byte for ${commit}: build the Linux assets of this commit with pnpm run release (it runs the check)`];
+  for (const a of linux) p.push(...wrong(a, identities[a]));
+  return p;
+}
+
 /** The facts releaseProblems reads, from the directory on disk. */
 function factsOf(dir) {
   const read = (f) => (existsSync(join(dir, f)) ? readFileSync(join(dir, f), 'utf8') : null);
@@ -323,8 +402,8 @@ function factsOf(dir) {
 
 /** What --sums (`sumsOnly`) and --check refuse in the release directory `dir`: releaseProblems over its files, and
  * every asset's own bytes (archiveProblems). [] when it may go on. */
-export function dirProblems({ dir, tag, commit, mtime, committedGuide, sumsOnly }) {
-  return [...releaseProblems({ tag, commit, ...factsOf(dir), committedGuide, sumsOnly }), ...(existsSync(dir) ? assetProblems(dir, mtime) : [])];
+export function dirProblems({ dir, tag, commit, mtime, committedGuide, sumsOnly, moduleManifest = null }) {
+  return [...releaseProblems({ tag, commit, ...factsOf(dir), committedGuide, sumsOnly, moduleManifest }), ...(existsSync(dir) ? assetProblems(dir, mtime) : [])];
 }
 
 /** SHA256SUMS and the manifest over every asset now in `dir`. */
@@ -368,7 +447,14 @@ function main(argv) {
   if (why.length) { for (const w of why) console.error(`[release] REFUSED: ${w}`); process.exit(2); }
   if (argv.includes('--sums') || argv.includes('--check')) {
     const sumsOnly = argv.includes('--sums');
-    const problems = dirProblems({ dir, tag, commit, mtime, committedGuide: spawnSync('git', ['show', 'HEAD:INSTALL.md'], { cwd: root, encoding: 'utf8' }).stdout, sumsOnly }); // untrimmed: byte for byte
+    // The commit's own module manifest, for --check only (ruling 247-3 (3): --sums reads nothing of the module, as
+    // before #247); one that cannot be read or parsed is a refusal by name, never an exception.
+    let moduleManifest = null;
+    if (!sumsOnly) {
+      const shown = spawnSync('git', ['show', `HEAD:${MANIFEST}`], { cwd: root, encoding: 'utf8' });
+      try { moduleManifest = shown.status === 0 ? JSON.parse(shown.stdout) : { error: 'git show could not read it' }; } catch (e) { moduleManifest = { error: `it does not parse (${e.message})` }; }
+    }
+    const problems = dirProblems({ dir, tag, commit, mtime, moduleManifest, committedGuide: spawnSync('git', ['show', 'HEAD:INSTALL.md'], { cwd: root, encoding: 'utf8' }).stdout, sumsOnly }); // untrimmed: byte for byte
     if (problems.length) { for (const w of problems) console.error(`[release] REFUSED: ${w}`); process.exit(2); }
     if (sumsOnly) for (const [n, h] of Object.entries(writeSums(dir, {}))) console.log(`${h}  ${n}`);
     else {
@@ -380,14 +466,17 @@ function main(argv) {
   }
   const stampBase = base ?? `${REPO_RELEASES}/${tag}`;
   const work = join(root, 'temp/release/work');
-  mkdirSync(dir, { recursive: true });
   mkdirSync(work, { recursive: true });
-  console.log(`[release] commit ${commit} (${sha8}), tag ${tag}, base ${stampBase}${local ? ' (a LOCAL test release: never publish it)' : ''}`);
   // The commit itself, built from a copy under temp/release (the web UI's dist/ and every build output stay there).
   const src = join(work, 'src');
   run('rm', ['-rf', src]);
   mkdirSync(src, { recursive: true });
   run('sh', ['-c', `git archive --format=tar HEAD | tar -x -C '${src}'`]);
+  // Board #247: the committed Noise module of THAT copy, the tree every asset is built from (validator note 7), is
+  // its source's, checked BEFORE anything is built or the release directory is made.
+  const module = moduleCheck(src);
+  mkdirSync(dir, { recursive: true });
+  console.log(`[release] commit ${commit} (${sha8}), tag ${tag}, base ${stampBase}${local ? ' (a LOCAL test release: never publish it)' : ''}`);
   run('ln', ['-s', join(root, 'node_modules'), join(src, 'node_modules')]);
   // package.json's `build` (vite build), run directly: pnpm would re-check the linked node_modules against the copy.
   run(join(src, 'node_modules/.bin/vite'), ['build'], { cwd: src });
@@ -408,7 +497,7 @@ function main(argv) {
     // Every asset this host built is started once (scripts/release-smoke.sh): aarch64 under qemu-user (232-6 (4)).
     smoke(dir, asset, work);
     ran[asset] = asset === assetFor('Linux', 'aarch64') ? 'started under emulation (qemu-user), not on arm hardware' : 'started natively';
-    writeIdentity(dir, asset, { tag, commit, local, smoke: ran[asset], built_on: process.platform, builder: image ?? run('rustc', ['--version'], { capture: true }) });
+    writeIdentity(dir, asset, { tag, commit, local, smoke: ran[asset], built_on: process.platform, builder: image ?? run('rustc', ['--version'], { capture: true }), module });
   }
   writeFileSync(join(dir, 'INSTALL.md'), stampGuide(readFileSync(join(src, 'INSTALL.md'), 'utf8'), stampBase));
   const sums = writeSums(dir, { tag, commit, version, base: stampBase, local, source_time: env.SOURCE_TIME });

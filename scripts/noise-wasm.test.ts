@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { cpSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DOCKERFILE, INPUTS, MANIFEST, OUT, OUTPUTS, offline, pinnedImage } from './noise-wasm.mjs';
+import { DOCKERFILE, INPUTS, MANIFEST, MODULE_PATHS, OUT, OUTPUTS, WATCHED, offline, pinnedImage } from './noise-wasm.mjs';
 
 // Board #236 (ruling 236-1 (1)): the OFFLINE check, run by pnpm test: the committed module is the
 // manifest's, byte for byte, and so is every input. The REBUILD check (pnpm run noise:wasm -- --check)
@@ -90,4 +90,17 @@ test('the gateway and the clients lock the same snow', () => {
   const app = entry('src-tauri/Cargo.lock');
   assert.deepEqual(entry('crates/noise-wasm/Cargo.lock'), app);
   assert.equal(app[0], '0.10.3');
+});
+
+// Board #247 (ruling 247-2): two lists. WATCHED (what triggers the rebuild check) holds every input and the output
+// directory, and the script; development.md's marked block lists exactly WATCHED.
+test('every input and the output lie under a watched path, the script is watched, and development.md lists exactly WATCHED', () => {
+  const under = (p: string) => WATCHED.some((w) => (w.endsWith('/') ? p.startsWith(w) || `${p}/` === w : p === w));
+  for (const p of [...INPUTS, OUT]) assert.ok(under(p), `${p} lies under a watched path`);
+  assert.ok(WATCHED.includes('scripts/noise-wasm.mjs'));
+  assert.deepEqual(MODULE_PATHS, [...INPUTS, OUT]);
+  const doc = readFileSync('docs/conventions/development.md', 'utf8');
+  const block = /<!-- watched: scripts\/noise-wasm\.mjs WATCHED -->\n([\s\S]*?)\n<!-- \/watched -->/u.exec(doc)?.[1];
+  assert.ok(block, 'the docs hold the marked list');
+  assert.deepEqual(block.split('\n').map((l) => /^- `([^`]+)`$/u.exec(l)?.[1] ?? `not a path line: ${l}`), WATCHED);
 });
