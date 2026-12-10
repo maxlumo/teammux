@@ -364,6 +364,10 @@ export function createWsApi(connection: Connection) {
   /** The app shell's bar reads a standing loss here (board #211): a READ, so a server frozen on its
    * storage still shows it; one meta row when nothing is lost. */
   const restoreLoss = () => call<Record<string, unknown>>('project_restore', { action: 'loss' });
+  /** The gateway's devices and their notices, and who asks (board #250; cap `devices`). */
+  const devicesList = () => call<Record<string, unknown>>('devices_list', {});
+  /** Dismiss the device notices up to `upto` (an admin only, never one about the caller). */
+  const devicesDismiss = (upto: number) => call<Record<string, unknown>>('devices_dismiss', { upto });
   /** `re` (board #290): the id or seq of a message of this room to quote;
    * the server puts its quote token after the body's leading addresses. `expectTo` (board #112,
    * leader note 15 F4): a project page's post, delivered ONLY if the server resolves the body to
@@ -810,7 +814,7 @@ export function createWsApi(connection: Connection) {
     resizePane, setSocket, getBookmarks, saveBookmarks, getPrefs, setPref, fsCwd, fsList,
     fsStat, fsFindTail, fsRead, fsWrite, fsMkdir, fsDelete, fsRename, fsDownload, fsDownloadUrl,
     fsUploadBegin, fsUploadResume, fsUploadAbort, fsConvert, gitCmd, projectList, projectCreate, projectAdopt, projectUp,
-    projectDown, projectRename, projectArchive, projectDelete, projectAutostart, projectRestore, restoreLoss, hubPost,
+    projectDown, projectRename, projectArchive, projectDelete, projectAutostart, projectRestore, restoreLoss, devicesList, devicesDismiss, hubPost,
     hubCommand, hubLog, hubLogAround, hubSearch, hubFiles, hubMsgArchive, hubMsgRestore, hubMsgPurge, hubRooms,
     hubUnread, hubRead, systemStatus, hubArchive, hubAgents, boardList, boardCounts, askCounts, dashboard, hubAskList, hubAskAnswer, hubAskDismiss,
     boardGet, boardSave, boardNote, boardDelete, boardBlock, hubActivity, hubSpawn, hubSpawnTeam,
@@ -880,7 +884,7 @@ export const RPC_KIND = {
   fsUploadBegin: 'write', fsUploadResume: 'write', fsUploadAbort: 'write', fsConvert: 'read', gitCmd: 'write',
   projectList: 'read', projectCreate: 'write', projectAdopt: 'write', projectUp: 'write',
   projectDown: 'write', projectRename: 'write', projectArchive: 'write', projectDelete: 'write',
-  projectAutostart: 'write', projectRestore: 'write', restoreLoss: 'read',
+  projectAutostart: 'write', projectRestore: 'write', restoreLoss: 'read', devicesList: 'read', devicesDismiss: 'write',
   hubPost: 'write', hubCommand: 'write', hubLog: 'read', hubLogAround: 'read', hubSearch: 'read', hubFiles: 'read',
   hubMsgArchive: 'write', hubMsgRestore: 'write', hubMsgPurge: 'write',
   hubRooms: 'read', hubUnread: 'read', hubRead: 'write', systemStatus: 'read',

@@ -257,14 +257,20 @@ async fn session<S>(stream: S, url: &str, cfg: &Config, ask: Option<&str>) -> (V
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
-    // tmm holds no device key before S3b (#237): the token road.
-    let (answer, mut sess) = match login(stream, url, &cfg.token, None).await {
+    // Board #250 (ruling 250-1 (a)): the key, if any, through the ONE lookup; a present but unusable
+    // key file refuses, never the token road.
+    let key = match super::device_file::lookup(&crate::config::config_dir(), url) {
+        super::device_file::Lookup::Absent => None,
+        super::device_file::Lookup::Key(h) => Some(DeviceKey { key: h.device_private, pinned: h.gateway_public }),
+        super::device_file::Lookup::Refused(why) => return (Verdict::Occupied(why), None),
+    };
+    let (answer, mut sess) = match login(stream, url, &cfg.token, key.as_ref()).await {
         Ok(x) => x,
         Err(r) => return (Verdict::Occupied(r.say(url)), None),
     };
     let verdict = judge(&answer, &cfg.machine_id, url);
     let asked = match (ask, &verdict) {
-        (Some(method), Verdict::Ours { .. }) => Some(sess.request(method).await),
+        (Some(method), Verdict::Ours { .. }) => Some(sess.request(method, serde_json::json!({})).await),
         _ => None,
     };
     let _ = sess.ws.close(None).await;
@@ -337,38 +343,52 @@ impl<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin> Session<S> {
         }
     }
 
-    pub(crate) async fn request(&mut self, method: &str) -> Asked {
-        let req = serde_json::json!({ "id": 2, "method": method, "params": {} }).to_string();
+    pub(crate) async fn request(&mut self, method: &str, params: serde_json::Value) -> Asked {
+        match self.request_frame(method, params).await {
+            Ok(v) => {
+                if let Some(r) = v.get("result") {
+                    return Asked::Result(r.clone());
+                }
+                let code = v.get("error").and_then(|e| e.get("code")).and_then(|c| c.as_i64());
+                if code == Some(-32601) { Asked::Unknown } else { Asked::Failed(format!("the gateway refused {method}")) }
+            }
+            Err(why) => Asked::Failed(why),
+        }
+    }
+
+    /// One request (id 2) and its reply FRAME (`{id, result}` or `{id, error}`), skipping the
+    /// notifications on the session; or why there is none (board #250: tmm's device road reads the
+    /// frame as its token road does). Peer text is never quoted.
+    pub(crate) async fn request_frame(&mut self, method: &str, params: serde_json::Value) -> Result<serde_json::Value, String> {
+        let req = serde_json::json!({ "id": 2, "method": method, "params": params }).to_string();
         let Ok(sealed) = self.seal(&crate::server::encode_wire_payload(&req)) else {
-            return Asked::Failed("could not seal the request".into());
+            return Err("could not seal the request".into());
         };
         if self.ws.send(Message::Binary(sealed.into())).await.is_err() {
-            return Asked::Failed("the gateway closed the session".into());
+            return Err("the gateway closed the session".into());
         }
         while let Some(m) = self.ws.next().await {
             match m {
                 Ok(Message::Binary(b)) => match self.open(&b) {
-                    Ok(v) if v.get("id").and_then(|i| i.as_i64()) == Some(2) => {
-                        if let Some(r) = v.get("result") {
-                            return Asked::Result(r.clone());
-                        }
-                        let code = v.get("error").and_then(|e| e.get("code")).and_then(|c| c.as_i64());
-                        return if code == Some(-32601) { Asked::Unknown } else { Asked::Failed(format!("the gateway refused {method}")) };
-                    }
+                    Ok(v) if v.get("id").and_then(|i| i.as_i64()) == Some(2) => return Ok(v),
                     Ok(_) => continue, // a notification on the session
-                    Err(_) => return Asked::Failed("a reply that did not decrypt".into()),
+                    Err(_) => return Err("a reply that did not decrypt".into()),
                 },
                 Ok(Message::Ping(_) | Message::Pong(_)) => continue,
                 // Board #236 (ruling 236-8 (3)): on the device road a text frame is not the
                 // gateway's; the session ends, by name. The token road ends as it always did.
                 Ok(Message::Text(_)) if matches!(self.road, Road::Device(_)) => {
                     let _ = self.ws.close(None).await;
-                    return Asked::Failed("a text frame on the device road".into());
+                    return Err("a text frame on the device road".into());
                 }
                 _ => break,
             }
         }
-        Asked::Failed("the gateway closed the session".into())
+        Err("the gateway closed the session".into())
+    }
+
+    pub(crate) async fn close(&mut self) {
+        let _ = self.ws.close(None).await;
     }
 }
 
@@ -434,7 +454,7 @@ where
                 v.get("server_nonce").and_then(|n| n.as_str()).ok_or(Refusal::NoGreeting)?;
                 // Board #235: the one rule; board #236: the device road when tmm holds a key.
                 match (auth_choice(&v, device.is_some())?, device) {
-                    (AuthChoice::Device, Some(d)) => return device_login(ws, &crate::server::noise_prologue(&t), d).await,
+                    (AuthChoice::Device, Some(d)) => return device_login(ws, &crate::server::noise_prologue(&t), d, None, &std::sync::atomic::AtomicBool::new(false)).await.map_err(|(r, _)| r),
                     (AuthChoice::Token, _) => {}
                     _ => return Err(Refusal::NoGreeting),
                 }
@@ -480,46 +500,82 @@ where
 /// The device road (board #236, plan § 4): Noise IK against the pinned `S`, the greeting's bytes as
 /// prologue; message 2 (a plain frame) must read under `S`; the confirmation (the empty payload as
 /// the first transport message); then only the answer sealed in the session counts.
-async fn device_login<S>(mut ws: tokio_tungstenite::WebSocketStream<S>, prologue: &[u8], d: &DeviceKey) -> Result<(serde_json::Value, Session<S>), Refusal>
+/// With `pair` = (the code's id, its PSK) the same road is the PAIRING (board #250): IKpsk2, message 1's
+/// payload the id. The error's flag says whether the confirmation was SENT (ruling 250-1 (c)): after it,
+/// the gateway may have enrolled the key, and nothing here can tell. `begun` is set the moment the
+/// confirmation's write BEGINS, so a caller whose deadline cancels this future reads the same fact
+/// (ruling 250-1 (c), leader's note 19 on #250).
+async fn device_login<S>(mut ws: tokio_tungstenite::WebSocketStream<S>, prologue: &[u8], d: &DeviceKey, pair: Option<(&[u8], [u8; 32])>, begun: &std::sync::atomic::AtomicBool) -> Result<(serde_json::Value, Session<S>), (Refusal, bool)>
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
-    let mut hs = snow::Builder::new(crate::server::noise::IK.parse().map_err(|_| Refusal::NoGreeting)?)
+    let before = |r: Refusal| (r, false);
+    let pattern = if pair.is_some() { crate::server::noise::IKPSK2 } else { crate::server::noise::IK };
+    let mut hs = snow::Builder::new(pattern.parse().map_err(|_| before(Refusal::NoGreeting))?)
         .local_private_key(&d.key)
         .and_then(|b| b.remote_public_key(&d.pinned))
         .and_then(|b| b.prologue(prologue))
+        .and_then(|b| match &pair { Some((_, psk)) => b.psk(2, psk), None => Ok(b) })
         .and_then(|b| b.build_initiator())
-        .map_err(|_| Refusal::NoGreeting)?;
+        .map_err(|_| before(Refusal::NoGreeting))?;
     let mut buf = vec![0u8; noise_frame::NOISE_MAX];
-    let n = hs.write_message(&[], &mut buf).map_err(|_| Refusal::NoGreeting)?;
-    let hello = serde_json::json!({ "id": 1, "method": "auth", "params": { "kind": "device", "noise": hex::encode(&buf[..n]) } });
-    ws.send(Message::Text(hello.to_string().into())).await.map_err(|_| Refusal::NoGreeting)?;
+    let n = hs.write_message(pair.map(|p| p.0).unwrap_or(&[]), &mut buf).map_err(|_| before(Refusal::NoGreeting))?;
+    let kind = if pair.is_some() { "pair" } else { "device" };
+    let hello = serde_json::json!({ "id": 1, "method": "auth", "params": { "kind": kind, "noise": hex::encode(&buf[..n]) } });
+    ws.send(Message::Text(hello.to_string().into())).await.map_err(|_| before(Refusal::NoGreeting))?;
     let m2 = loop {
         match ws.next().await {
             Some(Ok(Message::Text(t))) => {
-                let v: serde_json::Value = serde_json::from_str(&t).map_err(|_| Refusal::DeviceRefused)?;
-                break v.get("noise").and_then(|m| m.as_str()).and_then(|m| hex::decode(m).ok()).ok_or(Refusal::DeviceRefused)?;
+                let v: serde_json::Value = serde_json::from_str(&t).map_err(|_| before(Refusal::DeviceRefused))?;
+                break v.get("noise").and_then(|m| m.as_str()).and_then(|m| hex::decode(m).ok()).ok_or(before(Refusal::DeviceRefused))?;
             }
             Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
-            _ => return Err(Refusal::DeviceRefused),
+            _ => return Err(before(Refusal::DeviceRefused)),
         }
     };
-    hs.read_message(&m2, &mut buf).map_err(|_| Refusal::OtherGateway)?;
-    let ts = hs.into_stateless_transport_mode().map_err(|_| Refusal::OtherGateway)?;
+    hs.read_message(&m2, &mut buf).map_err(|_| before(Refusal::OtherGateway))?;
+    let ts = hs.into_stateless_transport_mode().map_err(|_| before(Refusal::OtherGateway))?;
     let mut sess = Session { ws, road: Road::Device(ts), sent: 0, received: 0 };
-    let confirmation = sess.seal(&[]).map_err(|_| Refusal::OtherGateway)?;
-    sess.ws.send(Message::Binary(confirmation.into())).await.map_err(|_| Refusal::DeviceRefused)?;
+    let confirmation = sess.seal(&[]).map_err(|_| before(Refusal::OtherGateway))?;
+    // From the send on, the confirmation may have reached the gateway (`true`).
+    begun.store(true, std::sync::atomic::Ordering::SeqCst);
+    sess.ws.send(Message::Binary(confirmation.into())).await.map_err(|_| (Refusal::DeviceRefused, true))?;
     while let Some(m) = sess.ws.next().await {
         match m {
             Ok(Message::Binary(b)) => {
-                let answer = sess.open(&b)?;
+                let answer = sess.open(&b).map_err(|r| (r, true))?;
                 return Ok((answer, sess));
             }
             Ok(Message::Ping(_) | Message::Pong(_)) => continue,
             _ => break,
         }
     }
-    Err(Refusal::DeviceRefused)
+    Err((Refusal::DeviceRefused, true))
+}
+
+/// The pairing (board #250): the greeting must offer `pair`, then the device road with the code.
+pub(crate) async fn pair_login<S, R>(stream: S, url: R, d: &DeviceKey, code_id: &[u8], psk: [u8; 32], begun: &std::sync::atomic::AtomicBool) -> Result<(serde_json::Value, Session<S>), (Refusal, bool)>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+    R: tokio_tungstenite::tungstenite::client::IntoClientRequest + Unpin,
+{
+    let before = |r: Refusal| (r, false);
+    let (mut ws, _) = tokio_tungstenite::client_async(url, stream).await.map_err(|_| before(Refusal::NotWebSocket))?;
+    loop {
+        match ws.next().await {
+            Some(Ok(Message::Text(t))) => {
+                let v: serde_json::Value = serde_json::from_str(&t).map_err(|_| before(Refusal::NoGreeting))?;
+                v.get("server_nonce").and_then(|n| n.as_str()).ok_or(before(Refusal::NoGreeting))?;
+                let offers = v.get("auth").and_then(|a| a.as_array()).is_some_and(|a| a.iter().any(|k| k.as_str() == Some("pair")));
+                if !offers {
+                    return Err(before(Refusal::NoPairing));
+                }
+                return device_login(ws, &crate::server::noise_prologue(&t), d, Some((code_id, psk)), begun).await;
+            }
+            Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
+            _ => return Err(before(Refusal::NoGreeting)),
+        }
+    }
 }
 
 /// Why a listener is not provably ours — classified, so no peer bytes (which
@@ -542,21 +598,24 @@ pub(crate) enum Refusal {
     DeviceRefused,
     /// Message 2 does not read under the pinned `S` (board #236; plan § 4, the one-try rule).
     OtherGateway,
+    /// Its greeting does not offer `pair` (board #250).
+    NoPairing,
 }
 
 impl Refusal {
-    fn say(self, url: &str) -> String {
+    pub(crate) fn say(self, url: &str) -> String {
         match self {
             Refusal::NotWebSocket => format!("{url} is not a WebSocket server"),
             Refusal::NoGreeting => format!("{url} speaks WebSocket but not the TeamMux protocol"),
             Refusal::Downgraded => format!("{url} no longer offers the device login: this gateway was downgraded or replaced"),
-            Refusal::NeedsPairing => format!("{url} needs pairing, and this version of tmm cannot pair yet: update it"),
+            Refusal::NeedsPairing => format!("{url} needs pairing: on the gateway's host run tmm gateway pair, then here tmm setup --pair <link>"),
             Refusal::NewerLogin => format!("{url} speaks a newer login: update tmm"),
             Refusal::UnreadableFrame => format!("{url} sent a login frame this tmm cannot read: update tmm"),
             Refusal::TokenRefused => format!("a gateway at {url} refused this machine's token"),
             Refusal::Undecryptable => format!("{url} answered without knowing this machine's token"),
             Refusal::DeviceRefused => format!("a gateway at {url} refused this machine's device key"),
             Refusal::OtherGateway => format!("{url} now answers as another gateway, or that gateway's key changed"),
+            Refusal::NoPairing => format!("{url} does not offer pairing: its gateway is older than this tmm, or pairing is stopped there"),
         }
     }
 }
@@ -665,10 +724,9 @@ mod tests {
         // The ORDER: the version first, so a too-new gateway listing no token says update, not pairing.
         assert!(matches!(auth_choice(&serde_json::json!({ "version": 2, "auth": ["device", "pair"] }), false), Err(Refusal::NewerLogin)));
         assert_eq!(Refusal::Downgraded.say("ws://g"), "ws://g no longer offers the device login: this gateway was downgraded or replaced");
-        assert_eq!(Refusal::NeedsPairing.say("ws://g"), "ws://g needs pairing, and this version of tmm cannot pair yet: update it");
-        // Ruling 235-3: a message names only what exists in the same build; S2 has no pairing command.
-        let pairing = Refusal::NeedsPairing.say("ws://g");
-        assert!(!pairing.contains("setup") && !pairing.contains("--pair") && !pairing.contains("gateway pair"), "the pairing refusal names no command");
+        // Ruling 235-3, replaced on the tmm side by #250 (ruling 250-1, acceptance 2): the two real
+        // commands, on the gateway's host and here, both of which exist in this build.
+        assert_eq!(Refusal::NeedsPairing.say("ws://g"), "ws://g needs pairing: on the gateway's host run tmm gateway pair, then here tmm setup --pair <link>");
         assert_eq!(Refusal::NewerLogin.say("ws://g"), "ws://g speaks a newer login: update tmm");
     }
 

@@ -155,7 +155,7 @@ fn read_value(name: &str, backend: &str) -> String {
 
 /// The order of a read: from a terminal, echo off FIRST (`Err` and no read when it cannot be), then the
 /// prompt, the read, and the terminal restored (the guard dropped) before anything else happens.
-fn read_guarded<Q, R>(tty: bool, quiet: impl FnOnce() -> Option<Q>, prompt: impl FnOnce(), read: impl FnOnce() -> R) -> Result<R, ()> {
+pub(super) fn read_guarded<Q, R>(tty: bool, quiet: impl FnOnce() -> Option<Q>, prompt: impl FnOnce(), read: impl FnOnce() -> R) -> Result<R, ()> {
     if !tty {
         return Ok(read());
     }
@@ -173,7 +173,7 @@ fn read_guarded<Q, R>(tty: bool, quiet: impl FnOnce() -> Option<Q>, prompt: impl
 /// only then is echo turned off; on the way out the terminal is restored first, then the previous
 /// dispositions.
 #[cfg(unix)]
-struct Quiet {
+pub(super) struct Quiet {
     previous: Vec<(libc::c_int, libc::sigaction)>,
 }
 
@@ -197,7 +197,7 @@ extern "C" fn restore_and_exit(sig: libc::c_int) {
 
 #[cfg(unix)]
 impl Quiet {
-    fn start() -> Option<Quiet> {
+    pub(super) fn start() -> Option<Quiet> {
         // SAFETY: plain termios and sigaction calls on fd 0 and this process; structs zeroed and filled by them.
         unsafe {
             let mut t: libc::termios = std::mem::zeroed();
@@ -248,10 +248,10 @@ impl Drop for Quiet {
 }
 
 #[cfg(not(unix))]
-struct Quiet;
+pub(super) struct Quiet;
 #[cfg(not(unix))]
 impl Quiet {
-    fn start() -> Option<Quiet> { None }
+    pub(super) fn start() -> Option<Quiet> { None }
 }
 
 /// Turn echo off on fd 0 (from the attributes `t` read before) and CONFIRM it by reading them back; `false`

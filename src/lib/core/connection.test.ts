@@ -1774,3 +1774,19 @@ test('a login frame with an unreadable auth or version sends nothing (ruling 235
     assert.equal(socket.sent.length, 0, `${JSON.stringify(shape)}: nothing is sent`);
   }
 });
+
+test('a devices_changed push reaches the devices listeners of its own connection only, and a removed one hears nothing (#250)', (t) => withWebCrypto(async () => {
+  const w = await pair(t);
+  let a = 0, b = 0;
+  const onA = () => { a++; };
+  w.a.addDevicesChangedListener(onA);
+  w.b.addDevicesChangedListener(() => { b++; });
+  w.socketA.binary(await w.serverA.seal(JSON.stringify({ id: null, method: 'devices_changed', params: {} })));
+  await until(() => a === 1);
+  await settle();
+  assert.deepEqual([a, b], [1, 0], 'A heard its own push; B heard nothing');
+  w.a.removeDevicesChangedListener(onA);
+  w.socketA.binary(await w.serverA.seal(JSON.stringify({ id: null, method: 'devices_changed', params: {} })));
+  await settle();
+  assert.equal(a, 1, 'a removed listener hears nothing');
+}));

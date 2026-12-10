@@ -1843,7 +1843,7 @@ ONE property, its kind, and its role and place follow from it, so no other combi
 A standing notice always carries a dismiss that costs nothing, and it may lie over a page that
 has no head (the Terminal at 390: over a TUI's first rows, measured on 84b167bc), because a tap
 ends it and reserving its height would resize the pane and redraw every TUI under it. Never two
-bars at once: the app shell (`app/ShellNotice`) shows a standing notice and holds the offer back. Pinned by `ShellNotice.mount.test.ts` and `InstallPrompt.source.test.ts` (the bar's
+bars at once: the app shell (`app/ShellNotice`) shows a standing notice and holds the offer back. The gateway's device notices (board #250: enrolled, revoked, reuse, key_changed) are STANDING too, drawn with the loss notice's atoms; the order is the loss, then the most serious device notice (the gateway's key changed, then a key used out of turn, then the rest; newest within a kind; its time says its day when it is not today; '+N more' for the others), then the install offer. Only an answer changes it: a failed read keeps the notice that stood. Dismiss is offered only where the server's `devices_list` says the session is an admin and the notice is not about it; elsewhere the bar says where it is dismissed (`tmm gateway devices dismiss` on the gateway's host). Pinned by `ShellNotice.mount.test.ts` and `InstallPrompt.source.test.ts` (the bar's
 rules, read from `NoticeBar`).
 
 ### One back-to-tail control across scrolling records

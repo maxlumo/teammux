@@ -1,4 +1,5 @@
-// The words of a same-boot tmux server loss on the app shell's one bar (board #211), en and zh.
+// The words of the app shell's one bar, en and zh: a same-boot tmux server loss (board #211) and the
+// gateway's device notices (board #250).
 // They live beside the banner because core/i18n.svelte.ts is over 2000 lines (board #203,
 // ruling 203-1); it spreads these tables into its own.
 export const serverLossWords: { en: Record<string, string>; zh: Record<string, string> } = {
@@ -10,6 +11,14 @@ export const serverLossWords: { en: Record<string, string>; zh: Record<string, s
     lossConfirmTitle: 'Restore these projects?',
     lossConfirmNote: 'Restore starts their windows and agents again: {projects}.',
     lossFailed: 'The restore could not start: {reason}',
+    devEnrolled: '{name} was added by {by}, {time}',
+    devRevoked: '{name} was revoked by {by}',
+    devReuse: '{name} was revoked: its key was used out of turn',
+    devKeyChanged: 'The key of this gateway is not the one its devices were paired to: pairing is stopped',
+    devHost: 'the host',
+    devToken: 'a token login',
+    devMore: '+{n} more',
+    devDismissOnHost: 'Dismiss it on the gateway host: tmm gateway devices dismiss',
   },
   zh: {
     lossTitle: 'tmux 服务器在 {time} 丢失（本次开机）',
@@ -19,5 +28,13 @@ export const serverLossWords: { en: Record<string, string>; zh: Record<string, s
     lossConfirmTitle: '恢复这些项目？',
     lossConfirmNote: '恢复会重新启动它们的窗口和智能体：{projects}。',
     lossFailed: '无法开始恢复：{reason}',
+    devEnrolled: '{name} 已由{by}添加，{time}',
+    devRevoked: '{name} 已被{by}吊销',
+    devReuse: '{name} 已被吊销：它的密钥被不按顺序使用',
+    devKeyChanged: '此网关的密钥不是设备配对时的那一个：配对已停止',
+    devHost: '主机',
+    devToken: '令牌登录',
+    devMore: '另有 {n} 条',
+    devDismissOnHost: '请在网关主机上忽略：tmm gateway devices dismiss',
   },
 };

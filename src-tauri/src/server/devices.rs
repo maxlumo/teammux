@@ -325,7 +325,11 @@ mod gate {
                         .iter()
                         .map(|d| json!({ "id": d.id, "name": d.name, "state": d.state(now), "why": d.revoked_why, "admin": d.admin, "how": d.how, "admitted_by": d.admitted_by, "admitted_at": d.admitted_at, "last_seen": d.last_seen, "revoked_at": d.revoked_at }))
                         .collect();
-                    Ok(json!({ "devices": devices, "notices": notices }))
+                    // Board #250 (ruling 250-1 decision 3): who asks, so a shell decides from this answer
+                    // whether it may dismiss (an admin, never the device a notice is about).
+                    let me = match who { Who::Device { id, .. } => json!(id), _ => Value::Null };
+                    let you = json!({ "admin": self.is_admin(who).map_err(internal)?, "device": me });
+                    Ok(json!({ "devices": devices, "notices": notices, "you": you }))
                 }
                 "devices_pair" => {
                     only(&["name", "admin"])?;

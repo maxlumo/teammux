@@ -450,3 +450,21 @@ fn a_name_of_white_space_only_is_empty_and_inner_spaces_stay() {
     }
     assert_eq!(valid_name("my\u{3000}phone").as_deref(), Ok("my\u{3000}phone"));
 }
+
+/// Board #250 (ruling 250-1 decision 3): `devices_list` says who asks, so a shell decides from the
+/// server's answer whether it may dismiss: the host's tmm is an admin with no device; a token session
+/// is not an admin; a device is itself, an admin only when marked.
+#[tokio::test]
+async fn the_list_says_who_asks_and_whether_it_is_an_admin() {
+    let g = gate();
+    let (id, secret) = g.mint("phone");
+    let answer = pair(&g, &keypair(), &id, &secret).await.unwrap();
+    let device = answer["result"]["device"].as_str().unwrap().to_string();
+    let you = |who: &Who| g.rpc("devices_list", json!({}), who).unwrap()["you"].clone();
+    assert_eq!(you(&Who::Local), json!({ "admin": true, "device": null }));
+    assert_eq!(you(&Who::Token { sealed: true }), json!({ "admin": false, "device": null }));
+    let me = Who::Device { id: device.clone(), key: [0u8; 32] };
+    assert_eq!(you(&me), json!({ "admin": false, "device": device }));
+    g.rpc("devices_admin", json!({ "id": device, "admin": true }), &Who::Local).unwrap();
+    assert_eq!(you(&me)["admin"], true, "marked admin: re-read at the call");
+}

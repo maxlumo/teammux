@@ -272,6 +272,7 @@ function fakeDocker(opts: { down?: number; up?: number; smoke?: number[]; hostPr
   const machineIds: Record<string, string> = { 'gw-a': 'm-a', 'gw-b': 'm-b', 'gw-c': 'm-c' };
   let smokes = 0;
   let isUp = false;
+  let paired = false, revoked = false;
   const spawn = (cmd: string, args: string[], o?: { env?: Record<string, string>; input?: string }) => {
     calls.push([cmd, ...args]);
     envs.push(o?.env);
@@ -289,6 +290,13 @@ function fakeDocker(opts: { down?: number; up?: number; smoke?: number[]; hostPr
       if (/config\.toml/.test(cmdline)) return { status: 0, stdout: `token = "tok-${svc}"\n`, stderr: '' };
       if (/machine_id/.test(cmdline)) return { status: 0, stdout: `${machineIds[svc]}\n`, stderr: '' };
       if (/agent list/.test(cmdline)) return { status: 0, stdout: JSON.stringify({ agents: [{ name: 'kiro', managed: true, state: 'running' }] }), stderr: '' };
+      // Board #250's pairing cell: gw-b mints, gw-a pairs from stdin, lists, gw-b revokes.
+      if (/gateway pair/.test(cmdline)) return { status: 0, stdout: 'works ONCE\nhttp://gw-b:9899/#?addr=ws%3A%2F%2Fgw-b%3A9899&pair=CODECODECODECODECODECODECODECODE&sk=k&socket=\n', stderr: '' };
+      if (/setup --pair -$/.test(cmdline)) { paired = o?.input?.includes('pair=CODE') ?? false; return { status: 0, stdout: 'paired with ws://gw-b:9899 as device d1\n', stderr: '' }; }
+      if (/gateway devices --output json/.test(cmdline)) return { status: 0, stdout: JSON.stringify({ devices: [{ id: 'd1', name: 'gw-a' }] }), stderr: '' };
+      if (/devices revoke d1/.test(cmdline)) { revoked = true; return { status: 0, stdout: 'revoked d1\n', stderr: '' }; }
+      if (/devices\/gw-b_9899\.key/.test(cmdline)) return { status: 0, stdout: JSON.stringify({ device_private_key: 'KEYKEYKEYKEYKEYKEYKEYKEYKEYKEYKEYKEY' }), stderr: '' };
+      if (/--server ws:\/\/gw-b/.test(cmdline)) return paired && !revoked ? { status: 0, stdout: '{"projects":[{"name":"demo"}]}', stderr: '' } : { status: 3, stdout: '', stderr: revoked ? 'tmm: ws://gw-b:9899 refused this device: it was revoked' : 'tmm: auth rejected' };
       if (/--server ws:\/\/127\.0\.0\.1/.test(cmdline)) return { status: 0, stdout: '{"projects":[]}', stderr: '' };
       if (/--server ws:/.test(cmdline)) return { status: opts.hostProbe?.status ?? 2, stdout: '', stderr: opts.hostProbe?.stderr ?? 'tmm: server not reachable at ws://240.11.0.1:9899' };
     }
@@ -321,8 +329,11 @@ test('a passing run: up, the smoke twice with the facts on stdin, PASS only afte
   assert.ok(f.calls.some((c) => c[0] === 'docker' && c[1] === 'network' && c.includes(`${P}_tmm`)));
   // The smoke: phase 1 builds its image and gets all three machines and the probe; phase 2 gets gw-b and what it was.
   const runs = f.calls.filter((c) => c.includes('run'));
-  assert.deepEqual(runs.map((c) => c.slice(6)), [['run', '--build', '--rm', '-T', 'smoke'], ['run', '--rm', '-T', 'smoke']]);
-  const [one, two] = f.smokeInputs();
+  assert.deepEqual(runs.map((c) => c.slice(6)), [['run', '--build', '--rm', '-T', 'smoke'], ['run', '--rm', '-T', 'smoke'], ['run', '--rm', '-T', 'smoke']]);
+  const [one, two, three] = f.smokeInputs();
+  // Board #250: the third smoke judges the pairing; the link went on gw-a's STDIN, never in an argv.
+  assert.deepEqual([three.pairing.before.status, three.pairing.over.status, three.pairing.after.status], [3, 0, 3]);
+  assert.ok(f.calls.every((c) => !c.join(' ').includes('pair=CODE')), 'the link is never in an argv');
   assert.deepEqual(one.machines.map((m: { name: string }) => m.name), SERVICES);
   assert.deepEqual(one.machines[0], { name: 'gw-a', token: 'tok-gw-a', fileId: 'm-a', agents: { agents: [{ name: 'kiro', managed: true, state: 'running' }] } });
   assert.equal(one.probe.hostAddr, '240.11.0.1');
@@ -521,3 +532,42 @@ test('--inside outside the smoke image refuses BEFORE it reads its facts or open
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+
+// Board #250: the cross-machine pairing's verdict. Needles are made at run time (NOLIT).
+test('the pairing passes only on the device road with no token, a refusal after the revoke, and no secret said (#250)', async () => {
+  const { judgePairing } = await import('./e2e-docker.mjs');
+  const { randomBytes } = await import('node:crypto');
+  const code = randomBytes(24).toString('base64url'), key = randomBytes(32).toString('base64url');
+  const ok = () => ({
+    before: { status: 3, stdout: '', stderr: 'auth rejected' },
+    pair: { status: 0, stdout: 'paired with ws://gw-b:9899 as device ab12', stderr: '' },
+    over: { status: 0, stdout: '{"projects":[{"name":"demo"}]}', stderr: '' },
+    after: { status: 3, stdout: '', stderr: 'ws://gw-b:9899 refused this device: it was revoked' },
+    device: 'ab12',
+    secrets: [code, key],
+    controls: { code: true, key: true },
+    said: ['a line', 'gw-b log'],
+  });
+  assert.deepEqual(judgePairing(ok()), []);
+  const bad = [
+    [(f) => { f.before.status = 0; }, /before the pairing/u],
+    [(f) => { f.pair.status = 1; }, /setup --pair/u],
+    [(f) => { f.over.stdout = '{"projects":[]}'; }, /device road/u],
+    [(f) => { f.device = ''; }, /no device/u],
+    [(f) => { f.after.status = 0; }, /after the revoke/u],
+    [(f) => { f.said.push(`gateway: pair=${code}`); }, /secret 0/u],
+    [(f) => { f.said.push(key); }, /secret 1/u],
+    [(f) => { f.controls.code = false; }, /positive control/u],
+    [(f) => { f.secrets.push(''); }, /too short/u],
+  ];
+  // A verdict is a fixed sentence: a step whose stderr holds the code fails with a verdict that does not
+  // hold it, nor any of the tool's words (validator-2 on 58f90099; leader).
+  const leaky = ok(); leaky.pair.status = 1; leaky.pair.stderr = `tmm: bad link http://gw-b/#?pair=${code} xyzzy`;
+  const said = judgePairing(leaky);
+  assert.ok(said.some((p) => /setup --pair on gw-a exited 1: another error/u.test(p)), said.join('; '));
+  assert.ok(said.every((p) => !p.includes(code) && !p.includes('xyzzy')), 'no verdict quotes the tool');
+  for (const [spoil, want] of bad) {
+    const f = ok(); spoil(f);
+    assert.ok(judgePairing(f).some((p) => want.test(p)), String(want));
+  }
+});

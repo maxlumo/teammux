@@ -38,7 +38,16 @@
 //      fails (the issue's negative control);
 //   4. gw-b is restarted, and smoke phase 2 requires the same identity, token,
 //      project and agent back — the mechanism the ③ matrix uses for "server
-//      dies" and "reconnect reaches another machine".
+//      dies" and "reconnect reaches another machine";
+//   5. (board #250) gw-a's tmm becomes a paired DEVICE of gw-b: gw-b mints a
+//      link in a terminal (`script`), gw-a runs `tmm setup --pair` with the
+//      link on its STDIN (`--pair -`: in no process's arguments), then `tmm --server ws://gw-b:9899
+//      project list` with TMM_TOKEN empty (gw-a holds no gw-b token at all)
+//      lists gw-b's project over the device road; gw-b revokes the device and
+//      the same command is refused. The link and the key stay in this
+//      process's memory; no output, log line or gateway log of the rig carries
+//      the code or the key, and the same needles DO find the code in the
+//      minter's terminal and the key in gw-a's key file (positive controls).
 //
 // Every run is its own compose project `tmm-e2e-<8 hex>` (-p on EVERY call,
 // which outranks a COMPOSE_PROJECT_NAME in the caller's shell) and tags its
@@ -286,6 +295,11 @@ export async function smoke(facts, { login = loginAndList, getUi = fetchUi, log 
     problems.push(...judgeHostOutOfReach(facts.probe));
     log(`[e2e:smoke] host gateway from ${SERVICES[0]} (ws://${facts.probe.hostAddr}:${PORT}): exit ${facts.probe.host.status} — ${(facts.probe.host.stderr ?? '').trim() || 'no error text'} (own gateway: exit ${facts.probe.control.status})`);
   }
+  if (facts.pairing) {
+    const p = judgePairing(facts.pairing);
+    problems.push(...p.map((x) => `pairing: ${x}`));
+    if (!p.length) log('[e2e:smoke] pairing: gw-a listed gw-b over the device road with no token, and was refused after the revoke; no secret in any output or log (positive controls found)');
+  }
   if (facts.before) {
     const b = facts.before;
     const again = seen.find((m) => m.name === b.name);
@@ -294,6 +308,60 @@ export async function smoke(facts, { login = loginAndList, getUi = fetchUi, log 
     if (token !== b.token) problems.push(`${b.name}: token changed across a restart`);
   }
   return problems;
+}
+
+/** Board #250: the verdict on the cross-machine pairing's facts (`pairAcross`). `secrets` are the
+ * needles; `said` is every text the rig produced or read (outputs, its own log, gw-b's log). */
+export function judgePairing(f) {
+  const problems = [];
+  // A verdict is a FIXED sentence: the step, its exit, a classified reason. A tool's text is never put in
+  // one, because inside() logs the verdicts (validator-2 on 58f90099, leader: 250-3 (iv)).
+  const quote = (t) => (/refused this device/u.test(t) ? 'refused as a revoked device' : /auth rejected/u.test(t) ? 'auth rejected'
+    : /not reachable/u.test(t) ? 'not reachable' : /already paired/u.test(t) ? 'already paired' : /refused the pairing/u.test(t) ? 'the pairing refused' : 'another error');
+  if (f.before.status !== TMM_AUTH_REJECTED) problems.push(`before the pairing, gw-a's tokenless tmm was not refused by gw-b (exit ${f.before.status})`);
+  if (f.pair.status !== 0 || !/paired with ws:\/\/gw-b:/u.test(f.pair.stdout)) problems.push(`tmm setup --pair on gw-a exited ${f.pair.status}: ${quote(f.pair.stderr)}`);
+  if (f.over.status !== 0 || !/"projects"/u.test(f.over.stdout) || !f.over.stdout.includes(`"${PROJECT}"`)) problems.push(`over the device road gw-a did not list gw-b's projects (exit ${f.over.status}: ${quote(f.over.stderr)})`);
+  if (!f.device) problems.push('gw-b lists no device after the pairing');
+  if (f.after.status !== TMM_AUTH_REJECTED || !/refused this device/u.test(f.after.stderr)) problems.push(`after the revoke gw-a's command was not refused as a revoked device (exit ${f.after.status}: ${quote(f.after.stderr)})`);
+  for (const [i, n] of f.secrets.entries()) {
+    if (!n || n.length < 16) { problems.push(`secret needle ${i} is too short to search for`); continue; }
+    if (f.said.some((t) => t.includes(n))) problems.push(`secret ${i} is in an output or a log of the rig`);
+  }
+  if (!f.controls.code) problems.push('positive control: the minter\'s terminal did not show the code, so a zero means nothing');
+  if (!f.controls.key) problems.push('positive control: gw-a\'s key file does not hold the key, so a zero means nothing');
+  return problems;
+}
+
+/** Board #250: gw-a's tmm pairs with gw-b and runs a command over the device road until gw-b revokes it.
+ * `exec(svc, cmd, input?)` runs INSIDE a gateway; nothing it returns is logged here but the verdict. */
+export function pairAcross(exec, gatewayLog) {
+  const pick = (r) => ({ status: r.status ?? null, stdout: r.stdout ?? '', stderr: r.stderr ?? '' });
+  const said = [];
+  const run = (svc, cmd, input) => { const r = pick(exec(svc, cmd, input)); said.push(r.stdout, r.stderr); return r; };
+  const list = `TMM_TOKEN= timeout 10 tmm --server ws://gw-b:${PORT} project list --output json`;
+  const before = run('gw-a', list);
+  const minted = pick(exec('gw-b', `script -qec 'tmm gateway pair --name gw-a --address ws://gw-b:${PORT}' /dev/null`));
+  const link = (minted.stdout.split('\n').find((l) => l.includes('#?addr=')) ?? '').trim();
+  const param = (k) => new URLSearchParams(link.split('#?')[1] ?? '').get(k) ?? '';
+  const pair = run('gw-a', 'tmm setup --pair -', link);
+  const over = run('gw-a', list);
+  const devices = run('gw-b', 'tmm gateway devices --output json');
+  let device = '';
+  try { device = JSON.parse(devices.stdout).devices.find((d) => d.name === 'gw-a')?.id ?? ''; } catch { /* judged below */ }
+  if (device) run('gw-b', `tmm gateway devices revoke ${device}`);
+  const after = run('gw-a', list);
+  const keyFile = pick(exec('gw-a', `cat "$HOME/.config/tmux-mobile/devices/gw-b_${PORT}.key"`)).stdout;
+  let key = '';
+  try { key = JSON.parse(keyFile).device_private_key ?? ''; } catch { /* judged below */ }
+  const code = param('pair');
+  const hex = Buffer.from(code, 'base64url').toString('hex');
+  said.push(gatewayLog());
+  return {
+    before, pair, over, after, device,
+    secrets: [code, hex, hex.slice(16), key, Buffer.from(key, 'base64url').toString('hex')],
+    controls: { code: code.length > 0 && minted.stdout.includes(code), key: key.length > 0 && keyFile.includes(key) },
+    said,
+  };
 }
 
 /** The smoke image's own marker (Dockerfile stage `smoke`, made as root before USER): `--inside`
@@ -339,7 +407,7 @@ export async function runE2E({
     if (r.status !== 0) throw new Error(`${what}: docker compose ${args.join(' ')} exited ${r.status}\n${r.stderr ?? ''}`);
     return r.stdout ?? '';
   };
-  const exec = (svc, cmd) => sh(['exec', '-T', svc, 'sh', '-c', cmd]);
+  const exec = (svc, cmd, input) => sh(['exec', '-T', svc, 'sh', '-c', cmd], input === undefined ? {} : { input });
   const inside = (svc, cmd) => {
     const r = exec(svc, cmd);
     if (r.status !== 0) throw new Error(`${svc}: ${cmd}: exit ${r.status}\n${r.stderr ?? ''}`);
@@ -422,6 +490,12 @@ export async function runE2E({
     const second = runSmoke({ machines: [facts(victim.name)], before: { name: victim.name, fileId: victim.fileId, token: victim.token } }, false);
     if (second) problems.push(`after the restart: ${second}`);
 
+    // Board #250: a pairing across two machines, then the device road, then the revoke. The facts are read
+    // inside the gateways and judged by the smoke, on its stdin, as every other verdict is.
+    log('[e2e:docker] gw-a pairs with gw-b (the link stays in memory)');
+    const third = runSmoke({ pairing: pairAcross(exec, () => sh(['logs', '--no-color', 'gw-b']).stdout ?? '') }, false);
+    if (third) problems.push(`the pairing: ${third}`);
+
     if (problems.length) {
       log('[e2e:docker] FAIL');
       for (const p of problems) log(`  - ${p}`);
@@ -446,7 +520,7 @@ export async function runE2E({
       log(`[e2e:docker] FAIL: the smoke passed but ${left}`);
       return 1;
     }
-    log('[e2e:docker] PASS: 3 gateways answer with 3 machine ids and serve the UI, 3 managed agents, host out of reach, restart keeps identity, nothing left');
+    log('[e2e:docker] PASS: 3 gateways answer with 3 machine ids and serve the UI, 3 managed agents, host out of reach, restart keeps identity, a device pairs across machines until revoked, nothing left');
     return 0;
   } catch (e) {
     log(`[e2e:docker] ${e.message}`);

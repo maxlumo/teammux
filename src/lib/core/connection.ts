@@ -370,6 +370,9 @@ export interface Connection {
   /** `agent_renamed {session, agent, label, aliases}` (board #20/#21). */
   addAgentRenamedListener(cb: (renamed: AgentRenamed) => void): void;
   removeAgentRenamedListener(cb: (renamed: AgentRenamed) => void): void;
+  /** Board #250: the gateway's `devices_changed` (no payload): read `devices_list` again. */
+  addDevicesChangedListener(cb: () => void): void;
+  removeDevicesChangedListener(cb: () => void): void;
   subscribe(target: string): void;
   unsubscribe(target: string): void;
   resubscribeActive(): void;
@@ -397,6 +400,7 @@ export function createConnection(): Connection {
   const teamMessageListeners = new Set<(message: TeamMessage) => void>();
   // One rename stream for every project (board #21); the Hub keeps its room's.
   const agentRenamedListeners = new Set<(renamed: AgentRenamed) => void>();
+  const devicesChangedListeners = new Set<() => void>();
   let onDisconnect: (() => void) | null = null;
   /** Who watches the current socket's capabilities (`onCaps`). */
   const capsListeners = new Set<(caps: string[] | undefined) => void>();
@@ -447,6 +451,8 @@ export function createConnection(): Connection {
   function removeTeamMessageListener(cb: (message: TeamMessage) => void) { teamMessageListeners.delete(cb); }
   function addAgentRenamedListener(cb: (renamed: AgentRenamed) => void) { if (!disposed) agentRenamedListeners.add(cb); }
   function removeAgentRenamedListener(cb: (renamed: AgentRenamed) => void) { agentRenamedListeners.delete(cb); }
+  function addDevicesChangedListener(cb: () => void) { if (!disposed) devicesChangedListeners.add(cb); }
+  function removeDevicesChangedListener(cb: () => void) { devicesChangedListeners.delete(cb); }
   function setOnDisconnect(cb: (() => void) | null) { if (!disposed) onDisconnect = cb; }
 
   function notifyDisconnect(reason: string) {
@@ -872,6 +878,11 @@ export function createConnection(): Connection {
           return;
         }
 
+        if (data.method === 'devices_changed') {
+          for (const cb of devicesChangedListeners) cb();
+          return;
+        }
+
         if (data.id != null && pending.has(data.id)) {
           const { resolve: res, reject: rej } = pending.get(data.id)!; // guarded by pending.has above
           pending.delete(data.id);
@@ -1119,6 +1130,7 @@ export function createConnection(): Connection {
     paneClosedListeners.clear();
     teamMessageListeners.clear();
     agentRenamedListeners.clear();
+    devicesChangedListeners.clear();
     for (const abort of [...capsWaiters]) abort(new Error('connection disposed'));
     capsListeners.clear();
     subRefcount.clear();
@@ -1131,6 +1143,7 @@ export function createConnection(): Connection {
     addPaneClosedListener, removePaneClosedListener,
     addTeamMessageListener, removeTeamMessageListener,
     addAgentRenamedListener, removeAgentRenamedListener,
+    addDevicesChangedListener, removeDevicesChangedListener,
     subscribe, unsubscribe, resubscribeActive,
   };
 }

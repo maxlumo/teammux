@@ -69,6 +69,10 @@ export const PAGE_ACTIONS = 'page_actions';
  * client shows. */
 export const ASKS = 'asks';
 
+/** The gateway's devices (boards #237, #250): `devices_list`, `devices_dismiss` and the
+ * `devices_changed` push. Without it the shell's bar reads no device notice. */
+export const DEVICES = 'devices';
+
 /** What an older server lacking a capability means for the person, per cap. */
 const TOO_OLD: Record<string, string> = {
   [BACKEND_SETTINGS]: 'This server is older than the app. Update the server to set a key here.',

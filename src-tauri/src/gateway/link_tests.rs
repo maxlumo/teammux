@@ -230,3 +230,36 @@ fn the_pairing_link_carries_pair_and_sk_where_the_token_link_carries_the_token()
     assert_eq!(pair, token.replace("&token=T&", "&pair=c-_0&sk=k_-1&"));
     assert_eq!(pair, "http://192.168.1.5:9899/#?addr=ws%3A%2F%2F192.168.1.5%3A9899&pair=c-_0&sk=k_-1&socket=s");
 }
+
+/// Board #250: tmm reads the pairing link `pairing_link` writes (values made at run time); each part
+/// that is missing, doubled or does not decode is refused by name, and no refusal repeats the text.
+#[test]
+fn tmm_reads_back_the_pairing_link_and_refuses_each_bad_part_by_name() {
+    use base64::Engine;
+    use rand::RngCore;
+    let e = |b: &[u8]| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(b);
+    let (mut code, mut sk) = ([0u8; 24], [0u8; 32]);
+    rand::thread_rng().fill_bytes(&mut code);
+    rand::thread_rng().fill_bytes(&mut sk);
+    for a in ["ws://192.168.1.5:9899", "wss://gw.example/tmm/ws", "ws://[fd00::5]:9899"] {
+        let link = pairing_link(a, &e(&code), &e(&sk), "/tmp/s").unwrap();
+        let got = read_pairing_link(&link).unwrap_or_else(|_| panic!("{a}: the pairing link was refused (the refusal is withheld)"));
+        assert!((got.address.as_str(), got.code, got.gateway_public) == (a, code, sk), "{a}: the link does not read back to its address, code and gateway key (the code is not shown)");
+    }
+    let good = pairing_link("ws://192.168.1.5:9899", &e(&code), &e(&sk), "s").unwrap();
+    let token_link = connection_link("ws://192.168.1.5:9899", "T", "s").unwrap();
+    let cases = [
+        (good.replace("#?", "#"), "no #? part"),
+        (token_link, "has no 'pair'"),
+        (good.replace(&format!("&sk={}", e(&sk)), ""), "has no 'sk'"),
+        (good.replace(&format!("pair={}", e(&code)), &format!("pair={}", e(&code[..23]))), "'pair' is not a pairing code"),
+        (good.replace(&format!("sk={}", e(&sk)), "sk=*"), "'sk' is not base64url"),
+        (format!("{good}&sk={}", e(&sk)), "'sk' more than once"),
+        (good.replace("addr=ws%3A%2F%2F192.168.1.5%3A9899", "addr=ws%3A%2F%2FGW.example%3A9899"), "the link's address"),
+    ];
+    for (link, words) in cases {
+        let Err(why) = read_pairing_link(&link) else { panic!("{words}: refused") };
+        assert!(why.contains(words), "{words}: the refusal does not name that part (the refusal is withheld)");
+        assert!(!why.contains(&e(&code)) && !why.contains(&e(&code[..23])), "a refusal never repeats the code");
+    }
+}

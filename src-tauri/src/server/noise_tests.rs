@@ -691,7 +691,7 @@ async fn tmm_logs_in_on_the_device_road_and_names_a_wrong_pinned_key() {
     let (answer, mut sess) = dial(DeviceKey { key: key(&d.private), pinned: key(&rig.s.public) }).await.map_err(|r| format!("{r:?}")).unwrap();
     assert_eq!(answer["result"]["machine_id"], "m-236", "{answer}");
     assert_eq!(answer["result"]["device"], "dev-tmm");
-    assert!(matches!(sess.request("ping").await, crate::gateway::probe::Asked::Result(v) if v == "pong"));
+    assert!(matches!(sess.request("ping", serde_json::json!({})).await, crate::gateway::probe::Asked::Result(v) if v == "pong"));
     let other = Builder::new(IK.parse().unwrap()).generate_keypair().unwrap();
     let wrong = dial(DeviceKey { key: key(&d.private), pinned: key(&other.public) }).await.err().map(|r| format!("{r:?}"));
     assert_eq!(wrong.as_deref(), Some("DeviceRefused"), "a wrong pinned key: the gateway cannot read message 1");
@@ -744,10 +744,10 @@ async fn tmm_ends_a_device_session_on_a_text_frame_and_the_token_road_is_as_befo
     let d = Builder::new(IK.parse().unwrap()).generate_keypair().unwrap();
     let key = DeviceKey { key: d.private.clone().try_into().unwrap(), pinned: s.public.clone().try_into().unwrap() };
     let (_, mut sess) = login(peer_answering_text(true, s).await, "ws://local/", "no-token", Some(&key)).await.map_err(|r| format!("{r:?}")).unwrap();
-    assert_eq!(sess.request("ping").await, Asked::Failed("a text frame on the device road".into()), "the device road ends, by name");
+    assert_eq!(sess.request("ping", serde_json::json!({})).await, Asked::Failed("a text frame on the device road".into()), "the device road ends, by name");
     let unused = Builder::new(IK.parse().unwrap()).generate_keypair().unwrap();
     let (_, mut sess) = login(peer_answering_text(false, unused).await, "ws://local/", "no-token", None).await.map_err(|r| format!("{r:?}")).unwrap();
-    assert_eq!(sess.request("ping").await, Asked::Failed("the gateway closed the session".into()), "the token road: today's outcome");
+    assert_eq!(sess.request("ping", serde_json::json!({})).await, Asked::Failed("the gateway closed the session".into()), "the token road: today's outcome");
 }
 
 /// Ruling 236-12 (2): with a device login pending, EVERY frame that is not the confirmation is

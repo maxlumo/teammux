@@ -189,3 +189,151 @@ test('the confirm\u2019s names travel as a list: a name holding a comma is one n
     assert.deepEqual(calls, [['run', 'Alpha, Inc.', 'beta']]);
   } finally { await app.close(); }
 });
+
+// Board #250: the gateway's device notices on the same ONE bar, STANDING, after the loss and before the
+// install offer. Dismiss only where the server says this session is an admin and the notice is not about it.
+type Dev = { notices: Record<string, unknown>[]; devices?: Record<string, unknown>[]; you?: Record<string, unknown> };
+function devRuntime(calls: string[], state: { loss: ReturnType<typeof lossOf> | null; dev: Dev }, caps: string[] | undefined = ['devices'], push?: (fn: () => void) => void) {
+  return () => ({
+    api: {
+      projectRestore: async () => ({}),
+      restoreLoss: async () => { calls.push('loss'); return { loss: state.loss }; },
+      devicesList: async () => { calls.push('devices'); return state.dev as unknown as Record<string, unknown>; },
+      devicesDismiss: async (upto: number) => { calls.push(`dismiss:${upto}`); state.dev = { ...state.dev, notices: state.dev.notices.map((n) => ((n.id as number) <= upto ? { ...n, dismissed_at: 1 } : n)) }; return {}; },
+    },
+    connection: { getCaps: () => caps, addDevicesChangedListener: (fn: () => void) => push?.(fn), removeDevicesChangedListener: () => {} },
+  });
+}
+const enrolled = (id: number, device = 'd1') => ({ id, at: 1_765_000_000, kind: 'enrolled', device, by: 'host', dismissed_at: null });
+const laptop = [{ id: 'd1', name: 'laptop' }, { id: 'd2', name: 'phone' }];
+
+test('a device notice alone is ONE standing alert; a token session gets the host line and no button (#250)', async (context) => {
+  const calls: string[] = [];
+  const state = { loss: null, dev: { notices: [enrolled(5)], devices: laptop, you: { admin: false, device: null } } };
+  const app = await (await compiled).mount(context, { props: { connected: true, server: 'A', runtime: devRuntime(calls, state) }, modules: [] });
+  try {
+    await flush(app);
+    const bars = app.document.querySelectorAll('.notice-bar');
+    assert.equal(bars.length, 1, 'one bar');
+    assert.equal(bars[0]!.getAttribute('role'), 'alert');
+    assert.ok(bars[0]!.classList.contains('standing'), 'a device notice is standing');
+    const text = bars[0]!.textContent ?? '';
+    assert.match(text, /laptop was added by the host/u);
+    assert.match(text, /Dismiss it on the gateway host: tmm gateway devices dismiss/u);
+    assert.doesNotMatch(text, /[\u2019']/u, 'no apostrophe: a CJK fallback face draws it full width (leader on 58f90099)');
+    assert.equal(bars[0]!.querySelectorAll('button').length, 0, 'no Dismiss for a session that may not dismiss');
+  } finally { await app.close(); }
+});
+
+test('the loss wins over a device notice, and several device notices say +N (#250)', async (context) => {
+  const calls: string[] = [];
+  const state: { loss: ReturnType<typeof lossOf> | null; dev: Dev } = { loss: lossOf(2, 'alpha'), dev: { notices: [enrolled(6, 'd2'), enrolled(5)], devices: laptop, you: { admin: false } } };
+  const app = await (await compiled).mount(context, { props: { connected: true, server: 'A', runtime: devRuntime(calls, state) }, modules: [] });
+  try {
+    await flush(app);
+    assert.equal(app.document.querySelectorAll('.notice-bar').length, 1, 'never two bars');
+    assert.ok(app.document.querySelector('[data-server-loss]'), 'the loss is the one shown');
+    assert.equal(app.document.querySelector('[data-device-notice]'), null);
+  } finally { await app.close(); }
+  state.loss = null;
+  const again = await (await compiled).mount(context, { props: { connected: true, server: 'A', runtime: devRuntime(calls, state) }, modules: [] });
+  try {
+    await flush(again);
+    const bar = again.document.querySelector('[data-device-notice]')!;
+    assert.match(bar.textContent ?? '', /phone was added by the host/u, 'the newest notice');
+    assert.match(bar.textContent ?? '', /\+1 more/u);
+  } finally { await again.close(); }
+});
+
+test('an admin dismisses up to the shown notice; a notice about the asking device offers no Dismiss (#250)', async (context) => {
+  const calls: string[] = [];
+  const state = { loss: null, dev: { notices: [enrolled(7, 'd2'), enrolled(5)] as Record<string, unknown>[], devices: laptop, you: { admin: true, device: null } as Record<string, unknown> } };
+  const app = await (await compiled).mount(context, { props: { connected: true, server: 'A', runtime: devRuntime(calls, state) }, modules: [] });
+  try {
+    await flush(app);
+    const button = app.document.querySelector<HTMLButtonElement>('[data-device-notice] ~ .loss-actions button')!;
+    assert.ok(button, 'an admin gets Dismiss');
+    button.click(); await flush(app);
+    assert.deepEqual(calls.filter((c) => c !== 'loss'), ['devices', 'dismiss:7', 'devices'], 'dismiss up to the newest shown, then read again');
+    assert.equal(app.document.querySelector('[data-device-notice]'), null, 'nothing left to show');
+  } finally { await app.close(); }
+  const subject = { loss: null, dev: { notices: [enrolled(8, 'd2')], devices: laptop, you: { admin: true, device: 'd2' } } };
+  const own = await (await compiled).mount(context, { props: { connected: true, server: 'A', runtime: devRuntime([], subject) }, modules: [] });
+  try {
+    await flush(own);
+    assert.equal(own.document.querySelectorAll('.notice-bar button').length, 0, 'never the device the notice is about');
+    assert.match(own.document.querySelector('[data-device-notice]')!.textContent ?? '', /tmm gateway devices dismiss/u);
+  } finally { await own.close(); }
+});
+
+test('the device notice is read at connect and again on devices_changed; a server without the cap is never asked (#250)', async (context) => {
+  const calls: string[] = [];
+  let push: (() => void) | null = null;
+  const state: { loss: null; dev: Dev } = { loss: null, dev: { notices: [], you: { admin: false } } };
+  const app = await (await compiled).mount(context, { props: { connected: true, server: 'A', runtime: devRuntime(calls, state, ['devices'], (fn) => { push = fn; }) }, modules: [] });
+  try {
+    await flush(app);
+    assert.equal(app.document.querySelector('[data-device-notice]'), null, 'no device notice on a gateway with none');
+    assert.equal(app.document.querySelector('.notice-bar.standing'), null);
+    state.dev = { notices: [enrolled(9)], devices: laptop, you: { admin: false } };
+    push!(); await flush(app);
+    assert.deepEqual(calls.filter((c) => c === 'devices'), ['devices', 'devices']);
+    assert.ok(app.document.querySelector('[data-device-notice]'), 'the push re-read it');
+  } finally { await app.close(); }
+  const old: string[] = [];
+  const older = await (await compiled).mount(context, { props: { connected: true, server: 'A', runtime: devRuntime(old, state, ['asks']) }, modules: [] });
+  try {
+    await flush(older);
+    assert.ok(!old.includes('devices'), 'not asked');
+    assert.equal(older.document.querySelector('[data-device-notice]'), null);
+  } finally { await older.close(); }
+});
+
+test('a failed read keeps the standing device notice; only an answer changes it (#250, ruling 250-5 (2))', async (context) => {
+  const calls: string[] = [];
+  let push: (() => void) | null = null;
+  let fail = false;
+  const state = { loss: null, dev: { notices: [enrolled(4)], devices: laptop, you: { admin: false } } as Dev };
+  const rt = devRuntime(calls, state, ['devices'], (fn) => { push = fn; });
+  const runtime = () => { const r = rt(); return { ...r, api: { ...r.api, devicesList: async () => { calls.push('devices'); if (fail) throw new Error('read failed'); return state.dev as unknown as Record<string, unknown>; } } }; };
+  const app = await (await compiled).mount(context, { props: { connected: true, server: 'A', runtime }, modules: [] });
+  try {
+    await flush(app);
+    assert.ok(app.document.querySelector('[data-device-notice]'));
+    fail = true;
+    push!(); await flush(app);
+    assert.ok(app.document.querySelector('[data-device-notice]'), 'a failed read did not take the notice away');
+    fail = false; state.dev = { notices: [], you: { admin: false } };
+    push!(); await flush(app);
+    assert.equal(app.document.querySelector('[data-device-notice]'), null, 'an answer with none clears it');
+  } finally { await app.close(); }
+});
+
+test('the most serious notice stands first, newest within a kind, and an older one says its day (#250, ruling 250-5 (3))', async (context) => {
+  // The mount's clock stands at 1_800_000_000 s (test/mount.ts): that is 'today' for the component.
+  const today = 1_800_000_000, old = today - 3 * 86_400;
+  const state = { loss: null, dev: { notices: [enrolled(9), { id: 3, at: old, kind: 'reuse', device: 'd2', by: null, dismissed_at: null }, { id: 2, at: old, kind: 'revoked', device: 'd1', by: 'host', dismissed_at: null }], devices: laptop, you: { admin: false } } };
+  const app = await (await compiled).mount(context, { props: { connected: true, server: 'A', runtime: devRuntime([], state) }, modules: [] });
+  try {
+    await flush(app);
+    const text = app.document.querySelector('[data-device-notice]')!.textContent ?? '';
+    assert.match(text, /phone was revoked: its key was used out of turn/u, 'a reuse stands before a newer enrolment');
+    assert.match(text, /\+2 more/u);
+  } finally { await app.close(); }
+  // The time a notice carries says its day when it is not today; today's says the clock alone.
+  const day = (at: number) => new Date(at * 1000).toLocaleDateString([], { month: 'short', day: 'numeric' });
+  for (const [at, dated] of [[old, true], [today, false]] as Array<[number, boolean]>) {
+    const one = { loss: null, dev: { notices: [{ ...enrolled(1), at }], devices: laptop, you: { admin: false } } };
+    const m = await (await compiled).mount(context, { props: { connected: true, server: 'A', runtime: devRuntime([], one) }, modules: [] });
+    try {
+      await flush(m);
+      assert.equal((m.document.querySelector('[data-device-notice]')!.textContent ?? '').includes(day(at)), dated, dated ? 'an older notice says its day' : 'today\u2019s says no day');
+    } finally { await m.close(); }
+  }
+  const key = { loss: null, dev: { notices: [{ id: 1, at: old, kind: 'key_changed', device: null, by: null, dismissed_at: null }, { id: 5, at: old, kind: 'reuse', device: 'd2', by: null, dismissed_at: null }], devices: laptop, you: { admin: false } } };
+  const second = await (await compiled).mount(context, { props: { connected: true, server: 'A', runtime: devRuntime([], key) }, modules: [] });
+  try {
+    await flush(second);
+    assert.match(second.document.querySelector('[data-device-notice]')!.textContent ?? '', /The key of this gateway is not the one/u, 'the gateway key change stands before everything');
+  } finally { await second.close(); }
+});

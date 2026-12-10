@@ -137,6 +137,41 @@ pub fn pairing_link(address: &str, code: &str, sk: &str, socket: &str) -> Option
     link_with(address, &[("pair", code), ("sk", sk), ("socket", socket)])
 }
 
+/// What a pairing link carries (board #250): the gateway's address, the pairing code (8-byte id ++
+/// 16-byte secret) and the gateway's static PUBLIC key. Secret: never printed, logged or compared in text.
+pub struct PairingLink {
+    pub address: String,
+    pub code: [u8; 24],
+    pub gateway_public: [u8; 32],
+}
+
+/// Read a pairing link (`pairing_link`'s form). The address must pass the ONE check (`usable`); `pair`
+/// and `sk` must be base64url without padding of 24 and 32 bytes. The refusal names the part that is
+/// wrong, never the text.
+pub fn read_pairing_link(text: &str) -> Result<PairingLink, String> {
+    use base64::Engine;
+    let (_, fragment) = text.trim().split_once("#?").ok_or("the link has no #? part: copy the whole link 'tmm gateway pair' printed")?;
+    let mut found: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
+    for (k, v) in url::form_urlencoded::parse(fragment.as_bytes()) {
+        found.entry(k.into_owned()).or_default().push(v.into_owned());
+    }
+    let one = |k: &str| -> Result<String, String> {
+        match found.get(k).map(Vec::as_slice) {
+            Some([v]) if !v.is_empty() => Ok(v.clone()),
+            Some([_, _, ..]) => Err(format!("the link names '{k}' more than once")),
+            _ => Err(format!("the link has no '{k}': it is not a pairing link (a connection link carries 'token')")),
+        }
+    };
+    let address = one("addr")?;
+    usable(&address).map_err(|rule| format!("the link's address {rule}"))?;
+    let bytes = |k: &str| -> Result<Vec<u8>, String> {
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(one(k)?).map_err(|_| format!("the link's '{k}' is not base64url"))
+    };
+    let code: [u8; 24] = bytes("pair")?.try_into().map_err(|_| "the link's 'pair' is not a pairing code (24 bytes)".to_string())?;
+    let gateway_public: [u8; 32] = bytes("sk")?.try_into().map_err(|_| "the link's 'sk' is not a gateway key (32 bytes)".to_string())?;
+    Ok(PairingLink { address, code, gateway_public })
+}
+
 /// The ONE link builder: the page of `address`, then `#?addr=<address>` and `params`, form-encoded.
 fn link_with(address: &str, params: &[(&str, &str)]) -> Option<String> {
     let (scheme, rest) = address.split_once("://")?;

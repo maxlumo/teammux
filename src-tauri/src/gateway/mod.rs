@@ -13,6 +13,9 @@
 //!
 //! Desktop-only, like `projects`: a phone is a client of a desktop server.
 
+pub mod device_file;
+#[cfg(unix)]
+pub mod device_road;
 pub mod link;
 pub mod probe;
 pub mod setup;
