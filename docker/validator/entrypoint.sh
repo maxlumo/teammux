@@ -53,15 +53,25 @@ for _ in $(seq 1 100); do
 done
 
 # Idempotent, so a container restart changes nothing: the same session + path
-# returns the existing project, `up` relaunches the agent slots it already
-# holds (the recipe under /work/.tmm/agents/<name>/), and spawn runs only
-# while no agent of that name is listed. `tmm spawn` (not `--with-agent`,
+# returns the existing project, and `up` relaunches the agent slots it
+# already holds once they are captured and settled. The smoke restarts the
+# machine seconds after the spawn, before the slot is captured and settled,
+# so `up` has nothing to relaunch; the agent's isolated home
+# (/work/.tmm/agents/<name>/) survives, and `tmm agent restart` starts it
+# again from that home (board #248). Not `tmm spawn`: since #181 a hire from
+# the registry always takes a NEW name (the owner's choice, 2026-11-27), so a
+# second spawn would make "kiro-2" beside the stopped home (the smoke fails
+# on that, by name). The first life spawns: `tmm spawn` (not `--with-agent`,
 # which seeds a plain shell slot) makes a MANAGED agent: isolated home,
-# launch recipe, hooks config — what the multi-server pass reads.
+# launch recipe, hooks config, what the multi-server pass reads.
 tmm project create /work --name "$project"
 tmm project up "$project"
 if ! tmm agent list --project "$project" --output json | grep -q "\"name\":\"$agent\""; then
-  tmm spawn "$agent" --project "$project"
+  if [ -d "/work/.tmm/agents/$agent" ]; then
+    tmm agent restart "$agent" --project "$project"
+  else
+    tmm spawn "$agent" --project "$project"
+  fi
 fi
 touch "$ready"
 

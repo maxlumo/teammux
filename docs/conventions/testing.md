@@ -768,6 +768,30 @@ requires the same identity, token, project and agent back — the mechanism the
 browser matrix will use for "server dies" and "reconnect reaches another
 machine". The smoke's exit is the run's.
 
+**The agent comes back by Restart, and a second one fails (board #248).** The
+smoke restarts `gw-b` seconds after its spawn, before the agent's slot is
+captured and settled, so `tmm project up` has nothing to relaunch (on a
+machine that has lived past the settle time, `up` gives every settled slot a
+window by itself); the entrypoint starts it again from its surviving home with
+`tmm agent restart kiro`, and spawns only on the first life. Until #181 it
+spawned again and that spawn re-entered kiro's home; since #181 (the owner's
+choice, 2026-11-27) a hire always takes a new name, so from 2026-11-27 the
+rig hired `kiro-2` and phase 2 failed with `no agent "kiro"`, red on main and
+unnoticed until #236 (bisected on #248: last pass e9ed8ec6, first fail
+0f8fb21b). Phase 2 now also fails by name on any second agent of the
+definition (`kiro-2`), so a rig that slides back to hiring is seen. NOT
+measured by this smoke: a restart of the gateway ALONE with tmux alive (every
+managed agent whose window still exists is listed), since its restart kills
+tmux too; and `up` relaunching a captured, settled managed slot after tmux is
+gone, since its restart comes before the slot settles.
+
+**When the smoke must be run (board #248).** It is not in `pnpm test` or the
+Rust suite, so it runs on purpose: on every ticket that changes the gateway's
+start, the roster (`tmm agent list`, the hub's agent records), spawn, restart
+or agent naming, a launch line, or anything under `docker/validator/`; the
+builder runs it once on the handed-off sha and the leader's merge gate runs it
+for those tickets.
+
 **One rig per run, nothing published.** Every run is its own compose project,
 `tmm-e2e-<8 hex>`, passed as `-p` on every call (it outranks a
 `COMPOSE_PROJECT_NAME` in the caller's shell, so a down can never be aimed at

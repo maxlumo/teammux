@@ -215,6 +215,10 @@ test('a machine passes only when the login id is the file id, the project is up,
   assert.match(judgeMachine('gw-a', { ...good, agents: { agents: [{ name: 'kiro', managed: false, state: 'shell' }] } })[0], /not managed/);
   assert.match(judgeMachine('gw-a', { ...good, agents: { agents: [{ name: 'kiro', managed: true, state: 'stopped' }] } })[0], /is stopped/);
   for (const p of judgeMachine('gw-b', { ...good, sessions: [] })) assert.match(p, /^gw-b: /);
+  // Board #248 (ruling 248-1 (1)): a second agent of the definition (the rig sliding back to hiring after a
+  // restart, as it did from #181 on) fails by name, beside a running 'kiro'.
+  const hired = { ...good, agents: { agents: [{ name: 'kiro', agent: 'kiro', managed: true, state: 'running' }, { name: 'kiro-2', agent: 'kiro', managed: true, state: 'running' }] } };
+  assert.deepEqual(judgeMachine('gw-b', hired), ['gw-b: a second agent of kiro, "kiro-2": the machine hired again instead of restarting its own']);
 });
 
 test('two machines may not share an id or a token', () => {

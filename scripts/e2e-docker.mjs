@@ -208,6 +208,11 @@ export function judgeMachine(name, { machineId, sessions, fileId, agents, ui }) 
   if (!agent) problems.push(`no agent "${AGENT}" in ${PROJECT}`);
   else if (!agent.managed) problems.push(`agent "${AGENT}" is not managed (no isolated home)`);
   else if (agent.state !== 'running') problems.push(`agent "${AGENT}" is ${agent.state}, not running`);
+  // Board #248 (ruling 248-1 (1)): since #181 a hire always takes a new name, so a machine that hires again after a
+  // restart instead of restarting its own agent shows a second one of the definition; that fails by name.
+  for (const other of (agents?.agents ?? []).filter((a) => a.agent === AGENT && a.name !== AGENT)) {
+    problems.push(`a second agent of ${AGENT}, "${other.name}": the machine hired again instead of restarting its own`);
+  }
   return problems.map((p) => `${name}: ${p}`);
 }
 
