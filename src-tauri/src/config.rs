@@ -691,7 +691,7 @@ pub(crate) mod test_seam {
 
 /// Write the token a start generated into config.toml (board #234, ruling 234-3): through the
 /// one door (`config_door::edit`: the file's lock, the file as it is now, an atomic 0600 write),
-/// as a TOP-LEVEL key with toml_edit, as `tmm setup` writes it. A file that already has a
+/// as a TOP-LEVEL key with `config_door::set_keys` (board #246), as `tmm setup` writes it. A file that already has a
 /// top-level token is left byte-identical; a file that does not parse is not written (that start
 /// runs on its own token, as before). Answers the token the FILE now holds, so a start that raced
 /// another one runs on the token that was written. Before #234 the line was appended, which put it
@@ -702,14 +702,14 @@ fn save_token(token: &str) -> Result<Option<String>, String> {
     crate::config_door::edit(&path, |now| {
         let now = now.unwrap_or("");
         if validate_file(now).is_err() {
-            return Ok((None, None));
+            return Ok((None, vec![]));
         }
-        let mut doc: toml_edit::DocumentMut = now.parse().map_err(|_| "not valid TOML".to_string())?;
+        let doc: toml::Table = now.parse().map_err(|_| "not valid TOML".to_string())?;
         if let Some(t) = doc.get("token").and_then(|v| v.as_str()) {
-            return Ok((Some(t.to_string()), None));
+            return Ok((Some(t.to_string()), vec![]));
         }
-        doc["token"] = toml_edit::value(token);
-        Ok((Some(token.to_string()), Some(doc.to_string())))
+        // Inserted by the door in the file's own text, every existing byte kept (board #246).
+        Ok((Some(token.to_string()), vec![("token", Some(token.into()))]))
     })
 }
 
@@ -736,11 +736,11 @@ pub fn set_token(token: &str) -> Result<(), String> {
         validate_file(now).map_err(|e| format!("{} does not parse ({e}): repair it first; nothing was written", path.display()))?;
         // The token's VALUE is replaced in the text itself, at the span the parser gives it: every other byte of
         // the file stays, the line's spacing, its comment and its line ending included (ruling 243-4 (C)).
-        let parsed = toml_edit::Document::parse(now.to_string()).map_err(|_| "not valid TOML".to_string())?;
-        let quoted = toml_edit::Value::from(token).to_string();
-        let at = parsed.get("token").and_then(|i| i.as_value()).and_then(|v| v.span())
-            .ok_or_else(|| format!("{} has no token to replace: the gateway writes one at its first start, or run tmm setup; nothing was written", path.display()))?;
-        Ok(((), Some(format!("{}{}{}", &now[..at.start], quoted.trim(), &now[at.end..]))))
+        // The door applies it with config_door::set_keys, the one way a value is replaced (board #246).
+        if now.parse::<toml::Table>().ok().and_then(|t| t.get("token").map(toml::Value::is_str)) != Some(true) {
+            return Err(format!("{} has no token to replace: the gateway writes one at its first start, or run tmm setup; nothing was written", path.display()));
+        }
+        Ok(((), vec![("token", Some(token.into()))]))
     })
 }
 

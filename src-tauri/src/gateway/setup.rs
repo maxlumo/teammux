@@ -7,8 +7,10 @@
 //! (a token and a machine id), which the caller says.
 //!
 //! The answers land in config.toml through the ONE schema Config reads
-//! (`config::validate_file`), edited in place with `toml_edit`: every key it
-//! did not ask about, and every comment, stays. Nothing is written when the
+//! (`config::validate_file`), edited in the file's own text by
+//! `config_door::set_keys` (board #246): every key it did not ask about, every
+//! comment, every line ending, and an answered key's own spacing and inline
+//! comment, stay. Nothing is written when the
 //! existing file does not parse, when the reader cancels (EOF / an empty
 //! line where a value is required is not a cancel — it takes the default),
 //! or when an answer is invalid. The write is atomic (a 0600 temp file in
@@ -94,7 +96,7 @@ pub fn absolute(v: &str, cwd: &Path, home: Option<&Path>) -> Result<String, Stri
 impl Start {
     pub fn from_file(text: &str, detected_socket: Option<String>, cwd: std::path::PathBuf, home: Option<std::path::PathBuf>) -> Result<Self, String> {
         crate::config::validate_file(text)?;
-        let doc: toml_edit::DocumentMut = text.parse().map_err(|_| "not valid TOML".to_string())?;
+        let doc: toml::Table = text.parse().map_err(|_| "not valid TOML".to_string())?;
         let s = |k: &str| doc.get(k).and_then(|v| v.as_str()).map(str::to_string).filter(|v| !v.is_empty());
         let port = doc.get("port").and_then(|v| v.as_integer()).and_then(|p| u16::try_from(p).ok()).unwrap_or(9899);
         let tls = match (s("tls_cert"), s("tls_key")) {
@@ -213,46 +215,38 @@ pub fn wizard(input: &mut dyn BufRead, out: &mut dyn Write, start: &Start, new_t
 /// as given; a Kept one leaves `existing` as it is; a Default one is set only where `existing`
 /// lacks the key: so what another writer put there, or removed, while the questions were asked
 /// stays as that writer left it (board #234, rulings 234-4 (1), 234-5 (1)).
-pub fn apply(existing: &str, a: &Answers) -> Result<String, String> {
+pub fn apply(existing: &str, a: &Answers) -> Result<crate::config_door::Changes, String> {
     crate::config::validate_file(existing).map_err(|e| format!("config.toml does not parse ({e}); fix or move it — nothing was written"))?;
-    let mut doc: toml_edit::DocumentMut = existing.parse().map_err(|_| "config.toml is not valid TOML — nothing was written".to_string())?;
-    let there = |doc: &toml_edit::DocumentMut, k: &str| doc.get(k).is_some_and(|v| v.as_str().is_none_or(|s| !s.is_empty()));
+    let doc: toml::Table = existing.parse().map_err(|_| "config.toml is not valid TOML — nothing was written".to_string())?;
+    let there = |k: &str| doc.get(k).is_some_and(|v| v.as_str().is_none_or(|s| !s.is_empty()));
     // Given: applied; Kept: the file's state left as it is; Default: set only where it is missing.
-    let set = |how: How, doc: &toml_edit::DocumentMut, key: &str| match how {
+    let set = |how: How, key: &str| match how {
         How::Given => true,
         How::Kept => false,
-        How::Default => !there(doc, key),
+        How::Default => !there(key),
     };
-    if set(a.how.port, &doc, "port") {
-        doc["port"] = toml_edit::value(i64::from(a.port));
+    // The changes, which the door applies in the file's own text (config_door::set_keys, board #246): a replaced
+    // value keeps its line, an inserted key the file's line endings, a removed key takes only its own line.
+    let mut changes: crate::config_door::Changes = Vec::new();
+    if set(a.how.port, "port") {
+        changes.push(("port", Some(i64::from(a.port).into())));
     }
-    if set(a.how.host, &doc, "host") {
-        doc["host"] = toml_edit::value(a.host.as_str());
+    if set(a.how.host, "host") {
+        changes.push(("host", Some(a.host.as_str().into())));
     }
-    if set(a.how.token, &doc, "token") {
-        doc["token"] = toml_edit::value(a.token.as_str());
+    if set(a.how.token, "token") {
+        changes.push(("token", Some(a.token.as_str().into())));
     }
-    if set(a.how.tmux_socket, &doc, "tmux_socket") {
-        match &a.tmux_socket {
-            Some(s) => doc["tmux_socket"] = toml_edit::value(s.as_str()),
-            None => { doc.remove("tmux_socket"); }
-        }
+    if set(a.how.tmux_socket, "tmux_socket") {
+        changes.push(("tmux_socket", a.tmux_socket.as_deref().map(Into::into)));
     }
-    if set(a.how.tls, &doc, "tls_cert") {
-        match &a.tls {
-            Some((c, k)) => {
-                doc["tls_cert"] = toml_edit::value(c.as_str());
-                doc["tls_key"] = toml_edit::value(k.as_str());
-            }
-            None => {
-                doc.remove("tls_cert");
-                doc.remove("tls_key");
-            }
-        }
+    if set(a.how.tls, "tls_cert") {
+        let (c, k) = a.tls.as_ref().map(|(c, k)| (c.as_str(), k.as_str())).unzip();
+        changes.push(("tls_cert", c.map(Into::into)));
+        changes.push(("tls_key", k.map(Into::into)));
     }
-    let text = doc.to_string();
-    crate::config::validate_file(&text)?;
-    Ok(text)
+    crate::config::validate_file(&crate::config_door::set_keys(existing, &changes)?)?;
+    Ok(changes)
 }
 
 
@@ -322,7 +316,7 @@ pub fn setup_step(path: &Path, interactive: bool, force: bool, input: &mut dyn B
                 };
                 let made_token = a.how.token == How::Default;
                 let theirs = made_token && now.parse::<toml::Table>().ok().and_then(|t| t.get("token").and_then(|v| v.as_str()).map(|s| !s.is_empty())).unwrap_or(false);
-                apply(now, &a).map(|next| (theirs, Some(next)))
+                apply(now, &a).map(|changes| (theirs, changes))
             })?;
             if kept_other {
                 writeln!(out, "  config.toml got a token while the questions were asked (a gateway's first start); that token is kept").map_err(|e| e.to_string())?;
@@ -387,33 +381,34 @@ pub enum HostSet {
     Replaced(String),
 }
 
-/// The decision and the new text for `existing` (None = no file), pure: `host` must be an IP address, the file must
+/// The decision and the changes for `existing` (None = no file), pure: `host` must be an IP address, the file must
 /// parse, and the result is checked against the one schema. A new file gets `new_token()`; an existing token is
 /// never touched.
-pub fn host_edit(existing: Option<&str>, host: &str, replace: bool, new_token: &dyn Fn() -> String) -> Result<(HostSet, Option<String>), String> {
+pub fn host_edit(existing: Option<&str>, host: &str, replace: bool, new_token: &dyn Fn() -> String) -> Result<(HostSet, crate::config_door::Changes), String> {
     host.parse::<std::net::IpAddr>().map_err(|_| format!("--host takes an IP address, e.g. 127.0.0.1 or 0.0.0.0 (got {host:?}); nothing was written"))?;
     let text = existing.unwrap_or_default();
     crate::config::validate_file(text).map_err(|e| format!("config.toml does not parse ({e}); nothing was written"))?;
-    let mut doc: toml_edit::DocumentMut = text.parse().map_err(|_| "config.toml is not valid TOML — nothing was written".to_string())?;
+    let doc: toml::Table = text.parse().map_err(|_| "config.toml is not valid TOML — nothing was written".to_string())?;
     let now = doc.get("host").and_then(|v| v.as_str()).map(str::to_string).filter(|h| !h.is_empty());
     // ADDRESSES, not spellings (ruling 216-14, validator note 52: a non-canonical IPv6 of the same address).
     let wanted: std::net::IpAddr = host.parse().expect("parsed above");
     let outcome = match (&now, existing) {
-        (Some(h), _) if h.parse::<std::net::IpAddr>().ok() == Some(wanted) => return Ok((HostSet::Same, None)),
-        (Some(h), _) if !replace => return Ok((HostSet::Different(h.clone()), None)),
+        (Some(h), _) if h.parse::<std::net::IpAddr>().ok() == Some(wanted) => return Ok((HostSet::Same, vec![])),
+        (Some(h), _) if !replace => return Ok((HostSet::Different(h.clone()), vec![])),
         (Some(h), _) => HostSet::Replaced(h.clone()),
         (None, None) => HostSet::Created,
-        (None, Some(_)) if !replace => return Ok((HostSet::Unset, None)),
+        (None, Some(_)) if !replace => return Ok((HostSet::Unset, vec![])),
         (None, Some(_)) => HostSet::Set,
     };
-    doc["host"] = toml_edit::value(host);
+    // Applied by the door in the file's own text (config_door::set_keys, board #246): the old host's line keeps
+    // its comment.
+    let mut changes: crate::config_door::Changes = vec![("host", Some(host.into()))];
     if outcome == HostSet::Created {
         // The file's own token, never one from the environment: the service reads the file only.
-        doc["token"] = toml_edit::value(new_token());
+        changes.push(("token", Some(new_token().into())));
     }
-    let next = doc.to_string();
-    crate::config::validate_file(&next)?;
-    Ok((outcome, Some(next)))
+    crate::config::validate_file(&crate::config_door::set_keys(text, &changes)?)?;
+    Ok((outcome, changes))
 }
 
 /// `tmm setup --host <addr> [--replace]`: no question, no token printed. `Ok(false)` = refused (another host is set
@@ -447,8 +442,19 @@ pub fn run_host(host: &str, replace: bool) -> Result<bool, String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// The text the door writes for `apply`'s changes (board #246: the writer returns changes, the door applies them).
+    pub(crate) fn applied(existing: &str, a: &Answers) -> Result<String, String> {
+        crate::config_door::set_keys(existing, &apply(existing, a)?)
+    }
+
+    /// `host_edit` with the text the door would write (`None`: no change).
+    pub(crate) fn host_text(existing: Option<&str>, host: &str, replace: bool, new_token: &dyn Fn() -> String) -> Result<(HostSet, Option<String>), String> {
+        let (o, changes) = host_edit(existing, host, replace, new_token)?;
+        Ok((o, if changes.is_empty() { None } else { Some(crate::config_door::set_keys(existing.unwrap_or(""), &changes)?) }))
+    }
 
     fn start(text: &str) -> Start {
         Start::from_file(text, Some("/tmp/tmux-1000/default".into()), "/work/here".into(), Some("/home/u".into())).unwrap()
@@ -501,7 +507,7 @@ mod tests {
         let o = wizard(&mut "\n\n\ny\n\n\n".as_bytes(), &mut out, &start, &|| "fresh".into()).unwrap();
         let Outcome::Done(a) = o else { panic!("done") };
         assert_eq!(a.how, Hows { port: How::Kept, host: How::Kept, tmux_socket: How::Kept, token: How::Kept, tls: How::Kept }, "{a:?}");
-        assert_eq!(apply(text, &a).unwrap(), text, "the file byte for byte");
+        assert_eq!(applied(text, &a).unwrap(), text, "the file byte for byte");
         // A typed key makes the pair Given (the certificate's Enter is not enough).
         let o = wizard(&mut format!("\n\n\ny\n\n{}\n", dir.join("tls/k.pem").display()).as_bytes(), &mut Vec::new(), &start, &|| "fresh".into()).unwrap();
         let Outcome::Done(a) = o else { panic!("done") };
@@ -527,13 +533,13 @@ mod tests {
     fn apply_sets_the_answers_and_keeps_every_other_key_and_comment() {
         let existing = "# my notes\ntoken = \"old\"\nteam_rules = \"keep me\"\n# about tls\ntls_cert = \"/c\"\ntls_key = \"/k\"\n\n[extra]\nx = 1\n";
         let a = Answers { port: 9900, host: "127.0.0.1".into(), tmux_socket: Some("/s".into()), token: "old".into(), tls: None, how: Hows::default() };
-        let text = apply(existing, &a).unwrap();
+        let text = applied(existing, &a).unwrap();
         assert!(text.contains("# my notes") && text.contains("team_rules = \"keep me\"") && text.contains("[extra]\nx = 1"));
         assert!(text.contains("port = 9900") && text.contains("host = \"127.0.0.1\"") && text.contains("tmux_socket = \"/s\""));
         assert!(!text.contains("tls_cert") && !text.contains("tls_key"), "no TLS answered: both removed");
         crate::config::validate_file(&text).unwrap();
-        assert!(apply("port = \"not a number\"\n", &a).is_err(), "a file that does not parse is never rewritten");
-        assert!(apply("port = 99999\n", &a).is_err(), "out of range for the schema");
+        assert!(applied("port = \"not a number\"\n", &a).is_err(), "a file that does not parse is never rewritten");
+        assert!(applied("port = 99999\n", &a).is_err(), "out of range for the schema");
     }
 
     #[cfg(unix)]
@@ -546,7 +552,7 @@ mod tests {
         std::fs::write(&p, "token = \"a\"\n").unwrap();
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644)).unwrap();
         // Board #234: the one door (`config_door::edit`) is the only writer; its lock file stays beside the file.
-        crate::config_door::edit(&p, |_| Ok(((), Some("token = \"b\"\n".to_string())))).unwrap();
+        crate::config_door::edit(&p, |_| Ok(((), vec![("token", Some("b".into()))]))).unwrap();
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "token = \"b\"\n");
         assert_eq!(std::fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o600);
         let names: Vec<String> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
@@ -647,30 +653,30 @@ mod tests {
     /// Board #216 (ruling 216-8): the five cases of `--host`, and the two spellings the guide's shell edit broke.
     #[test]
     fn setting_the_host_creates_sets_keeps_refuses_or_replaces_and_never_touches_the_token() {
-        let (o, t) = host_edit(None, "127.0.0.1", false, &|| "fresh-token".into()).unwrap();
+        let (o, t) = host_text(None, "127.0.0.1", false, &|| "fresh-token".into()).unwrap();
         assert_eq!(o, HostSet::Created);
         assert_eq!(t.as_deref(), Some("host = \"127.0.0.1\"\ntoken = \"fresh-token\"\n"));
         let file = "# mine\ntoken = \"secret-t\"\n\n[tls]\n";
         // An existing file with no host is an existing install: refused without --replace (ruling 216-16).
-        assert_eq!(host_edit(Some(file), "127.0.0.1", false, &|| unreachable!()).unwrap(), (HostSet::Unset, None));
-        let (o, t) = host_edit(Some(file), "127.0.0.1", true, &|| unreachable!()).unwrap();
+        assert_eq!(host_text(Some(file), "127.0.0.1", false, &|| unreachable!()).unwrap(), (HostSet::Unset, None));
+        let (o, t) = host_text(Some(file), "127.0.0.1", true, &|| unreachable!()).unwrap();
         assert_eq!(o, HostSet::Set);
         let t = t.unwrap();
         assert!(t.contains("# mine") && t.contains("token = \"secret-t\""), "{t}");
         let parsed: toml::Table = toml::from_str(&t).unwrap();
         assert_eq!(parsed["host"].as_str(), Some("127.0.0.1"), "a top-level key, not under [tls]: {t}");
         assert!(parsed["tls"].as_table().unwrap().get("host").is_none());
-        assert_eq!(host_edit(Some("host = \"127.0.0.1\"\ntoken = \"x\"\n"), "127.0.0.1", false, &|| unreachable!()).unwrap(), (HostSet::Same, None));
-        assert_eq!(host_edit(Some("host = \"0.0.0.0\"\ntoken = \"x\"\n"), "127.0.0.1", false, &|| unreachable!()).unwrap(), (HostSet::Different("0.0.0.0".into()), None), "another host: nothing written");
-        let (o, t) = host_edit(Some("host = \"0.0.0.0\"\ntoken = \"x\"\n"), "127.0.0.1", true, &|| unreachable!()).unwrap();
+        assert_eq!(host_text(Some("host = \"127.0.0.1\"\ntoken = \"x\"\n"), "127.0.0.1", false, &|| unreachable!()).unwrap(), (HostSet::Same, None));
+        assert_eq!(host_text(Some("host = \"0.0.0.0\"\ntoken = \"x\"\n"), "127.0.0.1", false, &|| unreachable!()).unwrap(), (HostSet::Different("0.0.0.0".into()), None), "another host: nothing written");
+        let (o, t) = host_text(Some("host = \"0.0.0.0\"\ntoken = \"x\"\n"), "127.0.0.1", true, &|| unreachable!()).unwrap();
         assert_eq!((o, t.as_deref()), (HostSet::Replaced("0.0.0.0".into()), Some("host = \"127.0.0.1\"\ntoken = \"x\"\n")));
         // Validator note 31: an indented host line is a host (the guide's grep missed it and prepended a second one).
-        assert_eq!(host_edit(Some("  host = \"0.0.0.0\"\ntoken = \"x\"\n"), "127.0.0.1", false, &|| unreachable!()).unwrap(), (HostSet::Different("0.0.0.0".into()), None));
+        assert_eq!(host_text(Some("  host = \"0.0.0.0\"\ntoken = \"x\"\n"), "127.0.0.1", false, &|| unreachable!()).unwrap(), (HostSet::Different("0.0.0.0".into()), None));
         // The same address in another spelling is the same (ruling 216-14): nothing written.
-        assert_eq!(host_edit(Some("host = \"0:0:0:0:0:0:0:1\"\ntoken = \"x\"\n"), "::1", false, &|| unreachable!()).unwrap(), (HostSet::Same, None));
-        assert_eq!(host_edit(Some("host = \"::1\"\ntoken = \"x\"\n"), "0000::0001", false, &|| unreachable!()).unwrap(), (HostSet::Same, None));
-        assert!(host_edit(Some(file), "localhost", false, &|| unreachable!()).unwrap_err().contains("an IP address"));
-        assert!(host_edit(Some("host = [\n"), "127.0.0.1", false, &|| unreachable!()).unwrap_err().contains("does not parse"));
+        assert_eq!(host_text(Some("host = \"0:0:0:0:0:0:0:1\"\ntoken = \"x\"\n"), "::1", false, &|| unreachable!()).unwrap(), (HostSet::Same, None));
+        assert_eq!(host_text(Some("host = \"::1\"\ntoken = \"x\"\n"), "0000::0001", false, &|| unreachable!()).unwrap(), (HostSet::Same, None));
+        assert!(host_text(Some(file), "localhost", false, &|| unreachable!()).unwrap_err().contains("an IP address"));
+        assert!(host_text(Some("host = [\n"), "127.0.0.1", false, &|| unreachable!()).unwrap_err().contains("does not parse"));
     }
 
 }

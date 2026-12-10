@@ -106,7 +106,7 @@ fn random() -> [u8; 32] {
 
 /// A key's value in the text: `Ok(None)` absent; `Err` present but not 64 hex characters (a
 /// person's value is never overwritten: the caller runs on keys made for this start).
-fn read_key(doc: &toml_edit::DocumentMut, name: &str) -> Result<Option<[u8; 32]>, String> {
+fn read_key(doc: &toml::Table, name: &str) -> Result<Option<[u8; 32]>, String> {
     let Some(item) = doc.get(name) else { return Ok(None) };
     let bad = || format!("{name} is not 64 hex characters");
     let s = item.as_str().ok_or_else(bad)?;
@@ -118,24 +118,26 @@ fn read_key(doc: &toml_edit::DocumentMut, name: &str) -> Result<Option<[u8; 32]>
 enum Read {
     /// Both present and well formed.
     Both(ServerKeys),
-    /// The text with the missing keys inserted, and the keys it now holds.
-    Missing(String, ServerKeys),
+    /// The changes that insert the missing keys, and the keys the file then holds.
+    Missing(crate::config_door::Changes, ServerKeys),
 }
 
 /// The pure edit: parse `text`, keep what is there, insert only what is missing (top-level,
 /// after the existing top-level keys, before any table: `toml_edit`'s placement), every other
-/// byte as it was. `Err` when the text does not parse or a present key is malformed.
+/// byte as it was, line endings included (`config_door::set_keys`, board #246). `Err` when the text does not parse or a present key is malformed.
 fn edit(text: &str, make: &mut dyn FnMut() -> [u8; 32]) -> Result<Read, String> {
-    let mut doc: toml_edit::DocumentMut = text.parse().map_err(|_| "it is not valid TOML".to_string())?;
+    let doc: toml::Table = text.parse().map_err(|_| "it is not valid TOML".to_string())?;
     crate::config::validate_file(text)?;
     let url = read_key(&doc, URL_SIGNING_KEY)?;
     let noise = read_key(&doc, NOISE_STATIC_KEY)?;
     if let (Some(url), Some(noise)) = (url, noise) {
         return Ok(Read::Both(ServerKeys { url, noise }));
     }
-    let url = url.unwrap_or_else(|| { let k = make(); doc[URL_SIGNING_KEY] = toml_edit::value(hex::encode(k)); k });
-    let noise = noise.unwrap_or_else(|| { let k = make(); doc[NOISE_STATIC_KEY] = toml_edit::value(hex::encode(k)); k });
-    Ok(Read::Missing(doc.to_string(), ServerKeys { url, noise }))
+    // Inserted by the door in the file's own text (config_door::set_keys, board #246): every existing byte kept.
+    let mut changes: crate::config_door::Changes = Vec::new();
+    let url = url.unwrap_or_else(|| { let k = make(); changes.push((URL_SIGNING_KEY, Some(hex::encode(k).into()))); k });
+    let noise = noise.unwrap_or_else(|| { let k = make(); changes.push((NOISE_STATIC_KEY, Some(hex::encode(k).into()))); k });
+    Ok(Read::Missing(changes, ServerKeys { url, noise }))
 }
 
 /// How the keys were had at this start.
@@ -240,8 +242,8 @@ pub fn load_or_create() -> (ServerKeys, Origin) {
 pub(crate) fn load_or_create_at(path: &std::path::Path, make: &mut dyn FnMut() -> [u8; 32]) -> Result<(ServerKeys, Origin), String> {
     let shown = crate::config_door::canonical(path);
     crate::config_door::edit(path, |now| match edit(now.unwrap_or(""), make).map_err(|e| format!("{} was not written: {e}", shown.display()))? {
-        Read::Both(keys) => Ok(((keys, Origin::File), None)),
-        Read::Missing(next, keys) => Ok(((keys, Origin::Created), Some(next))),
+        Read::Both(keys) => Ok(((keys, Origin::File), vec![])),
+        Read::Missing(changes, keys) => Ok(((keys, Origin::Created), changes)),
     })
 }
 
@@ -302,13 +304,14 @@ pub(crate) fn rotate_static_at(path: &std::path::Path, make: &mut dyn FnMut() ->
     let shown = crate::config_door::canonical(path);
     crate::config_door::edit(path, |now| {
         let text = now.unwrap_or("");
-        let mut doc: toml_edit::DocumentMut = text.parse().map_err(|_| format!("{} is not valid TOML; nothing was changed", shown.display()))?;
+        let doc: toml::Table = text.parse().map_err(|_| format!("{} is not valid TOML; nothing was changed", shown.display()))?;
         crate::config::validate_file(text).map_err(|e| format!("{} does not parse ({e}); nothing was changed", shown.display()))?;
-        doc[NOISE_STATIC_KEY] = toml_edit::value(hex::encode(make()));
+        // S's value replaced in its own line, K inserted if missing (config_door::set_keys, board #246).
+        let mut changes: crate::config_door::Changes = vec![(NOISE_STATIC_KEY, Some(hex::encode(make()).into()))];
         if doc.get(URL_SIGNING_KEY).is_none() {
-            doc[URL_SIGNING_KEY] = toml_edit::value(hex::encode(make()));
+            changes.push((URL_SIGNING_KEY, Some(hex::encode(make()).into())));
         }
-        Ok(((), Some(doc.to_string())))
+        Ok(((), changes))
     })
 }
 
