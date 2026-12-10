@@ -43,7 +43,7 @@ const setup = () => (w: { Element: { prototype: object } }) => {
   (w.Element.prototype as unknown as { getAnimations: () => [] }).getAnimations = () => [];
 };
 const frame = (app: App) => app.document.querySelector<HTMLIFrameElement>('.page-frame');
-const heading = (app: App) => app.document.querySelector('.page-sec > h2')?.textContent ?? '';
+const heading = (app: App) => app.document.querySelector('.page-sec h2')?.textContent ?? '';
 
 test('a published page is the last section: the preview frame, its policy and the app sheet (#111 AC3/AC4/AC5)', async (context) => {
   const app = await (await compiled).mount(context, { props: { session: 'fixture', visible: true }, setup: setup(), modules: [rpc()] });

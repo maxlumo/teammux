@@ -217,7 +217,7 @@ test('the product\u2019s own index.html is judged by parse5, the standard\u2019s
 test('the project page cases: a held last picture (first load, adopted; desktop, phone) and an author colour scheme in four app x system themes (board #213)', async () => {
   const { PAGE_CASES } = await import('./browser/project-page.mjs');
   assert.deepEqual(PAGE_CASES.map((c: { id: string }) => c.id), ['desktop-1280/first-load-held', 'desktop-1280/adopted-held', 'phone-390/first-load-held', 'phone-390/adopted-held',
-    'desktop-1280/app-dark-system-light', 'desktop-1280/app-dark-system-dark', 'desktop-1280/app-light-system-dark', 'desktop-1280/app-light-system-light']);
+    'desktop-1280/app-dark-system-light', 'desktop-1280/app-dark-system-dark', 'desktop-1280/app-light-system-dark', 'desktop-1280/app-light-system-light', 'desktop-1280/refresh-fresh']);
   // Ruling 213-4 (d): the door holds the picture until the case releases it; no hold time, no sleep.
   const source = readFileSync(new URL('./browser/project-page.mjs', import.meta.url), 'utf8');
   assert.doesNotMatch(source, /setTimeout|HELD_MS/u, 'the project page cases wait on facts, not on time');

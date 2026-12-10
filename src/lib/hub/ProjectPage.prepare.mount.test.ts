@@ -26,7 +26,7 @@ const setup = () => (w: { Element: { prototype: object } }) => {
   (w.Element.prototype as unknown as { getAnimations: () => [] }).getAnimations = () => [];
 };
 const frame = (app: App) => app.document.querySelector<HTMLIFrameElement>('.page-frame');
-const heading = (app: App) => app.document.querySelector('.page-sec > h2')?.textContent ?? '';
+const heading = (app: App) => app.document.querySelector('.page-sec h2')?.textContent ?? '';
 
 test('an edit begun while a newer revision is being prepared keeps the page and its header at ONE revision (ruling 249-3)', async (context) => {
   let read: unknown = dash(head(1, 'dev')), loads = 0, css!: (v: unknown) => void;

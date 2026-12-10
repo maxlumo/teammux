@@ -204,3 +204,33 @@ fn a_project_at_home_gets_no_page() {
     let _ = std::fs::remove_dir_all(home.join(".tmm/dashboard"));
     let _ = std::fs::remove_dir_all(&page);
 }
+
+/// Board #252 (ruling 252-1 (3)): the project page's refresh control works only because a load of the CURRENT
+/// revision mints a cap that changes with the clock (no deadline: exp = now + the door's lifetime), so a load a
+/// second later answers NEW scope URLs for the document and every file it references, which a browser fetches
+/// again (measured in the #252 design note: a cached picture under the same URL is not asked for). Both caps open
+/// the door.
+#[test]
+fn two_loads_of_the_current_revision_a_second_apart_answer_different_scope_urls() {
+    let scope = GlobalSocket::hold();
+    let server = PrivateTmux::start(&scope, "page-rpc-refresh");
+    // A witness that cannot observe fails by name, never passes (the reviewer on dfebb159).
+    let rig = Rig::start(&server, "page-rpc-refresh").expect("the private tmux server gave no session: this test cannot observe the two loads");
+    let dir = rig.bundle("<h1>hello</h1>");
+    rig.call("page_publish", json!({ "dir": dir, "who": "dev" })).unwrap();
+    let base = |rig: &Rig| rig.call("page_load", json!({})).unwrap()["page"]["base"].as_str().unwrap().to_string();
+    let exp = |b: &str| b.trim_start_matches("/dl/s/").split('/').next().unwrap().parse::<u64>().unwrap();
+    let first = base(&rig);
+    let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    let t0 = now();
+    crate::test_wait::until("the clock passed into the next second", std::time::Duration::from_secs(3), || now() > t0);
+    let second = base(&rig);
+    // Compared, never printed: the two are signed URLs (board #252: no signed URL in a log or an error).
+    assert!(first != second, "a load a second later answers another cap");
+    assert!(exp(&second) > exp(&first), "its expiry moved with the clock");
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    for b in [&first, &second] {
+        let css = rt.block_on(get(&format!("{b}style.css")));
+        assert!(css.starts_with("HTTP/1.1 200 OK\r\n"), "both caps open the door");
+    }
+}

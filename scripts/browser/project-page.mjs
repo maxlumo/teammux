@@ -15,6 +15,8 @@ export const PAGE_CASES = [
   ...LAYOUTS.flatMap((l) => ['first-load-held', 'adopted-held'].map((s) => ({ ...l, step: s, id: `${l.name}/${s}` }))),
   // Ruling 213-1: an author's color-scheme (CSS and meta) cannot move the frame's scheme off the app's.
   ...SCHEMES.map((s) => ({ ...LAYOUTS[0], step: s, id: `${LAYOUTS[0].name}/${s}` })),
+  // Board #252: a picture changed behind the door without a publish shows after the header's refresh control.
+  { ...LAYOUTS[0], step: 'refresh-fresh', id: `${LAYOUTS[0].name}/refresh-fresh` },
 ];
 const TOLERANCE = 2;
 const READ = `(() => { const f = document.querySelector('iframe.page-frame'); const d = f?.contentDocument;
@@ -67,8 +69,27 @@ async function settle(page, phase) {
   return page.evaluate(READ);
 }
 
+const FRESH = `(() => { const d = document.querySelector('iframe.page-frame')?.contentDocument; const i = d?.getElementById('fresh');
+  return i && i.complete ? i.naturalWidth : 0; })()`;
+
+/** Board #252: revision 4 shows fresh.png at 10 px; the picture changes behind the door (20 px, no publish); the
+ * header's refresh control is pressed; the frame must then show the 20 px picture. */
+async function runRefresh(page, base) {
+  await page.goto(`${base}/project/?first=4&fresh=1`);
+  const why = [];
+  const first = await page.until(`${FRESH} === 10 ? 10 : null`, 'revision 4 with the first picture').catch(() => page.evaluate(FRESH));
+  if (first !== 10) why.push(`the first picture is ${first} px wide, not 10`);
+  await page.evaluate("fetch('/fixture/fresh-bump').then(() => true)");
+  const pressed = await page.evaluate("(() => { const b = document.querySelector('.pp-head button'); if (!b) return false; b.click(); return true; })()");
+  if (!pressed) why.push('the page has no refresh control in its header');
+  const after = await page.until(`${FRESH} === 20 ? 20 : null`, 'the changed picture').catch(() => page.evaluate(FRESH));
+  if (after !== 20) why.push(`after the refresh the picture is ${after} px wide: the changed file was not fetched again`);
+  return { seen: { first, after }, why };
+}
+
 async function runStep(page, base, layout, step, release) {
   if (step.startsWith('app-')) return runScheme(page, base, step);
+  if (step === 'refresh-fresh') return runRefresh(page, base);
   await page.goto(`${base}/project/${step === 'first-load-held' ? '?first=2' : ''}`);
   if (step === 'adopted-held') {
     await page.until(`((s) => s?.title === 'p1' && Math.abs(s.frameH - s.docH) <= ${TOLERANCE})(${READ}) && document.querySelector('iframe.page-frame').contentDocument.getElementById('ok').complete`, 'revision 1 loaded at its height');

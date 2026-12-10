@@ -163,8 +163,22 @@ async function release(ms = 10_000) {
   for (const send of heldReplies.splice(0)) send();
   return n;
 }
+// Board #252: fresh.png changes behind the door when the page asks /fixture/fresh-bump, answered as the real
+// scope door answers (ETag, a Last-Modified a day old, NO Cache-Control), under any cap /dl/s/<n>/pp/: the
+// refresh case's fixture mints a new cap per load, as the server does.
+let freshVersion = 1;
+const FRESH = { 1: png(10, 10, [200, 40, 40]), 2: png(20, 20, [40, 200, 40]) };
+const DAY_OLD = new Date(Date.now() - 86_400_000).toUTCString();
 function serveDoor(req, res) {
   const path = new URL(req.url, 'http://fixture').pathname;
+  if (path === '/fixture/fresh-bump') { freshVersion = 2; res.writeHead(204).end(); return true; }
+  const fresh = /^\/dl\/s\/\d+\/pp\/fresh\.png$/u.test(path);
+  if (fresh) {
+    const body = FRESH[freshVersion];
+    res.writeHead(200, { 'Content-Type': 'image/png', 'Content-Length': body.length, ETag: `"fresh-${freshVersion}"`, 'Last-Modified': DAY_OLD });
+    res.end(body);
+    return true;
+  }
   if (!path.startsWith('/dl/s/9999999999/pp/')) return false;
   const name = path.slice('/dl/s/9999999999/pp/'.length);
   const send = () => { res.writeHead(200, { 'Content-Type': 'image/png', 'Content-Length': PICTURE.length }); res.end(PICTURE); };

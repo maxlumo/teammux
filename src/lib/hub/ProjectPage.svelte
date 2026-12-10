@@ -20,6 +20,7 @@
   import { resolvePathRef } from '../core/path-links.ts';
   import { agoShort } from './hub.ts';
   import ConfirmDialog from '../ui/ConfirmDialog.svelte';
+  import CommandButton from '../ui/CommandButton.svelte';
   import { preparePreviewHere, routePreviewHref, watchPreviewLinks, type PreviewLinks, type PreviewScope } from '../files/file-preview.ts';
   import { capExpiry, contentHeight, controlsOf, decide, editedFields, fieldSnapshot, inProgress, markPicture, markPictures, namesOf, pageSheet, snapshotOf, staleness, writeSnapshot, type FieldSnapshot, type PageHead } from './project-page.ts';
   import { assemble, formFields, formLines } from './page-actions.ts';
@@ -108,7 +109,8 @@
   // api (another owner, #335) or the section's end bumps it, and an answer of
   // an older one is dropped (AC7).
   let gen = 0;
-  let loading = false;
+  // $state (board #252): the header's refresh control shows it as its pending state.
+  let loading = $state(false);
   let failedAt = 0;
   let keepScroll: { el: Element; top: number } | null = null;
   let restoring: import('./page-fields.ts').FieldRecord | null = null;
@@ -139,11 +141,13 @@
     return null;
   }
 
-  /** `confirmed`: the person's own Refresh (after the discard confirm when
-   * fields were edited); otherwise an adoption, which re-reads the document
-   * when its answer arrives and keeps the page if it became busy meanwhile
-   * (validator F2): the newer revision then stays offered. */
-  async function load(confirmed = false) {
+  /** What a load is for (board #252, the reviewer's P1 on dfebb159), and so what keeps the page at its answer:
+   * 'adopt', the page's own adoption, keeps it when busy (an edited field OR media playing; validator F2), and the
+   * newer revision stays offered; 'press', the person's refresh on an untouched page, keeps it only when a field
+   * was edited meanwhile (ruling 252-2), never for playing media, which the person chose to leave; 'confirmed',
+   * after the discard question's yes, keeps nothing. */
+  async function load(intent: 'adopt' | 'press' | 'confirmed' = 'adopt') {
+    const confirmed = intent === 'confirmed';
     if (loading) return;
     loading = true;
     const mine = ++gen;
@@ -175,7 +179,7 @@
         if (mine !== gen) return;
       }
       failed = '';
-      if (doc && !confirmed && busyNow()) return;
+      if (doc && (intent === 'adopt' ? busyNow() : intent === 'press' && editedNow())) return;
       if (confirmed) { pageFields.delete(fieldsKey()); replaced = false; }
       if (!r || !prepared) { doc = null; srcdoc = null; return; }
       const scroller = frameEl ? scrollParent(frameEl) : null;
@@ -442,17 +446,25 @@
 
   const standing = $derived(doc && head ? staleness(doc, head, now) : 'current');
   /** #112 (F1, S1): Refresh and its Discard are the person's newer intent: a pending action
-   * and a standing confirm go with them. */
+   * and a standing confirm go with them. Board #252: the ONE function of both entries, the header's control and
+   * the newer-page line's button. A press on an UNTOUCHED page is not a confirmation (ruling 252-2): the load runs
+   * as a 'press': a field typed while the gateway and the preparation answer keeps the page, playing media does not
+   * (the reviewer's P1); only the discard question's yes is 'confirmed'. */
   function refresh() {
     acts.retire(); pendingAct = null; closeProposal();
     if (editedNow()) confirming = true;
-    else void load(true);
+    else void load('press');
   }
 </script>
 
 {#if doc && srcdoc != null}
   <section class="page-sec" aria-label={t('dashPage')}>
-    <h2 class="menu-heading">{t('dashPage')} · {t('dashPageBy').replace('{name}', shown(doc.by))} · {agoShort(doc.at, now)}</h2>
+    <div class="pp-head">
+      <h2 class="menu-heading">{t('dashPage')} · {t('dashPageBy').replace('{name}', shown(doc.by))} · {agoShort(doc.at, now)}</h2>
+      <!-- Board #252: loads the newest revision again, so the document and every file it references are fetched
+           anew (a load mints a new cap, so new URLs). -->
+      <CommandButton variant="icon" icon="refresh" label={t('dashPageRefresh')} pending={loading} onclick={refresh} />
+    </div>
     {#if standing !== 'current'}
       <div class="page-line" role="status">
         <span class="page-meta">{standing === 'newer' && head ? t('dashPageNewer').replace('{name}', shown(head.by)) : t('dashPageOutdated')}</span>
@@ -482,12 +494,13 @@
 <ConfirmDialog open={confirming} danger={false} {compact}
   title={t('confirmDiscardTitle')} note={t('dashPageDiscardNote')}
   confirmLabel={t('confirmDiscard')} cancelLabel={t('configKeepEditing')}
-  onconfirm={() => { confirming = false; acts.retire(); pendingAct = null; closeProposal(); void load(true); }}
+  onconfirm={() => { confirming = false; acts.retire(); pendingAct = null; closeProposal(); void load('confirmed'); }}
   oncancel={() => { confirming = false; }} />
 
 <style>
   .page-sec { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
-  .page-sec > h2 { margin: 0; padding-left: 0; }
+  .pp-head { display: flex; align-items: center; gap: calc(var(--ui-gap) * 2); min-width: 0; }
+  .pp-head > h2 { margin: 0; padding-left: 0; flex: 1 1 auto; min-width: 0; }
   /* The Dashboard's own meta line and text button (.dash-meta, .dash-more), the same declarations. */
   .page-line { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
   .page-meta { font: 400 var(--fs-meta)/1.4 var(--font-ui); color: var(--text2); min-width: 0; }

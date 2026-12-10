@@ -597,6 +597,23 @@ wiring only.
   before that await is used after it unread: the page-actions capability
   (`actionsOn`, which a reconnect or a door may change) is compared after it,
   and the page prepared again while it differs (note 30 on #249).
+- **Refresh** (board #252; the owner, 2026-12-10 13:39). The header carries ONE refresh control,
+  `ui/CommandButton` `variant="icon"` `icon="refresh"` (its pending state, the turning glyph, while a load runs;
+  disabled then, so no second load starts), labelled with the existing "Refresh" / 「刷新」. It and the
+  newer-page line's button call the one `refresh()`: a pending action and an open proposal go; with a field
+  edited it asks the discard question first (Keep editing leaves everything). A load has three intents
+  (`load(intent)`, the reviewer's P1 on dfebb159): an ADOPTION keeps the page when it is busy (a field edited
+  or media playing) and the newer revision stays offered; a PRESS on an untouched page keeps it only when a field
+  was edited while it answered (ruling 252-2), never for playing media, which the person chose to leave; a
+  CONFIRMED discard keeps nothing. The load reads the newest revision and rebuilds the frame, so the document and every file it
+  references are fetched again: the door sends no `Cache-Control`, so a browser keeps a file under the SAME URL
+  (measured, #252 design note: Chrome 148 asked nothing and showed the old picture), and the refresh works
+  only because `page_load` mints the CURRENT revision's cap from the clock (exp = now + the door's lifetime),
+  so its URLs are new. Pinned by `server::page_rpc::tests::two_loads_of_the_current_revision_a_second_apart_answer_different_scope_urls`.
+  BOUND: a refresh at least one second after the previous load fetches everything again; one within the same
+  second may show what the previous load fetched, so what is shown is at most that old. Each refresh downloads
+  the page's files again in full (new URLs never revalidate), the price of leaving the door as it is. Rows:
+  `ProjectPage.refresh.mount.test.ts`; browser: `desktop-1280/refresh-fresh`.
 - **The app's look** (AC4): `pageSheet` writes the CURRENT computed values of
   `PAGE_TOKENS` (colours, the three font roles, the type steps, two radii)
   and an element sheet that uses only them. A live theme switch rewrites that
