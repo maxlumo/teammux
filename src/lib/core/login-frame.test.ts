@@ -3,13 +3,13 @@ import assert from 'node:assert/strict';
 import { chooseAuth, noisePrologue } from './login-frame.ts';
 
 // Board #235: the vector shared with wire.rs (`the_greeting_and_its_prologue_match_the_shared_vector`):
-// the same frame text gives the same 101 bytes (sha256 computed independently with Python's hashlib).
-test('the prologue of the shared frame is the label and the frame, byte for byte', async () => {
+// the same frame text gives the same 101 bytes, compared byte for byte with the label as the contract writes it
+// (board #251: the bytes themselves, not a hash literal).
+test('the prologue of the shared frame is the label and the frame, byte for byte', () => {
   const frame = '{"auth":["token"],"e2e":2,"server_nonce":"00112233445566778899aabbccddeeff","version":1}';
   const p = noisePrologue(frame);
   assert.equal(p.length, 101);
-  const sha = Buffer.from(await crypto.subtle.digest('SHA-256', p as BufferSource)).toString('hex');
-  assert.equal(sha, '375a0de6321d8cd6a18b4fa28274d21626f82a501840b702fd4198c41a834109');
+  assert.deepEqual(Buffer.from(p), Buffer.concat([Buffer.from('tmm-noise-v1\0', 'latin1'), Buffer.from(frame, 'utf8')]));
 });
 
 // Ruling 235-2: the five cases (a client offers only a kind the gateway listed) and the version.

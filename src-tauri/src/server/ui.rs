@@ -306,6 +306,14 @@ pub async fn bad_request<S: AsyncWrite + Unpin>(mut stream: S) {
 mod tests {
     use super::*;
 
+    /// A script-src source for `body`, made here with sha2 and base64 called directly (board #251: no
+    /// hash literal in a test; the expectation is the script's text).
+    fn sha(body: &str) -> String {
+        use base64::Engine;
+        use sha2::{Digest, Sha256};
+        format!("'sha256-{}'", base64::engine::general_purpose::STANDARD.encode(Sha256::digest(body.as_bytes())))
+    }
+
     fn site(tag: &str) -> PathBuf {
         let d = crate::config::test_scratch(&format!("ui-{tag}"));
         let _ = std::fs::remove_dir_all(&d);
@@ -393,7 +401,7 @@ mod tests {
 
     #[test]
     fn the_served_page_carries_the_apps_policy_with_the_hash_of_its_own_inline_script() {
-        // Board #238 (S8). Hashes from `printf '%s' <script> | openssl dgst -sha256 -binary | base64`.
+        // Board #238 (S8). Each hash is made here from the script's text (`sha`, board #251).
         let d = site("csp");
         std::fs::write(d.join("index.html"), "<!doctype html><html><head><script>window.__a = 1;</script><script type=\"module\" src=\"./assets/app-BrQ0bpT6.js\"></script></head></html>").unwrap();
         let src = Source::Dir(d.clone());
@@ -402,7 +410,7 @@ mod tests {
         let apps = apps_policy();
         assert!(apps.contains("script-src 'self' 'wasm-unsafe-eval';"), "the apps allow wasm (S3a): {apps}");
         // ONE text (ruling 238-1 (2)): the served policy is the apps' with the hash in script-src, nothing else.
-        assert_eq!(csp, apps.replace("script-src 'self' 'wasm-unsafe-eval';", "script-src 'self' 'wasm-unsafe-eval' 'sha256-WsK16sNROCcyKzMNWd6Va9Zv73eoaAfFbfR3y9Qpg/w=';"));
+        assert_eq!(csp, apps.replace("script-src 'self' 'wasm-unsafe-eval';", &format!("script-src 'self' 'wasm-unsafe-eval' {};", sha("window.__a = 1;"))));
         // The SPA fallback is the same page with the same policy; an asset has none.
         assert_eq!(respond(&src, "/projects/x", "text/html").3.as_deref(), Some(csp.as_str()));
         assert_eq!(respond(&src, "/assets/app-BrQ0bpT6.js", "*/*").3, None);
@@ -411,10 +419,10 @@ mod tests {
         // A changed script is allowed with no Rust change: the hash is the served file's.
         std::fs::write(d.join("index.html"), "<html><head><SCRIPT>window.__b = 2;</SCRIPT></head></html>").unwrap();
         let csp = respond(&src, "/", "text/html").3.unwrap();
-        assert!(csp.contains("'sha256-8xSTGAr11ZqdSEKPPiTncCI0bN6y/C7S+Mz7zBWLwyw='") && !csp.contains("WsK16"), "{csp}");
+        assert!(csp.contains(&sha("window.__b = 2;")) && !csp.contains(&sha("window.__a = 1;")), "{csp}");
         // The HTML parser reads CRLF as LF, so the hash is of LF text; no inline script, no hash.
         std::fs::write(d.join("index.html"), "<html><head><script>x\r\ny</script></head></html>").unwrap();
-        assert!(respond(&src, "/", "text/html").3.unwrap().contains("'sha256-mrneJXaKwXIjXhGbdjYuzdrTOHj+mneSzd2+RyNvmoc='"));
+        assert!(respond(&src, "/", "text/html").3.unwrap().contains(&sha("x\ny")));
         std::fs::write(d.join("index.html"), "<html><head><script src=\"a.js\"></script></head></html>").unwrap();
         assert_eq!(respond(&src, "/", "text/html").3.unwrap(), apps);
         std::fs::remove_dir_all(&d).ok();
@@ -422,12 +430,12 @@ mod tests {
 
     #[test]
     fn both_script_finders_agree_on_the_one_set_of_vectors() {
-        // Ruling 238-3 (1): csp-vectors.json, also read by csp.mjs's JS row; its hashes are parse5's.
+        // Ruling 238-3 (1): csp-vectors.json, also read by csp.mjs's JS row; its script bodies are parse5's.
         let v: serde_json::Value = serde_json::from_str(include_str!("csp-vectors.json")).unwrap();
         let vectors = v["vectors"].as_array().unwrap();
         assert!(vectors.len() >= 10, "the vectors are read");
         for t in vectors {
-            let want: Vec<String> = t["hashes"].as_array().unwrap().iter().map(|h| h.as_str().unwrap().to_string()).collect();
+            let want: Vec<String> = t["scripts"].as_array().unwrap().iter().map(|b| sha(b.as_str().unwrap())).collect();
             assert_eq!(inline_script_hashes(t["html"].as_str().unwrap().as_bytes()), want, "{}", t["what"]);
         }
     }
@@ -519,13 +527,13 @@ mod tests {
     #[test]
     fn every_html_document_of_the_door_carries_its_own_policy() {
         // Validator's wire controls (#238 note 11): a second HTML page of the UI source, and a script tag
-        // whose quoted attribute holds `>` (hash: `printf '%s' 'var a = 1;' | openssl dgst -sha256 -binary | base64`).
+        // whose quoted attribute holds `>` (its hash made from 'var a = 1;' by `sha`).
         let d = site("html");
         std::fs::write(d.join("help.html"), "<html><head><title>h</title><script data-title=\"a > b\">var a = 1;</script></head></html>").unwrap();
         let src = Source::Dir(d.clone());
         let (s, t, _, csp, _) = respond(&src, "/help.html", "text/html");
         assert_eq!((s, t), (200, "text/html; charset=utf-8"));
-        assert_eq!(csp.as_deref(), Some(apps_policy().replace("script-src 'self' 'wasm-unsafe-eval';", "script-src 'self' 'wasm-unsafe-eval' 'sha256-+dZ6udsWxNVoGfScAq7t5IIF5UJb4F6RhjbN6oe1p4w=';").as_str()));
+        assert_eq!(csp.as_deref(), Some(apps_policy().replace("script-src 'self' 'wasm-unsafe-eval';", &format!("script-src 'self' 'wasm-unsafe-eval' {};", sha("var a = 1;"))).as_str()));
         assert_eq!(respond(&src, "/help.html", "*/*").3, csp, "by its type, not by how it was asked");
         std::fs::remove_dir_all(&d).ok();
     }
@@ -549,10 +557,10 @@ mod tests {
             }
         };
         let page = wire("/", false).await.expect("the page carries the policy on the wire");
-        assert!(page.contains("'sha256-WsK16sNROCcyKzMNWd6Va9Zv73eoaAfFbfR3y9Qpg/w='"), "{page}");
+        assert!(page.contains(&sha("window.__a = 1;")), "{page}");
         assert_eq!(wire("/", true).await.as_deref(), Some(page.as_str()), "HEAD has the same header");
         assert_eq!(wire("/projects/x", false).await.as_deref(), Some(page.as_str()), "the fallback");
-        assert!(wire("/help.html", false).await.unwrap().contains("'sha256-+dZ6udsWxNVoGfScAq7t5IIF5UJb4F6RhjbN6oe1p4w='"));
+        assert!(wire("/help.html", false).await.unwrap().contains(&sha("var a = 1;")));
         assert_eq!(wire("/assets/app-BrQ0bpT6.js", false).await, None, "an asset has none");
         std::fs::remove_dir_all(&d).ok();
     }

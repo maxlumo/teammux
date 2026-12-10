@@ -474,8 +474,9 @@ mod tests {
     }
 
     /// Board #235: the frame and its prologue. The vector is shared with the client
-    /// (connection.ts `noisePrologue`): the same frame gives the same 101 bytes on both sides
-    /// (sha256 computed independently with Python's hashlib).
+    /// (connection.ts `noisePrologue`): the same frame gives the same 101 bytes on both sides,
+    /// compared byte for byte with the label as the contract writes it (board #251: the bytes
+    /// themselves, not a hash literal).
     #[test]
     fn the_greeting_and_its_prologue_match_the_shared_vector() {
         let nonce: [u8; 16] = hex::decode("00112233445566778899aabbccddeeff").unwrap().try_into().unwrap();
@@ -483,8 +484,7 @@ mod tests {
         assert_eq!(frame, r#"{"auth":["token"],"e2e":2,"server_nonce":"00112233445566778899aabbccddeeff","version":1}"#);
         let p = noise_prologue(&frame);
         assert_eq!(p.len(), 101);
-        use sha2::Digest;
-        assert_eq!(hex::encode(sha2::Sha256::digest(&p)), "375a0de6321d8cd6a18b4fa28274d21626f82a501840b702fd4198c41a834109");
+        assert_eq!(p, [b"tmm-noise-v1\0".as_slice(), frame.as_bytes()].concat());
         assert!(!frame.contains("machine") && !frame.contains("noise_static") && !frame.contains("key"), "no machine id, no gateway key");
     }
 

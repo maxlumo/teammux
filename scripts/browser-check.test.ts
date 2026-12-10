@@ -3,6 +3,7 @@
 // without docker, the on-demand round-2 control refuses when its lines moved, and the matrix is the
 // eight named cases. The browser cases themselves run only through `pnpm run test:browser`.
 import { test } from 'node:test';
+import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -11,6 +12,9 @@ import { DEFAULT_DIR, DIR_ENV, IMAGE, KEY, prepare, round2Placement, setsRoot } 
 import { CASES, establish, judge, runCases } from './browser/agents-save.mjs';
 import { launch } from './browser/cdp.mjs';
 import { RECEIPT, Refusal } from './mac-check.mjs';
+
+/** A script-src source for `body`, made with node:crypto called directly (board #251: the expectation is the text). */
+const sha = (body: string) => `'sha256-${createHash('sha256').update(body).digest('base64')}'`;
 
 test('the sets live on the NVMe by default, and the override must be a plain absolute path', () => {
   assert.equal(setsRoot({ env: {} }), '/opt/dlami/nvme/work/teammux/browser');
@@ -174,9 +178,9 @@ test('the build step refuses outside the runner before any write, and takes no p
 test('the CSP cases: enforced at 1280, enforced with a changed inline script at 390, and a control with no policy (board #238)', async () => {
   const { CSP_CASES, servedPolicy, appsPolicy } = await import('./browser/csp.mjs');
   assert.deepEqual(CSP_CASES.map((c: { id: string }) => c.id), ['desktop-1280/enforced', 'phone-390/enforced-changed-script', 'desktop-1280/control-no-policy']);
-  // The rig's policy follows ui.rs's rule (hash from `printf '%s' 'window.__a = 1;' | openssl dgst -sha256 -binary | base64`).
+  // The rig's policy follows ui.rs's rule; the hash is made here from the script's text (board #251).
   assert.equal(servedPolicy('<head><script>window.__a = 1;</script><script type="module" src="./a.js"></script>'),
-    appsPolicy().replace("script-src 'self' 'wasm-unsafe-eval';", "script-src 'self' 'wasm-unsafe-eval' 'sha256-WsK16sNROCcyKzMNWd6Va9Zv73eoaAfFbfR3y9Qpg/w=';"));
+    appsPolicy().replace("script-src 'self' 'wasm-unsafe-eval';", `script-src 'self' 'wasm-unsafe-eval' ${sha('window.__a = 1;')};`));
   assert.equal(servedPolicy('<head></head>'), appsPolicy());
 });
 
@@ -191,12 +195,11 @@ test('the rig\u2019s script finder reads the ONE set of vectors ui.rs reads (rul
   const { scriptHashes } = await import('./browser/csp.mjs');
   const { vectors } = JSON.parse(readFileSync(new URL('../src-tauri/src/server/csp-vectors.json', import.meta.url), 'utf8'));
   assert.ok(vectors.length >= 10);
-  for (const v of vectors) assert.deepEqual(scriptHashes(v.html), v.hashes, v.what);
+  for (const v of vectors) assert.deepEqual(scriptHashes(v.html), v.scripts.map(sha), v.what);
 });
 
 test('the product\u2019s own index.html is judged by parse5, the standard\u2019s parser (ruling 238-2 (1), 238-3 (1))', async () => {
   const { inlineScripts, scriptHashes } = await import('./browser/csp.mjs');
-  const { createHash } = await import('node:crypto');
   // The source, and the BUILT file when this checkout has one (Vite keeps a classic inline script verbatim).
   for (const file of ['../index.html', '../dist/index.html']) {
     const url = new URL(file, import.meta.url);

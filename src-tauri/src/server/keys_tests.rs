@@ -19,16 +19,19 @@ fn mode(p: &Path) -> u32 {
     std::fs::metadata(p).unwrap().permissions().mode() & 0o777
 }
 
-const K1: &str = "1111111111111111111111111111111111111111111111111111111111111111";
-const S2: &str = "2222222222222222222222222222222222222222222222222222222222222222";
+/// The hex text `maker()`'s first two keys are written as: K = 32 × 0x11, S = 32 × 0x22, made from
+/// their byte (board #251: no long literal in a test).
+fn k1() -> String { "11".repeat(32) }
+fn s2() -> String { "22".repeat(32) }
 
 /// A first start with no config.toml: exactly the two keys, 0600; the next start reads them.
 #[test]
 fn a_first_start_writes_the_two_keys_and_the_next_reads_them() {
+    let (k1, s2) = (k1(), s2());
     let p = dir("fresh").join("config.toml");
     let (keys, how) = load_or_create_at(&p, &mut maker()).unwrap();
     assert!(matches!(how, Origin::Created));
-    assert_eq!(std::fs::read_to_string(&p).unwrap(), format!("url_signing_key = \"{K1}\"\nnoise_static_key = \"{S2}\"\n"));
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), format!("url_signing_key = \"{k1}\"\nnoise_static_key = \"{s2}\"\n"));
     assert_eq!(mode(&p), 0o600);
     assert_eq!(keys.url, [0x11; 32]);
     assert_eq!(keys.noise, [0x22; 32]);
@@ -42,33 +45,36 @@ fn a_first_start_writes_the_two_keys_and_the_next_reads_them() {
 /// TOP-LEVEL keys before the table, and every other byte is as it was (ruling 234-1 (3)).
 #[test]
 fn a_persons_file_gains_the_two_keys_and_nothing_else() {
+    let (k1, s2) = (k1(), s2());
     let p = dir("person").join("config.toml");
     let before = "# my gateway\nport   = 9899 # the usual\nhost = \"0.0.0.0\"\ntoken = \"t-1\"\n\n# a table of my own\n[extra]\nnote = \"keep me\"\n";
     std::fs::write(&p, before).unwrap();
     load_or_create_at(&p, &mut maker()).unwrap();
     let after = std::fs::read_to_string(&p).unwrap();
-    let expected = format!("# my gateway\nport   = 9899 # the usual\nhost = \"0.0.0.0\"\ntoken = \"t-1\"\nurl_signing_key = \"{K1}\"\nnoise_static_key = \"{S2}\"\n\n# a table of my own\n[extra]\nnote = \"keep me\"\n");
+    let expected = format!("# my gateway\nport   = 9899 # the usual\nhost = \"0.0.0.0\"\ntoken = \"t-1\"\nurl_signing_key = \"{k1}\"\nnoise_static_key = \"{s2}\"\n\n# a table of my own\n[extra]\nnote = \"keep me\"\n");
     assert_eq!(after, expected);
     let root: toml::Table = after.parse().unwrap();
-    assert_eq!(root.get("url_signing_key").and_then(|v| v.as_str()), Some(K1), "top-level, not inside [extra]");
-    assert_eq!(root.get("noise_static_key").and_then(|v| v.as_str()), Some(S2));
+    assert_eq!(root.get("url_signing_key").and_then(|v| v.as_str()), Some(k1.as_str()), "top-level, not inside [extra]");
+    assert_eq!(root.get("noise_static_key").and_then(|v| v.as_str()), Some(s2.as_str()));
     assert_eq!(crate::config::validate_file(&after), Ok(()));
 }
 
 /// One key already there (a person's): kept; only the other is made.
 #[test]
 fn only_the_missing_key_is_made() {
+    let k1 = k1();
     let p = dir("half").join("config.toml");
     std::fs::write(&p, format!("noise_static_key = \"{}\"\n", "ab".repeat(32))).unwrap();
     let (keys, _) = load_or_create_at(&p, &mut maker()).unwrap();
     assert_eq!(keys.noise, [0xab; 32]);
     assert_eq!(keys.url, [0x11; 32]);
-    assert_eq!(std::fs::read_to_string(&p).unwrap(), format!("noise_static_key = \"{}\"\nurl_signing_key = \"{K1}\"\n", "ab".repeat(32)));
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), format!("noise_static_key = \"{}\"\nurl_signing_key = \"{k1}\"\n", "ab".repeat(32)));
 }
 
 /// A symlinked config.toml is written through its link: the link stays a link.
 #[test]
 fn a_symlinked_config_keeps_its_link() {
+    let (k1, s2) = (k1(), s2());
     let d = dir("link");
     let real = d.join("real.toml");
     std::fs::write(&real, "port = 1\n").unwrap();
@@ -76,7 +82,7 @@ fn a_symlinked_config_keeps_its_link() {
     std::os::unix::fs::symlink(&real, &p).unwrap();
     load_or_create_at(&p, &mut maker()).unwrap();
     assert!(std::fs::symlink_metadata(&p).unwrap().file_type().is_symlink(), "still a link");
-    assert_eq!(std::fs::read_to_string(&real).unwrap(), format!("port = 1\nurl_signing_key = \"{K1}\"\nnoise_static_key = \"{S2}\"\n"));
+    assert_eq!(std::fs::read_to_string(&real).unwrap(), format!("port = 1\nurl_signing_key = \"{k1}\"\nnoise_static_key = \"{s2}\"\n"));
     assert!(persisted_at(&p));
 }
 
@@ -116,22 +122,37 @@ fn two_racing_starts_end_with_the_same_keys() {
 /// `rotate-key`: a new S, K and every other byte kept.
 #[test]
 fn rotate_key_replaces_s_only() {
+    let k1 = k1();
     let p = dir("rotate").join("config.toml");
     std::fs::write(&p, "# mine\nport = 2\n").unwrap();
     load_or_create_at(&p, &mut maker()).unwrap();
     rotate_static_at(&p, &mut || [0x77; 32]).unwrap();
-    assert_eq!(std::fs::read_to_string(&p).unwrap(), format!("# mine\nport = 2\nurl_signing_key = \"{K1}\"\nnoise_static_key = \"{}\"\n", "77".repeat(32)));
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), format!("# mine\nport = 2\nurl_signing_key = \"{k1}\"\nnoise_static_key = \"{}\"\n", "77".repeat(32)));
     assert_eq!(mode(&p), 0o600);
 }
 
-/// The door subkeys: HMAC-SHA256(K, label), each door its own (expected values computed
-/// independently with Python's hmac for K = 32 × 0x01).
+/// HMAC-SHA256 written out from RFC 2104 § 2 over sha2's digest alone: an implementation independent
+/// of the `hmac` crate the product uses (board #251: the expectation is made at run time, never by the
+/// function under test). A key of at most 64 bytes is zero-padded to the block.
+fn rfc2104_hmac_sha256(key: &[u8], msg: &[u8]) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    assert!(key.len() <= 64);
+    let mut k = [0u8; 64];
+    k[..key.len()].copy_from_slice(key);
+    let inner = Sha256::new().chain_update(k.map(|b| b ^ 0x36)).chain_update(msg).finalize();
+    Sha256::new().chain_update(k.map(|b| b ^ 0x5c)).chain_update(inner).finalize().into()
+}
+
+/// The door subkeys: HMAC-SHA256(K, label), each door its own label, for K = 32 × 0x01; the labels as
+/// the contract names them (websocket-rpc.md § The door keys).
 #[test]
 fn each_door_has_its_own_labelled_subkey() {
     let d = DoorKeys::from_key(&[1; 32]);
-    assert_eq!(hex::encode(d.dl), "0f2634a6c9a5308c55bf8555e17f13b5af33891077087336ee2595ab2ccf6007");
-    assert_eq!(hex::encode(d.upload), "436ffaee7bc68f7c9ea2e580edb024491658c40b179033332762b561ad2c8bb1");
-    assert_eq!(hex::encode(d.scope), "94c2429e4899448f98a4525b8acd318dd19d3813b4574efc13e888d08ee6b7fe");
+    assert_eq!(d.dl, rfc2104_hmac_sha256(&[1; 32], b"tmm-dl-v1"));
+    assert_eq!(d.upload, rfc2104_hmac_sha256(&[1; 32], b"tmm-upload-v1"));
+    assert_eq!(d.scope, rfc2104_hmac_sha256(&[1; 32], b"tmm-dl-scope-v1"));
+    // The written-out HMAC itself, against RFC 4231's test case 2 (key "Jefe"), its output's first bytes.
+    assert_eq!(rfc2104_hmac_sha256(b"Jefe", b"what do ya want for nothing?")[..4], [0x5b, 0xdc, 0xc1, 0x46]);
     let keys = ServerKeys { url: [1; 32], noise: [2; 32] }.doors();
     assert_eq!((keys.dl, keys.upload, keys.scope), (d.dl, d.upload, d.scope));
 }
@@ -194,12 +215,13 @@ fn the_config_json_carries_no_key() {
 /// `persisted()` is "the state is file".
 #[test]
 fn the_keys_state_is_what_this_process_runs_on() {
+    let (k1, s2) = (k1(), s2());
     let p = dir("running").join("config.toml");
     std::fs::write(&p, "url_signing_key = \"short\"\n").unwrap();
     let (_k, how) = start_at(&p, &mut maker());
     assert!(matches!(how, Origin::Memory(_)));
     assert!(running_state() == Some(State::ThisStart));
-    std::fs::write(&p, format!("url_signing_key = \"{K1}\"\nnoise_static_key = \"{S2}\"\n")).unwrap();
+    std::fs::write(&p, format!("url_signing_key = \"{k1}\"\nnoise_static_key = \"{s2}\"\n")).unwrap();
     assert!(running_state() == Some(State::ThisStart), "a repair on disk changes nothing this process runs on");
     assert!(!persisted());
     // A start on the file's keys.
@@ -239,9 +261,10 @@ fn the_login_answers_carry_only_the_keys_word() {
 /// to now, never a path pinned at start.
 #[test]
 fn a_retargeted_config_link_reads_changed() {
+    let (k1, s2) = (k1(), s2());
     let d = dir("retarget");
     let (a, b, p) = (d.join("a.toml"), d.join("b.toml"), d.join("config.toml"));
-    std::fs::write(&a, format!("url_signing_key = \"{K1}\"\nnoise_static_key = \"{S2}\"\n")).unwrap();
+    std::fs::write(&a, format!("url_signing_key = \"{k1}\"\nnoise_static_key = \"{s2}\"\n")).unwrap();
     std::fs::write(&b, format!("url_signing_key = \"{}\"\nnoise_static_key = \"{}\"\n", "ab".repeat(32), "cd".repeat(32))).unwrap();
     std::os::unix::fs::symlink(&a, &p).unwrap();
     start_at(&p, &mut || panic!("no key is made"));

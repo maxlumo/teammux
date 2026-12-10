@@ -16,27 +16,16 @@ use crate::agent_notifications::AgentNotificationHub;
 
 // ── The published vectors (ruling 236-2 (f)) ─────────────────────────────────────────────────
 
-const VECTORS: &str = include_str!("noise-vectors.txt");
-
-/// The header's `# key: value` lines and the vectors' text after it.
-fn vectors_file() -> (HashMap<String, String>, Vec<(String, usize, usize)>, &'static str) {
-    let mut head = HashMap::new();
-    let mut spans = Vec::new();
-    let mut body = VECTORS;
-    while let Some(line) = body.strip_prefix("# ") {
-        let (l, rest) = line.split_once('\n').unwrap();
-        if let Some(span) = l.strip_prefix("span ") {
-            let p: Vec<&str> = span.split(' ').collect();
-            spans.push((p[0].to_string(), p[1].parse().unwrap(), p[2].parse().unwrap()));
-        } else if let Some((k, v)) = l.split_once(": ") {
-            head.insert(k.to_string(), v.to_string());
-        }
-        body = rest;
-    }
-    (head, spans, body)
-}
-
-/// The published file, from the cargo registry this very build compiled snow 0.10.3 from.
+/// The published file, read at test time (board #251: no committed copy, no hash literal).
+/// NAMED LIMIT (rulings 251-1 (1), 251-2 (3)): the file is found through the RUN's `CARGO_HOME`
+/// (else `~/.cargo`), as the first `registry/src/*/snow-0.10.3/tests/vectors/cacophony.txt`, not
+/// through the path the compiler built snow from; the isolated runner and the gates use one
+/// registry for both, so there they are the same unpacked crate. Its bytes are not pinned: they are
+/// as trustworthy as the snow code under test (cargo checks the crate's archive against Cargo.lock's
+/// checksum once, when it unpacks it, not the unpacked directory afterwards). What the row DOES pin
+/// is each vector's exact shape (`decode_vector`) and that every message in it was run, so a
+/// stripped, emptied or malformed vector fails naming its protocol and field. NAMED LIMIT (ruling
+/// 251-4): a member duplicated in the file's JSON is read as serde_json reads it (the last wins).
 fn published_file() -> Vec<u8> {
     let home = std::env::var("CARGO_HOME").map(std::path::PathBuf::from).unwrap_or_else(|_| std::path::PathBuf::from(std::env::var("HOME").unwrap()).join(".cargo"));
     let src = home.join("registry/src");
@@ -49,71 +38,152 @@ fn published_file() -> Vec<u8> {
     panic!("snow 0.10.3's tests/vectors/cacophony.txt is not under {}: the vectors cannot be checked against it", src.display());
 }
 
-#[test]
-fn the_vectors_are_the_published_files_bytes_and_name_their_source() {
-    use sha2::Digest;
-    let (head, spans, body) = vectors_file();
-    assert!(head["source"].starts_with("the crate snow 0.10.3 on crates.io, file tests/vectors/cacophony.txt"), "{head:?}");
-    assert!(head["licence"].contains("Apache-2.0 OR MIT"), "{head:?}");
-    let file = published_file();
-    assert_eq!(hex::encode(sha2::Sha256::digest(&file)), head["file-sha256"], "the published file is the one the header names");
-    let names: Vec<&str> = spans.iter().map(|s| s.0.as_str()).collect();
-    assert_eq!(names, [IK, IKPSK2], "exactly the two suites of ruling 236-3 (b)");
-    let mut at = 0;
-    for (name, start, end) in &spans {
-        let committed = &body.as_bytes()[at..at + (end - start)];
-        assert_eq!(committed, &file[*start..*end], "{name}: the committed bytes are the published range");
-        at += end - start + 1; // and its newline
-    }
-    assert_eq!(at, body.len(), "nothing else in the file");
+/// The two suites of ruling 236-3 (b), each exactly once in the published file, by name.
+fn published_vectors() -> Vec<(String, serde_json::Value)> {
+    let file: serde_json::Value = serde_json::from_slice(&published_file()).expect("cacophony.txt is JSON");
+    let all = file["vectors"].as_array().expect("a vectors list");
+    [IK, IKPSK2].iter().map(|name| {
+        let hits: Vec<&serde_json::Value> = all.iter().filter(|v| v["protocol_name"] == *name).collect();
+        assert_eq!(hits.len(), 1, "{name}: exactly one published vector");
+        (name.to_string(), hits[0].clone())
+    }).collect()
 }
 
-fn hexv(v: &serde_json::Value, k: &str) -> Vec<u8> {
-    hex::decode(v[k].as_str().unwrap_or_else(|| panic!("{k}"))).unwrap()
+/// The published file's shape of each selected vector at snow 0.10.3 (read from it on 2026-12-10,
+/// rulings 251-2 (2), 251-3 (3)): EXACTLY these fields; 6 messages (two handshake, then transport),
+/// each exactly a non-empty payload and ciphertext; every key and the handshake hash 32 bytes; and
+/// for IKpsk2 exactly one psk on each end, 32 bytes. Prologues are 9 bytes.
+const MESSAGES: usize = 6;
+const KEYS: [&str; 6] = ["init_static", "init_ephemeral", "init_remote_static", "resp_static", "resp_ephemeral", "handshake_hash"];
+const PROLOGUES: [&str; 2] = ["init_prologue", "resp_prologue"];
+const PSKS: [&str; 2] = ["init_psks", "resp_psks"];
+
+/// A vector decoded ONCE, every field checked before anything uses it (ruling 251-3 (3)): the
+/// shape check and the handshake read the same values, and a malformed field fails naming the
+/// protocol and the field, never in an unwrap.
+struct Vector { keys: HashMap<&'static str, [u8; 32]>, prologues: HashMap<&'static str, Vec<u8>>, psks: Option<([u8; 32], [u8; 32])>, messages: Vec<(Vec<u8>, Vec<u8>)> }
+
+fn hex_field(name: &str, field: &str, v: &serde_json::Value) -> Result<Vec<u8>, String> {
+    let text = v.as_str().ok_or_else(|| format!("{name}: {field} is not a string"))?;
+    hex::decode(text).map_err(|e| format!("{name}: {field} is not hex ({e})"))
+}
+
+fn key32(name: &str, field: &str, v: &serde_json::Value) -> Result<[u8; 32], String> {
+    let b = hex_field(name, field, v)?;
+    let n = b.len();
+    b.try_into().map_err(|_| format!("{name}: {field} is {n} byte(s), the published vector has 32"))
+}
+
+fn decode_vector(name: &str, v: &serde_json::Value) -> Result<Vector, String> {
+    let with_psk = match name { IK => false, IKPSK2 => true, _ => return Err(format!("{name}: no pinned shape")) };
+    let obj = v.as_object().ok_or_else(|| format!("{name}: the vector is not an object"))?;
+    let mut want: Vec<&str> = ["protocol_name", "messages"].into_iter().chain(KEYS).chain(PROLOGUES).collect();
+    if with_psk { want.extend(PSKS); }
+    for k in obj.keys() {
+        if !want.contains(&k.as_str()) { return Err(format!("{name}: {k} is not a field of the published vector")); }
+    }
+    for k in &want {
+        if !obj.contains_key(*k) { return Err(format!("{name}: {k} is missing")); }
+    }
+    let mut keys = HashMap::new();
+    for k in KEYS { keys.insert(k, key32(name, k, &v[k])?); }
+    let mut prologues = HashMap::new();
+    for k in PROLOGUES {
+        let b = hex_field(name, k, &v[k])?;
+        if b.len() != 9 { return Err(format!("{name}: {k} is {} byte(s), the published vector has 9", b.len())); }
+        prologues.insert(k, b);
+    }
+    let psks = if with_psk {
+        let one = |k: &str| -> Result<[u8; 32], String> {
+            let list = v[k].as_array().ok_or_else(|| format!("{name}: {k} is not a list"))?;
+            if list.len() != 1 { return Err(format!("{name}: {k} holds {} psk(s), the published vector has 1", list.len())); }
+            key32(name, k, &list[0])
+        };
+        Some((one("init_psks")?, one("resp_psks")?))
+    } else { None };
+    let list = v["messages"].as_array().ok_or_else(|| format!("{name}: messages is not a list"))?;
+    if list.len() != MESSAGES { return Err(format!("{name}: {} message(s), the published vector has {MESSAGES}", list.len())); }
+    let mut messages = Vec::new();
+    for (k, m) in list.iter().enumerate() {
+        let fields = m.as_object().map(|o| { let mut f: Vec<&str> = o.keys().map(String::as_str).collect(); f.sort(); f });
+        if fields.as_deref() != Some(&["ciphertext", "payload"][..]) { return Err(format!("{name}: message {k} is not exactly a payload and a ciphertext")); }
+        let (p, c) = (hex_field(name, &format!("message {k} payload"), &m["payload"])?, hex_field(name, &format!("message {k} ciphertext"), &m["ciphertext"])?);
+        if p.is_empty() || c.is_empty() { return Err(format!("{name}: message {k} has an empty payload or ciphertext")); }
+        messages.push((p, c));
+    }
+    Ok(Vector { keys, prologues, psks, messages })
+}
+
+#[test]
+fn the_vectors_come_from_the_pinned_crate_the_build_compiled() {
+    let toml = include_str!("../../Cargo.toml");
+    assert!(toml.lines().any(|l| l.starts_with("snow = { version = \"=0.10.3\"")), "snow is pinned to the version whose file is read");
+    // This row catches the vector's SHAPE (fields, counts, lengths, hex); a payload or ciphertext of the right
+    // shape but other bytes (one shortened) is caught by the_published_ik_and_ikpsk2_vectors_pass, byte for byte.
+    for (name, v) in published_vectors() {
+        decode_vector(&name, &v).unwrap_or_else(|e| panic!("{e}"));
+    }
+}
+
+/// The decode refuses every malformed vector by protocol and field (validator's controls on #251:
+/// a stripped vector, an extra psk on IK, a 1-byte psk, a non-hex key, an odd-length key; and an
+/// empty payload, a missing field).
+#[test]
+fn a_malformed_vector_fails_its_decode_by_protocol_and_field() {
+    let vs = published_vectors();
+    let (ik, psk2) = (&vs[0].1, &vs[1].1);
+    let refuse = |name: &str, v: serde_json::Value| decode_vector(name, &v).err().unwrap_or_else(|| panic!("{name}: accepted"));
+    let edit = |v: &serde_json::Value, f: &dyn Fn(&mut serde_json::Value)| { let mut c = v.clone(); f(&mut c); c };
+    let some_psk = psk2["resp_psks"].clone();
+    assert_eq!(refuse(IK, edit(ik, &|c| c["messages"].as_array_mut().unwrap().truncate(2))), format!("{IK}: 2 message(s), the published vector has 6"));
+    assert_eq!(refuse(IK, edit(ik, &|c| c["resp_psks"] = some_psk.clone())), format!("{IK}: resp_psks is not a field of the published vector"));
+    assert_eq!(refuse(IKPSK2, edit(psk2, &|c| c["resp_psks"] = serde_json::json!(["00"]))), format!("{IKPSK2}: resp_psks is 1 byte(s), the published vector has 32"));
+    assert_eq!(refuse(IKPSK2, edit(psk2, &|c| c["init_psks"] = serde_json::json!([]))), format!("{IKPSK2}: init_psks holds 0 psk(s), the published vector has 1"));
+    assert!(refuse(IK, edit(ik, &|c| c["resp_static"] = serde_json::json!("zz".repeat(32)))).starts_with(&format!("{IK}: resp_static is not hex")));
+    assert!(refuse(IK, edit(ik, &|c| c["init_static"] = serde_json::json!("a".repeat(65)))).starts_with(&format!("{IK}: init_static is not hex")));
+    assert_eq!(refuse(IK, edit(ik, &|c| c["messages"][3]["payload"] = serde_json::json!(""))), format!("{IK}: message 3 has an empty payload or ciphertext"));
+    assert_eq!(refuse(IK, edit(ik, &|c| { c.as_object_mut().unwrap().remove("handshake_hash"); })), format!("{IK}: handshake_hash is missing"));
 }
 
 /// Both vectors through snow, exactly as the gateway builds its states (fixed ephemerals: the
-/// vectors' own, a test-only door of snow).
+/// vectors' own, a test-only door of snow), with the DECODED values only.
 #[test]
 fn the_published_ik_and_ikpsk2_vectors_pass() {
-    let (_, spans, body) = vectors_file();
-    let mut at = 0;
-    for (name, start, end) in &spans {
-        let v: serde_json::Value = serde_json::from_str(&body[at..at + (end - start)]).unwrap();
-        at += end - start + 1;
-        let (is, ie, irs, ip) = (hexv(&v, "init_static"), hexv(&v, "init_ephemeral"), hexv(&v, "init_remote_static"), hexv(&v, "init_prologue"));
-        let (rs, re, rp) = (hexv(&v, "resp_static"), hexv(&v, "resp_ephemeral"), hexv(&v, "resp_prologue"));
-        let ipsk: Option<[u8; 32]> = v.get("init_psks").map(|p| hex::decode(p[0].as_str().unwrap()).unwrap().try_into().unwrap());
-        let rpsk: Option<[u8; 32]> = v.get("resp_psks").map(|p| hex::decode(p[0].as_str().unwrap()).unwrap().try_into().unwrap());
-        let mut ib = Builder::new(name.parse().unwrap()).local_private_key(&is).unwrap().remote_public_key(&irs).unwrap().prologue(&ip).unwrap().fixed_ephemeral_key_for_testing_only(&ie);
-        let mut rb = Builder::new(name.parse().unwrap()).local_private_key(&rs).unwrap().prologue(&rp).unwrap().fixed_ephemeral_key_for_testing_only(&re);
-        if let (Some(a), Some(b)) = (ipsk.as_ref(), rpsk.as_ref()) {
+    for (name, v) in &published_vectors() {
+        let d = decode_vector(name, v).unwrap_or_else(|e| panic!("{e}"));
+        let k = |f: &str| &d.keys[f];
+        let mut ib = Builder::new(name.parse().unwrap()).local_private_key(k("init_static")).unwrap().remote_public_key(k("init_remote_static")).unwrap().prologue(&d.prologues["init_prologue"]).unwrap().fixed_ephemeral_key_for_testing_only(k("init_ephemeral"));
+        let mut rb = Builder::new(name.parse().unwrap()).local_private_key(k("resp_static")).unwrap().prologue(&d.prologues["resp_prologue"]).unwrap().fixed_ephemeral_key_for_testing_only(k("resp_ephemeral"));
+        if let Some((a, b)) = d.psks.as_ref() {
             ib = ib.psk(2, a).unwrap();
             rb = rb.psk(2, b).unwrap();
         }
         let mut i = ib.build_initiator().unwrap();
         let mut r = rb.build_responder().unwrap();
-        let msgs = v["messages"].as_array().unwrap();
+        let mut ran = 0;
         let mut buf = vec![0u8; 65535];
         let mut out = vec![0u8; 65535];
         // Two handshake messages, then transport, alternating initiator and responder.
-        for (k, m) in msgs.iter().take(2).enumerate() {
-            let (w, rd) = if k % 2 == 0 { (&mut i, &mut r) } else { (&mut r, &mut i) };
-            let n = w.write_message(&hexv(m, "payload"), &mut buf).unwrap();
-            assert_eq!(hex::encode(&buf[..n]), m["ciphertext"].as_str().unwrap(), "{name} message {k}");
-            let p = rd.read_message(&buf[..n], &mut out).unwrap();
-            assert_eq!(out[..p], hexv(m, "payload")[..]);
+        for (n, (payload, cipher)) in d.messages.iter().take(2).enumerate() {
+            let (w, rd) = if n % 2 == 0 { (&mut i, &mut r) } else { (&mut r, &mut i) };
+            let len = w.write_message(payload, &mut buf).unwrap();
+            assert_eq!(&buf[..len], &cipher[..], "{name} message {n}");
+            let p = rd.read_message(&buf[..len], &mut out).unwrap();
+            assert_eq!(&out[..p], &payload[..]);
+            ran += 1;
         }
-        assert_eq!(hex::encode(i.get_handshake_hash()), v["handshake_hash"].as_str().unwrap(), "{name} handshake hash");
+        assert_eq!(i.get_handshake_hash(), &k("handshake_hash")[..], "{name} handshake hash");
         let mut i = i.into_transport_mode().unwrap();
         let mut r = r.into_transport_mode().unwrap();
-        for (k, m) in msgs.iter().enumerate().skip(2) {
-            let (w, rd) = if k % 2 == 0 { (&mut i, &mut r) } else { (&mut r, &mut i) };
-            let n = w.write_message(&hexv(m, "payload"), &mut buf).unwrap();
-            assert_eq!(hex::encode(&buf[..n]), m["ciphertext"].as_str().unwrap(), "{name} message {k}");
-            let p = rd.read_message(&buf[..n], &mut out).unwrap();
-            assert_eq!(out[..p], hexv(m, "payload")[..]);
+        for (n, (payload, cipher)) in d.messages.iter().enumerate().skip(2) {
+            let (w, rd) = if n % 2 == 0 { (&mut i, &mut r) } else { (&mut r, &mut i) };
+            let len = w.write_message(payload, &mut buf).unwrap();
+            assert_eq!(&buf[..len], &cipher[..], "{name} message {n}");
+            let p = rd.read_message(&buf[..len], &mut out).unwrap();
+            assert_eq!(&out[..p], &payload[..]);
+            ran += 1;
         }
+        assert_eq!(ran, MESSAGES, "{name}: {ran} message(s) run through the handshake and the transport, the published vector has {MESSAGES}");
     }
 }
 
