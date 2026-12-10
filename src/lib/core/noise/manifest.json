@@ -1,0 +1,20 @@
+{
+  "note": "board #236: written by pnpm run noise:wasm; checked offline by scripts/noise-wasm.test.ts and by pnpm run noise:wasm -- --check",
+  "image": "rust@sha256:e6f2cff35d0f309acf8433b4f05878ed77092602c5065cc81801177da0bb3a9c",
+  "rustc": "rustc 1.99.1 (58cf8f9c3 2026-10-13)",
+  "wasmBindgen": "wasm-bindgen 0.2.130",
+  "inputs": {
+    "docker/noise-wasm/Dockerfile": "ed4dd1cfa7def88afc6cbddfae6b3cfbd5e74b7d7f4aa9ff8f05c04be98d3625",
+    "crates/noise-wasm/Cargo.toml": "2bb4fc6eda557c051de98b5efa2cff051bc91d3447c24c1fde3dfc66a1a7c3ea",
+    "crates/noise-wasm/Cargo.lock": "155768f99f15a610e8cdc7035d39b110497565f87fb3b3ec1cb6b1ce52b25782",
+    "crates/noise-wasm/src/lib.rs": "6c02562607de350a497615a24d8a5d26c0c81f469bcc2ad03fd9e6d192c98507",
+    "crates/noise-frame/Cargo.toml": "355c59673559e9d1fdf98a2af5ba3a2db9a27296efbc852dd900ffff5c3ea338",
+    "crates/noise-frame/src/lib.rs": "a27d7b85cc887234a74b6f2018a6a7cd4abcab6da192b6706d33b10c46698959"
+  },
+  "outputs": {
+    "noisewasm_bg.wasm": "4bddfeba4016bd1d933b2f0638efc23fe5b71f271249fc3261f8233111f44989",
+    "noisewasm.js": "9b9b490c37e5b800c42dcba7161a3f26103329e63c545ff344f512ae4571d6d2",
+    "noisewasm.d.ts": "1ad871022d7d5e458e35ff4a9941a85a3f0c99b16d83c38eaa23e443f0d6b06e",
+    "noisewasm_bg.wasm.d.ts": "59ecc7618d62ebae6f4c9382a56d7cb82f346c1fc41d8f7821b6e12d3f3c504e"
+  }
+}

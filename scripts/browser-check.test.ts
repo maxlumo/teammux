@@ -168,7 +168,7 @@ test('the build step refuses outside the runner before any write, and takes no p
   assert.ok(!existsSync(join(run, 'aimed')), 'nothing was built where the caller pointed');
   const source = readFileSync(script, 'utf8');
   assert.match(source, /if \(argv\[0\] === 'build'\) return buildStep\(argv\[1\] === 'round2', argv\[2\]\);/u, 'the arguments are the control and which page (board #238), never a path');
-  assert.match(source, /async function buildStep\(control, which\) \{\s*if \(!insideRunner\(\)\) \{[\s\S]*?\}\n\s*const step = which === 'csp' \? buildCsp\(pagesDir\(\)\) : buildPage\(pagesDir\(\), control\);/u, 'the refusal comes first, before Vite is imported; both pages go to pagesDir()');
+  assert.match(source, /async function buildStep\(control, which\) \{\s*if \(!insideRunner\(\)\) \{[\s\S]*?\}\n\s*const step = which === 'csp' \? buildCsp\(pagesDir\(\)\) : which === 'noise' \? buildNoise\(pagesDir\(\)\) : buildPage\(pagesDir\(\), control\);/u, 'the refusal comes first, before Vite is imported; every page goes to pagesDir() (the device-road page too, board #236)');
 });
 
 test('the CSP cases: enforced at 1280, enforced with a changed inline script at 390, and a control with no policy (board #238)', async () => {
@@ -178,6 +178,13 @@ test('the CSP cases: enforced at 1280, enforced with a changed inline script at 
   assert.equal(servedPolicy('<head><script>window.__a = 1;</script><script type="module" src="./a.js"></script>'),
     appsPolicy().replace("script-src 'self' 'wasm-unsafe-eval';", "script-src 'self' 'wasm-unsafe-eval' 'sha256-WsK16sNROCcyKzMNWd6Va9Zv73eoaAfFbfR3y9Qpg/w=';"));
   assert.equal(servedPolicy('<head></head>'), appsPolicy());
+});
+
+test('the device-road cases: the road on a non-secure origin at 390, and a control without wasm-unsafe-eval at 1280 (board #236)', async () => {
+  const { NOISE_CASES } = await import('./browser/noise.mjs');
+  assert.deepEqual(NOISE_CASES.map((c: { id: string }) => c.id), ['phone-390/device-road', 'desktop-1280/control-no-wasm-unsafe-eval']);
+  const { FLAGS } = await import('./browser/cdp.mjs');
+  assert.ok(FLAGS.some(([f]: [string]) => f === '--host-resolver-rules=MAP gateway.lan 127.0.0.1'), 'the non-secure origin is a name mapped to loopback');
 });
 
 test('the rig\u2019s script finder reads the ONE set of vectors ui.rs reads (ruling 238-3 (1))', async () => {

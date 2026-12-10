@@ -34,6 +34,9 @@ RUN pnpm exec vite build
 FROM rust:1-trixie AS rust
 WORKDIR /src
 COPY src-tauri ./src-tauri
+# Every path dependency of src-tauri/Cargo.toml (board #236: the shared Noise framing; a source row
+# in tests/docker_path_deps.rs fails by name when one is missing here).
+COPY crates/noise-frame ./crates/noise-frame
 # `include_str!`s in src/projects/skills.rs reach the bundled skills.
 COPY assets/skills ./assets/skills
 COPY --from=ui /src/dist ./dist

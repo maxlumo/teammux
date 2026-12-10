@@ -205,9 +205,34 @@ first transport message.
   can read. What still protects it: only the product's own script runs in
   the page (§ 3.3, S8); a file copy defeats a non-extractable key anyway
   (§ 3.1); rotation's reuse rule catches a copy used out of turn.
-- **Suite:** `Noise_IK_25519_AESGCM_SHA256` and
-  `Noise_IKpsk2_25519_AESGCM_SHA256` (the minimal build carries AES-GCM
-  only; ChaChaPoly passed the vectors too).
+- **Suite:** `Noise_IK_25519_ChaChaPoly_SHA256` and
+  `Noise_IKpsk2_25519_ChaChaPoly_SHA256` (ruling 236-3 (b); this line said
+  AESGCM while the browser was to use Web Crypto, which has no
+  ChaCha20-Poly1305). MEASURED (#236 note 6): in Chromium 148's WebAssembly,
+  ChaChaPoly seals and opens 103–107 MB/s against AESGCM's 56–62 (AES there is
+  software); natively (EPYC 7R13, AES-NI) the two are close, 290–420 MB/s.
+  The cost against today's Web Crypto AES-GCM (434–1,092 MB/s in the same
+  browser) is accepted for this slice; S4's device check times it on the
+  owner's phone (#240).
+- **Framing** (ruling 236-3 (a)): a Noise message is at most 65,535 bytes and
+  a WebSocket message here up to 80 MB, so one wire payload rides ONE binary
+  WebSocket message as a sequence of `[u16 big-endian length][transport
+  message]`; each transport plaintext is a flag byte (`0x00` more, `0x01`
+  last) and at most 65,518 payload bytes, every chunk but the last full, an
+  empty payload one message holding only `0x01`. A truncated, reordered,
+  altered or extended message fails WHOLE and closes the session. One
+  implementation, `crates/noise-frame`, used by the gateway, `tmm` and the
+  clients' WebAssembly module, no key taken out of the transport. The gateway
+  and `tmm` keep a nonce counter per direction over snow's STATELESS
+  transport (ruling 236-3 (c)); on the gateway the two halves come from ONE
+  constructor that consumes the session state (ruling 236-10). The clients'
+  module uses snow's own STATEFUL transport, which keeps its two nonces
+  itself. Both count one nonce per chunk, in order, so they agree on the wire.
+- **What the shipped module contains** (ruling 236-5 (4)): `Side` in either
+  Noise role, `seal`/`open` (the framing above), `remote_static` and
+  `keypair`. The clients use only the initiator; the responder role and
+  `remote_static` exist for the tests' gateway double, which plays the
+  gateway in node and behind the browser rig's page. Neither holds a secret.
 - **Cost:** 182,097 bytes of wasm (54,488 gzipped) plus 2,981 bytes of glue
   gzipped, beside 5,251,169 bytes of JavaScript today (1,594,330 gzipped);
   measured, § 3.2. A handshake with both ends in wasm: median 1.7 ms.
@@ -397,8 +422,9 @@ road of § 5), never from an unauthenticated frame. The pre-login frame
 to anyone who connects would be a fingerprint (as ruling 222-1 kept the bind
 address to authenticated answers), and "this address now answers as another
 gateway" is already what a failed handshake against the saved `S` means.
-The gateway's machine id travels in its handshake payload (message 2,
-encrypted), so the registry learns it after the proof, as it does today
+The gateway's machine id travels in its login answer, the gateway's first
+transport message after the confirmation (#236: message 2's payload is empty,
+so nothing is said before the device has proved itself), so the registry learns it after the proof, as it does today
 (websocket-client.md), and S2 does not move it. A client whose handshake
 fails against the saved `S` stops after ONE try and says the address now
 answers as another gateway or that gateway's key changed; it does not retry
@@ -428,7 +454,7 @@ secret>` and `sk=<S's public key>` in place of `token=`. The PSK is
 gateway keeps a pending code IN MEMORY only (id → PSK, name, admitted_by,
 expiry), never in state.db (the file that is copied), so a gateway restart
 drops it and the person mints another. The device makes `D` and runs
-`Noise_IKpsk2_25519_AESGCM_SHA256` with `S` pinned from the link; message 1's
+`Noise_IKpsk2_25519_ChaChaPoly_SHA256` with `S` pinned from the link; message 1's
 payload is the code's id (encrypted to `S`, a lookup, nothing that acts); the
 gateway finds the pending code and sets its PSK before it writes message 2;
 the pairing is CONFIRMED by the device's first transport message, and only
@@ -442,8 +468,19 @@ first transport message under the session keys:** not a rotation, not a
 reuse revocation, not the idle clock, not a pairing code's use. The first
 message carries nothing that acts (no rotation announce, no command); its
 payload is at most a lookup key. A first message that is never confirmed
-changes nothing and counts in the existing lockout (5 per minute per
-address) like a failed login. (WireGuard, the pattern's model, adds a
+changes nothing. What counts in the existing lockout (5 per minute per
+address) like a failed login: every refusal at message 1, a confirmation
+that does not open, and a wrong frame in its place; a connection that ENDS
+(closed, or its auth deadline passed) between a valid message 1 and the
+confirmation is NOT counted (ruling 236-9; what counts while a login is pending is an ALLOW-LIST of frames that arrived and were refused, so a stream that ends with no close frame, read by tungstenite 0.26.2 as Protocol(ResetWithoutClosingHandshake), or a TCP reset is an end, ruling 236-13): only the holder of a known key, or
+of a pairing code's id, gets that far, message 1 cannot be replayed on
+another connection (the prologue holds its nonce), so the count limited
+nothing an attacker without a key can do, and it locked out a person's own
+address after five handshakes cut on a bad link. NAMED LIMIT: such a holder
+can make the gateway do handshake work without being counted, each attempt
+bounded by the auth deadline; a pairing message 1 needs only the code's id,
+and a wrong secret is tested only against message 2 (128 random bits, as hard
+off line as on line). (WireGuard, the pattern's model, adds a
 timestamp to that message for the same reason; here confirmation makes the
 replay harmless.)
 
@@ -451,7 +488,8 @@ replay harmless.)
 |---|---|
 | a recorded message 1 replayed (any key, dead or alive) | unchanged; counted in the lockout |
 | message 1 with a revoked or unknown key | refused at once; counted in the lockout |
-| message 1 + 2, the initiator's transport message never arrives | unchanged; counted in the lockout |
+| message 1 + 2, the connection then ends (closed, or the auth deadline) before the initiator's transport message | unchanged; NOT counted (ruling 236-9) |
+| message 1 + 2, then a confirmation that does not open, or a text frame in its place | unchanged; counted in the lockout |
 | a confirmed handshake | the login: the rows below apply |
 
 **Rotation (S5), RFC 9700 § 4.14.2's rules, and the key family** (review

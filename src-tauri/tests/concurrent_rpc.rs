@@ -6,6 +6,10 @@
 //!   - encrypted payloads decrypt cleanly across many concurrent requests
 //!     (i.e. the send-cipher counter never reorders)
 //!
+//! Board #236 (ruling 236-3 (c)): the concurrency rows also run over the DEVICE road (a Noise IK
+//! login against in-memory books, then snow's stateless transport with a counter per half and the
+//! framing of `noise_frame`), so one order per direction is pinned on both roads.
+//!
 //! Notes:
 //!   - We speak the full encrypted handshake (server_nonce → client_nonce +
 //!     HMAC proof → AES-GCM session), so these tests also exercise the
@@ -30,6 +34,7 @@ use tokio::sync::Mutex;
 use tokio_tungstenite::tungstenite::Message;
 
 use tmux_mobile::agent_notifications::AgentNotificationHub;
+use tmux_mobile::server::noise::{Books, DeviceBook, Known, NoiseDoor, PairingBook, IK};
 use tmux_mobile::server::{
     decode_wire_payload, derive_session_keys, handle_connection, ConnContext, AuthTracker, ResizeTracker,
     ResizeTrackerInner, E2E_VERSION,
@@ -56,6 +61,33 @@ fn isolate_config_dir() {
 /// Accepts exactly one connection and then stops (enough for a single
 /// test client).
 async fn spawn_server_once(token: &str) -> SocketAddr {
+    spawn_server_with(token, Arc::new(NoiseDoor::production(&[7; 32]))).await
+}
+
+/// The device road's books for these rows (test code only, ruling 236-2 (d)): one known device.
+struct OneDevice([u8; 32]);
+impl DeviceBook for OneDevice {
+    fn lookup(&self, key: &[u8; 32]) -> Known {
+        if *key == self.0 { Known::Device("dev-rows".into()) } else { Known::Refused }
+    }
+    fn confirmed(&self, _: &str) {}
+}
+struct NoCodes;
+impl PairingBook for NoCodes {
+    fn psk(&self, _: &[u8]) -> Option<[u8; 32]> { None }
+    fn consume(&self, _: &[u8], _: &[u8; 32]) -> Option<String> { None }
+}
+
+/// A server whose door knows one device; its address, the gateway's public `S`, and the device.
+async fn spawn_device_server() -> (SocketAddr, Vec<u8>, snow::Keypair) {
+    let s = snow::Builder::new(IK.parse().unwrap()).generate_keypair().unwrap();
+    let d = snow::Builder::new(IK.parse().unwrap()).generate_keypair().unwrap();
+    let books = Books { devices: Arc::new(OneDevice(d.public.clone().try_into().unwrap())), pairing: Arc::new(NoCodes) };
+    let door = NoiseDoor::with_books(&s.private.clone().try_into().unwrap(), books);
+    (spawn_server_with("unused-token", Arc::new(door)).await, s.public, d)
+}
+
+async fn spawn_server_with(token: &str, noise: Arc<NoiseDoor>) -> SocketAddr {
     isolate_config_dir();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -83,6 +115,7 @@ async fn spawn_server_once(token: &str) -> SocketAddr {
                 endpoint: Arc::new(serde_json::json!({})),
                 trusted_proxies: Arc::new(Default::default()),
                 listen: Arc::new(serde_json::json!({})),
+                noise: noise.clone(),
             };
             tokio::spawn(handle_connection(stream, peer, ctx));
         }
@@ -96,10 +129,13 @@ async fn spawn_server_once(token: &str) -> SocketAddr {
 /// counters.
 struct Client {
     ws: tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<TcpStream>>,
-    send_cipher: Aes256Gcm,
-    send_counter: u64,
-    recv_cipher: Aes256Gcm,
-    recv_counter: u64,
+    road: Road,
+}
+
+/// The session's ciphers: the token login's AES-GCM pair, or the device road's Noise transport.
+enum Road {
+    Aes { send_cipher: Aes256Gcm, send_counter: u64, recv_cipher: Aes256Gcm, recv_counter: u64 },
+    Noise { ts: snow::StatelessTransportState, send_counter: u64, recv_counter: u64 },
 }
 
 fn derive_key(token: &str, server_nonce: &[u8; 16], client_nonce: &[u8; 16]) -> [u8; 32] {
@@ -209,11 +245,44 @@ impl Client {
 
         Self {
             ws,
-            send_cipher: Aes256Gcm::new_from_slice(&send_key).unwrap(),
-            send_counter: 0,
-            recv_cipher,
-            recv_counter: 1, // server already burned counter 0 on the auth response
+            road: Road::Aes {
+                send_cipher: Aes256Gcm::new_from_slice(&send_key).unwrap(),
+                send_counter: 0,
+                recv_cipher,
+                recv_counter: 1, // server already burned counter 0 on the auth response
+            },
         }
+    }
+
+    /// The device road (board #236): IK against the pinned `s` over the greeting's prologue, the
+    /// confirmation, then the sealed login answer.
+    async fn connect_device(addr: SocketAddr, s: &[u8], d: &snow::Keypair) -> Self {
+        let (mut ws, _) = tokio_tungstenite::connect_async(&format!("ws://{}/", addr)).await.expect("ws connect");
+        let greeting = match ws.next().await.unwrap().unwrap() { Message::Text(t) => t.to_string(), m => panic!("{m:?}") };
+        let mut prologue = b"tmm-noise-v1\0".to_vec();
+        prologue.extend_from_slice(greeting.as_bytes());
+        let mut hs = snow::Builder::new(IK.parse().unwrap()).local_private_key(&d.private).unwrap().remote_public_key(s).unwrap().prologue(&prologue).unwrap().build_initiator().unwrap();
+        let mut buf = vec![0u8; 65535];
+        let n = hs.write_message(&[], &mut buf).unwrap();
+        let auth = serde_json::json!({ "id": 1, "method": "auth", "params": { "kind": "device", "noise": hex_encode(&buf[..n]) } });
+        ws.send(Message::Text(auth.to_string().into())).await.unwrap();
+        let m2 = match ws.next().await.unwrap().unwrap() { Message::Text(t) => t.to_string(), m => panic!("{m:?}") };
+        let m2: serde_json::Value = serde_json::from_str(&m2).unwrap();
+        let mut out = vec![0u8; 65535];
+        hs.read_message(&hex_decode(m2["noise"].as_str().expect("message 2")), &mut out).unwrap();
+        let mut c = Self { ws, road: Road::Noise { ts: hs.into_stateless_transport_mode().unwrap(), send_counter: 0, recv_counter: 0 } };
+        let confirmation = c.seal(&[]);
+        c.ws.send(Message::Binary(confirmation.into())).await.unwrap();
+        let resp = c.recv_response().await;
+        assert_eq!(resp["result"]["authenticated"], true, "{resp}");
+        assert_eq!(resp["result"]["device"], "dev-rows");
+        c
+    }
+
+    /// The device road's framed message of `payload`.
+    fn seal(&mut self, payload: &[u8]) -> Vec<u8> {
+        let Road::Noise { ts, send_counter, .. } = &mut self.road else { panic!("the device road only") };
+        noise_frame::seal(payload, |p, out| { let n = *send_counter; *send_counter += 1; ts.write_message(n, p, out) }).unwrap()
     }
 
     async fn send_rpc(&mut self, id: u64, method: &str) {
@@ -223,14 +292,16 @@ impl Client {
     async fn send_rpc_with(&mut self, id: u64, method: &str, params: serde_json::Value) {
         let req = serde_json::json!({"id": id, "method": method, "params": params});
         let json = serde_json::to_string(&req).unwrap();
-        let nonce = make_nonce(self.send_counter);
-        self.send_counter += 1;
-        let ct = self
-            .send_cipher
-            .encrypt(Nonce::from_slice(&nonce), json.as_bytes())
-            .unwrap();
-        let b64 = base64::engine::general_purpose::STANDARD.encode(&ct);
-        self.ws.send(Message::Text(b64.into())).await.unwrap();
+        let frame = match &mut self.road {
+            Road::Aes { send_cipher, send_counter, .. } => {
+                let nonce = make_nonce(*send_counter);
+                *send_counter += 1;
+                let ct = send_cipher.encrypt(Nonce::from_slice(&nonce), json.as_bytes()).unwrap();
+                Message::Text(base64::engine::general_purpose::STANDARD.encode(&ct).into())
+            }
+            Road::Noise { .. } => Message::Binary(self.seal(&tmux_mobile::server::encode_wire_payload(&json)).into()),
+        };
+        self.ws.send(frame).await.unwrap();
     }
 
     async fn recv_response(&mut self) -> serde_json::Value {
@@ -244,12 +315,15 @@ impl Client {
                 other => panic!("unexpected msg: {:?}", other),
             }
         };
-        let nonce = make_nonce(self.recv_counter);
-        self.recv_counter += 1;
-        let wire = self
-            .recv_cipher
-            .decrypt(Nonce::from_slice(&nonce), ct.as_ref())
-            .expect("decrypt rpc resp — counter misalignment?");
+        let wire = match &mut self.road {
+            Road::Aes { recv_cipher, recv_counter, .. } => {
+                let nonce = make_nonce(*recv_counter);
+                *recv_counter += 1;
+                recv_cipher.decrypt(Nonce::from_slice(&nonce), ct.as_ref()).expect("decrypt rpc resp — counter misalignment?")
+            }
+            Road::Noise { ts, recv_counter, .. } => noise_frame::open(&ct, |c, out| { let n = *recv_counter; *recv_counter += 1; ts.read_message(n, c, out) })
+                .expect("open rpc resp — counter misalignment?"),
+        };
         let json = decode_wire_payload(&wire).expect("wire decode");
         serde_json::from_str(&json).expect("json")
     }
@@ -257,14 +331,28 @@ impl Client {
 
 // --- Tests ---
 
+/// A client of the device road on a server of its own.
+async fn device_client() -> Client {
+    let (addr, s, d) = spawn_device_server().await;
+    Client::connect_device(addr, &s, &d).await
+}
+
 #[tokio::test]
 async fn concurrent_pings_decrypt_cleanly() {
+    let addr = spawn_server_once("test-token-1").await;
+    concurrent_pings_decrypt_cleanly_on(Client::connect(addr, "test-token-1").await).await;
+}
+
+#[tokio::test]
+async fn concurrent_pings_decrypt_cleanly_on_the_device_road() {
+    concurrent_pings_decrypt_cleanly_on(device_client().await).await;
+}
+
+async fn concurrent_pings_decrypt_cleanly_on(mut client: Client) {
     // Simulates the main post-refactor risk: many RPCs fired at once must
     // all come back AND must each decrypt — which they can only do if the
     // server's send_cipher counter advances in the same order the client's
     // recv_cipher counter does.
-    let addr = spawn_server_once("test-token-1").await;
-    let mut client = Client::connect(addr, "test-token-1").await;
 
     const N: u64 = 20;
     for i in 1..=N {
@@ -287,13 +375,21 @@ async fn concurrent_pings_decrypt_cleanly() {
 
 #[tokio::test]
 async fn concurrent_pings_do_not_serialize() {
+    let addr = spawn_server_once("test-token-2").await;
+    concurrent_pings_do_not_serialize_on(Client::connect(addr, "test-token-2").await).await;
+}
+
+#[tokio::test]
+async fn concurrent_pings_do_not_serialize_on_the_device_road() {
+    concurrent_pings_do_not_serialize_on(device_client().await).await;
+}
+
+async fn concurrent_pings_do_not_serialize_on(mut client: Client) {
     // If the server were still serial, N pings would take at least N * per-RPC
     // latency. We expect them to overlap — total wall time should be well
     // below the serial-case lower bound. Ping is in-process (no tmux), so
     // per-RPC is microseconds; we can't meaningfully assert speedup. Instead
     // we assert that responses start arriving before we've finished sending.
-    let addr = spawn_server_once("test-token-2").await;
-    let mut client = Client::connect(addr, "test-token-2").await;
 
     const N: u64 = 50;
     let start = Instant::now();
@@ -325,12 +421,20 @@ async fn concurrent_pings_do_not_serialize() {
 
 #[tokio::test]
 async fn responses_may_interleave_but_id_matches() {
+    let addr = spawn_server_once("test-token-3").await;
+    responses_may_interleave_but_id_matches_on(Client::connect(addr, "test-token-3").await).await;
+}
+
+#[tokio::test]
+async fn responses_may_interleave_but_id_matches_on_the_device_road() {
+    responses_may_interleave_but_id_matches_on(device_client().await).await;
+}
+
+async fn responses_may_interleave_but_id_matches_on(mut client: Client) {
     // Since business tasks now run concurrently, response id ordering is not
     // guaranteed. The client MUST match responses by id, not arrival order.
     // Here we verify that every id we sent comes back exactly once, even if
     // not in request order.
-    let addr = spawn_server_once("test-token-3").await;
-    let mut client = Client::connect(addr, "test-token-3").await;
 
     let mut sent: Vec<u64> = (1..=30).collect();
     for &i in &sent {
@@ -372,18 +476,29 @@ async fn client_counter_mismatch_fails_decrypt() {
     // byte + JSON). We only check that GCM authentication keys off the nonce
     // counter — we don't decode the wire payload, so deflate is irrelevant.
     // Correct counter (1) would succeed; wrong counter (99) must fail.
+    let Road::Aes { recv_cipher, recv_counter, .. } = &client.road else { unreachable!("a token client") };
     let wrong_nonce = make_nonce(99);
-    let result = client.recv_cipher.decrypt(Nonce::from_slice(&wrong_nonce), ct.as_ref());
+    let result = recv_cipher.decrypt(Nonce::from_slice(&wrong_nonce), ct.as_ref());
     assert!(result.is_err(), "decrypt with bad counter should fail");
 
     // And the correct counter still works — proves we didn't mangle the ciphertext.
-    let right_nonce = make_nonce(client.recv_counter);
-    let result = client.recv_cipher.decrypt(Nonce::from_slice(&right_nonce), ct.as_ref());
+    let right_nonce = make_nonce(*recv_counter);
+    let result = recv_cipher.decrypt(Nonce::from_slice(&right_nonce), ct.as_ref());
     assert!(result.is_ok(), "decrypt with correct counter should succeed");
 }
 
 #[tokio::test]
 async fn slow_rpc_does_not_block_fast_rpc() {
+    let addr = spawn_server_once("test-token-5").await;
+    slow_rpc_does_not_block_fast_rpc_on(Client::connect(addr, "test-token-5").await).await;
+}
+
+#[tokio::test]
+async fn slow_rpc_does_not_block_fast_rpc_on_the_device_road() {
+    slow_rpc_does_not_block_fast_rpc_on(device_client().await).await;
+}
+
+async fn slow_rpc_does_not_block_fast_rpc_on(mut client: Client) {
     // This is the test that would fail if we reverted to the serial
     // handle_request-and-send loop. We fire one fs_download of a
     // sizable file (so the server blocks on read + base64 for a
@@ -392,14 +507,11 @@ async fn slow_rpc_does_not_block_fast_rpc() {
     // response. With the old serial loop it would arrive after.
     use tokio::io::AsyncWriteExt;
 
-    let addr = spawn_server_once("test-token-5").await;
-    let mut client = Client::connect(addr, "test-token-5").await;
-
     // Create a ~4 MB temp file — big enough that base64 + write takes
     // measurable time, small enough to stay under fs::MAX_READ_SIZE.
     // Inside this process's config dir, so a panic leaves it for the next
     // run's reclaim rather than in the shared temp root.
-    let tmp = std::path::PathBuf::from(std::env::var_os("XDG_CONFIG_HOME").unwrap()).join("slow_rpc_test.bin");
+    let tmp = std::path::PathBuf::from(std::env::var_os("XDG_CONFIG_HOME").unwrap()).join(format!("slow_rpc_test-{}.bin", rand::random::<u64>()));
     {
         let mut f = tokio::fs::File::create(&tmp).await.unwrap();
         let chunk = vec![0u8; 64 * 1024];
@@ -411,21 +523,7 @@ async fn slow_rpc_does_not_block_fast_rpc() {
     let tmp_path = tmp.to_string_lossy().to_string();
 
     // id=1 download, id=2..=5 pings
-    let req = serde_json::json!({"id": 1, "method": "fs_download", "params": {"path": tmp_path}});
-    let json = serde_json::to_string(&req).unwrap();
-    let nonce = make_nonce(client.send_counter);
-    client.send_counter += 1;
-    let ct = client
-        .send_cipher
-        .encrypt(Nonce::from_slice(&nonce), json.as_bytes())
-        .unwrap();
-    client
-        .ws
-        .send(Message::Text(
-            base64::engine::general_purpose::STANDARD.encode(&ct).into(),
-        ))
-        .await
-        .unwrap();
+    client.send_rpc_with(1, "fs_download", serde_json::json!({"path": tmp_path})).await;
 
     for i in 2..=5u64 {
         client.send_rpc(i, "ping").await;

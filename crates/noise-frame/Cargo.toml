@@ -1,0 +1,12 @@
+# Board #236 (ruling 236-3 (a)): how ONE wire payload rides a sequence of Noise transport messages
+# inside one WebSocket message. Shared by the gateway and tmm (src-tauri) and by the clients'
+# WebAssembly module (crates/noise-wasm), so the framing has one implementation. No dependencies:
+# the Noise transport is passed in by the caller (snow's, on both ends).
+[package]
+name = "noise-frame"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[lib]
+path = "src/lib.rs"

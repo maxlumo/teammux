@@ -115,15 +115,18 @@ pub const E2E_VERSION: u64 = 2;
 /// docs/exec-plans/2026-12-08-per-device-login.md § 4 "Negotiation, no downgrade").
 pub const LOGIN_VERSION: u64 = 1;
 
-/// The auth kinds this gateway ACCEPTS, announced as `auth` in the pre-login frame: only what it
-/// accepts today (`device` and `pair` join with the Noise login, board #236).
+/// The auth kinds a gateway ACCEPTS, announced as `auth` in the pre-login frame: only what it
+/// accepts. A production gateway before S3b takes the token only (board #236, ruling 236-2 (d));
+/// a door with books (`noise::NoiseDoor::kinds`) adds `device` and `pair`.
 pub const AUTH_KINDS: &[&str] = &["token"];
+/// The kinds of a gateway whose door has books (board #236).
+pub const DEVICE_AUTH_KINDS: &[&str] = &["token", "device", "pair"];
 
 /// The pre-login frame (board #235): the nonce, the newest E2E handshake, the login version and
 /// the auth kinds. It carries no gateway key and no machine id (plan § 4 "Where S is trusted
 /// from"): the machine id rides only the authenticated answer.
-pub fn greeting(server_nonce: &[u8; 16]) -> String {
-    serde_json::json!({ "server_nonce": bytes_to_hex(server_nonce), "e2e": E2E_VERSION, "version": LOGIN_VERSION, "auth": AUTH_KINDS }).to_string()
+pub fn greeting(server_nonce: &[u8; 16], kinds: &[&str]) -> String {
+    serde_json::json!({ "server_nonce": bytes_to_hex(server_nonce), "e2e": E2E_VERSION, "version": LOGIN_VERSION, "auth": kinds }).to_string()
 }
 
 /// The Noise prologue for a session whose pre-login frame was `frame` (board #235): a label, then
@@ -189,27 +192,92 @@ pub fn derive_session_keys(token: &str, server_nonce: &[u8; 16], client_nonce: &
 /// order) and a send-side (owned by the send task, encrypts outgoing in
 /// strict order). Splitting lets multiple business tasks run in parallel
 /// without fighting over a single cipher's counter.
-pub(super) struct HalfCipher {
-    cipher: Aes256Gcm,
+///
+/// The two directions are two TYPES (ruling 236-6): a `SendHalf` only seals and a `RecvHalf` only
+/// opens, so no code can seal on the receive side. That matters on the device road (board #236),
+/// where both halves hold the ONE snow `StatelessTransportState` with a counter each from 0: a seal
+/// on the receive half would reuse a (key, nonce) of the send stream under ChaCha20-Poly1305. Each
+/// half keeps its OWN counter (ruling 236-3 (c)); a Noise half frames one wire payload as Noise
+/// transport messages (`noise_frame`, ruling 236-3 (a)).
+pub(super) struct SendHalf {
+    road: Road,
     counter: u64,
 }
 
-impl HalfCipher {
-    pub(super) fn new(key: &[u8; 32]) -> Self {
-        Self { cipher: Aes256Gcm::new_from_slice(key).unwrap(), counter: 0 }
+/// The receiving direction; see `SendHalf`.
+pub(super) struct RecvHalf {
+    road: Road,
+    counter: u64,
+}
+
+/// The token login's AES-256-GCM key for one direction, or the device road's Noise session.
+enum Road {
+    Aes(Aes256Gcm),
+    Noise(std::sync::Arc<snow::StatelessTransportState>),
+}
+
+/// The device road's two halves (ruling 236-10): the ONE way to make a Noise half. It CONSUMES the
+/// session state, so no second pair (and no second `SendHalf`, which would reuse the send stream's
+/// nonces) can be made from it, and no half hands the state out again. Each counter starts at 0.
+pub(super) fn noise_pair(ts: snow::StatelessTransportState) -> (RecvHalf, SendHalf) {
+    let ts = std::sync::Arc::new(ts);
+    (RecvHalf { road: Road::Noise(ts.clone()), counter: 0 }, SendHalf { road: Road::Noise(ts), counter: 0 })
+}
+
+fn aes_nonce(counter: u64) -> [u8; 12] {
+    let mut nonce_bytes = [0u8; 12];
+    nonce_bytes[4..].copy_from_slice(&counter.to_be_bytes());
+    nonce_bytes
+}
+
+impl SendHalf {
+    /// The token road's sending half under `key`.
+    pub(super) fn aes(key: &[u8; 32]) -> Self {
+        Self { road: Road::Aes(Aes256Gcm::new_from_slice(key).unwrap()), counter: 0 }
     }
     pub(super) fn encrypt(&mut self, plaintext: &[u8]) -> Vec<u8> {
-        let mut nonce_bytes = [0u8; 12];
-        nonce_bytes[4..].copy_from_slice(&self.counter.to_be_bytes());
-        self.counter += 1;
-        self.cipher.encrypt(Nonce::from_slice(&nonce_bytes), plaintext).unwrap()
+        let n = &mut self.counter;
+        match &self.road {
+            Road::Aes(cipher) => {
+                let nonce = aes_nonce(*n);
+                *n += 1;
+                cipher.encrypt(Nonce::from_slice(&nonce), plaintext).unwrap()
+            }
+            Road::Noise(ts) => noise_frame::seal(plaintext, |p, out| {
+                let k = *n;
+                *n += 1;
+                ts.write_message(k, p, out)
+            })
+            // A chunk is within the Noise limit by construction, and the counter cannot reach 2^64.
+            .expect("a framed chunk is always writable"),
+        }
+    }
+}
+
+impl RecvHalf {
+    /// The token road's receiving half under `key`.
+    pub(super) fn aes(key: &[u8; 32]) -> Self {
+        Self { road: Road::Aes(Aes256Gcm::new_from_slice(key).unwrap()), counter: 0 }
+    }
+    /// The device road's half: it takes binary frames only.
+    pub(super) fn is_noise(&self) -> bool {
+        matches!(self.road, Road::Noise(_))
     }
     pub(super) fn decrypt(&mut self, ciphertext: &[u8]) -> Result<Vec<u8>, String> {
-        let mut nonce_bytes = [0u8; 12];
-        nonce_bytes[4..].copy_from_slice(&self.counter.to_be_bytes());
-        self.counter += 1;
-        self.cipher.decrypt(Nonce::from_slice(&nonce_bytes), ciphertext)
-            .map_err(|_| "decryption failed".to_string())
+        let n = &mut self.counter;
+        match &self.road {
+            Road::Aes(cipher) => {
+                let nonce = aes_nonce(*n);
+                *n += 1;
+                cipher.decrypt(Nonce::from_slice(&nonce), ciphertext).map_err(|_| "decryption failed".to_string())
+            }
+            Road::Noise(ts) => noise_frame::open(ciphertext, |c, out| {
+                let k = *n;
+                *n += 1;
+                ts.read_message(k, c, out)
+            })
+            .map_err(|f| format!("noise message refused: {f:?}")),
+        }
     }
 }
 
@@ -298,12 +366,12 @@ mod tests {
 
     // ─── Full encryption + framing roundtrip ─────────────────────────────
 
-    fn make_paired_ciphers() -> (HalfCipher, HalfCipher) {
+    fn make_paired_ciphers() -> (SendHalf, RecvHalf) {
         // Send half writes, recv half reads — both initialised from the
         // same key. (In production the two sides live on different
         // hosts; for tests we just need any matched pair.)
         let key = [0x42u8; 32];
-        (HalfCipher::new(&key), HalfCipher::new(&key))
+        (SendHalf::aes(&key), RecvHalf::aes(&key))
     }
 
     #[test]
@@ -411,7 +479,7 @@ mod tests {
     #[test]
     fn the_greeting_and_its_prologue_match_the_shared_vector() {
         let nonce: [u8; 16] = hex::decode("00112233445566778899aabbccddeeff").unwrap().try_into().unwrap();
-        let frame = greeting(&nonce);
+        let frame = greeting(&nonce, AUTH_KINDS);
         assert_eq!(frame, r#"{"auth":["token"],"e2e":2,"server_nonce":"00112233445566778899aabbccddeeff","version":1}"#);
         let p = noise_prologue(&frame);
         assert_eq!(p.len(), 101);
@@ -479,19 +547,19 @@ mod tests {
         let (sn, cn) = test_nonces();
         let v1 = derive_key(TEST_TOKEN, &sn, &cn);
         let plaintext = encode_wire_payload(r#"{"id":1,"method":"ping","params":{}}"#);
-        let a = HalfCipher::new(&v1).encrypt(&plaintext);
-        let b = HalfCipher::new(&v1).encrypt(&plaintext);
+        let a = SendHalf::aes(&v1).encrypt(&plaintext);
+        let b = SendHalf::aes(&v1).encrypt(&plaintext);
         assert_eq!(a, b, "v1: same key, same counter, same ciphertext — the leak");
 
         let k = derive_session_keys(TEST_TOKEN, &sn, &cn);
-        let c2s = HalfCipher::new(&k.c2s).encrypt(&plaintext);
-        let s2c = HalfCipher::new(&k.s2c).encrypt(&plaintext);
+        let c2s = SendHalf::aes(&k.c2s).encrypt(&plaintext);
+        let s2c = SendHalf::aes(&k.s2c).encrypt(&plaintext);
         assert_ne!(c2s, s2c, "v2: distinct direction keys");
         // And each direction still round-trips with its own half.
-        assert_eq!(HalfCipher::new(&k.c2s).decrypt(&c2s).unwrap(), plaintext);
-        assert_eq!(HalfCipher::new(&k.s2c).decrypt(&s2c).unwrap(), plaintext);
+        assert_eq!(RecvHalf::aes(&k.c2s).decrypt(&c2s).unwrap(), plaintext);
+        assert_eq!(RecvHalf::aes(&k.s2c).decrypt(&s2c).unwrap(), plaintext);
         // A frame sealed for one direction is rejected by the other.
-        assert!(HalfCipher::new(&k.s2c).decrypt(&c2s).is_err());
+        assert!(RecvHalf::aes(&k.s2c).decrypt(&c2s).is_err());
     }
 }
 

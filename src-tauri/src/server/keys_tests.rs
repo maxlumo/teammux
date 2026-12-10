@@ -228,7 +228,8 @@ fn the_login_answers_carry_only_the_keys_word() {
     let uses: Vec<&str> = conn.match_indices("keys::").map(|(i, _)| &conn[i..i + 48.min(conn.len() - i)]).filter(|u| !u.starts_with("keys::DoorKeys") && !u.starts_with("keys::test_doors")).collect();
     assert_eq!(uses.len(), 1, "one reader, keys_word, beside the door keys' type: {uses:?}");
     assert!(uses[0].starts_with("keys::running_state().map(|s| s.word())"), "{}", uses[0]);
-    assert_eq!(conn.matches("\"keys\":keys_word().await").count() + conn.matches("\"keys\": keys_word().await").count(), 2, "the two login answers");
+    // The token road's two answers (E2E and plain) and the device road's (board #236).
+    assert_eq!(conn.matches("\"keys\":keys_word().await").count() + conn.matches("\"keys\": keys_word().await").count(), 3, "the three login answers");
     let own = std::fs::read_to_string(root.join("server/keys.rs")).unwrap();
     assert!(!own.contains("pub fn fingerprint") && !own.contains("pub(crate) fn fingerprint") && !own.contains("pub held"), "the fingerprint is private");
 }

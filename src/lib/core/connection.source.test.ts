@@ -115,8 +115,10 @@ test('the handshake takes its inputs through ONE door each and decryptMsg has no
   assert.match(params, /cipher: Cipher$/u, 'it takes a Cipher, not a Cipher | null');
   assert.doesNotMatch(whole, /!cipher|TextDecoder|typeof buf === 'string'/u, 'and has no branch that reads the frame as plain text');
   assert.doesNotMatch(src, /decryptMsg\([^)]*\bnull\b/u, 'nobody calls it with null');
-  // The server's nonce reaches hexToBytes only through parseServerNonce (type, hex, length).
-  assert.equal(src.match(/\bhexToBytes\(/gu)?.length, 2, 'hexToBytes: its definition and the one call inside parseServerNonce');
+  // The server's nonce reaches hexToBytes only through parseServerNonce (type, hex, length), and
+  // the device road's message 2 only through parseNoiseAnswer (type, hex, even length; board #236).
+  assert.equal(src.match(/\bhexToBytes\(/gu)?.length, 3, 'hexToBytes: its definition and the one call inside each door');
+  assert.match(src, /function parseNoiseAnswer\(raw: unknown\)[^{]*\{\s*return typeof raw === 'string' && \/\^\(\?:\[0-9a-f\]\{2\}\)\+\$\/i\.test\(raw\)/u);
   assert.match(src, /function parseServerNonce\(raw: unknown\)[^{]*\{\s*return typeof raw === 'string' && \/\^\[0-9a-f\]\{32\}\$\/i\.test\(raw\)/u);
 });
 

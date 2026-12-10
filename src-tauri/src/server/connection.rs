@@ -20,7 +20,7 @@ use crate::tmux;
 
 use super::download::handle_http_download;
 use super::rpc::{handle_request, handle_subscribe, handle_unsubscribe, Request, Response, Subscriptions, ERR_AUTH, ERR_INTERNAL, ERR_PARSE};
-use super::wire::{decode_wire_payload, derive_key, derive_session_keys, encode_wire_payload, hex_to_bytes, provided_token_matches, HalfCipher, E2E_VERSION};
+use super::wire::{decode_wire_payload, derive_key, derive_session_keys, encode_wire_payload, hex_to_bytes, provided_token_matches, RecvHalf, SendHalf, E2E_VERSION};
 use super::{AuthTracker, NotificationHub, Outbound, ResizeTracker,
     AUTH_LOCKOUT_SECS, AUTH_TRACKER_GC_AFTER_SECS, CONN_ID_COUNTER, MAX_AUTH_FAILURES,
     MAX_CAPTURE_FAILURES, SUBSCRIPTION_POLL_MS};
@@ -47,7 +47,7 @@ fn timings() -> (u64, u64, u64) {
     (PING_INTERVAL_SECS, PING_DEADLINE_SECS, AUTH_DEADLINE_SECS)
 }
 #[cfg(test)]
-static TEST_TIMINGS: std::sync::Mutex<(u64, u64, u64)> = std::sync::Mutex::new((PING_INTERVAL_SECS, PING_DEADLINE_SECS, AUTH_DEADLINE_SECS));
+pub(super) static TEST_TIMINGS: std::sync::Mutex<(u64, u64, u64)> = std::sync::Mutex::new((PING_INTERVAL_SECS, PING_DEADLINE_SECS, AUTH_DEADLINE_SECS));
 #[cfg(test)]
 fn timings() -> (u64, u64, u64) {
     *TEST_TIMINGS.lock().unwrap()
@@ -272,6 +272,23 @@ pub struct ConnContext {
     pub trusted_proxies: Arc<super::client_ip::TrustedProxies>,
     /// The address this process's TCP listener bound (board #222), for authenticated logins only.
     pub listen: Arc<serde_json::Value>,
+    /// The device road (board #236): `S` and, from S3b, the books; none before it.
+    pub noise: Arc<super::noise::NoiseDoor>,
+}
+
+/// One failed login from `peer`, counted in the lockout (a TCP peer only; board #440).
+async fn count_auth_failure(auth_tracker: &AuthTracker, peer: &Peer) {
+    if let Some(ip) = peer.tracked_ip() {
+        let mut tracker = auth_tracker.lock().await;
+        let entry = tracker.entry(ip).or_insert((0, tokio::time::Instant::now()));
+        if entry.1.elapsed().as_secs() >= AUTH_LOCKOUT_SECS { *entry = (0, tokio::time::Instant::now()); }
+        entry.0 += 1;
+        let fails = entry.0;
+        drop(tracker);
+        eprintln!("🚫 Auth failed from {} (attempt {})", peer, fails);
+    } else {
+        eprintln!("🚫 Auth failed from {} (not counted: no lockout here)", peer);
+    }
 }
 
 /// Test seam (board #235): the prologues the connections of this process kept, in order.
@@ -367,7 +384,7 @@ pub(super) async fn handle_connection_ws<S>(ws_stream: tokio_tungstenite::WebSoc
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
-    let ConnContext { token, doors, machine_id, auth_tracker, resize_tracker, grace_secs, notifications, endpoint, trusted_proxies, listen } = ctx;
+    let ConnContext { token, doors, machine_id, auth_tracker, resize_tracker, grace_secs, notifications, endpoint, trusted_proxies, listen, noise } = ctx;
     let addr = peer;
     // Check if IP is locked out (a local peer never is, board #440).
     if let Some(ip) = peer.tracked_ip() {
@@ -394,7 +411,7 @@ where
     // ordering. Send-side cipher is handed off to the dedicated send task
     // (below) so business tasks can finish out of order without corrupting
     // the encrypt counter.
-    let mut recv_cipher: Option<HalfCipher> = None;
+    let mut recv_cipher: Option<RecvHalf> = None;
 
     // Outbound channel: every response / push goes through this single
     // consumer, which encrypts (in FIFO) and ws.send()s. That is what lets
@@ -418,7 +435,7 @@ where
     let snapshots_inflight_send = snapshots_inflight.clone();
     let send_task = tokio::spawn(async move {
         let mut ws_sender = ws_sender;
-        let mut cipher: Option<HalfCipher> = None;
+        let mut cipher: Option<SendHalf> = None;
         while let Some(msg) = out_rx.recv().await {
             let is_snapshot = matches!(msg, Outbound::Snapshot(_));
             let frame = match msg {
@@ -474,11 +491,12 @@ where
     // text is kept EXACTLY as sent: its bytes are the Noise prologue (#236).
     let mut server_nonce = [0u8; 16];
     rand::thread_rng().fill_bytes(&mut server_nonce);
-    let greeting = super::wire::greeting(&server_nonce);
+    let greeting = super::wire::greeting(&server_nonce, noise.kinds());
     let prologue = super::wire::noise_prologue(&greeting);
     #[cfg(test)]
     test_seam::kept(&prologue);
-    let _ = &prologue; // board #236 binds it into the Noise handshake
+    // Board #236: a device-road login between message 2 and its confirmation (changes nothing).
+    let mut pending: Option<super::noise::Pending> = None;
     if out_tx.send(Outbound::Plain(greeting)).is_err() {
         return;
     }
@@ -538,6 +556,40 @@ where
         let msg = match msg {
             Ok(m) => m,
             Err(e) => {
+                // Ruling 236-12 (2): with a device login pending, a frame the WebSocket layer
+                // refuses (too large, malformed, not UTF-8) is a wrong frame in the confirmation's
+                // place: counted once. A transport that simply ends is not a frame (236-9).
+                // An ALLOW-LIST of frames that ARRIVED and were refused (ruling 236-13); anything
+                // else, an unknown variant included, is an end and not counted. tungstenite 0.26.2
+                // reads a stream that ends with no close frame as
+                // Protocol(ResetWithoutClosingHandshake) and a TCP reset as Io: both are ends.
+                use tokio_tungstenite::tungstenite::{error::ProtocolError as P, Error as WsError};
+                let wrong_frame = match &e {
+                    // A message or frame past the size limits.
+                    WsError::Capacity(_) => true,
+                    // A text frame that is not UTF-8.
+                    WsError::Utf8 => true,
+                    // A frame that arrived malformed: reserved bits set, unmasked from a client, a
+                    // fragmented or oversized control frame, an unknown opcode or frame type, a
+                    // continuation with nothing to continue or a fragment expected and not sent, a
+                    // close frame whose code is invalid.
+                    WsError::Protocol(
+                        P::NonZeroReservedBits
+                        | P::UnmaskedFrameFromClient
+                        | P::FragmentedControlFrame
+                        | P::ControlFrameTooBig
+                        | P::UnknownControlFrameType(_)
+                        | P::UnknownDataFrameType(_)
+                        | P::UnexpectedContinueFrame
+                        | P::ExpectedFragment(_)
+                        | P::InvalidOpcode(_)
+                        | P::InvalidCloseSequence,
+                    ) => true,
+                    _ => false,
+                };
+                if wrong_frame && pending.take().is_some() {
+                    count_auth_failure(&auth_tracker, &peer).await;
+                }
                 why = Some(read_error_reason(&e));
                 // Annotate with conn_id + how long the connection had been
                 // up. This is the path that fires on TCP RST / network
@@ -557,9 +609,23 @@ where
         // fall through to the inner match.
         let plaintext: Option<String> = match &msg {
             Message::Text(text) => {
+                // Ruling 236-12 (2): with a device login pending, ANY text frame (an oversized one
+                // too) is a wrong frame in the confirmation's place: counted once, then closed.
+                if pending.take().is_some() {
+                    count_auth_failure(&auth_tracker, &peer).await;
+                    eprintln!("❌ Text frame in place of the device confirmation from {} conn_id={}; closing", addr, conn_id);
+                    why = Some("a text frame on the device road".into());
+                    break;
+                }
                 if !authenticated && text.len() > PRE_AUTH_MAX_MESSAGE_BYTES {
                     eprintln!("❌ {} byte frame before auth from {} conn_id={}; closing", text.len(), addr, conn_id);
                     why = Some("oversized frame before auth".into());
+                    break;
+                }
+                if recv_cipher.as_ref().is_some_and(|c| c.is_noise()) {
+                    // Board #236: the device road speaks binary only (ruling 236-8 (3)).
+                    eprintln!("❌ Text frame on the device road from {} conn_id={}; closing", addr, conn_id);
+                    why = Some("a text frame on the device road".into());
                     break;
                 }
                 if let Some(ref mut rc) = recv_cipher {
@@ -575,6 +641,28 @@ where
                 } else {
                     Some(text.to_string())
                 }
+            }
+            Message::Binary(bytes) if pending.is_some() => {
+                // Board #236: the initiator's first transport message CONFIRMS the device-road
+                // login; only now does anything change (plan § 4 "When a handshake counts").
+                let p = pending.take().expect("pending checked");
+                let Some((device, rc, sc)) = p.confirm(&noise, &bytes[..]) else {
+                    count_auth_failure(&auth_tracker, &peer).await;
+                    why = Some("auth refused (device login not confirmed)".into());
+                    break;
+                };
+                authenticated = true;
+                if let Some(ip) = peer.tracked_ip() { auth_tracker.lock().await.remove(&ip); }
+                recv_cipher = Some(rc);
+                let _ = out_tx.send(Outbound::InitCipher(sc));
+                let mut result = serde_json::json!({"authenticated":true,"machine_id":*machine_id,"hostname":&hostname,"device":device,"build":crate::build_info::json(),"caps":super::login_caps(true),"lockout":trusted_proxies.describe(),"listen":*listen,"keys":keys_word().await});
+                if peer == Peer::Local { result["endpoint"] = (*endpoint).clone(); }
+                let _ = out_tx.send(Outbound::Encrypted(serde_json::to_string(&serde_json::json!({ "result": result })).unwrap()));
+                #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                {
+                    hub_push_handle = Some(tokio::spawn(super::hub_rpc::hub_push_loop(out_tx.clone())));
+                }
+                continue;
             }
             Message::Binary(bytes) => {
                 // New wire: binary ciphertext, plaintext = framing byte +
@@ -616,6 +704,26 @@ where
                         let _ = out_tx.send(Outbound::Plain(serde_json::to_string(&r).unwrap()));
                         why = Some("a request before auth".into());
                         break;
+                    }
+                    if let Some(kind) = req.params.get("kind") {
+                        // Board #236: the device road (`device`, `pair`). Message 1 is read under
+                        // S and the greeting's prologue; message 2 answers as one plain frame.
+                        let kind = kind.as_str().unwrap_or("");
+                        let m1 = req.params.get("noise").and_then(|v| v.as_str()).unwrap_or("");
+                        match super::noise::respond(&noise, kind, m1, &prologue) {
+                            Ok((m2, p)) => {
+                                pending = Some(p);
+                                let _ = out_tx.send(Outbound::Plain(serde_json::json!({ "noise": hex::encode(m2) }).to_string()));
+                                continue;
+                            }
+                            Err(r) => {
+                                count_auth_failure(&auth_tracker, &peer).await;
+                                let resp = Response::err(req.id, ERR_AUTH, r.say().into());
+                                let _ = out_tx.send(Outbound::Plain(serde_json::to_string(&resp).unwrap()));
+                                why = Some(format!("auth refused ({})", r.say()));
+                                break;
+                            }
+                        }
                     }
                     let client_nonce_hex = req.params.get("client_nonce").and_then(|v| v.as_str()).unwrap_or("");
                     let proof_hex = req.params.get("proof").and_then(|v| v.as_str()).unwrap_or("");
@@ -662,12 +770,12 @@ where
                             // send path (send task). Under v2 they hold
                             // different keys, so the two directions can never
                             // seal two frames under one (key, nonce).
-                            recv_cipher = Some(HalfCipher::new(&recv_key));
+                            recv_cipher = Some(RecvHalf::aes(&recv_key));
                             // The InitCipher message must be queued before
                             // any Encrypted message so the send task has its
                             // cipher ready. We enqueue it first, then the
                             // auth response.
-                            let _ = out_tx.send(Outbound::InitCipher(HalfCipher::new(&send_key)));
+                            let _ = out_tx.send(Outbound::InitCipher(SendHalf::aes(&send_key)));
                             let mut result = serde_json::json!({"authenticated":true,"machine_id":*machine_id,"hostname":&hostname,"e2e":e2e_version,"build":crate::build_info::json(),"caps":super::login_caps(true),"lockout":trusted_proxies.describe(),"listen":*listen,"keys":keys_word().await});
                             if peer == Peer::Local { result["endpoint"] = (*endpoint).clone(); }
                             let resp = serde_json::to_string(&serde_json::json!({ "result": result })).unwrap();
@@ -837,6 +945,11 @@ where
         }
     }
 
+    // Board #236, ruling 236-9: a device-road login answered and then ended cleanly (the peer closed,
+    // or the auth deadline passed) before its confirmation changed nothing and is NOT counted: only
+    // the holder of a valid key or code gets that far. A wrong frame in the confirmation's place was
+    // counted where it was read.
+    drop(pending);
     sub_handle.abort();
     ping_handle.abort();
     if let Some(h) = hub_push_handle.take() {
@@ -1111,6 +1224,7 @@ mod local_peer_tests {
             endpoint: Arc::new(serde_json::json!({ "port": 19440, "config": "/cfg" })),
             trusted_proxies: Arc::new(Default::default()),
             listen: Arc::new(serde_json::json!({ "host": "127.0.0.1", "port": 19440, "tls": false })),
+            noise: Arc::new(crate::server::noise::NoiseDoor::production(&[7; 32])),
         }
     }
 
@@ -1359,7 +1473,7 @@ mod local_peer_tests {
                 tokio::spawn(dispatch(server, Peer::Tcp("127.0.0.1:40020".parse().unwrap()), c, false));
                 let mut req = "ws://local/".into_client_request().unwrap();
                 req.headers_mut().append("X-Forwarded-For", xff.parse().unwrap());
-                crate::gateway::probe::login(client, req, token).await.map(|(answer, _)| answer)
+                crate::gateway::probe::login(client, req, token, None).await.map(|(answer, _)| answer)
             }
         };
         assert!(e2e("tok-wrong", "198.51.100.7").await.is_err(), "a wrong token's proof is refused");

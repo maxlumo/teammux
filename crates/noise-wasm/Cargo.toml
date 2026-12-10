@@ -1,0 +1,26 @@
+# Board #236: the clients' Noise, the SAME snow the gateway runs, compiled to
+# WebAssembly. Not part of the app's build: src-tauri does not depend on it,
+# and it is built only by `pnpm run noise:wasm` in docker/noise-wasm's image.
+[package]
+name = "noisewasm"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+[dependencies]
+snow = { version = "=0.10.3", default-features = false, features = ["std", "use-chacha20poly1305", "use-sha2", "use-curve25519", "use-getrandom"] }
+# The framing of ruling 236-3 (a), the SAME source the gateway and tmm use.
+noise-frame = { path = "../noise-frame" }
+wasm-bindgen = "=0.2.130"
+getrandom = { version = "0.4", features = ["wasm_js"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+
+[workspace]

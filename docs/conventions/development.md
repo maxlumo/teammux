@@ -744,6 +744,47 @@ Intel Mac has no asset. The aarch64 asset is started under emulation only. The
 Rust and e2e suites run on the glibc build, not on the musl artefact; the
 artefact itself is checked by the smoke and by #232's install measurement.
 
+## The clients' Noise module (board #236)
+
+The app, the browser and the PWA log in with the SAME Noise the gateway runs: snow, compiled to
+WebAssembly by the wrapper crate `crates/noise-wasm` (plan docs/exec-plans/2026-12-08-per-device-login.md
+§ 2.3, ruling 236-1). The module is a COMMITTED artefact in `src/lib/core/noise/` (the `.wasm`,
+wasm-bindgen's glue `.js` and two `.d.ts`), with `manifest.json` beside it: every input's sha256 (the
+Dockerfile, the crate's Cargo.toml, Cargo.lock and source, and the shared framing crate
+`crates/noise-frame` the gateway uses too), every output's sha256, the image by digest,
+and the `rustc` and `wasm-bindgen` versions the container reported. So NO build of the UI needs a Rust
+toolchain for it: not this host, the Mac, the gates' containers, the Android build, INSTALL.md's source
+road or the release (`.gitattributes` marks the four files generated: a diff shows a size).
+
+- `pnpm run noise:wasm` rebuilds it in `docker/noise-wasm`'s image (rust pinned by digest, the wasm32
+  target and wasm-bindgen-cli 0.2.130 installed `--locked`; the crate built `--locked` from its
+  committed Cargo.lock), as the host's own user with a private CARGO_HOME under `temp/noise-wasm/`, and
+  rewrites the four files and the manifest. It is the ONE door for whoever changes the wrapper crate,
+  its lockfile or the Dockerfile.
+- `pnpm test` checks OFFLINE (`scripts/noise-wasm.test.ts`) that the artefact is the manifest's and so is
+  every input: a source or lockfile change without a rebuild fails by name.
+- `pnpm run noise:wasm -- --check` rebuilds into a scratch directory and compares BYTES with the committed
+  files, and refuses a toolchain other than the manifest's; it writes nothing git tracks. EVERY field the
+  manifest declares is compared (ruling 236-8 (2)): `inputs` and `outputs` by sha256, the `note` and the set
+  of fields themselves offline; `image` offline against the Dockerfile's `FROM` (pinned by digest) and, in
+  `--check`, against the image the rebuild RAN in (the container is started by the built image's ID, whose
+  layers must begin with those of the base docker pulled by that digest); `rustc` and `wasmBindgen` against
+  what the container reported. **It is a
+  required gate of every ticket whose diff touches the artefact, its manifest, the wrapper crate, its
+  lockfile or the Dockerfile:** the validator runs it for the verdict and the leader before the merge
+  (the offline check alone would accept an artefact and manifest changed together). Measured on #236: two
+  fresh builds from copies at different source paths give the same bytes; a build takes about 10 s once
+  the image exists.
+- `src/lib/core/noise.ts` is the ONE loader (a row: nothing else under `src/` imports the module), and the
+  two lockfiles lock the same snow (a row). The module's `Side` takes either Noise role; the clients use
+  only the initiator, and the responder role with `remote_static` is there for the tests' gateway double
+  (`scripts/noise-double.mjs`, ruling 236-5 (4)); it holds no secret and needs a static key passed in.
+- The wrapper crate is its own workspace and is not part of the app's build (`src-tauri` does not depend
+  on it; `cargo metadata` of src-tauri names no `noisewasm`).
+- **Named limits:** the rebuild needs docker and the network (the image's base and crates.io); the bytes
+  are reproduced in that one x86_64 image, not on a Mac; if crates.io or the image digest disappears, the
+  artefact can no longer be re-derived, and a new pin is a reviewed change.
+
 ## Remote access (Tailscale)
 
 ```bash
@@ -1118,7 +1159,12 @@ on the rig's own network logs in by service name and gives the verdict. It
 publishes no port (only `--keep` publishes loopback ports, for a person's
 browser), so agents run it like the other Docker entries; its image build is
 one heavy run, cargo with two jobs, started through `scripts/heavy-slot`
-(testing.md § Host capacity). The isolated
+(testing.md § Host capacity). Its Dockerfile copies the tree piece by piece, so it copies every PATH
+dependency of `src-tauri/Cargo.toml` too (`crates/noise-frame`, board #236); `src-tauri/tests/docker_path_deps.rs`
+reads the manifest with a TOML parser and fails by name for a Dockerfile that copies src-tauri and misses one. Named limit (validator-2, #236): it reads COPY sources only, not their stage or destination, so a copy into the wrong stage or path passes it; the image build is the check for that.
+The other doors that build src-tauri take the whole tree: the isolated runner and `check:android` mount the
+worktree, `check:mac` vendors from the checkout and checks in the runner, and `pnpm run release` builds a
+`git archive` of the commit. The isolated
 runner cannot start it: by rule it has no Docker socket.
 The live checks:
 

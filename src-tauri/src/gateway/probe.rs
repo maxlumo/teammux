@@ -257,7 +257,8 @@ async fn session<S>(stream: S, url: &str, cfg: &Config, ask: Option<&str>) -> (V
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
-    let (answer, mut sess) = match login(stream, url, &cfg.token).await {
+    // tmm holds no device key before S3b (#237): the token road.
+    let (answer, mut sess) = match login(stream, url, &cfg.token, None).await {
         Ok(x) => x,
         Err(r) => return (Verdict::Occupied(r.say(url)), None),
     };
@@ -271,14 +272,27 @@ where
 }
 
 /// An authenticated session: frames sealed under c2s / opened under s2c,
-/// each direction with its own counter (the server's `HalfCipher` rule:
-/// nonce = 4 zero bytes + the counter, big-endian).
+/// each direction with its own counter (the server's `SendHalf`/`RecvHalf` rule:
+/// nonce = 4 zero bytes + the counter, big-endian). On the device road
+/// (board #236) the two directions are snow's stateless transport, framed by
+/// `noise_frame`, with the same counter per direction.
 pub(crate) struct Session<S> {
     ws: tokio_tungstenite::WebSocketStream<S>,
-    c2s: aes_gcm::Aes256Gcm,
-    s2c: aes_gcm::Aes256Gcm,
+    road: Road,
     sent: u64,
     received: u64,
+}
+
+enum Road {
+    Token { c2s: aes_gcm::Aes256Gcm, s2c: aes_gcm::Aes256Gcm },
+    Device(snow::StatelessTransportState),
+}
+
+/// What tmm's device road needs (board #236; S3b and S5 give tmm its key file): this machine's
+/// static X25519 private key and the gateway's `S` it pinned.
+pub(crate) struct DeviceKey {
+    pub key: [u8; 32],
+    pub pinned: [u8; 32],
 }
 
 fn nonce(counter: u64) -> [u8; 12] {
@@ -290,21 +304,42 @@ fn nonce(counter: u64) -> [u8; 12] {
 impl<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin> Session<S> {
     fn open(&mut self, b: &[u8]) -> Result<serde_json::Value, Refusal> {
         use aes_gcm::aead::Aead;
-        let n = nonce(self.received);
-        self.received += 1;
-        let plain = self.s2c.decrypt(aes_gcm::Nonce::from_slice(&n), b).map_err(|_| Refusal::Undecryptable)?;
+        let plain = match &self.road {
+            Road::Token { s2c, .. } => {
+                let n = nonce(self.received);
+                self.received += 1;
+                s2c.decrypt(aes_gcm::Nonce::from_slice(&n), b).map_err(|_| Refusal::Undecryptable)?
+            }
+            Road::Device(ts) => {
+                let received = &mut self.received;
+                noise_frame::open(b, |c, out| { let n = *received; *received += 1; ts.read_message(n, c, out) }).map_err(|_| Refusal::Undecryptable)?
+            }
+        };
         let json = crate::server::decode_wire_payload(&plain).map_err(|_| Refusal::Undecryptable)?;
         serde_json::from_str(&json).map_err(|_| Refusal::Undecryptable)
     }
 
     /// One request (id 2), then the sealed frames in order until its reply.
     /// Error text from the peer is never quoted.
-    async fn request(&mut self, method: &str) -> Asked {
+    /// One payload sealed for the gateway, in order.
+    fn seal(&mut self, payload: &[u8]) -> Result<Vec<u8>, ()> {
         use aes_gcm::aead::Aead;
+        match &self.road {
+            Road::Token { c2s, .. } => {
+                let n = nonce(self.sent);
+                self.sent += 1;
+                c2s.encrypt(aes_gcm::Nonce::from_slice(&n), payload).map_err(|_| ())
+            }
+            Road::Device(ts) => {
+                let sent = &mut self.sent;
+                noise_frame::seal(payload, |p, out| { let n = *sent; *sent += 1; ts.write_message(n, p, out) }).map_err(|_| ())
+            }
+        }
+    }
+
+    pub(crate) async fn request(&mut self, method: &str) -> Asked {
         let req = serde_json::json!({ "id": 2, "method": method, "params": {} }).to_string();
-        let n = nonce(self.sent);
-        self.sent += 1;
-        let Ok(sealed) = self.c2s.encrypt(aes_gcm::Nonce::from_slice(&n), crate::server::encode_wire_payload(&req).as_slice()) else {
+        let Ok(sealed) = self.seal(&crate::server::encode_wire_payload(&req)) else {
             return Asked::Failed("could not seal the request".into());
         };
         if self.ws.send(Message::Binary(sealed.into())).await.is_err() {
@@ -324,6 +359,12 @@ impl<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin> Session<S> {
                     Err(_) => return Asked::Failed("a reply that did not decrypt".into()),
                 },
                 Ok(Message::Ping(_) | Message::Pong(_)) => continue,
+                // Board #236 (ruling 236-8 (3)): on the device road a text frame is not the
+                // gateway's; the session ends, by name. The token road ends as it always did.
+                Ok(Message::Text(_)) if matches!(self.road, Road::Device(_)) => {
+                    let _ = self.ws.close(None).await;
+                    return Asked::Failed("a text frame on the device road".into());
+                }
                 _ => break,
             }
         }
@@ -376,7 +417,7 @@ pub(crate) fn auth_choice(frame: &serde_json::Value, holds_device_key: bool) -> 
 /// key, and accept only a reply ENCRYPTED under the s2c key — which only a
 /// holder of the same token can produce. A peer that does not greet, or
 /// whose reply does not decrypt, is classified, never quoted.
-pub(crate) async fn login<S, R>(stream: S, url: R, token: &str) -> Result<(serde_json::Value, Session<S>), Refusal>
+pub(crate) async fn login<S, R>(stream: S, url: R, token: &str, device: Option<&DeviceKey>) -> Result<(serde_json::Value, Session<S>), Refusal>
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
     R: tokio_tungstenite::tungstenite::client::IntoClientRequest + Unpin,
@@ -390,9 +431,12 @@ where
         match ws.next().await {
             Some(Ok(Message::Text(t))) => {
                 let v: serde_json::Value = serde_json::from_str(&t).map_err(|_| Refusal::NoGreeting)?;
-                // Board #235: tmm holds no device key before #236, so this is the token road.
-                if auth_choice(&v, false)? != AuthChoice::Token {
-                    return Err(Refusal::NoGreeting);
+                v.get("server_nonce").and_then(|n| n.as_str()).ok_or(Refusal::NoGreeting)?;
+                // Board #235: the one rule; board #236: the device road when tmm holds a key.
+                match (auth_choice(&v, device.is_some())?, device) {
+                    (AuthChoice::Device, Some(d)) => return device_login(ws, &crate::server::noise_prologue(&t), d).await,
+                    (AuthChoice::Token, _) => {}
+                    _ => return Err(Refusal::NoGreeting),
                 }
                 let hex = v.get("server_nonce").and_then(|n| n.as_str()).ok_or(Refusal::NoGreeting)?;
                 let bytes = hex::decode(hex).map_err(|_| Refusal::NoGreeting)?;
@@ -419,7 +463,7 @@ where
             Ok(Message::Binary(b)) => {
                 let c2s = aes_gcm::Aes256Gcm::new_from_slice(&keys.c2s).map_err(|_| Refusal::Undecryptable)?;
                 let s2c = aes_gcm::Aes256Gcm::new_from_slice(&keys.s2c).map_err(|_| Refusal::Undecryptable)?;
-                let mut sess = Session { ws, c2s, s2c, sent: 0, received: 0 };
+                let mut sess = Session { ws, road: Road::Token { c2s, s2c }, sent: 0, received: 0 };
                 // The first frame of the s2c stream.
                 let answer = sess.open(&b)?;
                 return Ok((answer, sess));
@@ -431,6 +475,51 @@ where
         }
     }
     Err(Refusal::TokenRefused)
+}
+
+/// The device road (board #236, plan § 4): Noise IK against the pinned `S`, the greeting's bytes as
+/// prologue; message 2 (a plain frame) must read under `S`; the confirmation (the empty payload as
+/// the first transport message); then only the answer sealed in the session counts.
+async fn device_login<S>(mut ws: tokio_tungstenite::WebSocketStream<S>, prologue: &[u8], d: &DeviceKey) -> Result<(serde_json::Value, Session<S>), Refusal>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    let mut hs = snow::Builder::new(crate::server::noise::IK.parse().map_err(|_| Refusal::NoGreeting)?)
+        .local_private_key(&d.key)
+        .and_then(|b| b.remote_public_key(&d.pinned))
+        .and_then(|b| b.prologue(prologue))
+        .and_then(|b| b.build_initiator())
+        .map_err(|_| Refusal::NoGreeting)?;
+    let mut buf = vec![0u8; noise_frame::NOISE_MAX];
+    let n = hs.write_message(&[], &mut buf).map_err(|_| Refusal::NoGreeting)?;
+    let hello = serde_json::json!({ "id": 1, "method": "auth", "params": { "kind": "device", "noise": hex::encode(&buf[..n]) } });
+    ws.send(Message::Text(hello.to_string().into())).await.map_err(|_| Refusal::NoGreeting)?;
+    let m2 = loop {
+        match ws.next().await {
+            Some(Ok(Message::Text(t))) => {
+                let v: serde_json::Value = serde_json::from_str(&t).map_err(|_| Refusal::DeviceRefused)?;
+                break v.get("noise").and_then(|m| m.as_str()).and_then(|m| hex::decode(m).ok()).ok_or(Refusal::DeviceRefused)?;
+            }
+            Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
+            _ => return Err(Refusal::DeviceRefused),
+        }
+    };
+    hs.read_message(&m2, &mut buf).map_err(|_| Refusal::OtherGateway)?;
+    let ts = hs.into_stateless_transport_mode().map_err(|_| Refusal::OtherGateway)?;
+    let mut sess = Session { ws, road: Road::Device(ts), sent: 0, received: 0 };
+    let confirmation = sess.seal(&[]).map_err(|_| Refusal::OtherGateway)?;
+    sess.ws.send(Message::Binary(confirmation.into())).await.map_err(|_| Refusal::DeviceRefused)?;
+    while let Some(m) = sess.ws.next().await {
+        match m {
+            Ok(Message::Binary(b)) => {
+                let answer = sess.open(&b)?;
+                return Ok((answer, sess));
+            }
+            Ok(Message::Ping(_) | Message::Pong(_)) => continue,
+            _ => break,
+        }
+    }
+    Err(Refusal::DeviceRefused)
 }
 
 /// Why a listener is not provably ours — classified, so no peer bytes (which
@@ -449,6 +538,10 @@ pub(crate) enum Refusal {
     UnreadableFrame,
     TokenRefused,
     Undecryptable,
+    /// The device login was refused, or the gateway ended it (board #236).
+    DeviceRefused,
+    /// Message 2 does not read under the pinned `S` (board #236; plan § 4, the one-try rule).
+    OtherGateway,
 }
 
 impl Refusal {
@@ -462,6 +555,8 @@ impl Refusal {
             Refusal::UnreadableFrame => format!("{url} sent a login frame this tmm cannot read: update tmm"),
             Refusal::TokenRefused => format!("a gateway at {url} refused this machine's token"),
             Refusal::Undecryptable => format!("{url} answered without knowing this machine's token"),
+            Refusal::DeviceRefused => format!("a gateway at {url} refused this machine's device key"),
+            Refusal::OtherGateway => format!("{url} now answers as another gateway, or that gateway's key changed"),
         }
     }
 }

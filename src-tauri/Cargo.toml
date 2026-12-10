@@ -60,6 +60,12 @@ aes-gcm = "0.10"
 hkdf = "0.12"
 hmac = "0.12"
 sha2 = "0.10"
+# Board #236: the Noise login (Noise_IK / IKpsk2_25519_ChaChaPoly_SHA256, ruling 236-3), the SAME
+# snow as the clients' WebAssembly wrapper (a row compares the two lockfiles' entry).
+snow = { version = "=0.10.3", default-features = false, features = ["std", "use-chacha20poly1305", "use-sha2", "use-curve25519", "use-getrandom"] }
+# Board #236 (ruling 236-3 (a)): one wire payload as Noise transport messages, the SAME framing
+# code as the clients' WebAssembly module.
+noise-frame = { path = "../crates/noise-frame" }
 subtle = "2"
 rand = "0.8"
 futures-util = "0.3"

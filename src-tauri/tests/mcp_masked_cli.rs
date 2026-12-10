@@ -55,6 +55,7 @@ fn real_gateway() -> &'static String {
                         endpoint: Arc::new(serde_json::json!({})),
                         trusted_proxies: Arc::new(Default::default()),
                         listen: Arc::new(serde_json::json!({})),
+                        noise: Arc::new(tmux_mobile::server::noise::NoiseDoor::production(&[7; 32])),
                     };
                     tokio::spawn(handle_connection(stream, peer, ctx));
                 }

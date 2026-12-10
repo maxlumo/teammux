@@ -21,6 +21,7 @@ import { parseBuild, type BuildInfo } from './build-info.ts';
 import { parseCaps } from './login-caps.ts';
 import { authKindOf, ERR_AUTH, loginMessage, type AuthKind } from './rpc-codes.ts';
 import { chooseAuth, noisePrologue } from './login-frame.ts';
+import { IK, loadNoise, Side } from './noise.ts';
 
 // Cursor: x/y position, width, height, trailing trimmed lines.
 export interface Cursor { x: number; y: number; w: number; h: number; t: number }
@@ -66,7 +67,13 @@ function notSealed(): RpcClientError {
 // One key per direction. Under the v1 handshake both fields hold the same key
 // (kept for old servers); under v2 they are distinct HKDF outputs, so the two
 // directions can never seal two frames under one (key, nonce) pair.
-type Cipher = { sendKey: CryptoKey; recvKey: CryptoKey; sendCounter: number; recvCounter: number };
+// Board #236: or the device road's Noise session (snow in WebAssembly), which seals one wire payload
+// as one framed binary message and keeps its own counter per direction.
+type Cipher = { kind: 'aes'; sendKey: CryptoKey; recvKey: CryptoKey; sendCounter: number; recvCounter: number } | { kind: 'noise'; side: Side };
+
+/** What the device road needs (board #236; S4, #240, keeps it): this device's static X25519
+ * private key and the gateway's `S` it pinned. */
+export type DeviceKey = { key: Uint8Array; pinned: Uint8Array };
 // The raw WebSocket plus our per-connection attachments (send serialization
 // queue, receive dispatch queue, negotiated cipher, identity getters).
 interface AppSocket extends WebSocket {
@@ -152,6 +159,11 @@ function parseServerNonce(raw: unknown): Uint8Array | null {
   return typeof raw === 'string' && /^[0-9a-f]{32}$/i.test(raw) ? hexToBytes(raw) : null;
 }
 
+/** The device road's message 2 (board #236): hex bytes, or nothing. */
+function parseNoiseAnswer(raw: unknown): Uint8Array | null {
+  return typeof raw === 'string' && /^(?:[0-9a-f]{2})+$/i.test(raw) ? hexToBytes(raw) : null;
+}
+
 // E2E handshake versions. The server advertises the newest it speaks in its
 // `server_nonce` frame (`e2e: 2`); we ask for that one in our auth params and
 // fall back to v1 for a server that never mentions it. Mirrors
@@ -200,7 +212,7 @@ async function buildSession(token: string, serverNonce: Uint8Array, clientNonce:
     crypto.subtle.importKey('raw', m.send as BufferSource, { name: 'AES-GCM' }, false, ['encrypt']),
     crypto.subtle.importKey('raw', m.recv as BufferSource, { name: 'AES-GCM' }, false, ['decrypt']),
   ]);
-  return { proof: new Uint8Array(sig), cipher: { sendKey, recvKey, sendCounter: 0, recvCounter: 0 } };
+  return { proof: new Uint8Array(sig), cipher: { kind: 'aes', sendKey, recvKey, sendCounter: 0, recvCounter: 0 } };
 }
 
 function makeNonce(counter: number): Uint8Array {
@@ -264,6 +276,7 @@ async function decodeWirePayload(bytes: Uint8Array): Promise<string> {
 async function encryptMsg(text: string, cipher: Cipher | null): Promise<string | Uint8Array> {
   if (!cipher) return text; // plain path: caller sends it as text
   const plaintext = await encodeWirePayload(text);
+  if (cipher.kind === 'noise') return cipher.side.seal(plaintext);
   const nonce = makeNonce(cipher.sendCounter++);
   const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv: nonce as BufferSource }, cipher.sendKey, plaintext as BufferSource);
   return new Uint8Array(ct);
@@ -275,6 +288,7 @@ async function encryptMsg(text: string, cipher: Cipher | null): Promise<string |
 // encrypted path — board #393 review). The plain-token path never reaches this function.
 async function decryptMsg(buf: ArrayBuffer | Uint8Array, cipher: Cipher): Promise<string> {
   const ctBytes = buf instanceof Uint8Array ? buf : new Uint8Array(buf as ArrayBuffer);
+  if (cipher.kind === 'noise') return decodeWirePayload(cipher.side.open(ctBytes));
   const nonce = makeNonce(cipher.recvCounter++);
   const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: nonce as BufferSource }, cipher.recvKey, ctBytes as BufferSource);
   return decodeWirePayload(new Uint8Array(pt));
@@ -306,7 +320,7 @@ export interface AgentRenamed {
 export interface Connection {
   /** Dial `url`, authenticate with `token`, replace whatever socket this
    * object had. Resolves with the server's machine id. */
-  connect(url: string, token: string, timeoutMs?: number): Promise<string | null>;
+  connect(url: string, token: string, timeoutMs?: number, device?: DeviceKey): Promise<string | null>;
   /** Close the socket deliberately: pending RPCs reject, recovery is NOT
    * requested, and listeners / subscription refcounts are KEPT (the pages
    * that registered them are still mounted). */
@@ -538,7 +552,7 @@ export function createConnection(): Connection {
     }
   }
 
-  function connect(url: string, token: string, timeoutMs = CONNECT_TIMEOUT_MS): Promise<string | null> {
+  function connect(url: string, token: string, timeoutMs = CONNECT_TIMEOUT_MS, device?: DeviceKey): Promise<string | null> {
     if (disposed) return rejectDisposed();
     // An earlier attempt still waiting for a nonce or an auth answer is over:
     // its socket is about to be replaced, so nothing can ever answer it.
@@ -608,6 +622,8 @@ export function createConnection(): Connection {
       // An authentication FAILURE is the terminal state of this attempt (below).
       let failed = false;
       let cipher: Cipher | null = null;
+      // Board #236: the device road's handshake, between message 1 and message 2.
+      let handshake: Side | null = null;
       let serverNonce: Uint8Array | null = null;
       let machineId: string | null = null;
       let hostname: string | null = null;
@@ -705,11 +721,21 @@ export function createConnection(): Connection {
           const nonce = parseServerNonce(data?.server_nonce);
           if (!nonce) { failDial(new Error('auth failed: the first frame was not a valid server nonce')); return; }
           // Board #235: the frame's text exactly as received is the Noise prologue (#236), and the
-          // one rule chooses the login: this client holds no device key yet (#240 brings one).
+          // one rule chooses the login: with a device key only when the dial was given one (no
+          // caller passes one before S4, #240).
           socket._prologue = noisePrologue(event.data as string);
-          const choice = chooseAuth(data, false);
+          const choice = chooseAuth(data, !!device);
           if (choice.kind === 'refused') { failDial(new Error(`auth failed: ${choice.reason}`)); return; }
           serverNonce = nonce;
+          if (choice.kind === 'device' && device) {
+            // Board #236: Noise IK against the pinned S, the greeting's bytes as prologue.
+            await loadNoise();
+            if (failed || ws !== socket) return;
+            handshake = new Side(IK, true, device.key, device.pinned, new Uint8Array(0), socket._prologue);
+            encrypted = true;
+            socket.send(JSON.stringify({ method: 'auth', params: { kind: 'device', noise: bytesToHex(handshake.write(new Uint8Array(0))) } }));
+            return;
+          }
           encrypted = !!crypto.subtle;
           if (encrypted) {
             // Encrypted auth. The server names the newest handshake it speaks;
@@ -732,6 +758,20 @@ export function createConnection(): Connection {
 
         // Step 2: Auth response — the only frame accepted until the login is done.
         if (!socket._authed && serverNonce) {
+          if (handshake && !cipher) {
+            // Board #236: message 2, ONE plain frame, or the refusal. Then the confirmation (the
+            // empty payload, our first transport message); the sealed answer follows below.
+            const m2 = isBinary ? null : parseNoiseAnswer(data?.noise);
+            if (!m2) {
+              failDial(data?.error?.code === ERR_AUTH ? refusal(data.error.message) : new Error('auth failed: expected the handshake answer'));
+              return;
+            }
+            try { handshake.read(m2); }
+            catch { failDial(new Error('auth failed: this address now answers as another gateway, or that gateway\'s key changed')); return; }
+            cipher = { kind: 'noise', side: handshake };
+            socket.send(handshake.seal(new Uint8Array(0)));
+            return;
+          }
           if (encrypted) {
             // Encrypted auth response — must arrive as a binary frame.
             if (!isBinary) {
@@ -777,7 +817,13 @@ export function createConnection(): Connection {
         // gets decrypted + wire-decoded into JSON. Plain-token connections
         // continue to receive text frames (data is already parsed above).
         if (socket._authed && encrypted) {
-          if (!isBinary) return; // ignore unexpected text frames after encrypted auth
+          if (!isBinary) {
+            // Board #236 (ruling 236-8 (3)): on the device road a text frame after the login is not
+            // the gateway's (it seals everything), so the session ends, by name. The token road
+            // keeps ignoring one, as it always has.
+            if (cipher?.kind === 'noise') { if (ws === socket) forceDisconnect('a text frame on the device road'); }
+            return;
+          }
           let pt;
           try {
             if (!cipher) throw new Error('no session key');

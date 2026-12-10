@@ -31,6 +31,19 @@ JSON-RPC over WebSocket (`ws://` or `wss://`).
   the socket), so a frame changed on the way fails the Noise login; a shared vector pins that both sides give the same bytes. An
   old client ignores the two keys (measured: the connection tests of cce0af60, the last APK's source, pass 63 of 63 against this
   frame, #235).
+- **The device road** (board #236; a production gateway lists neither kind and refuses both, counted in the lockout, until
+  S3b): `{"method":"auth","params":{"kind":"device"|"pair","noise":"<hex message 1>"}}`, `Noise_IK_25519_ChaChaPoly_SHA256`
+  (`device`) or `Noise_IKpsk2_25519_ChaChaPoly_SHA256` (`pair`, message 1's payload the pairing code's 8-byte id), the greeting
+  frame's prologue bound. The gateway answers ONE plain text frame `{"noise":"<hex message 2>"}` (empty payload), or the
+  `ERR_AUTH` refusal. The client's FIRST transport message, a binary frame holding the empty payload, CONFIRMS the login; only
+  then does the gateway change any state (a pairing code consumed, a login recorded) and send the login answer (`device` names
+  the device) as its first transport message. A login answered and then ENDED before its confirmation (closed, or the auth deadline) is not counted in the lockout; a
+  confirmation that does not open, or a text frame in its place, is (ruling 236-9). From then on every
+  frame both ways is binary: one wire payload (`encode_wire_payload`) as `[u16 BE length][Noise transport message]*`, each
+  plaintext a flag byte (`0x00` more, `0x01` last) and at most 65,518 bytes (`crates/noise-frame`); a text frame, or a message
+  truncated, reordered, altered or extended, closes the session: the gateway closes it, and so do both clients (connection.ts
+  ends the session by name, `tmm`'s session answers "a text frame on the device road"), where the token road keeps ignoring
+  (the web client) or ending as before (`tmm`) a stray text frame (ruling 236-8 (3)).
 - IKM = token, salt = server_nonce ‖ client_nonce (16 + 16 bytes), HKDF-SHA256, 32-byte outputs
 - **v2** (current) derives THREE keys, one per job, by `info` label:
   `tmux-mobile-e2e/v2/proof` (HMAC proof key), `tmux-mobile-e2e/v2/c2s`

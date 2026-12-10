@@ -24,7 +24,9 @@ test('build.rs bakes the commit and the build time, and build_info.rs reads the 
 
 test('BOTH login answers carry the build, and nothing else builds one', async () => {
   const conn = await read('../../../src-tauri/src/server/connection.rs');
-  assert.equal(conn.split('crate::build_info::json()').length - 1, 2, 'the sealed (v2) answer and the plain one');
+  // Board #236: and the device road's sealed answer.
+  assert.equal(conn.split('crate::build_info::json()').length - 1, 3, 'the sealed (v2) answer, the plain one and the device road\'s');
+  assert.match(conn.match(/"device":device[^\n]*/u)?.[0] ?? '', /"build":crate::build_info::json\(\)/u, 'the device road\'s answer');
   const sealed = conn.match(/"e2e":e2e_version[^\n]*/u)?.[0] ?? '';
   assert.match(sealed, /"build":crate::build_info::json\(\)/u, 'the sealed answer');
   // Board #440: the plain answer is built first (a LOCAL login adds its

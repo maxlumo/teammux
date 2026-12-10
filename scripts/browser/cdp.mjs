@@ -14,6 +14,7 @@ export const FLAGS = [
   ['--disable-gpu', 'software rendering only'],
   ['--disable-dev-shm-usage', "the renderers' shared memory in /tmp, not the container's 64 MB /dev/shm, which ran out and crashed the renderer (board #194)"],
   ['--no-first-run', 'no first-run work in the private profile'],
+  ['--host-resolver-rules=MAP gateway.lan 127.0.0.1', "the device-road case's NON-secure origin, http://gateway.lan (board #236): a name, not loopback, so isSecureContext is false"],
 ];
 
 /** Start `binary`; resolves to { send, close, page }. `answerMs`: how long one request may go unanswered. */

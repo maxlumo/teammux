@@ -1,0 +1,6 @@
+# Board #236: the clients' Noise module, a committed artefact written by `pnpm run noise:wasm`
+# (its manifest beside it holds every input's and output's sha256): diffs show a size, not text.
+src/lib/core/noise/noisewasm_bg.wasm binary linguist-generated
+src/lib/core/noise/noisewasm.js -diff linguist-generated
+src/lib/core/noise/noisewasm.d.ts -diff linguist-generated
+src/lib/core/noise/noisewasm_bg.wasm.d.ts -diff linguist-generated

@@ -6,8 +6,11 @@ use std::sync::Arc;
 use tokio::net::TcpListener;
 use tokio::sync::Mutex;
 mod wire;
-pub use wire::{encode_wire_payload, decode_wire_payload, derive_session_keys, SessionKeys, E2E_VERSION, LOGIN_VERSION, WIRE_PLAIN_JSON, WIRE_DEFLATE_JSON, COMPRESS_MIN_BYTES};
-use wire::HalfCipher;
+pub mod noise;
+#[cfg(test)]
+mod noise_tests;
+pub use wire::{encode_wire_payload, decode_wire_payload, derive_session_keys, noise_prologue, SessionKeys, E2E_VERSION, LOGIN_VERSION, WIRE_PLAIN_JSON, WIRE_DEFLATE_JSON, COMPRESS_MIN_BYTES};
+use wire::SendHalf;
 mod download;
 pub mod keys;
 mod upload;
@@ -347,7 +350,7 @@ enum Outbound {
     /// right after successful encrypted auth. Must be enqueued *before* any
     /// `Encrypted` message for that session, otherwise the send task drops
     /// the message with a warning.
-    InitCipher(HalfCipher),
+    InitCipher(SendHalf),
     /// Protocol-level WebSocket PING frame. Browsers auto-reply with PONG
     /// without application code running, so this probes TCP liveness without
     /// contending with JSON-RPC traffic for the encrypt/send mutex.
@@ -406,6 +409,7 @@ pub async fn start_with_socket_ready(
         keys::Origin::Memory(why) => eprintln!("⚠️ the gateway's keys are NOT persisted ({why}); this start uses keys of its own, so its download and upload links end at the next restart"),
     }
     let doors = Arc::new(server_keys.doors());
+    let noise_door = Arc::new(server_keys.noise_door());
     let machine_id = Arc::new(machine_id.to_string());
     let auth_tracker: AuthTracker = Arc::new(Mutex::new(HashMap::new()));
     let resize_tracker: ResizeTracker = Arc::new(std::sync::Mutex::new(ResizeTrackerInner::default()));
@@ -551,6 +555,7 @@ pub async fn start_with_socket_ready(
             endpoint: endpoint.clone(),
             trusted_proxies: trusted_proxies.clone(),
             listen: listen.clone(),
+            noise: noise_door.clone(),
         };
         // Every step that can fail comes BEFORE the announcement and the
         // published path (review P2): a failure drops the socket (its own
@@ -596,6 +601,7 @@ pub async fn start_with_socket_ready(
             endpoint: endpoint.clone(),
             trusted_proxies: trusted_proxies.clone(),
             listen: listen.clone(),
+            noise: noise_door.clone(),
         };
         if let Some(ref acceptor) = tls_acceptor {
             let acceptor = acceptor.clone();
@@ -671,6 +677,7 @@ mod admit_local_tests {
             endpoint: Arc::new(serde_json::json!({ "port": 1, "config": "/c" })),
             trusted_proxies: Arc::new(Default::default()),
             listen: Arc::new(serde_json::json!({ "host": "127.0.0.1", "port": 1, "tls": false })),
+            noise: Arc::new(crate::server::noise::NoiseDoor::production(&[7; 32])),
         }
     }
 

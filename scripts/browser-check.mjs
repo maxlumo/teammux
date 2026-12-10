@@ -110,13 +110,19 @@ async function buildCsp(out) {
   await buildCspPage(out, [svelte({ configFile: false })]);
 }
 
+/** The device-road page (board #236), built by a third child into noise/. */
+async function buildNoise(out) {
+  const { buildNoisePage } = await import('./browser/noise.mjs');
+  await buildNoisePage(out);
+}
+
 /** The build step, the runner step's child (board #198): inside the runner only, into pagesDir(). */
 async function buildStep(control, which) {
   if (!insideRunner()) {
     say('REFUSED: the build step runs only inside scripts/isolated.mjs, as the check step\'s child; run `pnpm run test:browser`');
     return 96;
   }
-  const step = which === 'csp' ? buildCsp(pagesDir()) : buildPage(pagesDir(), control);
+  const step = which === 'csp' ? buildCsp(pagesDir()) : which === 'noise' ? buildNoise(pagesDir()) : buildPage(pagesDir(), control);
   return step.then(() => 0, (e) => { say(`FAIL build: ${e.message}`); return 1; });
 }
 
@@ -143,8 +149,9 @@ async function inside(setDir, control) {
   // the other cases run (a child, never this process: #198); its cases wait for it.
   const child = (...args) => new Promise((ok) => spawn(process.execPath, [fileURLToPath(import.meta.url), ...args], { cwd: root, stdio: 'inherit' }).on('exit', (code, signal) => ok(code ?? signal)));
   const cspBuilt = child('build', '', 'csp').then((code) => { say(`csp page built in ${Date.now() - started} ms (exit ${code})`); return code; });
+  const noiseBuilt = child('build', '', 'noise').then((code) => { say(`noise page built in ${Date.now() - started} ms (exit ${code})`); return code; });
   const pages = await child('build', control ? 'round2' : '', 'pages');
-  if (pages !== 0) { await cspBuilt; say(`FAIL build: the page build exited ${pages}`); return 1; }
+  if (pages !== 0) { await Promise.all([cspBuilt, noiseBuilt]); say(`FAIL build: the page build exited ${pages}`); return 1; }
   say(`page built in ${Date.now() - started} ms`);
   // runCases closes the browser and its page server on every path, a throw included.
   const { READING_CASES, runReadingCases } = await import('./browser/reading-filter.mjs');
@@ -153,14 +160,17 @@ async function inside(setDir, control) {
   say(`project page cases: ${PAGE_CASES.map((c) => c.id).join(', ')}`);
   const { CSP_CASES, runCspCases, serveCsp } = await import('./browser/csp.mjs');
   say(`csp cases: ${CSP_CASES.map((c) => c.id).join(', ')}`);
+  const { NOISE_CASES, runNoiseCases } = await import('./browser/noise.mjs');
+  say(`noise cases: ${NOISE_CASES.map((c) => c.id).join(', ')}`);
   const reading = async ({ browser, base, release }) => [
     ...await runReadingCases({ browser, url: `${base}/reading/`, log: (l) => say(l) }),
     ...await runProjectPageCases({ browser, base, release, log: (l) => say(l) }),
     ...(await cspBuilt === 0 ? await runCspCases({ browser, base, log: (l) => say(l) }) : (say('FAIL build: the CSP page build failed'), CSP_CASES.map((c) => `csp ${c.id}`))),
+    ...(await noiseBuilt === 0 ? await runNoiseCases({ browser, dir: join(out, 'noise'), log: (l) => say(l) }) : (say('FAIL build: the noise page build failed'), NOISE_CASES.map((c) => `noise ${c.id}`))),
   ];
   const failed = await runCases({ binary, uiDir: page, pinned: PINNED, log: (l) => say(l), shots: join(out, 'failed'), more: reading, doors: [(req, res) => serveCsp(req, res, join(out, 'csp'))] }).catch((e) => { say(`FAIL run: ${e.message}`); return ['run']; });
   say('the browser and the page server are closed');
-  say(failed.length ? `FAILED: ${failed.join(', ')}` : `all ${CASES.length + READING_CASES.length + PAGE_CASES.length + CSP_CASES.length} cases passed in ${Date.now() - started} ms`);
+  say(failed.length ? `FAILED: ${failed.join(', ')}` : `all ${CASES.length + READING_CASES.length + PAGE_CASES.length + CSP_CASES.length + NOISE_CASES.length} cases passed in ${Date.now() - started} ms`);
   return failed.length ? 1 : 0;
 }
 

@@ -69,6 +69,7 @@ test('the login keeps the first frame as received and asks chooseAuth', async ()
   const src = readFileSync(new URL('./connection.ts', import.meta.url), 'utf8');
   const step1 = src.slice(src.indexOf('if (!socket._authed && !serverNonce) {'), src.indexOf('serverNonce = nonce;'));
   assert.match(step1, /socket\._prologue = noisePrologue\(event\.data as string\);/u);
-  assert.match(step1, /const choice = chooseAuth\(data, false\);/u);
+  // Board #236: with a device key when the dial was given one (S4, #240, keeps it).
+  assert.match(step1, /const choice = chooseAuth\(data, !!device\);/u);
   assert.match(step1, /if \(choice\.kind === 'refused'\) \{ failDial\(/u);
 });

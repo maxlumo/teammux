@@ -73,10 +73,10 @@ impl ServerKeys {
         DoorKeys::from_key(&self.url)
     }
 
-    /// `S`'s private half, for the Noise login (board #236).
-    #[allow(dead_code)]
-    pub(crate) fn noise_private(&self) -> &[u8; 32] {
-        &self.noise
+    /// The device road's door under `S` (board #236): `S` goes from here to the door and nowhere
+    /// else. Without books before S3b.
+    pub(crate) fn noise_door(&self) -> super::noise::NoiseDoor {
+        super::noise::NoiseDoor::production(&self.noise)
     }
 
     fn fresh() -> Self {

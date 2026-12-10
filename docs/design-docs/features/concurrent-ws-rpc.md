@@ -39,11 +39,11 @@ subscription_loop  (tmux polling, independent task)  ────┘
 
 Key pieces:
 
-- **`recv_cipher`** (`HalfCipher`): lives inside the receiver loop task.
+- **`recv_cipher`** (`RecvHalf`): lives inside the receiver loop task.
   Every inbound frame is decrypted here, in order, with a monotonically
   incrementing counter. Decryption MUST stay serial — AES-GCM fails loudly
   if counters are reordered.
-- **`send_cipher`** (`HalfCipher`): lives inside the send task. Every
+- **`send_cipher`** (`SendHalf`): lives inside the send task. Every
   outbound frame is encrypted here, in order, with its own counter.
 - **`out_tx` / `out_rx`** (`mpsc::UnboundedChannel<Outbound>`): the single
   funnel that serializes send-side work. All tasks (business, subscription,
@@ -66,12 +66,22 @@ Key pieces:
   + kernel buffer, and small RPC replies queued behind them until the
   client's timeout breaker tripped a false disconnect.
 
-### Why `HalfCipher` not `SessionCipher`
+### Why two halves, not a `SessionCipher`
 The old `SessionCipher` bundled both counters, implying one-object ownership.
 Once we split encrypt and decrypt across two tasks, both halves can't share
 one object without a Mutex that would re-serialize the very work we want
-to parallelize. Two independent halves each with their own counter, both
-derived from the same AES-256 key, is the natural shape.
+to parallelize. Two independent halves each with their own counter is the
+natural shape.
+
+**The direction is the half's TYPE** (board #236, ruling 236-6, from the
+reviewer's P2): `SendHalf` only seals and `RecvHalf` only opens. On the device
+road both halves hold the ONE snow `StatelessTransportState`, each with a
+counter from 0, so a seal through the receive half would reuse a (key, nonce)
+of the send stream under ChaCha20-Poly1305. With one type that could do both,
+only ownership (the receive loop never seals) kept it from happening; now the
+call does not compile. The token road's halves are the same two types over
+their AES-256-GCM direction keys. A source row
+(`a_half_seals_or_opens_by_its_type_and_nothing_else_does_either`) pins it.
 
 ### Auth is still serial
 Authentication must complete before the cipher is known. The auth branch
