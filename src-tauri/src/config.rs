@@ -713,6 +713,37 @@ fn save_token(token: &str) -> Result<Option<String>, String> {
     })
 }
 
+/// The token config.toml holds at its top level, READ and nothing else (validator #243 note 21: not the machine
+/// id, never a write): what a refused TCP login rereads. Empty when the file is absent, unreadable or has none.
+pub fn file_token() -> String {
+    std::fs::read_to_string(config_path()).ok().and_then(|t| t.parse::<toml::Table>().ok()).and_then(|t| t.get("token")?.as_str().map(str::to_string)).unwrap_or_default()
+}
+
+/// A new generated token for `set_token` (a uuid v4, the form `token_is_short` never warns about).
+pub fn new_token() -> String {
+    uuid::Uuid::new_v4().to_string()
+}
+
+/// `tmm gateway rotate-token` (board #243): `token` as config.toml's top-level token, through the one door;
+/// every other byte of the file stays, the old value's own comment and spacing on its line included (validator
+/// #243 note 11). A file that is absent, does not parse or has no top-level token is refused, written nothing:
+/// there is nothing to rotate, and the command's only write is the value splice (ruling 243-7 (2)). The caller
+/// made the token and prepared everything it prints BEFORE this write.
+pub fn set_token(token: &str) -> Result<(), String> {
+    let path = config_path();
+    crate::config_door::edit(&path, |now| {
+        let now = now.ok_or_else(|| format!("{} does not exist: run tmm setup first", path.display()))?;
+        validate_file(now).map_err(|e| format!("{} does not parse ({e}): repair it first; nothing was written", path.display()))?;
+        // The token's VALUE is replaced in the text itself, at the span the parser gives it: every other byte of
+        // the file stays, the line's spacing, its comment and its line ending included (ruling 243-4 (C)).
+        let parsed = toml_edit::Document::parse(now.to_string()).map_err(|_| "not valid TOML".to_string())?;
+        let quoted = toml_edit::Value::from(token).to_string();
+        let at = parsed.get("token").and_then(|i| i.as_value()).and_then(|v| v.span())
+            .ok_or_else(|| format!("{} has no token to replace: the gateway writes one at its first start, or run tmm setup; nothing was written", path.display()))?;
+        Ok(((), Some(format!("{}{}{}", &now[..at.start], quoted.trim(), &now[at.end..]))))
+    })
+}
+
 /// Tighten permissions on existing config.toml if we can. Safe to call on
 /// every startup: no-op on non-unix; no-op if file absent; clamps to 0600
 /// otherwise. This is a belt-and-braces measure for configs written by
@@ -780,6 +811,42 @@ mod tests {
         assert_eq!(super::Config::load_with(&|k| (k == "TOKEN").then(|| "t-env".to_string())).token, "t-env");
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "port = 19885\n");
         let _ = std::fs::remove_file(&p);
+    }
+
+    /// Board #243: `rotate-token`'s edit: a new uuid as the top-level token, every other byte of the file
+    /// kept (comments, order, tables); an absent or unparseable file is refused and not written.
+    #[test]
+    fn set_token_changes_only_the_token_value() {
+        let p = super::config_path();
+        let at = |text: &str| { std::fs::create_dir_all(p.parent().unwrap()).unwrap(); std::fs::write(&p, text).unwrap(); };
+        at("# mine\nport = 9899\nhost = \"0.0.0.0\"\ntoken   =   \"hunter2\"   # my own, rotated below\n\n[mine]\nnote = \"keep\"\n");
+        let t = super::new_token();
+        super::set_token(&t).unwrap();
+        assert!(t.len() == 36 && !crate::gateway::link::token_is_short(&t), "a generated uuid: {t}");
+        // Validator #243 note 11: the line's own spacing and comment stay; only the value changes.
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), format!("# mine\nport = 9899\nhost = \"0.0.0.0\"\ntoken   =   \"{t}\"   # my own, rotated below\n\n[mine]\nnote = \"keep\"\n"));
+        assert_ne!(super::new_token(), t, "each rotation a new token");
+        // Ruling 243-7 (2): no top-level token → refused, the file byte-identical (validator #243 note 37's file:
+        // CRLF endings and an unrelated table); a token only inside a table is not the top-level one.
+        for none in ["port = 9899\r\nhost = \"0.0.0.0\"\r\n\r\n[mine]\r\nnote = \"keep\"\r\nother = 1\r\n", "port = 1\n[t]\ntoken = \"x\"\n"] {
+            at(none);
+            assert!(super::set_token("t-new").unwrap_err().contains("has no token to replace"), "{none:?}");
+            assert_eq!(std::fs::read(&p).unwrap(), none.as_bytes(), "{none:?}");
+        }
+        // Ruling 243-4 (C): unusual spacing, the last line with no newline, CRLF: only the value's string changes.
+        for (before, after) in [("port = 1\ntoken=\"old\"", "port = 1\ntoken=\"{t}\""), ("port = 1\r\ntoken = 'old' # mine\r\n", "port = 1\r\ntoken = \"{t}\" # mine\r\n"), ("port = 1\n\ttoken\t=\t\"old\"\t\n", "port = 1\n\ttoken\t=\t\"{t}\"\t\n")] {
+            at(before);
+            let t = super::new_token();
+            super::set_token(&t).unwrap();
+            assert_eq!(std::fs::read_to_string(&p).unwrap(), after.replace("{t}", &t), "{before:?}");
+        }
+        // Unparseable or absent: refused, nothing written.
+        at("port = = 1\n");
+        assert!(super::set_token("t").unwrap_err().contains("does not parse"));
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "port = = 1\n");
+        std::fs::remove_file(&p).unwrap();
+        assert!(super::set_token("t").unwrap_err().contains("does not exist"));
+        assert!(!p.exists());
     }
 
     /// Board #178: the agent cap's door. Unset → 16; a whole number 1..=64

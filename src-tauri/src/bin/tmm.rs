@@ -44,6 +44,11 @@ mod detail_text;
 use detail_text::detail_tail;
 #[path = "tmm/setup_cmd.rs"]
 mod setup_cmd;
+#[path = "tmm/gateway_rotate.rs"]
+mod gateway_rotate;
+#[path = "tmm/transport_text.rs"]
+mod transport_text;
+use transport_text::tcp_connect_failure;
 use setup_cmd::cmd_setup;
 #[path = "tmm/log_search.rs"]
 mod log_search;
@@ -186,6 +191,7 @@ USAGE (human or agent — self-management):
   tmm gateway status [--show-token]   service state, the local probe's verdict, address
   tmm gateway restart|uninstall       restart / remove our service (only ours)
   tmm gateway rotate-key              replace the gateway's static key (at its next start; devices pair again)
+  tmm gateway rotate-token [--address <url>]  a new login token: its link and QR, then the restart on yes
   tmm gateway logs [-f]               the service's log
   tmm ui [--open]                     the web UI this machine's gateway serves: its URL, or
                                       why there is none (--open: the default browser)
@@ -311,6 +317,7 @@ fn backends_help() -> String {
     tmux_mobile::projects::agents::SPAWNABLE_BACKENDS.join("|")
 }
 
+#[derive(Clone)]
 struct Ctx {
     server: String,
     /// The local socket to try first (board #440), per `socket_for`; None =
@@ -366,7 +373,7 @@ fn fail(code: i32, msg: &str) -> ! {
     std::process::exit(code);
 }
 
-const GATEWAY_SUBCOMMANDS: &str = "start | install | uninstall | status | restart | logs | rotate-key";
+const GATEWAY_SUBCOMMANDS: &str = "start | install | uninstall | status | restart | logs | rotate-key | rotate-token";
 
 /// Decide the configuration root once (board #472): a refusal (two different directories, one that
 /// cannot be examined) stops here, before anything is read, created or written.
@@ -2442,18 +2449,12 @@ async fn cmd_gateway(rest: &[String], flags: &Flags) {
     // An unknown subcommand is the usage error and nothing else: it reads no configuration, so it
     // answers before the service name, the environment note or the root (board #472). Every known
     // one reads it.
-    if !matches!(sub, "" | "install" | "start" | "uninstall" | "restart" | "status" | "logs" | "rotate-key") {
+    if !matches!(sub, "" | "install" | "start" | "uninstall" | "restart" | "status" | "logs" | "rotate-key" | "rotate-token") {
         fail(EXIT_USAGE, &format!("gateway {sub}: {GATEWAY_SUBCOMMANDS}"));
     }
     init_config_root();
-    // Board #234: a new static key S through config.toml's one editing door; K and every other
-    // byte stay, and no key is printed.
     if sub == "rotate-key" {
-        match tmux_mobile::server::keys::rotate_static() {
-            Ok(()) => println!("✓ the gateway's static key was replaced in {}. It takes effect at the gateway's next start (tmm gateway restart). Once devices are paired, every device must pair again.", tmux_mobile::config::config_file().display()),
-            Err(e) => fail(EXIT_ERR, &format!("gateway rotate-key: {e}")),
-        }
-        return;
+        return gateway_rotate::rotate_key();
     }
     // No config.toml yet: the first-run setup, in this (foreground) caller.
     // The installed service (`--service`) never prompts: it has no terminal.
@@ -2544,6 +2545,7 @@ async fn cmd_gateway(rest: &[String], flags: &Flags) {
                 fail(EXIT_ERR, &format!("gateway logs: {cmd} {} failed", args.join(" ")));
             }
         }
+        "rotate-token" => gateway_rotate::rotate_token(&name, flags).await,
         other => fail(EXIT_USAGE, &format!("gateway {other}: {GATEWAY_SUBCOMMANDS}")),
     }
 }
@@ -2696,7 +2698,7 @@ const VALUED: &[&str] = &["project", "agent", "server", "output", "since", "limi
                           "ref", "source", "description", "def", "grep", "image", "notify", "body", "assignee", "team", "join", "file",
                           "in", "at", "to", "code", "signal", "re", "as", "from", "before", "lines", "cols", "note", "args-json", "test",
                           "expect", "message-file", "blocked-by", "only", "seq", "cancel", "option", "recommend", "issue",
-                          "base", "member", "role", "host"];
+                          "base", "member", "role", "host", "address"];
 
 /// An argument is a flag only if it has a flag's SHAPE: `-x`, `--name`, `--name=value`, a letter
 /// first and then letters, digits, `_` or `-` (board #456). Anything else that begins with `-`
@@ -2900,6 +2902,7 @@ const VERB_FLAGS: &[VerbFlags] = &[
     VerbFlags { key: "gateway restart", ctx: false, flags: &[] },
     VerbFlags { key: "gateway uninstall", ctx: false, flags: &[] },
     VerbFlags { key: "gateway rotate-key", ctx: false, flags: &[] },
+    VerbFlags { key: "gateway rotate-token", ctx: false, flags: &["address"] },
     VerbFlags { key: "mcp servers", ctx: false, flags: &[] },
     VerbFlags { key: "mcp tools", ctx: false, flags: &[] },
     VerbFlags { key: "mcp schema", ctx: false, flags: &[] },
@@ -3202,21 +3205,17 @@ async fn try_rpc_tracked(ctx: &Ctx, method: &str, params: Value, need: Option<&s
         .await
         .map_err(|_| (EXIT_NET, format!("server not reachable at {} (2s timeout) — is TeamMux running?", ctx.server)))?
         .map_err(|e| (EXIT_NET, tcp_connect_failure(&ctx.server, &e)))?;
-    session(ws, ctx, method, params, need, None, sent).await
-}
-
-/// What a failed TCP connect says (board #440). Nothing listening is "not
-/// reachable"; a connection the server took and then dropped during the
-/// handshake may be the per-IP auth lockout, which refuses before the
-/// WebSocket upgrade. It is named as the possible cause, with the real error.
-fn tcp_connect_failure(server: &str, e: &tokio_tungstenite::tungstenite::Error) -> String {
-    use tokio_tungstenite::tungstenite::Error;
-    match e {
-        Error::Io(io) if matches!(io.kind(), std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::NotFound | std::io::ErrorKind::AddrNotAvailable) => {
-            format!("server not reachable at {server}: {e}")
+    // Board #243: a token rotated since this tmm read config.toml: reread it ONCE and log in again (no call
+    // is sent before a login succeeds, so nothing runs twice).
+    match session(ws, ctx, method, params.clone(), need, None, sent).await {
+        Err((EXIT_AUTH, why)) if std::env::var_os("TMM_TOKEN").is_none() => {
+            // READ-ONLY and off the async thread: it never makes a token or an id (validator #243 note 11).
+            let fresh = Ctx { token: tokio::task::spawn_blocking(tmux_mobile::config::file_token).await.unwrap_or_default(), ..ctx.clone() };
+            if fresh.token.is_empty() || fresh.token == ctx.token { return Err((EXIT_AUTH, why)) }
+            let ws = tokio::time::timeout_at(deadline, tokio_tungstenite::connect_async(&ctx.server)).await.map_err(|_| (EXIT_NET, format!("server not reachable at {} (2s timeout)", ctx.server)))?.map_err(|e| (EXIT_NET, tcp_connect_failure(&ctx.server, &e)))?.0;
+            session(ws, &fresh, method, params, need, None, sent).await
         }
-        Error::Url(_) => format!("server not reachable at {server}: {e}"),
-        _ => format!("{server} refused the connection during the handshake (possibly the per-IP auth lockout, 60 s): {e}"),
+        r => r,
     }
 }
 
@@ -5213,7 +5212,7 @@ mod flags_contract {
         static ALL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
         ALL.get_or_init(|| {
             let all = include_str!("tmm.rs");
-            let mods = [include_str!("tmm/backends_cmd.rs"), include_str!("tmm/setup_cmd.rs"), include_str!("tmm/log_search.rs")];
+            let mods = [include_str!("tmm/backends_cmd.rs"), include_str!("tmm/setup_cmd.rs"), include_str!("tmm/log_search.rs"), include_str!("tmm/gateway_rotate.rs")];
             let rest: Vec<&str> = mods.iter().map(|m| &m[..m.find("#[cfg(test)]").unwrap_or(m.len())]).collect();
             format!("{}\n{}", &all[..all.find("#[cfg(test)]\nmod tests {").expect("the unit tests start here")], rest.join("\n"))
         })

@@ -692,8 +692,11 @@ where
                             why = Some("auth refused (invalid proof)".into());
                             break;
                         }
-                    } else if provided_token_matches(plain_token, &token) {
-                        // Legacy plain token auth (http:// fallback)
+                    } else if peer == Peer::Local || provided_token_matches(plain_token, &token) {
+                        // Legacy plain token auth (http:// fallback). On the LOCAL socket a token is neither
+                        // required nor checked (board #243, ruling 243-1 (1)): the peer's uid was checked at
+                        // accept (SO_PEERCRED), and a managed agent carrying an older token in its environment
+                        // must go on working after a rotation. An encrypted login there still needs the proof.
                         authenticated = true;
                         if let Some(ip) = peer.tracked_ip() { auth_tracker.lock().await.remove(&ip); }
                         // `lockout` (board #441): how THIS process keys the auth
@@ -1165,11 +1168,32 @@ mod local_peer_tests {
         assert_eq!(v["result"]["authenticated"], true, "{ok}");
         assert_eq!(v["result"]["endpoint"], serde_json::json!({ "port": 19440, "config": "/cfg" }));
         assert_eq!(tracker.lock().await.get(&lo).map(|e| e.0), Some(MAX_AUTH_FAILURES), "a local success never clears the TCP counter");
-        // A bad token over the local socket: refused, and not counted anywhere.
-        let bad = login(Peer::Local, &tracker, "tok-wrong").await;
-        assert!(bad.contains("invalid token"), "{bad}");
+        // Board #243: a stale token over the local socket is not checked (the uid was), and counted nowhere.
+        let stale = login(Peer::Local, &tracker, "tok-wrong").await;
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&stale).unwrap()["result"]["authenticated"], true, "{stale}");
         let snapshot: Vec<_> = tracker.lock().await.iter().map(|(ip, (n, _))| (*ip, *n)).collect();
-        assert_eq!(snapshot, vec![(lo, MAX_AUTH_FAILURES)], "a local failure adds nothing");
+        assert_eq!(snapshot, vec![(lo, MAX_AUTH_FAILURES)], "a local login adds nothing");
+    }
+
+    /// Board #243 (ruling 243-1 (1)): on the local socket no token, the right one and a stale one all log in;
+    /// over TCP only the right one does.
+    #[tokio::test]
+    async fn the_local_socket_neither_requires_nor_checks_a_token_and_tcp_still_does() {
+        let tracker: AuthTracker = Arc::new(Mutex::new(HashMap::new()));
+        let authed = |reply: &str| serde_json::from_str::<serde_json::Value>(reply).ok().and_then(|v| v["result"]["authenticated"].as_bool()) == Some(true);
+        for (token, tcp_ok) in [("", false), ("tok-440", true), ("tok-before-the-rotation", false)] {
+            assert!(authed(&login(Peer::Local, &tracker, token).await), "local socket, token {token:?}");
+            let tcp = login(Peer::Tcp("127.0.0.1:5556".parse().unwrap()), &tracker, token).await;
+            assert_eq!(authed(&tcp), tcp_ok, "tcp, token {token:?}: {tcp}");
+        }
+        // With no token field at all, as a client that sends none would.
+        let (client, server) = tokio::net::UnixStream::pair().unwrap();
+        tokio::spawn(dispatch(server, Peer::Local, ctx(tracker.clone()), false));
+        let (mut ws, _) = tokio_tungstenite::client_async("ws://local/", client).await.unwrap();
+        let _nonce = ws.next().await;
+        ws.send(Message::Text(r#"{"id":1,"method":"auth","params":{}}"#.into())).await.unwrap();
+        let reply = ws.next().await.and_then(|m| m.ok()).map(|m| m.to_text().unwrap_or("").to_string()).unwrap_or_default();
+        assert!(authed(&reply), "no token field: {reply}");
     }
 
     /// The encrypted login's failure branch too: a bad proof over the local
@@ -1217,7 +1241,8 @@ mod local_peer_tests {
             let ok: serde_json::Value = serde_json::from_str(&login(peer, &tracker, "tok-440").await).unwrap();
             assert_eq!(ok["result"]["listen"], bound, "{ok}");
         }
-        let bad = login(Peer::Local, &tracker, "tok-wrong").await;
+        // A refusal (over TCP: the local socket checks no token since board #243) says nothing of it.
+        let bad = login(Peer::Tcp("10.2.2.3:1".parse().unwrap()), &tracker, "tok-wrong").await;
         assert!(bad.contains("invalid token") && !bad.contains("listen") && !bad.contains("19440"), "{bad}");
         // Before the login: the first frame (the nonce) says nothing of it either.
         let (client, server) = tokio::net::UnixStream::pair().unwrap();

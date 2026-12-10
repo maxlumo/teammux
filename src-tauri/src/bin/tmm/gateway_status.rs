@@ -28,12 +28,21 @@ pub(super) fn print_status(sys: &tmux_mobile::gateway::service::Sys, name: &str,
         (Err(e), _) => e.clone(),
     };
     let verdict = (sys.probe)();
+    // Board #243 (ruling 243-3): our own gateway still on the token from before a rotation is not "occupied".
+    let previous = matches!(verdict, probe::Verdict::Occupied(_)).then(|| {
+        tokio::runtime::Builder::new_current_thread().enable_all().build().ok().and_then(|rt| rt.block_on(probe::previous_token_owner(&cfg, &verdict)))
+    }).flatten();
+    let rotated = previous.is_some();
+    let verdict = previous.unwrap_or(verdict);
     let answer = match &verdict {
         probe::Verdict::Ours { url, .. } => format!("answering at {url} (this machine)"),
         probe::Verdict::Occupied(why) => format!("occupied — {why}"),
         probe::Verdict::None => "not running (nothing listens on the port)".into(),
     };
     println!("service   {name}: {svc}");
+    if rotated {
+        println!("token     the gateway running here is this machine's and still runs on the token from before config.toml's: tmm gateway restart applies the file's");
+    }
     if let Some(w) = service::protection_warning(sys, name) {
         eprintln!("warning   {w}");
     }
@@ -60,6 +69,11 @@ pub(super) fn print_status(sys: &tmux_mobile::gateway::service::Sys, name: &str,
     }
     if tmux_mobile::config::root_is_legacy() {
         println!("          (this install predates the rename to Teammux and keeps its directory; a fresh one uses teammux)");
+    }
+    // Board #243 (ruling 243-1 (3)): a token neither generated nor at least 32 characters long is named
+    // short; never shown. The token the FILE holds (or TOKEN's, when set here).
+    if !cfg.token.is_empty() && tmux_mobile::gateway::link::token_is_short(&cfg.token) {
+        println!("token     short (not a generated one, under 32 characters): tmm gateway rotate-token makes a new one");
     }
     let token = if cfg.token.is_empty() { " (none yet — run tmm setup or tmm gateway)".to_string() }
         else if show_token { format!(" {}", cfg.token) } else { " (tmm gateway status --show-token)".into() };

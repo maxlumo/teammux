@@ -102,6 +102,47 @@ fn listen_text(cfg_host: &str, cfg_port: u16, cfg_tls: bool, running: Option<&se
     format!("{now} \u{2014} the address this gateway bound; config.toml says {configured} (the file may have changed after it started, or HOST, PORT or TLS may have been set when it started); a start that reads only the file binds the file's address: the service by tmm gateway restart, a gateway started by hand by stopping it and starting it without those variables")
 }
 
+/// The socket address the last TCP probe of a url connected to (`attempt`), so the status compares with what
+/// was REACHED, not with config.toml's text (a name like `localhost` is already resolved there).
+static REACHED: std::sync::Mutex<Option<(String, std::net::SocketAddr)>> = std::sync::Mutex::new(None);
+
+/// Board #243 (rulings 243-3, 243-6 (2)): after `rotate-token` without a restart, the file's token is refused by
+/// the gateway that runs here on the previous one. DERIVED, not guessed: only when the probe's TCP login with the
+/// file's token was refused (`verdict` is that exact refusal for `cfg`'s address), the probe kept the address it
+/// reached, AND the gateway on this config's LOCAL socket (which admits by uid since #243, so no token is sent)
+/// gives this machine's id, the same TLS, and a `listen` holding that address. Else None: today's line.
+pub async fn previous_token_owner(cfg: &Config, verdict: &Verdict) -> Option<Verdict> {
+    let url = local_url(cfg);
+    if !matches!(verdict, Verdict::Occupied(why) if *why == Refusal::TokenRefused.say(&url)) {
+        return None;
+    }
+    let reached = REACHED.lock().unwrap_or_else(|e| e.into_inner()).clone().filter(|(u, _)| *u == url).map(|(_, at)| at)?;
+    let path = crate::server::local_socket_path(&crate::config::config_dir());
+    let answer = tokio::time::timeout(DEADLINE, async {
+        use futures_util::{SinkExt, StreamExt};
+        let stream = tokio::net::UnixStream::connect(&path).await.ok()?;
+        let (mut ws, _) = tokio_tungstenite::client_async("ws://localhost/", stream).await.ok()?;
+        let _greeting = ws.next().await?;
+        ws.send(tokio_tungstenite::tungstenite::Message::Text(r#"{"id":1,"method":"auth","params":{}}"#.into())).await.ok()?;
+        let reply = ws.next().await?.ok()?;
+        let _ = ws.close(None).await;
+        serde_json::from_str::<serde_json::Value>(reply.to_text().ok()?).ok()
+    }).await.ok().flatten()?;
+    previous_token_judge(&answer, &cfg.machine_id, &url, reached, url.starts_with("wss://"))
+}
+
+/// The pure half of `previous_token_owner` over the socket's login answer: ours (by id), the same TLS, a listen
+/// port equal to the reached port, and a listen host that READS as an IP and is the reached IP or the wildcard of
+/// its family (a wildcard listener holds the port on every address). Nothing passes because two values could not
+/// be read (ruling 243-5).
+pub(crate) fn previous_token_judge(answer: &serde_json::Value, our_machine: &str, url: &str, reached: std::net::SocketAddr, tls: bool) -> Option<Verdict> {
+    let v = judge(answer, our_machine, url);
+    let Verdict::Ours { listen: Some(l), .. } = &v else { return None };
+    let host = l.get("host").and_then(|h| h.as_str()).and_then(|h| h.trim_matches(['[', ']']).parse::<std::net::IpAddr>().ok())?;
+    let holds = host == reached.ip() || (host.is_unspecified() && host.is_ipv4() == reached.ip().is_ipv4());
+    (holds && l.get("port").and_then(|p| p.as_u64()) == Some(reached.port().into()) && l.get("tls").and_then(|t| t.as_bool()) == Some(tls)).then_some(v)
+}
+
 pub async fn probe(cfg: &Config) -> Verdict {
     probe_and_ask(cfg, None).await.0
 }
@@ -194,7 +235,11 @@ fn bind_only(addr: std::net::SocketAddr) -> bool {
 async fn attempt(cfg: &Config, url: &str, ask: Option<&str>) -> (Verdict, Option<Asked>) {
     let authority = url.split("://").nth(1).unwrap_or_default().to_string();
     let tcp = match TcpStream::connect(&authority.replace(['[', ']'], "")).await {
-        Ok(s) => s,
+        Ok(s) => {
+            // The address this probe actually reached, kept for the status's derivation (ruling 243-6 (2)).
+            if let Ok(at) = s.peer_addr() { *REACHED.lock().unwrap_or_else(|e| e.into_inner()) = Some((url.to_string(), at)); }
+            s
+        }
         Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => return (Verdict::None, None),
         Err(e) => return (Verdict::Occupied(format!("cannot reach {url}: {e}")), None),
     };
@@ -1026,5 +1071,33 @@ mod tests {
         assert!(matches!(v, Verdict::Occupied(_)) && asked.is_none(), "{v:?} {asked:?}");
         let sent = seen.lock().unwrap().join("\n");
         assert!(!sent.contains(SECRET) && !sent.contains("ui_info"), "{sent}");
+    }
+}
+
+#[cfg(test)]
+mod previous_token_tests {
+    use super::*;
+
+    /// Ruling 243-3's three cases, over the socket's login answer: our machine listening at the probed address →
+    /// ours on the previous token; listening elsewhere, or another machine's gateway → None (today's line).
+    #[test]
+    fn our_gateway_on_the_previous_token_is_derived_from_our_id_and_the_address_reached() {
+        // Rulings 243-3, 243-5, 243-6 (2): compared with the address the probe CONNECTED to.
+        let answer = |id: &str, host: &str, port: u64| serde_json::json!({ "result": { "authenticated": true, "machine_id": id, "listen": { "host": host, "port": port, "tls": false } } });
+        let url = "ws://localhost:19950";
+        let v4: std::net::SocketAddr = "127.0.0.1:19950".parse().unwrap();
+        let v6: std::net::SocketAddr = "[::1]:19950".parse().unwrap();
+        let ours = |a: &serde_json::Value, at: std::net::SocketAddr| matches!(previous_token_judge(a, "m-1", url, at, false), Some(Verdict::Ours { .. }));
+        assert!(ours(&answer("m-1", "127.0.0.1", 19950), v4), "listening on the reached IP (a config saying localhost, resolved to 127.0.0.1)");
+        assert!(ours(&answer("m-1", "0.0.0.0", 19950), v4), "a v4 wildcard holds every v4 address");
+        assert!(ours(&answer("m-1", "::", 19950), v6) && ours(&answer("m-1", "::1", 19950), v6), "v6, wildcard and the address");
+        assert!(!ours(&answer("m-1", "::", 19950), v4), "a v6 wildcard is not read as holding a v4 address");
+        assert!(!ours(&answer("m-1", "192.168.1.5", 19950), v4), "listening elsewhere (a name that resolved to another address)");
+        assert!(!ours(&answer("m-1", "127.0.0.1", 19951), v4), "another port");
+        assert!(!ours(&answer("m-1", "localhost", 19950), v4), "an unreadable listen host");
+        assert!(!ours(&serde_json::json!({ "result": { "authenticated": true, "machine_id": "m-1" } }), v4), "no listen at all");
+        assert!(!ours(&answer("m-2", "127.0.0.1", 19950), v4), "another machine");
+        assert!(previous_token_judge(&answer("m-1", "127.0.0.1", 19950), "m-1", url, v4, true).is_none(), "TLS differs");
+        assert!(!ours(&serde_json::json!({ "error": { "code": -32001 } }), v4), "a refusal");
     }
 }

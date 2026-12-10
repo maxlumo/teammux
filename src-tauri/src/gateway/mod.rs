@@ -13,6 +13,7 @@
 //!
 //! Desktop-only, like `projects`: a phone is a client of a desktop server.
 
+pub mod link;
 pub mod probe;
 pub mod setup;
 pub mod service;

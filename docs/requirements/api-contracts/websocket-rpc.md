@@ -59,6 +59,10 @@ JSON-RPC over WebSocket (`ws://` or `wss://`).
 → {"method": "auth", "params": {"token": "..."}}
 ← {"result": {"authenticated": true, "machine_id": "uuid", "hostname": "my-mac", "build": {…}, "caps": ["board_dispatch", "board_notify", "spawn_join", "agent_team", "hub_files", "mcp_masked", "backends_check", "board_blocks", "board_agreement", "omp_tools", "asks", "dashboard", "dashboard_page", "dashboard_check", "path_find", "team_rev", "backend_settings"], "lockout": {…}, "listen": {"host": "127.0.0.1", "port": 9899, "tls": false}}}
 ```
+On the gateway's LOCAL socket (`<config>/sock/gateway.sock`, this uid only by SO_PEERCRED) the plain login's
+`token` is neither required nor checked (board #243): `{"params": {}}`, the right token and a stale one are all
+admitted; the encrypted login there still needs its proof. Over TCP nothing changed.
+
 `build` (board #368) is the build the server runs, `{"version": "1.0.0", "commit": "46392f16", "built": "2026-10-14 07:40"}`:
 the package version, the source commit (`git --short=8`: AT LEAST 8 hex characters, so two sides compare by prefix; `dev` when git was unavailable) and the UTC minute the build ran
 (`unknown` when the clock was). It rides the login answer, not a new RPC, in both paths. A server older than #368 sends

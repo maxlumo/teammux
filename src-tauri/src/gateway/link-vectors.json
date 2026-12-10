@@ -1,0 +1,62 @@
+{
+ "about": "Board #243 (rulings 243-1, 243-6, 243-7): the connection link tmm prints (src-tauri/src/gateway/link.rs connection_link) and the app builds (src/lib/core/connection-link.ts buildConnectionLink) for the same address, token and socket. The links were made by buildConnectionLink; a Rust row and a JS row read this file, and the JS row reads each link back with the app's parseConnectionLink. \"refused\": addresses the app's buildConnectionLink returns null for, which tmm refuses too. \"tmm_refused\": addresses the app takes and tmm refuses, because tmm accepts only the canonical spelling from a closed set of parts (ruling 243-7 (1)): a spelling the URL parser would rewrite, port 0, a query. The generated corpus is link_tests.rs's oracle row.",
+ "vectors": [
+  {
+   "address": "ws://192.168.1.5:9899",
+   "token": "a6b0f3c2-1d4e-4f5a-9b8c-7d6e5f4a3b2c",
+   "socket": "",
+   "link": "http://192.168.1.5:9899/#?addr=ws%3A%2F%2F192.168.1.5%3A9899&token=a6b0f3c2-1d4e-4f5a-9b8c-7d6e5f4a3b2c&socket="
+  },
+  {
+   "address": "wss://mac.tail.ts.net/ws",
+   "token": "T",
+   "socket": "/tmp/sock",
+   "link": "https://mac.tail.ts.net/#?addr=wss%3A%2F%2Fmac.tail.ts.net%2Fws&token=T&socket=%2Ftmp%2Fsock"
+  },
+  {
+   "address": "wss://d1.cloudfront.net/secret-path/ws",
+   "token": "tok en+&=/?#~*",
+   "socket": "/private/tmp/tmux-501/default",
+   "link": "https://d1.cloudfront.net/secret-path/#?addr=wss%3A%2F%2Fd1.cloudfront.net%2Fsecret-path%2Fws&token=tok+en%2B%26%3D%2F%3F%23%7E*&socket=%2Fprivate%2Ftmp%2Ftmux-501%2Fdefault"
+  },
+  {
+   "address": "ws://[fd00::5]:9899",
+   "token": "t",
+   "socket": "",
+   "link": "http://[fd00::5]:9899/#?addr=ws%3A%2F%2F%5Bfd00%3A%3A5%5D%3A9899&token=t&socket="
+  },
+  {
+   "address": "ws://h_x:1",
+   "token": "t",
+   "socket": "",
+   "link": "http://h_x:1/#?addr=ws%3A%2F%2Fh_x%3A1&token=t&socket="
+  },
+  {
+   "address": "ws://[::1]:9899",
+   "token": "t",
+   "socket": "",
+   "link": "http://[::1]:9899/#?addr=ws%3A%2F%2F%5B%3A%3A1%5D%3A9899&token=t&socket="
+  }
+ ],
+ "refused": [
+  "ws://256.256.256.256",
+  "wss://256.256.256.256/ws",
+  "ws://999.1.1.1:1",
+  "ws://h:70000",
+  "ws://",
+  "ws://[nothex]:1",
+  "ws://u:p@h/ws",
+  "ws://h/ws#f",
+  "ws://h:9899/a b"
+ ],
+ "tmm_refused": [
+  "ws://Host.Example:9899",
+  "ws://127.1:9899",
+  "ws://0x7f.0.0.1:9899",
+  "ws://1.2.3:9899",
+  "ws://H.Example:9899",
+  "wss://host.example:443/ws",
+  "ws://h:0",
+  "ws://h/ws?x=1"
+ ]
+}

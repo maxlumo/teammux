@@ -90,6 +90,12 @@ urlencoding = "2"
 # apps' own hashes (kuchikiki over html5ever, already in Cargo.lock through tauri-utils), so the two policies
 # agree on what a script is. Not a hand-written finder.
 kuchikiki = "0.8.8-speedreader"
+# The connection link's QR in a terminal (board #243; S3b's pairing link reuses it): Nayuki's reference
+# encoder, one file, no dependencies. Pinned exact (ruling 243-1).
+qrcodegen = "=1.8.0"
+# The connection link judged by the app's own grammar (board #243, ruling 243-6): the WHATWG URL standard the
+# browser's `new URL` implements, which connection-link.ts reads the link with. Already in the lock.
+url = "2"
 hex = "0.4"
 flate2 = "1"
 socket2 = "0.5"

@@ -256,9 +256,10 @@ fn setup_writes_through_a_symlinked_config() {
 /// `write_0600` is private (the half the compiler holds). Not counted: a path built from a
 /// directory PARAMETER (`Config::peek_at(dir)`, which reads `dir/config.toml`).
 const OUR_CONFIG_PATH: &[(&str, usize, &str)] = &[
-    ("bin/tmm.rs", 2, "names it: rotate-key's answer, the environment note"),
+    ("bin/tmm.rs", 1, "names it: the environment note"),
+    ("bin/tmm/gateway_rotate.rs", 2, "names it: rotate-key's answer (moved out of tmm.rs) and rotate-token's (board #243)"),
     ("bin/tmm/gateway_status.rs", 1, "reads: does it parse (the keys line)"),
-    ("config.rs", 13, "defines config_path and config_file (4); reads (5: the restore switch twice, the kiro engine, the agent cap, load); save_token's path for the door (1); harden_path_0600 (1); its own tests (2)"),
+    ("config.rs", 16, "defines config_path and config_file (4); reads (6: the restore switch twice, the kiro engine, the agent cap, load, file_token); save_token's and set_token's paths for the door (2); harden_path_0600 (1); its own tests (3)"),
     ("gateway/setup.rs", 3, "names it in the wizard's title (1); the path the interactive setup and setup --host hand to the door (2)"),
     ("projects/restore_run.rs", 1, "its tests' ConfigFor (writes a test config)"),
     ("projects/rooms.rs", 1, "reads: the legacy team.db keys"),
