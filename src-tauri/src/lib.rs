@@ -185,6 +185,20 @@ fn server_mode() -> Option<ModeSnapshot> {
     SERVER_MODE.lock().ok().and_then(|st| st.snapshot())
 }
 
+/// Board #239 (G1, ruling 239-1 (b)): the login probe's abrupt end. Ends THIS process at once, as a force-stop
+/// does (SIGKILL on unix; an abort elsewhere): no argument, no other effect, only in the gui build, called only by
+/// src/lib/app/G1Probe.svelte (a row pins both), and removed with the probe after the gate.
+#[cfg(feature = "gui")]
+#[tauri::command]
+fn g1_probe_end() {
+    #[cfg(unix)]
+    // SAFETY: kill() on our own pid with SIGKILL; nothing is read or written.
+    unsafe {
+        libc::kill(libc::getpid(), libc::SIGKILL);
+    }
+    std::process::abort();
+}
+
 #[cfg(feature = "gui")]
 use downloads::sanitize_filename;
 
@@ -385,7 +399,7 @@ pub fn run() {
         // this plugin. The JS side (`hub/notifications.ts`) picks it when it
         // runs inside Tauri and keeps the browser path otherwise.
         .plugin(tauri_plugin_notification::init())
-        .invoke_handler(tauri::generate_handler![get_local_config, server_mode, download_open, download_reset, download_chunk, download_finish, download_abort, download_release, download_release_all, download_list_parts, list_downloads, delete_download, get_download_path])
+        .invoke_handler(tauri::generate_handler![get_local_config, server_mode, download_open, download_reset, download_chunk, download_finish, download_abort, download_release, download_release_all, download_list_parts, list_downloads, delete_download, get_download_path, g1_probe_end])
         .setup(|app| {
             let _ = APP_HANDLE.set(app.handle().clone());
             // Desktop: build a custom menu WITHOUT the default View → Zoom

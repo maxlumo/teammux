@@ -76,7 +76,7 @@ test('the one loader imports the committed module and nothing else under src/ do
   const walk = (d: string) => { for (const e of readdirSync(d, { withFileTypes: true })) { const p = join(d, e.name); if (e.isDirectory()) walk(p); else if (/\.(ts|js|svelte)$/u.test(e.name) && !p.startsWith(`${OUT}/`) && /noisewasm/u.test(readFileSync(p, 'utf8'))) importers.push(p); } };
   walk('src');
   assert.deepEqual(importers, ['src/lib/core/noise.ts']);
-  assert.match(readFileSync('src/lib/core/noise.ts', 'utf8'), /^import init, \{ Side \} from '\.\/noise\/noisewasm\.js';$/mu);
+  assert.match(readFileSync('src/lib/core/noise.ts', 'utf8'), /^import init, \{ keypair, Side \} from '\.\/noise\/noisewasm\.js';$/mu);
 });
 
 // Ruling 236-1 (2): the gateway's snow and the wrapper's snow are the SAME: version, source and

@@ -34,6 +34,8 @@
   import { createPressDrag } from '../ui/press-drag.ts';
   import AgentsPage from '../hub/AgentsPage.svelte';
   import ServerScope from './ServerScope.svelte';
+  import G1Probe from './G1Probe.svelte';
+  import { longpress } from '../ui/longpress.ts';
 
   let {
     connected = false,
@@ -221,6 +223,9 @@
   // read live (a fold, a rotation, a resized window), never cached.
   const readScreen = () => ({ w: Math.round(window.innerWidth), h: Math.round(window.innerHeight), dpr: Math.round((window.devicePixelRatio || 1) * 1000) / 1000 });
   let screen = $state(readScreen());
+  // Board #239 (G1): the owner's login probe, opened only from the About row's long-press or right-click.
+  let g1Open = $state(false);
+  let g1Busy = $state(false);
   $effect(() => {
     const on = () => { screen = readScreen(); };
     window.addEventListener('resize', on);
@@ -651,6 +656,9 @@
   function closeCat() { catOpen = false; drillAnim = 'back'; drillPushed = 0; }
   $effect(() => {
     onGoBack?.(() => {
+      // Board #239 (ruling 239-8 (S); validator note 21's path: App.svelte's Back peels Settings' category and then
+      // leaves the page): the probe's dialog is the top layer: Back closes it, and during a run does nothing.
+      if (g1Open) { if (!g1Busy) g1Open = false; return true; }
       // The embedded AgentsPage peels its OWN layers first (delete dialog, then
       // an open editor) — the same order it uses as a page. Only when it has
       // nothing left does back close the category, and only then the page.
@@ -1054,7 +1062,11 @@
         {/snippet}
         <div class="config-section">
           <div class="preference-row">
-            <div class="pref-label"><strong class="config-field-label">TeamMux</strong><small class="config-note">{t('aboutThisApp')}</small></div>
+            <!-- Board #239 (G1): a long-press or a right-click on this label opens the owner's login probe; nothing
+                 shows it, and it is removed whole after the gate. A hidden tool for one person's device check, so it
+                 has no role or keyboard path on purpose. -->
+            <!-- svelte-ignore a11y_no_static_element_interactions -->
+            <div class="pref-label" use:longpress={{ onlongpress: () => { g1Open = true; } }} oncontextmenu={(e) => { e.preventDefault(); g1Open = true; }}><strong class="config-field-label">TeamMux</strong><small class="config-note">{t('aboutThisApp')}</small></div>
             <div class="pref-control">
               {#if uiBuild.devServer}
                 <small class="config-note connection-id about-build">{t('aboutDevServer').replace('{time}', clockOf(uiBuild.built))}</small>
@@ -1229,6 +1241,8 @@
   title={t('pendingInputsDiscardTitle')} note={t('pendingInputsDiscardNote')}
   confirmLabel={t('pendingInputsDiscard')} confirmIcon="trash"
   onconfirm={() => { const key = discardAsk; discardAsk = null; if (key) onDiscardPending?.(key); }} oncancel={() => { discardAsk = null; }} />
+
+{#if g1Open}<G1Probe bind:busy={g1Busy} onclose={() => { g1Open = false; }} />{/if}
 
 <style>
   /* Page skeleton (ui-unification.md): shared sidebar + main column. */
