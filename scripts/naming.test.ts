@@ -11,6 +11,7 @@
 // The list SHRINKS: phase B (config dir, env vars, service names, crate) removes its
 // rows as each identifier moves, and the owner's decisions (application id, folder,
 // project name) remove the rest.
+import './test-git-env.mjs'; // first: no inherited GIT_ variable reaches this file's git (board #253)
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';

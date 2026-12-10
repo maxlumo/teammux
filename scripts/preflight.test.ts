@@ -5,6 +5,7 @@
 // name sorts last, which must hold source.properties.
 // It does not prove the NDK is complete (a broken one fails loudly in tauri,
 // with no prompt).
+import './test-git-env.mjs'; // first: no inherited GIT_ variable reaches this file's git (board #253)
 import assert from 'node:assert/strict';
 import test, { after } from 'node:test';
 import { spawnSync } from 'node:child_process';

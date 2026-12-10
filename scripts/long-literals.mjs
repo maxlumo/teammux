@@ -11,6 +11,7 @@
 // (grafts, alternates configured in it, another git first on PATH, a clean/smudge or textconv filter) is a named
 // limit (ruling 251-5).
 import { spawnSync } from 'node:child_process';
+import { withoutRedirects } from './git-env.mjs';
 
 /** THE pattern, stated once (ruling 251-3 (1)): a UNION, never narrower than the push scan's own
  * (temp/ops/push-main.sh, line 13, `l=`), between single, double or backtick quotes:
@@ -47,12 +48,10 @@ export const BASELINE = new Map([
   ['src/lib/core/ws.test.ts', 4],
 ]);
 
-/** The variables that point git at another repository, index, work tree or object store; git sets GIT_DIR and
- * GIT_INDEX_FILE itself for anything run from a hook or `rebase --exec` (ruling 251-5, amended). Removed from the
- * ratchet's git calls, so the answer is the repository at `cwd`. The isolated runner sets none of them (measured:
- * `env` inside it holds no GIT_ variable), so none is kept. */
-const REDIRECTS = ['GIT_DIR', 'GIT_INDEX_FILE', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_NAMESPACE'];
-const gitEnv = () => Object.fromEntries(Object.entries(process.env).filter(([k]) => !REDIRECTS.includes(k)));
+// The ratchet's git calls answer for the repository at `cwd` (ruling 251-5, amended): the redirect variables are
+// removed through the ONE list (git-env.mjs, board #253). The isolated runner sets none of them (measured: `env`
+// inside it holds no GIT_ variable), so none is kept.
+const gitEnv = () => withoutRedirects();
 
 /** The count by file of PATTERN's matches in the tracked text files of the repository at `cwd`, as a Map (a
  * file named `constructor` or `__proto__` is a name like any other; ruling 251-3 (2)). What is read is the INDEX

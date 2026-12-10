@@ -2,6 +2,7 @@
 // each rule in it is an incident (see isolated.mjs): no network, none of the
 // real HOME, an empty env, only the worktree writable, and a self-check that
 // refuses to start when any of that does not hold.
+import './test-git-env.mjs'; // first: no inherited GIT_ variable reaches this file's git (board #253)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';

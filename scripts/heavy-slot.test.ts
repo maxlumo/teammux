@@ -1,3 +1,4 @@
+import './test-git-env.mjs'; // first: no inherited GIT_ variable reaches this file's git (board #253)
 import assert from 'node:assert/strict';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';

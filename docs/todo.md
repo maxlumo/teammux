@@ -494,6 +494,12 @@ closed; kept as the record of what the scattering looked like.
   `output.log` therefore orders the two streams only to within the parent's
   scheduling; a red of this row from a loaded run is re-run alone.
 
+- **The git witness failed once, UNEXPLAINED** (board #253, ruling 253-5). Once, under heavy parallel load (the
+  witness beside `isolation-guard`'s 84 s self-run and `long-literals`), `scripts/test-git.test.ts`'s witness child
+  reported 1 failed row of 275 (13 files under the GIT_ variables). The row's name was not kept. Nine runs since,
+  three of them beside the same self-run, were green. A red witness now names its failing rows in its diagnostics.
+  Not ruled rare and not fixed: the next red names the row.
+
 - **A line not typed after a kiro restart, UNEXPLAINED** (board #226, rulings 226-5, 226-6). In the live rig's
   run B (`live-check kiro-v3 --turns`, kiro-cli 3.10.0 self-updating to 3.10.1 during the run), a V2 agent moved
   to V3 and restarted came up on V3's ready screen, and a `tmm send` to it 60 s later was NOT typed within 60 s: no

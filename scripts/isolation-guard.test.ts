@@ -9,7 +9,7 @@ import { join, resolve, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { insideRunner, refusal, requireIsolated, shellCommand, OVERRIDE, OVERRIDE_VALUE, REFUSED } from './isolation-guard.mjs';
-import { nodeTestArgs, GLOBS } from './test-node.mjs';
+import { nodeTestArgs, GLOBS, IMPORTS } from './test-node.mjs';
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const inRunner = insideRunner();
@@ -139,9 +139,9 @@ test('pnpm test with arguments is refused as the same command, arguments include
 });
 
 test('the caller\'s arguments go to node --test before the globs; a lone leading -- is dropped', () => {
-  assert.deepEqual(nodeTestArgs([]), ['--test', ...GLOBS]);
-  assert.deepEqual(nodeTestArgs(['--test-name-pattern', 'x']), ['--test', '--test-name-pattern', 'x', ...GLOBS]);
-  assert.deepEqual(nodeTestArgs(['--', '--test-name-pattern', 'x']), ['--test', '--test-name-pattern', 'x', ...GLOBS]);
+  assert.deepEqual(nodeTestArgs([]), ['--test', ...IMPORTS, ...GLOBS]);
+  assert.deepEqual(nodeTestArgs(['--test-name-pattern', 'x']), ['--test', ...IMPORTS, '--test-name-pattern', 'x', ...GLOBS]);
+  assert.deepEqual(nodeTestArgs(['--', '--test-name-pattern', 'x']), ['--test', ...IMPORTS, '--test-name-pattern', 'x', ...GLOBS]);
 });
 
 test('with the marker, pnpm test passes a name pattern through and runs only what it names', { skip: (!inRunner || process.env.GUARD_SELFTEST === '1') && 'inside the runner, and not from its own child' }, () => {

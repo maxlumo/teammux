@@ -1,4 +1,5 @@
 // Board #251: the long-literal ratchet (scripts/long-literals.mjs), on synthetic counts and on this tree.
+import './test-git-env.mjs'; // first: no inherited GIT_ variable reaches this file's git (board #253)
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';

@@ -6,6 +6,7 @@
 // JSDoc and the function, Board.svelte) and #47 S1 (`fn resuming` inserted between
 // `startup_confirmation`'s doc and its item, codex.rs). The fixtures are verbatim excerpts of those
 // files before and after each change.
+import './test-git-env.mjs'; // first: no inherited GIT_ variable reaches this file's git (board #253)
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';

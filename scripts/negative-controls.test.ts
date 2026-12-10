@@ -2,6 +2,7 @@
 // it reports which breaks the tests catch, and it leaves the tree exactly as
 // committed — the property an earlier version once failed (it committed a
 // mutated file; see the module header).
+import './test-git-env.mjs'; // first: no inherited GIT_ variable reaches this file's git (board #253)
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { execFileSync } from 'node:child_process';
