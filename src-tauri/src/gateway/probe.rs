@@ -286,6 +286,45 @@ impl<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin> Session<S> {
     }
 }
 
+/// How a client logs in, from the pre-login frame (board #235, plan § 4 "Negotiation, no
+/// downgrade", ruling 235-2): the ONE rule, mirrored by `chooseAuth` in
+/// src/lib/core/login-frame.ts. A login `version` greater than this tmm knows stops before any
+/// proof (absent = 0). A client offers ONLY a kind the gateway listed: with a device key, `device`
+/// (not listed: refused, downgraded or replaced, the token never offered); without one, `token`
+/// (not listed: needs pairing, no proof sent). A frame without `auth` reads as `["token"]`; a
+/// PRESENT `auth` that is not a list of strings, or a present `version` that is not a
+/// non-negative integer, stops first: the frame cannot be read (ruling 235-4).
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum AuthChoice {
+    Token,
+    Device,
+}
+
+pub(crate) fn auth_choice(frame: &serde_json::Value, holds_device_key: bool) -> Result<AuthChoice, Refusal> {
+    // Ruling 235-4: only an ABSENT field takes the legacy reading; a present one of another shape
+    // is a frame this tmm cannot read. Validity first, then the version, then the kind.
+    let version = match frame.get("version") {
+        None => 0,
+        Some(v) => v.as_u64().ok_or(Refusal::UnreadableFrame)?,
+    };
+    let offered: Vec<&str> = match frame.get("auth") {
+        None => vec!["token"],
+        Some(a) => {
+            let list = a.as_array().ok_or(Refusal::UnreadableFrame)?;
+            list.iter().map(|v| v.as_str().ok_or(Refusal::UnreadableFrame)).collect::<Result<_, _>>()?
+        }
+    };
+    if version > crate::server::LOGIN_VERSION {
+        return Err(Refusal::NewerLogin);
+    }
+    match holds_device_key {
+        true if offered.contains(&"device") => Ok(AuthChoice::Device),
+        true => Err(Refusal::Downgraded),
+        false if offered.contains(&"token") => Ok(AuthChoice::Token),
+        false => Err(Refusal::NeedsPairing),
+    }
+}
+
 /// The server's own challenge login, so the token never crosses the wire:
 /// wait for the `server_nonce` greeting (anything else is not our gateway),
 /// answer with a fresh client nonce and an HMAC proof under the v2 proof
@@ -306,6 +345,10 @@ where
         match ws.next().await {
             Some(Ok(Message::Text(t))) => {
                 let v: serde_json::Value = serde_json::from_str(&t).map_err(|_| Refusal::NoGreeting)?;
+                // Board #235: tmm holds no device key before #236, so this is the token road.
+                if auth_choice(&v, false)? != AuthChoice::Token {
+                    return Err(Refusal::NoGreeting);
+                }
                 let hex = v.get("server_nonce").and_then(|n| n.as_str()).ok_or(Refusal::NoGreeting)?;
                 let bytes = hex::decode(hex).map_err(|_| Refusal::NoGreeting)?;
                 break <[u8; 16]>::try_from(bytes.as_slice()).map_err(|_| Refusal::NoGreeting)?;
@@ -351,6 +394,14 @@ where
 pub(crate) enum Refusal {
     NotWebSocket,
     NoGreeting,
+    /// It no longer offers the device login to a client that holds a device key (board #235).
+    Downgraded,
+    /// It does not list the token and this client holds no device key (ruling 235-2).
+    NeedsPairing,
+    /// It names a login version newer than this tmm knows (ruling 235-2).
+    NewerLogin,
+    /// A present `auth` or `version` that is not of its shape (ruling 235-4).
+    UnreadableFrame,
     TokenRefused,
     Undecryptable,
 }
@@ -360,6 +411,10 @@ impl Refusal {
         match self {
             Refusal::NotWebSocket => format!("{url} is not a WebSocket server"),
             Refusal::NoGreeting => format!("{url} speaks WebSocket but not the TeamMux protocol"),
+            Refusal::Downgraded => format!("{url} no longer offers the device login: this gateway was downgraded or replaced"),
+            Refusal::NeedsPairing => format!("{url} needs pairing, and this version of tmm cannot pair yet: update it"),
+            Refusal::NewerLogin => format!("{url} speaks a newer login: update tmm"),
+            Refusal::UnreadableFrame => format!("{url} sent a login frame this tmm cannot read: update tmm"),
             Refusal::TokenRefused => format!("a gateway at {url} refused this machine's token"),
             Refusal::Undecryptable => format!("{url} answered without knowing this machine's token"),
         }
@@ -449,6 +504,84 @@ impl tokio_rustls::rustls::client::danger::ServerCertVerifier for Pinned {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Board #235 (ruling 235-2): the client rule's five cases and the version (the same table as
+    /// login-frame.ts `chooseAuth`).
+    #[test]
+    fn a_client_offers_only_a_listed_kind_and_never_the_token_with_a_device_key() {
+        let with = serde_json::json!({ "server_nonce": "00", "version": 1, "auth": ["token", "device", "pair"] });
+        let token_only = serde_json::json!({ "server_nonce": "00", "version": 1, "auth": ["token"] });
+        let devices_only = serde_json::json!({ "server_nonce": "00", "version": 1, "auth": ["device", "pair"] });
+        let older = serde_json::json!({ "server_nonce": "00", "e2e": 2 });
+        assert_eq!(auth_choice(&token_only, false).unwrap(), AuthChoice::Token, "1. no key, token listed");
+        assert_eq!(auth_choice(&older, false).unwrap(), AuthChoice::Token, "2. no key, no auth list: [token]");
+        assert!(matches!(auth_choice(&devices_only, false), Err(Refusal::NeedsPairing)), "3. no key, token not listed");
+        assert_eq!(auth_choice(&with, true).unwrap(), AuthChoice::Device, "4. a key, device listed");
+        for f in [&token_only, &older] {
+            assert!(matches!(auth_choice(f, true), Err(Refusal::Downgraded)), "5. a key, device not listed: never the token");
+        }
+        assert!(matches!(auth_choice(&serde_json::json!({ "version": 2, "auth": ["token"] }), false), Err(Refusal::NewerLogin)), "a newer version stops before any proof");
+        assert_eq!(auth_choice(&serde_json::json!({ "auth": ["token"] }), false).unwrap(), AuthChoice::Token, "absent version: 0");
+        // The ORDER: the version first, so a too-new gateway listing no token says update, not pairing.
+        assert!(matches!(auth_choice(&serde_json::json!({ "version": 2, "auth": ["device", "pair"] }), false), Err(Refusal::NewerLogin)));
+        assert_eq!(Refusal::Downgraded.say("ws://g"), "ws://g no longer offers the device login: this gateway was downgraded or replaced");
+        assert_eq!(Refusal::NeedsPairing.say("ws://g"), "ws://g needs pairing, and this version of tmm cannot pair yet: update it");
+        // Ruling 235-3: a message names only what exists in the same build; S2 has no pairing command.
+        let pairing = Refusal::NeedsPairing.say("ws://g");
+        assert!(!pairing.contains("setup") && !pairing.contains("--pair") && !pairing.contains("gateway pair"), "the pairing refusal names no command");
+        assert_eq!(Refusal::NewerLogin.say("ws://g"), "ws://g speaks a newer login: update tmm");
+    }
+
+    /// Ruling 235-4: the shapes a present `auth` or `version` must not have (an absent one is the
+    /// older gateway's frame). The same list as login-frame.test.ts.
+    fn unreadable_frames() -> Vec<serde_json::Value> {
+        use serde_json::json;
+        vec![
+            json!({ "auth": null }), json!({ "auth": "token" }), json!({ "auth": {} }), json!({ "auth": ["token", 1] }),
+            json!({ "version": null }), json!({ "version": "1" }), json!({ "version": -1 }), json!({ "version": 0.5 }),
+        ]
+    }
+
+    #[test]
+    fn a_present_field_not_of_its_shape_stops_before_any_proof() {
+        for f in unreadable_frames() {
+            for key in [false, true] {
+                assert!(matches!(auth_choice(&f, key), Err(Refusal::UnreadableFrame)), "{f}, key {key}");
+            }
+        }
+        // The order: validity before the version, and before the kind.
+        assert!(matches!(auth_choice(&serde_json::json!({ "version": 2, "auth": null }), false), Err(Refusal::UnreadableFrame)));
+        assert!(matches!(auth_choice(&serde_json::json!({ "version": "x", "auth": ["device", "pair"] }), false), Err(Refusal::UnreadableFrame)));
+        // An empty list is read, then refused for its kinds.
+        assert!(matches!(auth_choice(&serde_json::json!({ "version": 0, "auth": [] }), false), Err(Refusal::NeedsPairing)));
+        assert_eq!(Refusal::UnreadableFrame.say("ws://g"), "ws://g sent a login frame this tmm cannot read: update tmm");
+    }
+
+    /// Ruling 235-4, at the probe's door: a greeting of each unreadable shape gets nothing back.
+    #[tokio::test]
+    async fn an_unreadable_login_frame_is_answered_with_nothing() {
+        for shape in unreadable_frames() {
+            let (l, port) = listener().await;
+            let mut greeting = serde_json::json!({ "server_nonce": "00112233445566778899aabbccddeeff", "e2e": 2 });
+            for (k, v) in shape.as_object().unwrap() { greeting[k] = v.clone(); }
+            let text = greeting.to_string();
+            let server = tokio::spawn(async move {
+                let (s, _) = l.accept().await.unwrap();
+                let mut ws = tokio_tungstenite::accept_async(s).await.unwrap();
+                let _ = ws.send(Message::Text(text.into())).await;
+                let mut got = 0;
+                while let Some(Ok(m)) = ws.next().await {
+                    if matches!(m, Message::Text(_) | Message::Binary(_)) { got += 1; }
+                }
+                got
+            });
+            match probe(&cfg(port)).await {
+                Verdict::Occupied(why) => assert!(why.contains("cannot read"), "{shape}: {why}"),
+                v => panic!("{shape}: {v:?}"),
+            }
+            assert_eq!(server.await.unwrap(), 0, "{shape}: nothing is sent");
+        }
+    }
 
     fn cfg(port: u16) -> Config {
         let mut c = Config::load();

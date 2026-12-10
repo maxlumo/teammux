@@ -177,7 +177,8 @@ export class FakeE2eServer {
   }
 
   nonceFrame() {
-    return this.version === 2 ? { server_nonce: hex(this.serverNonce), e2e: 2 } : { server_nonce: hex(this.serverNonce) };
+    // Board #235: a v2 gateway's frame names the login version and the auth kinds; a v1 one names neither.
+    return this.version === 2 ? { server_nonce: hex(this.serverNonce), e2e: 2, version: 1, auth: ['token'] } : { server_nonce: hex(this.serverNonce) };
   }
 
   /** Verifies the proof the way connection.rs does: with the version the CLIENT asked for. */

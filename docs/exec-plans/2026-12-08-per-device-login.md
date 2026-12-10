@@ -409,7 +409,16 @@ version and the auth kinds offered (`auth: ["token", "device", "pair"]`).
 Its bytes, as received, are the Noise prologue, so a changed frame fails the
 handshake. **Client rule:** a client that holds a device key for a gateway
 never offers the token to it; a frame without `device` from a gateway it
-holds a key for is refused with "this gateway was downgraded or replaced".
+holds a key for is refused with "this gateway was downgraded or replaced". A client offers ONLY a kind the
+frame lists: with no device key and no `token` listed (after the switch-over) it says "this gateway needs
+pairing" and sends no proof; until S3b builds the pairing commands it adds that this version cannot
+pair yet, and names no command (ruling 235-3). A frame naming a `version` greater than the client knows stops it before any
+proof, saying to update (an absent `version` is 0, an older gateway) (ruling 235-2). The gateway raises
+the number only for a change an older client cannot speak; clients shipped before S2 (the cce0af60 APK)
+ignore the field and cannot be stopped by it. Only an ABSENT field takes the legacy reading: a present
+`auth` that is not a list of strings, or a present `version` that is not a non-negative integer, stops
+before any proof with "the login frame cannot be read: update"; validity is checked first, then the
+version, then the kind (ruling 235-4).
 
 **Pairing (admitting a device).** `tmm gateway pair [--name <device>]` or
 Settings → Devices → Add device mints a code of two parts: an 8-byte id and

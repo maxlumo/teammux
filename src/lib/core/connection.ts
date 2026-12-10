@@ -20,6 +20,7 @@
 import { parseBuild, type BuildInfo } from './build-info.ts';
 import { parseCaps } from './login-caps.ts';
 import { authKindOf, ERR_AUTH, loginMessage, type AuthKind } from './rpc-codes.ts';
+import { chooseAuth, noisePrologue } from './login-frame.ts';
 
 // Cursor: x/y position, width, height, trailing trimmed lines.
 export interface Cursor { x: number; y: number; w: number; h: number; t: number }
@@ -77,6 +78,8 @@ interface AppSocket extends WebSocket {
    * own auth frames is refused before it reaches the wire. Set by `authSuccess`, cleared by
    * the close and by a failed dial. */
   _authed: boolean;
+  /** The Noise prologue of this socket's pre-login frame (board #235), bound by the Noise login (#236). */
+  _prologue?: Uint8Array;
   _getMachineId?: () => string | null;
   _getHostname?: () => string | null;
   /** undefined until the login answered; null when it named no build. */
@@ -701,6 +704,11 @@ export function createConnection(): Connection {
         if (!socket._authed && !serverNonce) {
           const nonce = parseServerNonce(data?.server_nonce);
           if (!nonce) { failDial(new Error('auth failed: the first frame was not a valid server nonce')); return; }
+          // Board #235: the frame's text exactly as received is the Noise prologue (#236), and the
+          // one rule chooses the login: this client holds no device key yet (#240 brings one).
+          socket._prologue = noisePrologue(event.data as string);
+          const choice = chooseAuth(data, false);
+          if (choice.kind === 'refused') { failDial(new Error(`auth failed: ${choice.reason}`)); return; }
           serverNonce = nonce;
           encrypted = !!crypto.subtle;
           if (encrypted) {

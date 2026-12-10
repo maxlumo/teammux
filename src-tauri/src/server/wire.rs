@@ -111,6 +111,32 @@ pub fn decode_wire_payload(buf: &[u8]) -> Result<String, String> {
 /// result. A peer that never mentions it speaks v1.
 pub const E2E_VERSION: u64 = 2;
 
+/// The login protocol version the pre-login frame announces as `version` (board #235, plan
+/// docs/exec-plans/2026-12-08-per-device-login.md § 4 "Negotiation, no downgrade").
+pub const LOGIN_VERSION: u64 = 1;
+
+/// The auth kinds this gateway ACCEPTS, announced as `auth` in the pre-login frame: only what it
+/// accepts today (`device` and `pair` join with the Noise login, board #236).
+pub const AUTH_KINDS: &[&str] = &["token"];
+
+/// The pre-login frame (board #235): the nonce, the newest E2E handshake, the login version and
+/// the auth kinds. It carries no gateway key and no machine id (plan § 4 "Where S is trusted
+/// from"): the machine id rides only the authenticated answer.
+pub fn greeting(server_nonce: &[u8; 16]) -> String {
+    serde_json::json!({ "server_nonce": bytes_to_hex(server_nonce), "e2e": E2E_VERSION, "version": LOGIN_VERSION, "auth": AUTH_KINDS }).to_string()
+}
+
+/// The Noise prologue for a session whose pre-login frame was `frame` (board #235): a label, then
+/// the frame's bytes EXACTLY as sent (the server) or as received (a client). Bound into the Noise
+/// handshake (board #236), so a frame changed on the way (a downgraded auth list) fails the login.
+/// Mirrored by `noisePrologue` in src/lib/core/connection.ts.
+pub fn noise_prologue(frame: &str) -> Vec<u8> {
+    [NOISE_PROLOGUE_LABEL, frame.as_bytes()].concat()
+}
+
+/// `noise_prologue`'s label.
+pub const NOISE_PROLOGUE_LABEL: &[u8] = b"tmm-noise-v1\0";
+
 /// HKDF `info` labels. v1 has ONE label and used its output as the proof MAC
 /// key AND the cipher key for both directions — so client→server message #n
 /// and server→client message #n were sealed under the same (key, nonce),
@@ -377,6 +403,21 @@ mod tests {
             json.len() as f64 / plaintext.len() as f64
         );
         assert!(plaintext.len() < json.len(), "wire payload should shrink");
+    }
+
+    /// Board #235: the frame and its prologue. The vector is shared with the client
+    /// (connection.ts `noisePrologue`): the same frame gives the same 101 bytes on both sides
+    /// (sha256 computed independently with Python's hashlib).
+    #[test]
+    fn the_greeting_and_its_prologue_match_the_shared_vector() {
+        let nonce: [u8; 16] = hex::decode("00112233445566778899aabbccddeeff").unwrap().try_into().unwrap();
+        let frame = greeting(&nonce);
+        assert_eq!(frame, r#"{"auth":["token"],"e2e":2,"server_nonce":"00112233445566778899aabbccddeeff","version":1}"#);
+        let p = noise_prologue(&frame);
+        assert_eq!(p.len(), 101);
+        use sha2::Digest;
+        assert_eq!(hex::encode(sha2::Sha256::digest(&p)), "375a0de6321d8cd6a18b4fa28274d21626f82a501840b702fd4198c41a834109");
+        assert!(!frame.contains("machine") && !frame.contains("noise_static") && !frame.contains("key"), "no machine id, no gateway key");
     }
 
     #[test]

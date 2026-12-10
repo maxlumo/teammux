@@ -20,7 +20,7 @@ use crate::tmux;
 
 use super::download::handle_http_download;
 use super::rpc::{handle_request, handle_subscribe, handle_unsubscribe, Request, Response, Subscriptions, ERR_AUTH, ERR_INTERNAL, ERR_PARSE};
-use super::wire::{bytes_to_hex, decode_wire_payload, derive_key, derive_session_keys, encode_wire_payload, hex_to_bytes, provided_token_matches, HalfCipher, E2E_VERSION};
+use super::wire::{decode_wire_payload, derive_key, derive_session_keys, encode_wire_payload, hex_to_bytes, provided_token_matches, HalfCipher, E2E_VERSION};
 use super::{AuthTracker, NotificationHub, Outbound, ResizeTracker,
     AUTH_LOCKOUT_SECS, AUTH_TRACKER_GC_AFTER_SECS, CONN_ID_COUNTER, MAX_AUTH_FAILURES,
     MAX_CAPTURE_FAILURES, SUBSCRIPTION_POLL_MS};
@@ -274,6 +274,15 @@ pub struct ConnContext {
     pub listen: Arc<serde_json::Value>,
 }
 
+/// Test seam (board #235): the prologues the connections of this process kept, in order.
+#[cfg(test)]
+pub(crate) mod test_seam {
+    pub static KEPT: std::sync::Mutex<Vec<Vec<u8>>> = std::sync::Mutex::new(Vec::new());
+    pub fn kept(prologue: &[u8]) {
+        KEPT.lock().unwrap().push(prologue.to_vec());
+    }
+}
+
 /// The running gateway's keys state for a login answer (board #234): its word only. The state reads
 /// and parses config.toml, so it runs on the blocking pool, never on a runtime worker
 /// (architecture.md: synchronous I/O in spawn_blocking; ruling 234-4 (5)).
@@ -461,13 +470,17 @@ where
     // Step 1: Send server_nonce (plain, pre-cipher). `e2e` advertises the
     // newest handshake this server speaks; a client that understands it asks
     // for it in its auth params, an older client ignores the field and gets v1.
+    // Board #235: `version` and `auth` too (`wire::greeting`), and the frame's
+    // text is kept EXACTLY as sent: its bytes are the Noise prologue (#236).
     let mut server_nonce = [0u8; 16];
     rand::thread_rng().fill_bytes(&mut server_nonce);
-    {
-        let msg = serde_json::json!({ "server_nonce": bytes_to_hex(&server_nonce), "e2e": E2E_VERSION });
-        if out_tx.send(Outbound::Plain(serde_json::to_string(&msg).unwrap())).is_err() {
-            return;
-        }
+    let greeting = super::wire::greeting(&server_nonce);
+    let prologue = super::wire::noise_prologue(&greeting);
+    #[cfg(test)]
+    test_seam::kept(&prologue);
+    let _ = &prologue; // board #236 binds it into the Noise handshake
+    if out_tx.send(Outbound::Plain(greeting)).is_err() {
+        return;
     }
 
     // Start subscription polling task (enqueues to out_tx like any task)
@@ -1111,6 +1124,27 @@ mod local_peer_tests {
         let reply = ws.next().await.and_then(|m| m.ok()).map(|m| m.to_text().unwrap_or("").to_string()).unwrap_or_default();
         let _ = ws.close(None).await;
         reply
+    }
+
+    /// Board #235: the pre-login frame carries the login version and the auth kinds, no gateway
+    /// key and no machine id, and the prologue the connection KEEPS is made from the frame's bytes
+    /// exactly as they arrived on the wire.
+    #[tokio::test]
+    async fn the_greeting_carries_version_and_auth_and_its_bytes_are_the_kept_prologue() {
+        let tracker: AuthTracker = Arc::new(Mutex::new(HashMap::new()));
+        let (client, server) = tokio::net::UnixStream::pair().unwrap();
+        let before = test_seam::KEPT.lock().unwrap().len();
+        tokio::spawn(dispatch(server, Peer::Tcp("127.0.0.1:40235".parse().unwrap()), ctx(tracker), false));
+        let (mut ws, _) = tokio_tungstenite::client_async("ws://local/", client).await.unwrap();
+        let frame = ws.next().await.unwrap().unwrap().to_text().unwrap().to_string();
+        let _ = ws.close(None).await;
+        let v: serde_json::Value = serde_json::from_str(&frame).unwrap();
+        assert_eq!(v["version"], 1);
+        assert_eq!(v["auth"], serde_json::json!(["token"]));
+        assert_eq!(v["e2e"], 2);
+        assert!(v.get("machine_id").is_none() && !frame.contains("t440") && !frame.contains("noise"), "{frame}");
+        let kept = test_seam::KEPT.lock().unwrap();
+        assert!(kept[before..].iter().any(|p| *p == super::super::wire::noise_prologue(&frame)), "the kept prologue is the frame as it went over the wire");
     }
 
     fn locked(tracker: &AuthTracker, ip: std::net::IpAddr) {

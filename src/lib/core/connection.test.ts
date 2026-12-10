@@ -1755,3 +1755,22 @@ test('on an E2E socket the sealed call is written, as ciphertext only (#207)', (
   const raw = socketA.sent.slice(1).map((f) => (f instanceof Uint8Array ? new TextDecoder('latin1').decode(f) : String(f)));
   assert.ok(raw.every((f) => !f.includes(SENTINEL)), 'no written frame holds the value in clear');
 }));
+
+// Ruling 235-4: a greeting whose present `auth` or `version` is not of its shape ends the dial
+// before any proof: the socket receives nothing, and the reason is the unreadable frame's.
+test('a login frame with an unreadable auth or version sends nothing (ruling 235-4)', async (t) => {
+  const shapes: Record<string, unknown>[] = [
+    { auth: null }, { auth: 'token' }, { auth: {} }, { auth: ['token', 1] },
+    { version: null }, { version: '1' }, { version: -1 }, { version: 0.5 },
+  ];
+  for (const shape of shapes) {
+    const conn = createConnection();
+    t.after(() => conn.dispose());
+    const dial = conn.connect(A_URL, 'tok');
+    const socket = MockWebSocket.instances.at(-1)!;
+    socket.readyState = MockWebSocket.OPEN;
+    socket.message({ server_nonce: '00'.repeat(16), e2e: 2, ...shape });
+    await assert.rejects(dial, /login frame cannot be read/u, JSON.stringify(shape));
+    assert.equal(socket.sent.length, 0, `${JSON.stringify(shape)}: nothing is sent`);
+  }
+});

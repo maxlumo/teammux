@@ -7,13 +7,30 @@ JSON-RPC over WebSocket (`ws://` or `wss://`).
 
 ### Encrypted Auth (default, when Web Crypto available)
 ```
-← {"server_nonce": "<hex>", "e2e": 2}                // nonce + newest handshake version
+← {"auth": ["token"], "e2e": 2, "server_nonce": "<hex>", "version": 1}   // nonce, newest handshake, login version, auth kinds
 → {"method": "auth", "params": {"client_nonce": "<hex>", "proof": "<hex>", "e2e": 2}}
 ← <binary AES-GCM frame: {"result": {"authenticated": true, "machine_id", "hostname", "e2e": 2, "build": {…}, "caps": ["board_dispatch", "board_notify", "spawn_join", "agent_team", "hub_files", "mcp_masked", "backends_check", "board_blocks", "board_agreement", "omp_tools", "asks", "dashboard", "dashboard_page", "dashboard_check", "path_find", "team_rev", "backend_settings"], "lockout": {…}, "listen": {"host": "127.0.0.1", "port": 9899, "tls": false}}}>
 ```
 - The client accepts exactly one first frame: the nonce, `server_nonce` = 32 hex digits (16 bytes). The server sends nothing before it;
   a client ends the attempt on any other first frame or any other length, and delivers nothing (pushes, answers) until the login completes
   (phase table: [disconnect-grace.md](../../design-docs/features/disconnect-grace.md))
+- **The frame names the login (board #235).** `version` is the login protocol version (1), `auth` the auth kinds this gateway
+  ACCEPTS (today `["token"]`; `device` and `pair` join with the Noise login, #236). It carries no gateway key and no machine id:
+  the machine id rides only the authenticated answer. An older gateway sends neither key; a client reads a missing `auth` as
+  `["token"]`. **One client rule** (`login-frame.ts` `chooseAuth`, `probe::auth_choice`): a client that holds a device key for
+  this gateway never offers the token; with `device` offered it uses the device login, without it it refuses ("downgraded or
+  replaced"); a client with no device key uses the token if the frame lists it, and otherwise says "this gateway needs pairing" and
+  sends no proof (until S3b, "this version cannot pair yet: update it", naming no command, ruling 235-3); a client offers ONLY a listed kind. A `version` greater than the client knows stops it before any proof
+  ("update this app"); an absent `version` is 0 (ruling 235-2); the gateway raises it only for a change an older client cannot
+  speak, and clients from before S2 ignore it. Only an ABSENT key takes that legacy reading: a present `auth` that is not a list of
+  strings, or a present `version` that is not a non-negative integer, stops before any proof ("the login frame cannot be read:
+  update"); validity first, then the version, then the kind (ruling 235-4). The gateway emits `version` as a JSON integer in
+  plain decimal digits (the shared vector pins the bytes); a client is not required to accept another numeric spelling of it:
+  for `1.0` or `1e0` the web client reads the value and `tmm` refuses the frame (ruling 235-5). **The frame's text is the Noise prologue**: `"tmm-noise-v1\0"` then the
+  frame's bytes exactly as the server sent them (`wire::noise_prologue`) and as the client received them (`noisePrologue`, kept on
+  the socket), so a frame changed on the way fails the Noise login; a shared vector pins that both sides give the same bytes. An
+  old client ignores the two keys (measured: the connection tests of cce0af60, the last APK's source, pass 63 of 63 against this
+  frame, #235).
 - IKM = token, salt = server_nonce ‖ client_nonce (16 + 16 bytes), HKDF-SHA256, 32-byte outputs
 - **v2** (current) derives THREE keys, one per job, by `info` label:
   `tmux-mobile-e2e/v2/proof` (HMAC proof key), `tmux-mobile-e2e/v2/c2s`
