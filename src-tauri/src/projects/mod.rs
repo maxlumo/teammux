@@ -18,6 +18,7 @@
 //! rejects.
 
 pub mod agents; #[cfg(not(any(target_os = "android", target_os = "ios")))] pub mod backend_settings; // board #207
+#[cfg(not(any(target_os = "android", target_os = "ios")))] pub mod devices; // board #237
 pub mod asks;
 pub mod board;
 pub mod capture;

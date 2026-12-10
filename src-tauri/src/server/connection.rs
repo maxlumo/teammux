@@ -497,6 +497,10 @@ where
     test_seam::kept(&prologue);
     // Board #236: a device-road login between message 2 and its confirmation (changes nothing).
     let mut pending: Option<super::noise::Pending> = None;
+    // Board #237: who this connection is, for the devices RPCs; set once, at its login.
+    let mut who: Option<super::devices::Who> = None;
+    // Board #237: a device-road connection ends when its device is revoked (its watcher).
+    let mut revoke_watch: Option<tokio::task::JoinHandle<()>> = None;
     if out_tx.send(Outbound::Plain(greeting)).is_err() {
         return;
     }
@@ -646,16 +650,23 @@ where
                 // Board #236: the initiator's first transport message CONFIRMS the device-road
                 // login; only now does anything change (plan § 4 "When a handshake counts").
                 let p = pending.take().expect("pending checked");
-                let Some((device, rc, sc)) = p.confirm(&noise, &bytes[..]) else {
+                // Subscribed BEFORE the confirmation writes, so a revoke right after it is seen.
+                let revokes = super::devices::subscribe();
+                let (door, first) = (noise.clone(), bytes.to_vec());
+                let confirmed = tokio::task::spawn_blocking(move || p.confirm(&door, &first)).await.ok().flatten();
+                let Some((login, rc, sc)) = confirmed else {
                     count_auth_failure(&auth_tracker, &peer).await;
                     why = Some("auth refused (device login not confirmed)".into());
                     break;
                 };
+                let device = login.device.clone();
+                who = Some(if peer == Peer::Local { super::devices::Who::Local } else { super::devices::Who::Device { id: login.device.clone(), key: login.key } });
+                revoke_watch = Some(tokio::spawn(super::devices::watch_revoke(revokes, device.clone(), shutdown.clone(), torn_down_by.clone())));
                 authenticated = true;
                 if let Some(ip) = peer.tracked_ip() { auth_tracker.lock().await.remove(&ip); }
                 recv_cipher = Some(rc);
                 let _ = out_tx.send(Outbound::InitCipher(sc));
-                let mut result = serde_json::json!({"authenticated":true,"machine_id":*machine_id,"hostname":&hostname,"device":device,"build":crate::build_info::json(),"caps":super::login_caps(true),"lockout":trusted_proxies.describe(),"listen":*listen,"keys":keys_word().await});
+                let mut result = serde_json::json!({"authenticated":true,"machine_id":*machine_id,"hostname":&hostname,"device":device,"rotate":login.rotate,"build":crate::build_info::json(),"caps":super::login_caps(true),"lockout":trusted_proxies.describe(),"listen":*listen,"keys":keys_word().await});
                 if peer == Peer::Local { result["endpoint"] = (*endpoint).clone(); }
                 let _ = out_tx.send(Outbound::Encrypted(serde_json::to_string(&serde_json::json!({ "result": result })).unwrap()));
                 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -709,8 +720,11 @@ where
                         // Board #236: the device road (`device`, `pair`). Message 1 is read under
                         // S and the greeting's prologue; message 2 answers as one plain frame.
                         let kind = kind.as_str().unwrap_or("");
-                        let m1 = req.params.get("noise").and_then(|v| v.as_str()).unwrap_or("");
-                        match super::noise::respond(&noise, kind, m1, &prologue) {
+                        let m1 = req.params.get("noise").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                        // The books read state.db: on the blocking pool (ruling 237-1 (b)).
+                        let (door, kind, pro) = (noise.clone(), kind.to_string(), prologue.clone());
+                        let answered = tokio::task::spawn_blocking(move || super::noise::respond(&door, &kind, &m1, &pro)).await.unwrap_or(Err(super::noise::Refused::Handshake));
+                        match answered {
                             Ok((m2, p)) => {
                                 pending = Some(p);
                                 let _ = out_tx.send(Outbound::Plain(serde_json::json!({ "noise": hex::encode(m2) }).to_string()));
@@ -764,6 +778,7 @@ where
                         mac.update(&cn);
                         if mac.verify_slice(&proof_bytes).is_ok() {
                             authenticated = true;
+                            who = Some(if peer == Peer::Local { super::devices::Who::Local } else { super::devices::Who::Token { sealed: true } });
                             if let Some(ip) = peer.tracked_ip() { auth_tracker.lock().await.remove(&ip); }
                             // Split into two independent cipher halves — one
                             // for the receive path (this task), one for the
@@ -801,6 +816,7 @@ where
                             break;
                         }
                     } else if peer == Peer::Local || provided_token_matches(plain_token, &token) {
+                        who = Some(if peer == Peer::Local { super::devices::Who::Local } else { super::devices::Who::Token { sealed: false } });
                         // Legacy plain token auth (http:// fallback). On the LOCAL socket a token is neither
                         // required nor checked (board #243, ruling 243-1 (1)): the peer's uid was checked at
                         // accept (SO_PEERCRED), and a managed agent carrying an older token in its environment
@@ -853,6 +869,7 @@ where
                 let out_tx_c = out_tx.clone();
                 let doors_c = doors.clone();
                 let notifications_c = notifications.clone();
+                let who_c = who.clone();
                 tokio::spawn(async move {
                     // Every handler below that touches SQLite, spawns tmux, or
                     // sleeps (send_command settles 200 ms per delivery) is
@@ -866,6 +883,13 @@ where
                     let response = match method.as_str() {
                         #[cfg(not(any(target_os = "android", target_os = "ios")))]
                         super::backend_settings_rpc::WRITE if !confidential => Response::err(req.id, super::rpc::ERR_INVALID_PARAMS, super::backend_settings_rpc::NOT_CONFIDENTIAL.into()),
+                        // Board #237: the devices RPCs know who asks (decision 8) and whether it is sealed.
+                        m if m.starts_with("devices_") => {
+                            let id = req.id;
+                            tokio::task::spawn_blocking(move || Response::from_outcome(id, super::devices::dispatch(&req.method, &req.params, who_c.as_ref(), confidential)))
+                                .await
+                                .unwrap_or_else(|e| Response::err(None, ERR_INTERNAL, format!("task panic: {}", e)))
+                        }
                         "subscribe" => {
                             let mut map = subs_c.lock().await;
                             handle_subscribe(&req.params, &mut map)
@@ -953,6 +977,9 @@ where
     sub_handle.abort();
     ping_handle.abort();
     if let Some(h) = hub_push_handle.take() {
+        h.abort();
+    }
+    if let Some(h) = revoke_watch.take() {
         h.abort();
     }
     drop(out_tx); // close the channel so the send task finishes

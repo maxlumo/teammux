@@ -300,8 +300,9 @@ impl DeviceBook for MemDevices {
         }
         self.known.lock().unwrap().get(key).map_or(Known::Refused, |id| Known::Device(id.clone()))
     }
-    fn confirmed(&self, device: &str) {
+    fn confirmed(&self, device: &str, _key: &[u8; 32]) -> Option<bool> {
         self.confirmed.lock().unwrap().push(device.to_string());
+        Some(false)
     }
 }
 
@@ -321,15 +322,15 @@ impl PairingBook for MemPairing {
     }
 }
 
-struct Rig {
-    s: snow::Keypair,
+pub(super) struct Rig {
+    pub(super) s: snow::Keypair,
     devices: Arc<MemDevices>,
     pairing: Arc<MemPairing>,
     tracker: AuthTracker,
 }
 
 impl Rig {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let s = Builder::new(IK.parse().unwrap()).generate_keypair().unwrap();
         Rig { s, devices: Arc::default(), pairing: Arc::default(), tracker: Arc::new(tokio::sync::Mutex::new(HashMap::new())) }
     }
@@ -340,6 +341,10 @@ impl Rig {
         } else {
             NoiseDoor::production(&key)
         };
+        self.ctx_with(noise)
+    }
+    /// A connection context on `noise` (board #237: a door with the real `devices::Gate`).
+    pub(super) fn ctx_with(&self, noise: NoiseDoor) -> ConnContext {
         ConnContext {
             token: Arc::new("tok-236".into()),
             doors: Arc::new(crate::server::keys::test_doors()),
@@ -359,18 +364,18 @@ impl Rig {
         self.devices.known.lock().unwrap().insert(d.public.clone().try_into().unwrap(), id.into());
         d
     }
-    fn fails(&self) -> u32 {
+    pub(super) fn fails(&self) -> u32 {
         self.fails_of("192.0.2.36")
     }
-    fn fails_of(&self, ip: &str) -> u32 {
+    pub(super) fn fails_of(&self, ip: &str) -> u32 {
         self.tracker.try_lock().unwrap().get(&ip.parse::<std::net::IpAddr>().unwrap()).map_or(0, |e| e.0)
     }
 }
 
-type Ws = tokio_tungstenite::WebSocketStream<tokio::net::UnixStream>;
+pub(super) type Ws = tokio_tungstenite::WebSocketStream<tokio::net::UnixStream>;
 
 /// A TCP peer's connection through `dispatch`, and the greeting's text.
-async fn connect(ctx: ConnContext) -> (Ws, String) {
+pub(super) async fn connect(ctx: ConnContext) -> (Ws, String) {
     let (client, server) = tokio::net::UnixStream::pair().unwrap();
     tokio::spawn(dispatch(server, Peer::Tcp("192.0.2.36:4000".parse().unwrap()), ctx, false));
     let (mut ws, _) = tokio_tungstenite::client_async("ws://local/", client).await.unwrap();
@@ -379,12 +384,12 @@ async fn connect(ctx: ConnContext) -> (Ws, String) {
 }
 
 /// The prologue both ends bind (`wire::noise_prologue`).
-fn prologue(greeting: &str) -> Vec<u8> {
+pub(super) fn prologue(greeting: &str) -> Vec<u8> {
     super::wire::noise_prologue(greeting)
 }
 
 /// The initiator's handshake state for `kind` against `pinned`.
-fn initiator(kind: &str, local: &[u8], pinned: &[u8], prologue: &[u8], psk: Option<&[u8; 32]>) -> snow::HandshakeState {
+pub(super) fn initiator(kind: &str, local: &[u8], pinned: &[u8], prologue: &[u8], psk: Option<&[u8; 32]>) -> snow::HandshakeState {
     let pattern = if kind == "pair" { IKPSK2 } else { IK };
     let mut b = Builder::new(pattern.parse().unwrap()).local_private_key(local).unwrap().remote_public_key(pinned).unwrap().prologue(prologue).unwrap();
     if let Some(k) = psk {
@@ -393,7 +398,7 @@ fn initiator(kind: &str, local: &[u8], pinned: &[u8], prologue: &[u8], psk: Opti
     b.build_initiator().unwrap()
 }
 
-async fn send_m1<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(ws: &mut tokio_tungstenite::WebSocketStream<S>, kind: &str, hs: &mut snow::HandshakeState, payload: &[u8]) -> Vec<u8> {
+pub(super) async fn send_m1<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(ws: &mut tokio_tungstenite::WebSocketStream<S>, kind: &str, hs: &mut snow::HandshakeState, payload: &[u8]) -> Vec<u8> {
     let mut buf = vec![0u8; 65535];
     let n = hs.write_message(payload, &mut buf).unwrap();
     let m1 = buf[..n].to_vec();
@@ -401,7 +406,7 @@ async fn send_m1<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(ws: &m
     m1
 }
 
-async fn next_text<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(ws: &mut tokio_tungstenite::WebSocketStream<S>) -> String {
+pub(super) async fn next_text<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(ws: &mut tokio_tungstenite::WebSocketStream<S>) -> String {
     loop {
         match ws.next().await {
             Some(Ok(Message::Text(t))) => return t.to_string(),
@@ -412,7 +417,7 @@ async fn next_text<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(ws: 
 }
 
 /// Read message 2 and take the session as the client holds it: (send, receive).
-async fn finish<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(ws: &mut tokio_tungstenite::WebSocketStream<S>, mut hs: snow::HandshakeState) -> Result<(SendHalf, RecvHalf), String> {
+pub(super) async fn finish<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(ws: &mut tokio_tungstenite::WebSocketStream<S>, mut hs: snow::HandshakeState) -> Result<(SendHalf, RecvHalf), String> {
     let t = next_text(ws).await;
     let v: serde_json::Value = serde_json::from_str(&t).map_err(|_| t.clone())?;
     let m2 = hex::decode(v["noise"].as_str().ok_or_else(|| t.clone())?).unwrap();
@@ -423,7 +428,7 @@ async fn finish<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(ws: &mu
 }
 
 /// The confirmation (the empty payload as the first transport message), then the login answer.
-async fn confirm(ws: &mut Ws, tx: &mut SendHalf, rx: &mut RecvHalf) -> serde_json::Value {
+pub(super) async fn confirm(ws: &mut Ws, tx: &mut SendHalf, rx: &mut RecvHalf) -> serde_json::Value {
     ws.send(Message::Binary(tx.encrypt(&[]).into())).await.unwrap();
     let answer = loop {
         match ws.next().await.unwrap().unwrap() {
@@ -438,7 +443,7 @@ async fn confirm(ws: &mut Ws, tx: &mut SendHalf, rx: &mut RecvHalf) -> serde_jso
 
 /// Wait until the gateway closed the connection, so what it counts at the end is counted. A
 /// gateway that keeps it open fails the row in 10 s instead of hanging it.
-async fn closed(ws: &mut Ws) {
+pub(super) async fn closed(ws: &mut Ws) {
     let drained = async { while let Some(Ok(_)) = ws.next().await {} };
     tokio::time::timeout(std::time::Duration::from_secs(10), drained).await.expect("the gateway closed the connection");
 }
@@ -658,7 +663,8 @@ async fn the_web_client_logs_in_on_the_device_road_against_the_native_gateway() 
     // IKpsk2 from the module's initiator: the code is consumed, under the new device's id.
     assert_eq!(v["paired"], "dev-0c0c", "{v}");
     assert_eq!(rig.pairing.consumed.lock().unwrap().len(), 1, "the code is consumed once");
-    assert_eq!(*rig.devices.confirmed.lock().unwrap(), ["dev-web", "dev-0c0c"], "the login and the pairing, each confirmed once");
+    // A pairing's confirmation is the consume itself (#237: the new device's first key is current).
+    assert_eq!(*rig.devices.confirmed.lock().unwrap(), ["dev-web"], "the login confirmed once; the pairing by its consume");
 }
 
 #[tokio::test]

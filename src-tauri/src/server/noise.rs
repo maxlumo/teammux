@@ -14,8 +14,9 @@
 //! first message that is never confirmed changes nothing and counts in the lockout like a failed
 //! login (the caller counts it).
 //!
-//! The books are the S3b boundary (#237): S3a ships no production implementation, so a production
-//! gateway has none ([`NoiseDoor::production`]) and refuses both kinds outright (ruling 236-2 (d)).
+//! The books' production implementation is `server::devices::Gate` (board #237, S3b): the desktop
+//! gateway's door has it ([`NoiseDoor::with_books`]); a door without books ([`NoiseDoor::production`],
+//! the phone's lib and the rows that need one) refuses both kinds outright (ruling 236-2 (d)).
 use std::sync::Arc;
 
 use snow::{Builder, StatelessTransportState};
@@ -37,14 +38,18 @@ pub enum Known {
     Refused,
 }
 
-/// Who the devices are (S3b supplies the state.db one). Read-only before confirmation.
+/// Who the devices are (`devices::Gate`, over state.db). Read-only before confirmation.
 pub trait DeviceBook: Send + Sync {
+    /// Message 1's static key: a live device (any key of its family: whether that key may log in
+    /// is decided only at the confirmation), or refused at once (revoked, expired, unknown).
     fn lookup(&self, key: &[u8; 32]) -> Known;
-    /// A CONFIRMED login of `device` (S3b: the idle clock, rotation).
-    fn confirmed(&self, device: &str);
+    /// A CONFIRMED login of `device` with `key`, by the rotation rule (plan § 4): `Some(rotate)`
+    /// admits it (the idle clock moves; `rotate`: the gateway offers rotation), `None` refuses it
+    /// (revoked or expired since message 1, or a reuse, which revokes the device).
+    fn confirmed(&self, device: &str, key: &[u8; 32]) -> Option<bool>;
 }
 
-/// The pending pairing codes (S3b supplies the in-memory one of plan § 4).
+/// The pending pairing codes (`devices::Gate`, in memory only: plan § 4).
 pub trait PairingBook: Send + Sync {
     /// The PSK of a pending code, NOT consuming it.
     fn psk(&self, id: &[u8]) -> Option<[u8; 32]>;
@@ -71,8 +76,7 @@ impl NoiseDoor {
         NoiseDoor { static_key: *static_key, books: None }
     }
 
-    /// A door with books: S3b's real ones; until then only the rows' in-memory ones, which are
-    /// test code (no production caller, ruling 236-2 (d)).
+    /// A door with books: the gateway's `devices::Gate` (S3b), or a row's own.
     pub fn with_books(static_key: &[u8; 32], books: Books) -> Self {
         NoiseDoor { static_key: *static_key, books: Some(books) }
     }
@@ -88,7 +92,7 @@ impl NoiseDoor {
 /// Why a device-road login was refused. Every one is counted in the lockout.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Refused {
-    /// This gateway takes no device login yet (no books: before S3b).
+    /// This door takes no device login (no books: the phone's lib, or a row's door).
     NotOffered,
     /// The kind is neither `device` nor `pair`, or `noise` is not hex.
     Malformed,
@@ -111,13 +115,23 @@ impl Refused {
 /// Who a pending login will be, once confirmed.
 enum Who {
     Device(String),
-    Pair { code: Vec<u8>, key: [u8; 32] },
+    Pair { code: Vec<u8> },
 }
 
 /// A login between message 2 and its confirmation. Holds the session; changes nothing.
 pub(super) struct Pending {
     ts: StatelessTransportState,
     who: Who,
+    key: [u8; 32],
+}
+
+/// A confirmed device-road login.
+pub(super) struct Confirmed {
+    pub device: String,
+    /// The static key it logged in with (public).
+    pub key: [u8; 32],
+    /// The gateway offers rotation (plan § 4, S5's clients act on it).
+    pub rotate: bool,
 }
 
 /// Message 1 of `kind` under `door`'s `S` and `prologue`: message 2 and the pending login.
@@ -154,31 +168,36 @@ pub(super) fn respond(door: &NoiseDoor, kind: &str, m1_hex: &str, prologue: &[u8
         let code = payload[..n].to_vec();
         let psk = books.pairing.psk(&code).ok_or(Refused::Unknown)?;
         hs.set_psk(2, &psk).map_err(|_| Refused::Handshake)?;
-        Who::Pair { code, key }
+        Who::Pair { code }
     };
     let mut m2 = vec![0u8; noise_frame::NOISE_MAX];
     let n = hs.write_message(&[], &mut m2).map_err(|_| Refused::Handshake)?;
     m2.truncate(n);
     let ts = hs.into_stateless_transport_mode().map_err(|_| Refused::Handshake)?;
-    Ok((m2, Pending { ts, who }))
+    Ok((m2, Pending { ts, who, key }))
 }
 
 impl Pending {
     /// The initiator's first transport message (`first`, one framed WebSocket message holding the
-    /// empty payload) CONFIRMS the handshake: only now does state change. Returns the device's id
-    /// and the session's two halves (receive, send); `None` refuses, and nothing changed.
-    pub(super) fn confirm(self, door: &NoiseDoor, first: &[u8]) -> Option<(String, RecvHalf, SendHalf)> {
+    /// empty payload) CONFIRMS the handshake: only now does state change. Returns the login and
+    /// the session's two halves (receive, send); `None` refuses. A refusal by the rotation rule (a
+    /// reuse) revokes the device: that is the one change a refused confirmation makes.
+    pub(super) fn confirm(self, door: &NoiseDoor, first: &[u8]) -> Option<(Confirmed, RecvHalf, SendHalf)> {
         let books = door.books.as_ref()?;
         let (mut recv, send) = noise_pair(self.ts);
         let opened = recv.decrypt(first).ok()?;
         if !opened.is_empty() {
             return None;
         }
-        let id = match self.who {
-            Who::Device(id) => id,
-            Who::Pair { code, key } => books.pairing.consume(&code, &key)?,
+        let key = self.key;
+        let (device, rotate) = match self.who {
+            Who::Device(id) => {
+                let rotate = books.devices.confirmed(&id, &key)?;
+                (id, rotate)
+            }
+            // A new device's first key is current and fresh: nothing to rotate.
+            Who::Pair { code } => (books.pairing.consume(&code, &key)?, false),
         };
-        books.devices.confirmed(&id);
-        Some((id, recv, send))
+        Some((Confirmed { device, key, rotate }, recv, send))
     }
 }

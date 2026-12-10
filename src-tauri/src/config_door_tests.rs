@@ -263,7 +263,7 @@ const OUR_CONFIG_PATH: &[(&str, usize, &str)] = &[
     ("gateway/setup.rs", 3, "names it in the wizard's title (1); the path the interactive setup and setup --host hand to the door (2)"),
     ("projects/restore_run.rs", 1, "its tests' ConfigFor (writes a test config)"),
     ("projects/rooms.rs", 1, "reads: the legacy team.db keys"),
-    ("server/keys.rs", 3, "the door: first start, rotate-key; reads: the file's keys state"),
+    ("server/keys.rs", 4, "the door: first start, rotate-key, revoke --all's new K (#237); reads: the file's keys state"),
     ("server/mod.rs", 2, "names it in two startup lines"),
 ];
 

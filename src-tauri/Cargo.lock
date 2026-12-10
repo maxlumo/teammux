@@ -4964,6 +4964,7 @@ dependencies = [
  "plist",
  "qrcodegen",
  "rand 0.8.5",
+ "regex",
  "rusqlite",
  "rustls-pemfile",
  "serde",

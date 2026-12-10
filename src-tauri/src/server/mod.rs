@@ -7,6 +7,7 @@ use tokio::net::TcpListener;
 use tokio::sync::Mutex;
 mod wire;
 pub mod noise;
+pub mod devices;
 #[cfg(test)]
 mod noise_tests;
 pub use wire::{encode_wire_payload, decode_wire_payload, derive_session_keys, noise_prologue, SessionKeys, E2E_VERSION, LOGIN_VERSION, WIRE_PLAIN_JSON, WIRE_DEFLATE_JSON, COMPRESS_MIN_BYTES};
@@ -15,6 +16,8 @@ mod download;
 pub mod keys;
 mod upload;
 mod hub_rpc;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod hub_push;
 #[cfg(all(unix, not(any(target_os = "android", target_os = "ios"))))]
 mod page_rpc;
 mod rpc;
@@ -62,7 +65,7 @@ pub type NotificationHub = Arc<AgentNotificationHub>;
 /// needs one refuses the write instead of saving a label nobody acts on. The
 /// phone's server has no Hub, so it announces none.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-pub(crate) const LOGIN_CAPS: &[&str] = &["board_dispatch", "board_notify", "spawn_join", "agent_team", "hub_files", "mcp_masked", "backends_check", "board_blocks", "board_agreement", "command_when_idle", "omp_tools", "asks", "dashboard", "dashboard_page", "dashboard_check", "path_find", "page_actions", "team_rev", "backend_settings"];
+pub(crate) const LOGIN_CAPS: &[&str] = &["board_dispatch", "board_notify", "spawn_join", "agent_team", "hub_files", "mcp_masked", "backends_check", "board_blocks", "board_agreement", "command_when_idle", "omp_tools", "asks", "dashboard", "dashboard_page", "dashboard_check", "path_find", "page_actions", "team_rev", "backend_settings", "devices"];
 #[cfg(any(target_os = "android", target_os = "ios"))]
 pub(crate) const LOGIN_CAPS: &[&str] = &[];
 
@@ -70,7 +73,8 @@ pub(crate) const LOGIN_CAPS: &[&str] = &[];
 /// encrypted (E2E) or came through the local socket, so a client on a plain connection never has a door to
 /// send a key through. The server's own refusal of such a write stays as the last guard.
 pub(crate) fn login_caps(confidential: bool) -> Vec<&'static str> {
-    LOGIN_CAPS.iter().copied().filter(|c| confidential || *c != "backend_settings").collect()
+    // `devices` (board #237) likewise: the devices RPCs answer only a confidential session.
+    LOGIN_CAPS.iter().copied().filter(|c| confidential || !matches!(*c, "backend_settings" | "devices")).collect()
 }
 
 /// The capability a definition save needs (`tmm registry save`, `tmm teams save`): one whose
@@ -409,7 +413,19 @@ pub async fn start_with_socket_ready(
         keys::Origin::Memory(why) => eprintln!("⚠️ the gateway's keys are NOT persisted ({why}); this start uses keys of its own, so its download and upload links end at the next restart"),
     }
     let doors = Arc::new(server_keys.doors());
-    let noise_door = Arc::new(server_keys.noise_door());
+    // Board #237: the devices behind the device road: state.db's devices family and the pairing
+    // codes in memory, on the desktop gateway only (the phone's lib has a door without books).
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    let books = {
+        // Its one store call (the fingerprint check) leaves the async start path (ruling 237-3 (3)).
+        let public = server_keys.static_public();
+        let gate = tokio::task::spawn_blocking(move || devices::Gate::start(public, Box::new(keys::persisted))).await.map_err(|e| format!("the devices could not start: {e}"))?;
+        devices::install(gate.clone());
+        Some(noise::Books { devices: gate.clone(), pairing: gate })
+    };
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    let books = None;
+    let noise_door = Arc::new(server_keys.noise_door(books));
     let machine_id = Arc::new(machine_id.to_string());
     let auth_tracker: AuthTracker = Arc::new(Mutex::new(HashMap::new()));
     let resize_tracker: ResizeTracker = Arc::new(std::sync::Mutex::new(ResizeTrackerInner::default()));

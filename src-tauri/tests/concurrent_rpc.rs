@@ -70,7 +70,7 @@ impl DeviceBook for OneDevice {
     fn lookup(&self, key: &[u8; 32]) -> Known {
         if *key == self.0 { Known::Device("dev-rows".into()) } else { Known::Refused }
     }
-    fn confirmed(&self, _: &str) {}
+    fn confirmed(&self, _: &str, _: &[u8; 32]) -> Option<bool> { Some(false) }
 }
 struct NoCodes;
 impl PairingBook for NoCodes {
@@ -240,7 +240,7 @@ impl Client {
         // Board #368: the login answer says which build this server is, in the
         // encrypted answer too, and a client parses it back whole.
         assert_eq!(resp["result"]["build"], tmux_mobile::build_info::json(), "the sealed login answer carries the build");
-        assert_eq!(resp["result"]["caps"], serde_json::json!(["board_dispatch", "board_notify", "spawn_join", "agent_team", "hub_files", "mcp_masked", "backends_check", "board_blocks", "board_agreement", "command_when_idle", "omp_tools", "asks", "dashboard", "dashboard_page", "dashboard_check", "path_find", "page_actions", "team_rev", "backend_settings"]), "the sealed login answer announces what the server can do (board #377; spawn_join #382; agent_team #384; hub_files #432; mcp_masked #451; backends_check #492; board_notify #507; board_blocks #43; board_agreement #44; command_when_idle #45; omp_tools #72; asks #106; dashboard #108; dashboard_page #111; dashboard_check #213; path_find #144; page_actions #112; team_rev #155; backend_settings #207)");
+        assert_eq!(resp["result"]["caps"], serde_json::json!(["board_dispatch", "board_notify", "spawn_join", "agent_team", "hub_files", "mcp_masked", "backends_check", "board_blocks", "board_agreement", "command_when_idle", "omp_tools", "asks", "dashboard", "dashboard_page", "dashboard_check", "path_find", "page_actions", "team_rev", "backend_settings", "devices"]), "the sealed login answer announces what the server can do (board #377; spawn_join #382; agent_team #384; hub_files #432; mcp_masked #451; backends_check #492; board_notify #507; board_blocks #43; board_agreement #44; command_when_idle #45; omp_tools #72; asks #106; dashboard #108; dashboard_page #111; dashboard_check #213; path_find #144; page_actions #112; team_rev #155; backend_settings #207; devices #237)");
         assert_eq!(tmux_mobile::build_info::parse(&resp["result"]), Some(tmux_mobile::build_info::Build::ours()));
 
         Self {
@@ -773,7 +773,7 @@ impl PlainClient {
         let v: serde_json::Value = serde_json::from_str(&text).unwrap();
         assert_eq!(v["result"]["authenticated"].as_bool(), Some(true), "plain auth failed: {}", text);
         assert_eq!(v["result"]["build"], tmux_mobile::build_info::json(), "the plain login answer carries the build");
-        assert_eq!(v["result"]["caps"], serde_json::json!(["board_dispatch", "board_notify", "spawn_join", "agent_team", "hub_files", "mcp_masked", "backends_check", "board_blocks", "board_agreement", "command_when_idle", "omp_tools", "asks", "dashboard", "dashboard_page", "dashboard_check", "path_find", "page_actions", "team_rev"]), "the plain login answer announces what the server can do (board #377; spawn_join #382; agent_team #384; hub_files #432; mcp_masked #451; backends_check #492; board_notify #507; board_blocks #43; board_agreement #44; command_when_idle #45; omp_tools #72; asks #106; dashboard #108; dashboard_page #111; dashboard_check #213; path_find #144; page_actions #112; team_rev #155; NOT backend_settings over plain TCP, #207 ruling 207-4)");
+        assert_eq!(v["result"]["caps"], serde_json::json!(["board_dispatch", "board_notify", "spawn_join", "agent_team", "hub_files", "mcp_masked", "backends_check", "board_blocks", "board_agreement", "command_when_idle", "omp_tools", "asks", "dashboard", "dashboard_page", "dashboard_check", "path_find", "page_actions", "team_rev"]), "the plain login answer announces what the server can do (board #377; spawn_join #382; agent_team #384; hub_files #432; mcp_masked #451; backends_check #492; board_notify #507; board_blocks #43; board_agreement #44; command_when_idle #45; omp_tools #72; asks #106; dashboard #108; dashboard_page #111; dashboard_check #213; path_find #144; page_actions #112; team_rev #155; NOT backend_settings over plain TCP, #207 ruling 207-4, nor devices, #237)");
 
         Self { ws }
     }

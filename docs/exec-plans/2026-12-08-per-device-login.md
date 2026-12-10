@@ -459,7 +459,19 @@ payload is the code's id (encrypted to `S`, a lookup, nothing that acts); the
 gateway finds the pending code and sets its PSK before it writes message 2;
 the pairing is CONFIRMED by the device's first transport message, and only
 then is the code consumed and `D`'s public key recorded under a new device
-id.
+id. As built (S3b, #237, ruling 237-1): the code is the ONE secret an RPC
+returns, by its nature, ONCE, to its minter (`devices_pair`: the host's tmm
+or an admin device), never listed, logged or returned again, and printed by
+`tmm gateway pair` only to a terminal, never as JSON (decision 1, the stated
+exception to the #218 rule that no RPC returns a secret); at most 32 codes
+are pending; a mint and a confirmation are both refused while the running
+gateway's keys are not config.toml's (234-1) or `S`'s public fingerprint,
+kept in state.db beside the devices, is not the one the live devices were
+paired to (234-2 (3)); `revoke --all` records the running one. A revoke
+takes with it every pending code its revoked devices minted (`--all`: every
+code, the host's too, since no device can pair before the restart that
+applies the new `K`), and a confirmation re-checks that the code's minter is
+the host or a live admin device (ruling 237-3 (1)).
 
 **When a handshake counts** (review P1-1; Noise § 7.7: IK's first message has
 source property 1 and destination property 2, replayable). **Nothing on the
@@ -540,6 +552,32 @@ P1-2). The gateway keeps, per device, EVERY public key ever announced for it
 | a gateway restart | either | the same rows (state.db holds the family's public keys) |
 | a restored backup holding an older key | login with a dead key | reuse (decision 6); S7 keeps it out of the backup |
 
+As built (S3b, #237): the server half of these rules is in state.db's
+devices family (`projects/store/devices.rs`) and the door's `DeviceBook`
+(`server/devices.rs`). `lookup` admits message 1 for ANY key of a live
+device's family (only a confirmation proves its holder has it), and
+`confirmed(device, key)` applies the table in one transaction and re-reads
+the device (a revoke or an expiry since message 1 refuses). The overlap is
+stored as the old key `dead` with `retired_at`, acceptable while less than
+60 s old. An announce from a session on an old key (inside its overlap) is
+refused with nothing changed, so an honest old tab never revokes its device.
+A reuse at the confirmation is a refused login and is counted like every
+refused login (decision 8 of ruling 237-1). NAMED LIMIT (ruling 237-3 (3)):
+the 60 s overlap and the 24 h offer read the gateway's wall clock, so a clock
+stepped forward inside an overlap turns an honest old key into a recorded
+reuse. NAMED LIMIT (ruling 237-4): a device name holds no character of
+general category Cc, Cf, Co, Cn, Zl or Zp (the regex crate's tables,
+Unicode 16.0.0), because it is printed in a terminal list and a notice; so
+an emoji sequence joined by U+200D, a Persian or Indic spelling with U+200C
+and tag-sequence flags are refused too, and the refusal says to use letters,
+digits, spaces and punctuation. 'Unassigned' (Cn) follows the table's
+Unicode 16.0.0, so a character added in a later Unicode version is refused
+until the crate is updated. The check sees the name as given; only plain
+spaces at its two ends are then removed, nothing else (ruling 237-5); a
+name of white space only, of any kind, is refused as empty (ruling 237-6). Pinned by ONE generated table,
+every family state by every event with the invariants per cell (ruling
+237-1 (c)).
+
 The client rule the table rests on: **the device reads its key from IndexedDB
 at every login, gets or creates its successor in one transaction, and
 announces only after `complete`; it announces at most one successor and
@@ -547,7 +585,10 @@ repeats that one until it is used.**
 
 **Idle expiry.** A device with no confirmed login for 30 days is expired
 (decision 1; RFC 9700 § 4.14.2's "SHOULD expire if the client has been
-inactive"). Only a confirmed login resets the clock.
+inactive"). Only a confirmed login resets the clock. As built: DERIVED from
+`last_seen` at each read, never stored, so no timer and no notice for an
+expiry; a connection already open when its device crosses 30 days is not
+ended (named).
 
 **tmm's own key** (review P2-6). A `tmm` on explicit TCP is a device like any
 other: its key file rotates by the same rule (snow natively, the successor
@@ -563,7 +604,18 @@ device row records `admitted_by` and `how` (`pair` or `token`);
 under cap `devices`, Settings → Devices with the same actions; revoking ends
 that device's live connections at once; every enrolment and reuse posts a
 notice through #211's server-wide path; who may admit and revoke is
-decision 8. `revoke --all` also rotates `K` (ends every signed URL).
+decision 8. `revoke --all` also rotates `K` (ends every signed URL). As built
+(S3b, ruling 237-1): the notices are recorded in state.db, pushed as
+`devices_changed`, listed by `devices_list` and `tmm gateway devices`, and
+dismissed only by the host or an admin device, never by the device a notice
+is about; the bar that shows them is #250's. `revoke --all` writes the new
+`K` through config.toml's door, effective at the gateway's next start (the
+command says so and offers the restart; signed links live until then, at
+most 4 h); a live swap is not built. The revoke is told (connections end,
+`devices_changed`) right after its transaction and BEFORE `K` is written; a
+`K` that cannot be written is answered as the revoke done and `K` not
+replaced, with why (ruling 237-3 (2)). A device becomes admin only on the host
+(`tmm gateway pair --admin`, `tmm gateway devices admin <id> on|off`).
 
 **The HTTP side.** Signed URLs under `K_dl`, `K_upload`, `K_scope` (labelled
 subkeys of `K`), short lives as today (60 s, 4 h, 15 min). Named limit: a
@@ -597,10 +649,11 @@ builder days, owner's device time separate):
 | S1 | `K` and `S` in config.toml (made at first start, never returned/shown/logged, no env override, sentinel row); `/dl`, `/up`, scope doors under labelled subkeys of `K`; `tmm gateway rotate-key` | 1 | 0.5 | — | — |
 | S2 | `server_nonce` gains the version and `auth: [...]` (no `S`, no machine id); the frame's bytes are the Noise prologue; the client rule "a device key never offers the token" | 0.25–0.5 | 0.5 | — | S1 |
 | S3a | its own design note FIRST, measured: how the wasm module reaches a UI build, either built at every UI build (a wasm32 target and wasm-bindgen at snow's pinned version become prerequisites of every build: this host, the Mac, INSTALL.md's source road, #232's release command) or a committed artefact rebuilt reproducibly and checked by a row; neither INSTALL.md nor the release gains a step silently (ruling 218-7 (c)). Then Noise: snow 0.10.3 on the gateway and in `tmm`; the same snow in wasm for the clients (a thin wasm-bindgen wrapper); IK login and IKpsk2 pairing behind the `device` auth kind; the confirmation rule (§ 4) with its rows; vectors and the wasm↔native cross test as rows | 3–4.5 | 1.5 | — | S2 |
-| S3b | devices table (the key family, lineage), in-memory pairing codes, revoke (live connections end), idle expiry, `tmm gateway pair/devices/revoke`, `tmm setup --pair`, RPCs + cap, enrolment notices via #211 | 2.5–3.5 | 1 | — | S3a, #211 |
+| S3b | (#237, the GATEWAY side by ruling 237-1) devices table (the key family, lineage), in-memory pairing codes, revoke (live connections end), idle expiry, the server half of rotation (the reuse rule, `devices_announce`, the offer), the server half of token enrolment (`devices_enrol`), `tmm gateway pair/devices/revoke/admin/dismiss`, RPCs + cap, the notices recorded, pushed, listed and dismissed | 2.5–3.5 | 1 | — | S3a, #211 |
+| S3b-2 | (#250) `tmm setup --pair` and tmm's key file, ruling 235-3's tmm sentence, the device notices in the one notice bar, a pairing across two machines in the three-gateway rig | 1–1.5 | 0.5 | — | S3b |
 | G1 | on the owner's phone and Mac app: IndexedDB `strict` survives a force-stop 1 s after `complete`; the wasm module loads under the app's CSP; `persist()` granted or not. Built (#239, ruling 239-1): a probe opened by a long-press or right-click on Settings › About's TeamMux label (no visible control); a run writes a marker, waits 10 s, writes a `localStorage` CONTROL and the IndexedDB value at one moment, and the app ends its own process (`g1_probe_end`, gui build only, SIGKILL) 1 s after `complete`; the next open reads both into a tally (a run whose control survived could not show a loss and says so); the WASM cell loads the module through `noise.ts` and makes one key pair; the copied result is fixed English tokens, and on the Mac it says the app's process was ended, not WebKit's storage process. #239 stays open until the probe is REMOVED whole after the results are recorded | 0.25 | — | 10 min | S8's app CSP |
 | S4 | clients: `D` in IndexedDB (`strict`, `persist()` where it exists), `pair=`/`sk=` links and QR, enrolment from the token ONLY inside an encrypted session (a plain-login client pairs by link), Settings → Devices; the one-try rule on a failed handshake | 3–4 | 1.5 | Android, Mac, browser: 0.5 | S3b, G1 |
-| S5 | rotation: daily by age, the successor got-or-created in one IndexedDB transaction, store-then-announce, the idempotent announce, the 60 s overlap, the key family's reuse rule, `tmm`'s key file under a file lock. Rows: two pages on the non-secure origin offered rotation at once announce the SAME key and the device is not revoked; a login with `D` inside the overlap is accepted and after it is a reuse; two `tmm` processes make one successor | 2–3 | 1 | G2: rotate, force-stop within 1 s, reopen, login: 0.5 | S4 |
+| S5 | rotation's CLIENT half (the server half is S3b's): acting on the offer, the successor got-or-created in one IndexedDB transaction, store-then-announce, the idempotent announce, `tmm`'s key file under a file lock. Rows: two pages on the non-secure origin offered rotation at once announce the SAME key and the device is not revoked; a login with `D` inside the overlap is accepted and after it is a reuse; two `tmm` processes make one successor | 2–3 | 1 | G2: rotate, force-stop within 1 s, reopen, login: 0.5 | S4 |
 | S6 | plain-login policy (decision 4); the `token_login` switch | 1–1.5 | 1 | an old APK still connects until the switch | S4 |
 | S7 | Android: exclude the WebView's data from Auto Backup (the manifest has no `allowBackup`, so the default backs it up; cited: developer.android.com Auto Backup) | 0.5 | 0.5 | a backup/restore check: 0.5 | — |
 | S8 | script in the app's origin (ruling 218-6): a CSP for the UI the gateway serves, with what it must allow measured first (`'self'`, the inline script's hash, `'wasm-unsafe-eval'`, the pdf.js worker, KaTeX and mermaid styles); `'wasm-unsafe-eval'` added to the apps' CSP; a source row for the frame invariant; a row per `{@html}` site and its escape (the Feed row naming `markMentions` and `markIssueRefs`); mermaid's `securityLevel` set explicitly | 1.5–2 | 1 | the app still renders previews, KaTeX, mermaid, PDFs: 0.25 | — |

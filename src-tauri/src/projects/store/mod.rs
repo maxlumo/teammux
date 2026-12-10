@@ -23,6 +23,7 @@ use std::path::Path;
 
 mod activity;
 mod backend_settings;
+pub mod devices;
 pub mod asks;
 mod agent_names;
 pub(crate) mod board;

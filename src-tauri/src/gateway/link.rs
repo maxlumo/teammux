@@ -127,6 +127,18 @@ fn form(v: &str) -> String {
 /// The app's link for `address` (`connection-link.ts` buildConnectionLink): the page (`ws`→`http`,
 /// `wss`→`https`, the path up to its last `/`), then `#?addr=…&token=…&socket=…`.
 pub fn connection_link(address: &str, token: &str, socket: &str) -> Option<String> {
+    link_with(address, &[("token", token), ("socket", socket)])
+}
+
+/// A PAIRING link (board #237, plan § 4 'Pairing'): the same page and address, with `pair=<the code>`
+/// and `sk=<S's public key>` (each base64url, no padding) in place of `token=`. It carries a secret
+/// that works once for 10 minutes: printed only to a terminal.
+pub fn pairing_link(address: &str, code: &str, sk: &str, socket: &str) -> Option<String> {
+    link_with(address, &[("pair", code), ("sk", sk), ("socket", socket)])
+}
+
+/// The ONE link builder: the page of `address`, then `#?addr=<address>` and `params`, form-encoded.
+fn link_with(address: &str, params: &[(&str, &str)]) -> Option<String> {
     let (scheme, rest) = address.split_once("://")?;
     let page_scheme = match scheme { "ws" => "http", "wss" => "https", _ => return None };
     let (authority, path) = rest.split_once('/').map(|(a, p)| (a, format!("/{p}"))).unwrap_or((rest, String::new()));
@@ -134,7 +146,8 @@ pub fn connection_link(address: &str, token: &str, socket: &str) -> Option<Strin
     // The page serialised by the WHATWG parser, as pageOf does with `new URL(...).href`: the host normalised
     // (lower case, an IPv4 in dotted form), a default port dropped.
     let page = url::Url::parse(&format!("{page_scheme}://{authority}{dir}")).ok()?;
-    Some(format!("{}#?addr={}&token={}&socket={}", page.as_str(), form(address), form(token), form(socket)))
+    let tail: String = params.iter().map(|(k, v)| format!("&{k}={}", form(v))).collect();
+    Some(format!("{}#?addr={}{tail}", page.as_str(), form(address)))
 }
 
 /// The QR of `text` for a terminal, two modules per character with Unicode half blocks, a quiet zone of

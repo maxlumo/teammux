@@ -74,9 +74,19 @@ impl ServerKeys {
     }
 
     /// The device road's door under `S` (board #236): `S` goes from here to the door and nowhere
-    /// else. Without books before S3b.
-    pub(crate) fn noise_door(&self) -> super::noise::NoiseDoor {
-        super::noise::NoiseDoor::production(&self.noise)
+    /// else. With the books of S3b (#237) on the desktop gateway; without them the door refuses
+    /// `device` and `pair`.
+    pub(crate) fn noise_door(&self, books: Option<super::noise::Books>) -> super::noise::NoiseDoor {
+        match books {
+            Some(b) => super::noise::NoiseDoor::with_books(&self.noise, b),
+            None => super::noise::NoiseDoor::production(&self.noise),
+        }
+    }
+
+    /// `S`'s PUBLIC key (board #237): what a pairing link carries as `sk` and what the devices'
+    /// fingerprint is taken of. The private half does not leave.
+    pub fn static_public(&self) -> [u8; 32] {
+        public_of(&self.noise)
     }
 
     fn fresh() -> Self {
@@ -95,6 +105,14 @@ impl DoorKeys {
 #[cfg(test)]
 pub(crate) fn test_doors() -> DoorKeys {
     DoorKeys::from_key(b"tok")
+}
+
+/// The X25519 public key of `private`, by snow's own resolver (no hand-written primitive).
+pub(crate) fn public_of(private: &[u8; 32]) -> [u8; 32] {
+    use snow::resolvers::CryptoResolver;
+    let mut dh = snow::resolvers::DefaultResolver.resolve_dh(&snow::params::DHChoice::Curve25519).expect("snow resolves Curve25519");
+    dh.set(private);
+    dh.pubkey().try_into().expect("an X25519 public key is 32 bytes")
 }
 
 fn random() -> [u8; 32] {
@@ -310,6 +328,33 @@ pub(crate) fn rotate_static_at(path: &std::path::Path, make: &mut dyn FnMut() ->
         let mut changes: crate::config_door::Changes = vec![(NOISE_STATIC_KEY, Some(hex::encode(make()).into()))];
         if doc.get(URL_SIGNING_KEY).is_none() {
             changes.push((URL_SIGNING_KEY, Some(hex::encode(make()).into())));
+        }
+        Ok(((), changes))
+    })
+}
+
+/// `tmm gateway devices revoke --all` (board #237, decision 4): a new `K` through the same door, so
+/// every signed URL ends; `S` and every other byte stay. Takes effect at the gateway's next start.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub fn rotate_url_key() -> Result<(), String> {
+    rotate_url_key_at(&crate::config::config_file(), &mut random)
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub fn rotate_url_key() -> Result<(), String> {
+    Err("no gateway on this platform".into())
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub(crate) fn rotate_url_key_at(path: &std::path::Path, make: &mut dyn FnMut() -> [u8; 32]) -> Result<(), String> {
+    let shown = crate::config_door::canonical(path);
+    crate::config_door::edit(path, |now| {
+        let text = now.unwrap_or("");
+        let doc: toml::Table = text.parse().map_err(|_| format!("{} is not valid TOML; nothing was changed", shown.display()))?;
+        crate::config::validate_file(text).map_err(|e| format!("{} does not parse ({e}); nothing was changed", shown.display()))?;
+        let mut changes: crate::config_door::Changes = vec![(URL_SIGNING_KEY, Some(hex::encode(make()).into()))];
+        if doc.get(NOISE_STATIC_KEY).is_none() {
+            changes.push((NOISE_STATIC_KEY, Some(hex::encode(make()).into())));
         }
         Ok(((), changes))
     })

@@ -219,3 +219,14 @@ fn every_address_tmm_accepts_is_read_by_the_app_to_the_same_address_token_and_so
     // The corpus reaches both sides of the check: canonical addresses are accepted on both roads.
     assert!(accepted.len() >= 20 && refused > 1000, "accepted {}, refused {refused}", accepted.len());
 }
+
+/// Board #237: the pairing link is the same page and address with `pair` and `sk` in place of
+/// `token`, through the one builder (the token link's own vectors pin the page and the address).
+#[test]
+fn the_pairing_link_carries_pair_and_sk_where_the_token_link_carries_the_token() {
+    let a = "ws://192.168.1.5:9899";
+    let token = connection_link(a, "T", "s").unwrap();
+    let pair = pairing_link(a, "c-_0", "k_-1", "s").unwrap();
+    assert_eq!(pair, token.replace("&token=T&", "&pair=c-_0&sk=k_-1&"));
+    assert_eq!(pair, "http://192.168.1.5:9899/#?addr=ws%3A%2F%2F192.168.1.5%3A9899&pair=c-_0&sk=k_-1&socket=s");
+}

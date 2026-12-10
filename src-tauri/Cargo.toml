@@ -103,6 +103,8 @@ qrcodegen = "=1.8.0"
 # browser's `new URL` implements, which connection-link.ts reads the link with. Already in the lock.
 url = "2"
 hex = "0.4"
+# Board #237 (ruling 237-4): Unicode general categories for a device name, from regex-syntax's tables (Unicode 16.0.0).
+regex = "1.12"
 flate2 = "1"
 socket2 = "0.5"
 tauri-plugin-notification = { version = "2", optional = true }
