@@ -20,7 +20,7 @@
   import { resolvePathRef } from '../core/path-links.ts';
   import { agoShort } from './hub.ts';
   import ConfirmDialog from '../ui/ConfirmDialog.svelte';
-  import { preparePreview, routePreviewHref, watchPreviewLinks, type PreviewLinks, type PreviewScope } from '../files/file-preview.ts';
+  import { preparePreviewHere, routePreviewHref, watchPreviewLinks, type PreviewLinks, type PreviewScope } from '../files/file-preview.ts';
   import { capExpiry, contentHeight, controlsOf, decide, editedFields, fieldSnapshot, inProgress, markPicture, markPictures, namesOf, pageSheet, snapshotOf, staleness, writeSnapshot, type FieldSnapshot, type PageHead } from './project-page.ts';
   import { assemble, formFields, formLines } from './page-actions.ts';
   import { pageFields, pageFieldsKey } from './page-fields.ts';
@@ -161,15 +161,27 @@
         if (mine !== gen) return;
       }
       if (r && 'gone' in r) r = null;
+      // Board #249: rebased onto the door when the app's origin is not the gateway's. Prepared FIRST (it may
+      // await the CSS parser), so the header and the frame below change together in one step (ruling 249-3).
+      // Nothing read before the await is used after it unread (rulings 249-5, note 30): the sheet is written
+      // again when the document is replaced (themeFrame); `actionsOn`, a capability that a reconnect or a door
+      // may change meanwhile, is compared after the await and the page prepared again while it differs.
+      let acts = actionsOn;
+      let prepared = r ? await preparePreviewHere(r.html, r.scope, location.origin, sheet(), { acts }) : null;
+      if (mine !== gen) return;
+      while (r && acts !== actionsOn) {
+        acts = actionsOn;
+        prepared = await preparePreviewHere(r.html, r.scope, location.origin, sheet(), { acts });
+        if (mine !== gen) return;
+      }
       failed = '';
       if (doc && !confirmed && busyNow()) return;
       if (confirmed) { pageFields.delete(fieldsKey()); replaced = false; }
-      if (!r) { doc = null; srcdoc = null; return; }
+      if (!r || !prepared) { doc = null; srcdoc = null; return; }
       const scroller = frameEl ? scrollParent(frameEl) : null;
       keepScroll = scroller ? { el: scroller, top: scroller.scrollTop } : null;
       doc = { rev: r.rev, by: r.by, at: r.at, exp: capExpiry(r.scope.url, r.scope.prefix), dir: r.dir };
       restoring = kept && kept.rev === r.rev ? kept : null;
-      const prepared = preparePreview(r.html, r.scope, undefined, sheet(), { acts: actionsOn });
       links = prepared.links;
       srcdoc = prepared.html;
     } catch (e) {
@@ -332,6 +344,7 @@
         routePreviewHref(doc, href, (ref) => open(resolvePathRef(dir, ref)));
       }, { active: () => visible, seen: (href, d) => { const k = /^tmm-act:(\d+)$/u.exec(href); if (k && mine === gen) seen(Number(k[1]), d); } })
       : () => {};
+    themeFrame(d);
     // The height is already followed since the document was parsed (watchHeight, board #213);
     // at the load event every picture has arrived or failed, so this is the last measure.
     watchHeight(d);
@@ -402,7 +415,7 @@
     const look = () => {
       if (stop) return;
       const d = frameDoc();
-      if (d && d !== before && d.URL === 'about:srcdoc' && d.readyState !== 'loading' && d.documentElement) { untrack(() => watchHeight(d)); return; }
+      if (d && d !== before && d.URL === 'about:srcdoc' && d.readyState !== 'loading' && d.documentElement) { untrack(() => { themeFrame(d); watchHeight(d); }); return; }
       if (++tries < 600) requestAnimationFrame(look);
     };
     requestAnimationFrame(look);
@@ -412,14 +425,17 @@
   // Shown again: measure what changed while hidden (a width, a late image).
   $effect(() => { if (visible) untrack(() => { const d = frameDoc(); const h = d?.documentElement ? contentHeight(d) : 0; if (h > 0) height = h; }); });
 
-  // A live theme switch rewrites the tokens INSIDE the kept document (AC4):
-  // the srcdoc never changes, so the document is not replaced.
+  /** The app's theme as it is NOW, written into the frame's document (AC4): at a live theme switch (the
+   * srcdoc never changes, so the document is not replaced) and whenever the frame's document IS replaced
+   * (ruling 249-5: a revision prepared across a theme switch carries the sheet of the theme before it, since
+   * `load` reads `sheet()` before its await). One write, whoever calls it. */
+  function themeFrame(d: Document | null = frameDoc()) {
+    scheme = isDark() ? 'dark' : 'light';
+    const el = d?.head?.querySelector('style[data-tmm-base]');
+    if (el) el.textContent = sheet();
+  }
   $effect(() => {
-    const mo = new MutationObserver(() => {
-      scheme = isDark() ? 'dark' : 'light';
-      const el = frameDoc()?.head?.querySelector('style[data-tmm-base]');
-      if (el) el.textContent = sheet();
-    });
+    const mo = new MutationObserver(() => themeFrame());
     mo.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-style', 'data-accent', 'style', 'class'] });
     return () => mo.disconnect();
   });

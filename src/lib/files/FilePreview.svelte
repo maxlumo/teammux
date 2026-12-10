@@ -4,7 +4,7 @@
   import { t } from '../core/i18n.svelte.ts';
   import MediaPlayer from './MediaPlayer.svelte';
   import MotionLive from './MotionLive.svelte';
-  import { preparePreview, highlightLine, mimeCategory, renderCsv, type PreviewFile, type PreviewLinks, type PreviewScope } from './file-preview.ts';
+  import { preparePreview, preparePreviewHere, highlightLine, mimeCategory, renderCsv, type PreviewFile, type PreviewLinks, type PreviewScope } from './file-preview.ts';
 
   interface Props {
     currentFile: PreviewFile;
@@ -79,8 +79,9 @@
     void renew;
     if (mimeCategory(file.stat?.mime_hint) !== 'html' || content == null) return;
     let live = true;
-    previewBase(file.path).then((scope) => {
-      if (live) { const p = preparePreview(content, scope); htmlLinks = p.links; htmlSrcdoc = p.html; }
+    // Board #249: rebased onto the door when the app's origin is not the gateway's.
+    previewBase(file.path).then((scope) => preparePreviewHere(content, scope, location.origin)).then((p) => {
+      if (live) { htmlLinks = p.links; htmlSrcdoc = p.html; }
     }).catch((e) => {
       if (!live) return;
       // The SAME preparation without a scope; if even that fails, no frame.

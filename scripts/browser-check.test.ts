@@ -168,7 +168,7 @@ test('the build step refuses outside the runner before any write, and takes no p
   assert.ok(!existsSync(join(run, 'aimed')), 'nothing was built where the caller pointed');
   const source = readFileSync(script, 'utf8');
   assert.match(source, /if \(argv\[0\] === 'build'\) return buildStep\(argv\[1\] === 'round2', argv\[2\]\);/u, 'the arguments are the control and which page (board #238), never a path');
-  assert.match(source, /async function buildStep\(control, which\) \{\s*if \(!insideRunner\(\)\) \{[\s\S]*?\}\n\s*const step = which === 'csp' \? buildCsp\(pagesDir\(\)\) : which === 'noise' \? buildNoise\(pagesDir\(\)\) : buildPage\(pagesDir\(\), control\);/u, 'the refusal comes first, before Vite is imported; every page goes to pagesDir() (the device-road page too, board #236)');
+  assert.match(source, /async function buildStep\(control, which\) \{\s*if \(!insideRunner\(\)\) \{[\s\S]*?\}\n\s*const step = which === 'csp' \? buildCsp\(pagesDir\(\)\) : which === 'noise' \? buildNoise\(pagesDir\(\)\) : which === 'cross' \? buildCross\(pagesDir\(\)\) : buildPage\(pagesDir\(\), control\);/u, 'the refusal comes first, before Vite is imported; every page goes to pagesDir() (the device-road page too, board #236, and the cross-origin page, board #249)');
 });
 
 test('the CSP cases: enforced at 1280, enforced with a changed inline script at 390, and a control with no policy (board #238)', async () => {

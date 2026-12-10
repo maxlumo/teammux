@@ -142,7 +142,7 @@ async function runCase(browser, base, c, shots) {
  * (`<origin>/dl/s/<exp>/…`): ok.png at once, held.png HELD until the test releases it (`release()`, after it
  * has asserted the held state; ruling 213-4 (d): the case waits on facts, not on time), missing.png (and
  * anything else) 404. The pictures are made here (a solid 240x120 PNG), so the fixture holds no binary file. */
-function png(w, h, rgb) {
+export function png(w, h, rgb) {
   const row = Buffer.concat([Buffer.from([0]), Buffer.alloc(w * 3, 0).map((_, i) => rgb[i % 3])]);
   const chunk = (type, data) => { const t = Buffer.from(type); const len = Buffer.alloc(4); len.writeUInt32BE(data.length); const crc = Buffer.alloc(4); crc.writeUInt32BE(crc32(Buffer.concat([t, data]))); return Buffer.concat([len, t, data, crc]); };
   const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(w, 0); ihdr.writeUInt32BE(h, 4); ihdr[8] = 8; ihdr[9] = 2;

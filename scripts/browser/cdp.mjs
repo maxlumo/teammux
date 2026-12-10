@@ -66,11 +66,13 @@ export function launch(binary, { answerMs = 15_000 } = {}) {
     if (!exited) proc.kill('SIGKILL');
     return ended;
   };
-  /** A fresh browser context with one page at `width`×`height` (touch: a phone). */
-  async function page({ width, height, touch }) {
+  /** A fresh browser context with one page at `width`×`height` (touch: a phone). `insecureTls`: this page alone
+   * ignores certificate errors (board #249: the cross-origin cases' self-signed https gateway). */
+  async function page({ width, height, touch, insecureTls = false }) {
     const { browserContextId } = await send('Target.createBrowserContext');
     const { targetId } = await send('Target.createTarget', { url: 'about:blank', browserContextId });
     const { sessionId: s } = await send('Target.attachToTarget', { targetId, flatten: true });
+    if (insecureTls) await send('Security.setIgnoreCertificateErrors', { ignore: true }, s);
     await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: touch }, s);
     await send('Emulation.setTouchEmulationEnabled', { enabled: touch, maxTouchPoints: touch ? 5 : 1 }, s);
     // The page's own errors, kept for a failed case's report.

@@ -3,6 +3,8 @@ import type { HLJSApi } from 'highlight.js';
 import { isExternalWebUrl, openExternalUrl } from '../core/external-links.ts';
 import { pathRef } from '../core/path-links.ts';
 import { clearOwnBack, markOwnBack } from '../core/own-back.ts';
+import { hasAuthorCss, rebaseDocument } from './preview-rebase.ts';
+import { loadCssRewriter } from './preview-css-load.ts';
 
 type Pdfjs = typeof import('pdfjs-dist');
 type Mermaid = typeof import('mermaid')['default'];
@@ -160,7 +162,7 @@ export interface PreviewLinks { nonce: string; hrefs: string[]; acts?: string[] 
  * door and the page was gone. A same-document fragment of the srcdoc keeps the
  * document, its fields and its media in Chromium and WebKit alike, and the
  * parent reads it from the frame's hash (`watchPreviewLinks`). */
-export function preparePreview(content: string, scope: PreviewScope | null, parser: DOMParser = new DOMParser(), baseStyle?: string, { acts = false }: { acts?: boolean } = {}): { html: string; links: PreviewLinks } {
+export function preparePreview(content: string, scope: PreviewScope | null, parser: DOMParser = new DOMParser(), baseStyle?: string, { acts = false, across = null }: { acts?: boolean; across?: Across | null } = {}): { html: string; links: PreviewLinks } {
   let prefix: string | null = null;
   const scopeUrl = scope?.url ?? null;
   if (scope != null) {
@@ -216,6 +218,9 @@ export function preparePreview(content: string, scope: PreviewScope | null, pars
     el.setAttribute('href', `about:srcdoc#tmm-link-${links.nonce}-${links.hrefs.length - 1}`);
     for (const attr of ['target', 'download', 'ping']) el.removeAttribute(attr);
   }
+  // Board #249: across origins the frame's <base> is dropped (the app's inherited base-uri), so the references
+  // are made absolute against the scope here; on the same origin nothing changes.
+  if (across && scopeUrl != null) rebaseDocument(doc, scopeUrl, across.css);
   const csp = doc.createElement('meta');
   csp.setAttribute('http-equiv', 'Content-Security-Policy');
   // No scope (a refused or failed mint): the page still reads, but loads
@@ -276,6 +281,25 @@ export function preparePreview(content: string, scope: PreviewScope | null, pars
     throw new Error('the prepared preview does not lead with its policy');
   }
   return { html: out, links };
+}
+
+/** Board #249: how a preview is prepared when the UI's origin is not the gateway's: the references rebased, and
+ * the lazily loaded CSS rewriter when the document carries author CSS. */
+export interface Across { css: ((text: string, kind: 'stylesheet' | 'declarationList', rebase: (ref: string) => string | null) => string) | null }
+
+/** The scope URL's origin. A URL error names its input in WebKit and Gecko, and the scope URL is the signed one,
+ * so a failure throws a fixed sentence with no input and no cause (ruling 249-2). */
+function scopeOrigin(url: string): string {
+  try { return new URL(url).origin; } catch { throw new Error('the preview scope is not a URL'); }
+}
+
+/** `preparePreview` for THIS page (board #249, ruling 249-1): when the scope's origin is the UI's own (a browser on
+ * the gateway) exactly `preparePreview`, byte for byte; across origins (the apps: tauri.localhost, tauri://) the
+ * references are rebased onto the scope, and the CSS parser is loaded only if the document carries author CSS. */
+export async function preparePreviewHere(content: string, scope: PreviewScope | null, uiOrigin: string, baseStyle?: string, { acts = false, parser = new DOMParser() }: { acts?: boolean; parser?: DOMParser } = {}): Promise<{ html: string; links: PreviewLinks }> {
+  if (scope == null || scopeOrigin(scope.url) === uiOrigin) return preparePreview(content, scope, parser, baseStyle, { acts });
+  const css = hasAuthorCss(parser.parseFromString(content, 'text/html')) ? await loadCssRewriter() : null;
+  return preparePreview(content, scope, parser, baseStyle, { acts, across: { css } });
 }
 
 /** Is a page element UNAVAILABLE to the person (board #112): the one rule for an action and a

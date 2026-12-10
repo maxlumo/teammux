@@ -585,7 +585,18 @@ wiring only.
   App's Files jump with `jumpedFrom = 'board'`: in the phone layout Back
   returns to the Dashboard (two steps from a file preview: the preview, then
   the folder, as for a path opened from chat); a desktop browser's Back is
-  the browser's.
+  the browser's. In the apps the UI is another origin than the gateway, and
+  the frame inherits the app's `base-uri 'self'`, which drops the base: the
+  page is prepared by `preparePreviewHere`, which makes its pictures' and
+  stylesheets' references absolute door URLs (board #249; file-handling.md
+  § Across origins). The page is prepared FIRST and its header and frame then
+  change in one step (ruling 249-3); the theme tokens are written into the
+  frame's document whenever it is replaced as well as at a live switch
+  (`themeFrame`, ruling 249-5), since a revision prepared across a theme
+  switch carries the sheet read before the preparation's await. Nothing read
+  before that await is used after it unread: the page-actions capability
+  (`actionsOn`, which a reconnect or a door may change) is compared after it,
+  and the page prepared again while it differs (note 30 on #249).
 - **The app's look** (AC4): `pageSheet` writes the CURRENT computed values of
   `PAGE_TOKENS` (colours, the three font roles, the type steps, two radii)
   and an element sheet that uses only them. A live theme switch rewrites that

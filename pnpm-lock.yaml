@@ -193,6 +193,9 @@ importers:
       '@xterm/xterm':
         specifier: 6.0.0
         version: 6.0.0
+      css-tree:
+        specifier: 3.2.1
+        version: 3.2.1
       entities:
         specifier: 8.1.0
         version: 8.1.0
@@ -230,9 +233,6 @@ importers:
       '@types/node':
         specifier: 26.0.1
         version: 26.0.1
-      css-tree:
-        specifier: 3.2.1
-        version: 3.2.1
       jsdom:
         specifier: 30.0.1
         version: 30.0.1
