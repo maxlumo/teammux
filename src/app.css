@@ -76,6 +76,9 @@ html {
   /* Configuration controls migrate explicitly; the legacy 24px metric above
      still belongs to unmigrated chrome, including terminal tools. */
   --control-height: 28px;
+  /* The chat feed's inline padding, worn by the ask dock too (#259); the Hub's compact layout sets 10px. On :root, so a
+     Feed mounted outside the Hub keeps it (the reading page of test:browser lost it at b1fb3702 when Hub defined it). */
+  --feed-inline: clamp(18px, 4vw, 64px);
   --control-paint-inset: 2px;
   /* The corner of a command's PAINT (the inset layer inside the hit box):
      a rounded rectangle at every paint size — 7px on the desktop's 24px

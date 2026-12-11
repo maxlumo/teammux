@@ -41,7 +41,7 @@
   import { ACT_COPY, detailLabel, feedLevelItems, spawnRefusal, stateLabel, stateTone, teamMembers, wheelX } from './hub-labels.ts';
   import { firstReport, keepAvailable, settleAvailability, teamUnavailableText, unavailableText } from './backends-view.ts';
   import { roomOf, sortRows } from '../projects/projects.ts';
-  import { alertOf } from './notify-centre.svelte.ts';
+  import { newsEffectsFor } from './news-effects.ts';
   import HubSearch from './HubSearch.svelte';
   import { createHubSearch } from './hub-search.svelte.ts';
   import { agentNames, applyRename, keepLabels, RESERVED_LABELS } from './names.ts';
@@ -49,13 +49,14 @@
   import { issueRef } from './board.ts';
   import { AGENT_TEAM, ASKS, lacksCap, whenOnline } from '../core/login-caps.ts';
   import { AskBook, isAsk, closingSeq, askerState } from './asks.svelte.ts';
+  import AskDock from './AskDock.svelte';
   import { discussFor, landingFor, stepLanding } from './agent-landing.ts';
   import { resolvePathRef } from '../core/path-links.ts';
   import { createStager } from './attachments.svelte.ts';
   import { ALL_TARGET, attachmentBody, busyTargetsFor, canAddress, lockedSend, targetMembers, targetTeam, teamRoot, teamTarget } from './hub-composer.ts';
   import { walkFeedGap } from './hub-history.ts';
   import { createHubBackRegistry } from './hub-back.ts';
-  import { notifyNews, isAway, roomProjectName, playCue, systemNotify, notifyEnabled, notifyLevel, excerpt } from './notifications.ts';
+  import { notifyNews, isAway, roomProjectName } from './notifications.ts';
   import { notifySwitch } from './notify-switch.svelte.ts';
   import { anchorOf } from '../ui/placement.ts';
   import ContextMenu from '../ui/ContextMenu.svelte';
@@ -910,10 +911,7 @@
       ...(scope?.tag ? { serverName: scope.tag } : {}),
     };
   }
-  const newsEffects = {
-    cue: playCue, sys: systemNotify, enabled: notifyEnabled, level: notifyLevel,
-    record: (m, c) => centre.record(alertOf(m, { server: c.server, room: c.room, session: c.session, project: c.project, kind: c.kind, viewed: !!c.viewed, excerpt: excerpt(m.body ?? '') })),
-  };
+  const newsEffects = newsEffectsFor(centre);
 
   // The jump to a centre entry's message (board #322). One request at a
   // time: a newer request, a room change or a server switch (which remounts
@@ -2922,6 +2920,7 @@
           drawerView = 'board'; openDrawer();
         }}
         registerActions={registerFeedActions} />
+      {#if asksOn}<AskDock book={askBook} {names} {agents} {stopped} {compact} {visible} ondiscuss={(a) => replyToMessage({ id: String(a.seq), from: a.asker, body: a.question })} />{/if}
 
       <Roster {selected} {compact} {names} {managedAgents} {stopped} {stoppedTeams} {selectedRow}
         {recipient} filterAgent={filterAgent === HUMAN ? '' : filterAgent} {composerText} {managedNames} {busyNames} {interrupting}
@@ -3148,7 +3147,7 @@
   .cols { flex: 1; display: grid; min-height: 0; --side-open: 1; --drawer-open: 0; }
   .hub-root:not(.compact) .cols { grid-template-columns: minmax(0, calc(var(--sidebar-w) * var(--side-open))) minmax(var(--chat-min, 280px), 1fr) minmax(0, calc(var(--hub-drawer-w, 520px) * var(--drawer-open))); overflow: hidden; }
   .hub-root.compact .cols { grid-template-columns: minmax(0, 1fr); }
-  .hub-root.compact { --composer-inset: 9px; }
+  .hub-root.compact { --composer-inset: 9px; --feed-inline: 10px; }
   /* :global — these classes are raised by reveal.ts, not by the markup. */
   .cols:global(.moving) { transition: --side-open var(--t-move) ease-out, --drawer-open var(--t-move) ease-out; }
   /* A track is a single-cell grid so its partition stretches to it at rest;

@@ -193,22 +193,38 @@ async function inside(setDir, control) {
   say(`notice cases: ${NOTICE_CASES.map((c) => c.id).join(', ')}`);
   const { PURE_BLACK_CASES, runPureBlackCases } = await import('./browser/pure-black.mjs');
   say(`pure black cases: ${PURE_BLACK_CASES.map((c) => c.id).join(', ')}`);
+  const { ASK_DOCK_CASES, runAskDockCases } = await import('./browser/ask-dock.mjs');
+  say(`ask dock cases (on the pure black page): ${ASK_DOCK_CASES.map((c) => c.id).join(', ')}`);
   const subBuilt = child('build', '', 'sub').then((code) => { say(`the pages under page/ built in ${Date.now() - started} ms (exit ${code})`); return code; });
   const blackBuilt = child('build', '', 'black').then((code) => { say(`the pure black page built in ${Date.now() - started} ms (exit ${code})`); return code; });
   const sub = async (run, cases) => (await subBuilt === 0 ? run() : (say('FAIL build: the pages under page/ did not build'), cases.map((c) => `sub ${c.id}`)));
-  const reading = async ({ browser, base, release }) => [
-    ...await sub(() => runReadingCases({ browser, url: `${base}/reading/`, log: (l) => say(l) }), READING_CASES),
-    ...await sub(() => runProjectPageCases({ browser, base, release, log: (l) => say(l) }), PAGE_CASES),
-    ...await sub(() => runNoticeCases({ browser, base, frames: join(out, 'frames'), log: (l) => say(l) }), NOTICE_CASES),
-    ...(await blackBuilt === 0 ? await runPureBlackCases({ browser, base, frames: join(out, 'frames'), log: (l) => say(l) }) : (say('FAIL build: the pure black page did not build'), PURE_BLACK_CASES.map((c) => `black ${c.id}`))),
-    ...(await cspBuilt === 0 ? await runCspCases({ browser, base, log: (l) => say(l) }) : (say('FAIL build: the CSP page build failed'), CSP_CASES.map((c) => `csp ${c.id}`))),
-    ...(await noiseBuilt === 0 ? await runNoiseCases({ browser, dir: join(out, 'noise'), log: (l) => say(l) }) : (say('FAIL build: the noise page build failed'), NOISE_CASES.map((c) => `noise ${c.id}`))),
-    ...(await crossBuilt === 0 ? await runCrossCases({ browser, dir: join(out, 'cross'), log: (l) => say(l) }) : (say('FAIL build: the cross-origin page build failed'), CROSS_CASES.map((c) => `cross ${c.id}`))),
-  ];
+  // The CSP, device-road and cross-origin pages are built by about 7.4 s, before the editor's cases end; the
+  // pages under page/ about 1.6 s after (board #259, measured on 8e76600e): so those run first, in that gap.
+  // Two lanes on the one browser (board #259): the pure black Hub's cases and the ask dock's, on that page's own
+  // two loads, run BESIDE the reading, project and notice cases from the moment their page is built (about 17.7 s)
+  // instead of after them: the lanes share nothing but the browser, and each case has its own page.
+  const blackLane = ({ browser, base }) => blackBuilt.then(async (code) => (code === 0
+    ? runPureBlackCases({ browser, base, frames: join(out, 'frames'), log: (l) => say(l), more: (pages) => runAskDockCases({ pages, frames: join(out, 'frames'), log: (l) => say(l) }) })
+    : (say('FAIL build: the pure black page did not build'), [...PURE_BLACK_CASES.map((c) => `black ${c.id}`), ...ASK_DOCK_CASES.map((c) => `dock ${c.id}`)])));
+  const reading = async ({ browser, base, release }) => {
+    const pages = [
+      ...(await cspBuilt === 0 ? await runCspCases({ browser, base, log: (l) => say(l) }) : (say('FAIL build: the CSP page build failed'), CSP_CASES.map((c) => `csp ${c.id}`))),
+      ...(await noiseBuilt === 0 ? await runNoiseCases({ browser, dir: join(out, 'noise'), log: (l) => say(l) }) : (say('FAIL build: the noise page build failed'), NOISE_CASES.map((c) => `noise ${c.id}`))),
+      ...(await crossBuilt === 0 ? await runCrossCases({ browser, dir: join(out, 'cross'), log: (l) => say(l) }) : (say('FAIL build: the cross-origin page build failed'), CROSS_CASES.map((c) => `cross ${c.id}`))),
+    ];
+    const black = blackLane({ browser, base });
+    return [
+      ...pages,
+      ...await sub(() => runReadingCases({ browser, url: `${base}/reading/`, log: (l) => say(l) }), READING_CASES),
+      ...await sub(() => runProjectPageCases({ browser, base, release, log: (l) => say(l) }), PAGE_CASES),
+      ...await sub(() => runNoticeCases({ browser, base, frames: join(out, 'frames'), log: (l) => say(l) }), NOTICE_CASES),
+      ...await black,
+    ];
+  };
   const failed = await runCases({ binary, uiDir: page, pinned: PINNED, log: (l) => say(l), shots: join(out, 'failed'), more: reading, doors: [(req, res) => serveCsp(req, res, join(out, 'csp'))] }).catch((e) => { say(`FAIL run: ${e.message}`); return ['run']; });
   await subBuilt; await blackBuilt; // a run that ended before its sub-pages were read still waits for their children
   say('the browser and the page server are closed');
-  say(failed.length ? `FAILED: ${failed.join(', ')}` : `all ${CASES.length + READING_CASES.length + PAGE_CASES.length + CSP_CASES.length + NOISE_CASES.length + CROSS_CASES.length + NOTICE_CASES.length + PURE_BLACK_CASES.length} cases passed in ${Date.now() - started} ms`);
+  say(failed.length ? `FAILED: ${failed.join(', ')}` : `all ${CASES.length + READING_CASES.length + PAGE_CASES.length + CSP_CASES.length + NOISE_CASES.length + CROSS_CASES.length + NOTICE_CASES.length + PURE_BLACK_CASES.length + ASK_DOCK_CASES.length} cases passed in ${Date.now() - started} ms`);
   return failed.length ? 1 : 0;
 }
 

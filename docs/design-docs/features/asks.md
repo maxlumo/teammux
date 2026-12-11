@@ -218,6 +218,98 @@ recommendation; never repeat an open ask; after a restart read
 `tmm ask list --all`), and the tmm-cli skill a section. Existing homes get
 the prompt at their next launch, as every prompt change.
 
+## The dock: an open ask stays at the bottom of the message page (board #259)
+
+Owner, 2026-12-10: "agent ask的提升卡片 在消息页面应该保持在最下方 避免被其他消息冲的看不见了". Measured on
+main 8e76600e (the three-gateway rig, two open asks then 50 later lines): both cards sat 2508-3791 px
+above the feed's viewport at 1280x900 and at 390x844; the person had to scroll back to answer.
+
+- **One dock, in flow.** `hub/AskDock.svelte` stands between the feed and the roster, so the feed
+  shrinks and nothing covers it or the composer. It holds the room's OPEN asks (`AskBook.docked`, every
+  open row of the room, oldest first, whether or not its message is in the loaded page) and draws the
+  shown one with the SAME `AskCard` on the SAME book as the feed did: options, recommendation, the
+  free-text box, Dismiss, Discuss, the draft. Its edge against the feed is 1px of `--border`, so it holds
+  under pure black (#260). Its content keeps the feed's reading column: the feed's inline padding
+  (`--feed-inline`, one definition on `:root` in app.css, 10px in the Hub's compact layout, worn by the feed
+  too; at b1fb3702 it was defined in Hub, and a Feed mounted outside the Hub, test:browser's reading page,
+  lost its padding) and the message
+  measure (`--msg-max`), so at 1280 the card's left edge is the bubbles' (leader, on the 64b114e9 frames).
+  The LINE takes the dock's full width at both widths, its chevron at the row's end (leader, on the
+  b1fb3702 frames: at 390 the line stopped at the measure and showed 14 characters of the question): the
+  question takes the line's free width and keeps at least half of it, and only then does the lead yield;
+  after the lead, the asker's name shortens with an ellipsis (a name may run to 64 letters, agents.rs
+  MAX_NAME_LEN: at 7bfdd6a2 such a name did not shrink and pushed the question wholly off the screen at
+  390, validator-2 note 39), so the count and the chevron never leave the row, folded or open. The line's
+  accessible name always carries the whole asker and question.
+  No server or `tmm` change; nothing in the room record changes.
+- **The feed keeps the record.** While the dock holds an open ask, that ask's bubble shows its question
+  and ONE door, `Open · answer below` / `待回答 · 在下方回答`, which opens the dock on that ask; no second
+  set of controls. A closed ask's bubble is the outcome as before (hub-feed.md § An ask is a bubble).
+- **A closing control never arrives under the person without their own act** (ruling 259-2, the
+  reviewer's objection on 259-1): an option's press IS the answer and a close is final, and the bottom
+  of the message page is where the person taps most. So the dock is FOLDED, one line (the asker, the
+  question's start, `+N` for the others), whenever an ask becomes the shown one otherwise: the room is
+  shown (a room change, the Hub shown again), an ask arrives into an empty dock, the shown one closes and
+  the next takes its place. It OPENS only on the person's press on that line or on a bubble's door, and
+  stays open on THAT ask through feed pushes and later arrivals. **The line stays where it was
+  pressed** (ruling 259-3, the reviewer's P1 measured on the 64b114e9 frames: with the line at the
+  dock's top, opening moved it up and the card's last row, Dismiss, arrived under the finger, so a double
+  press dismissed the ask): the line is the dock's BOTTOM edge, against the roster, and the card opens
+  ABOVE it, so a second press at the same point folds it again. The line's last control, in both states
+  at one place, is the atom's disclosure chevron (`CommandButton`'s `expanded`, the glyph that turns);
+  the count and previous/next sit before it, and close nothing. The line leads with the Dashboard's own
+  words for an ask waiting on the person, `Needs you` / `等你处理`. A press begun elsewhere and released
+  over a line that arrived meanwhile opens nothing (a click needs both ends on the line). No timer: a guard of one `--t-move` is
+  shorter than the time a person needs to notice the change. No height is animated (motion.md: the feed
+  drives its own scroll); the dock arrives with `.appear`. The shown ask and the fold are DERIVED in the
+  book (`shown`, `dockOpen` from the person's last choice, `openDock`/`foldDock`/`stepDock`), so a
+  remount keeps them, and the shown ask is held by its seq: another ask closing or arriving never swaps
+  the card being read. Open, previous and next (44 px on touch, named) walk the open asks with `1 / N`.
+- **Focus.** It is never moved into the dock when the dock appears. After a close made from the dock it
+  goes to the dock's line, never to a control that closes. The line is a button with `aria-expanded`
+  and a name that says the asker, the question and the count (`alice asks: … (1 of 2)`).
+- **On the phone the composer's focus folds it** (the keyboard is up for the composer), and an ask that
+  arrives then shows folded; the app's keyboard fact (`html.keyboard-open`) is NOT the trigger, since it
+  is also true while the person types in the dock's own box.
+- **The cap: open, the feed keeps at least as much height as the dock.** The dock's height is capped at
+  half of what it shares with the feed (read from the two boxes: the column's height is the layout's,
+  not a definite one a percentage could use), its card scrolling inside below the line, and the focus in
+  its answer box brings the box and its Answer button into view. No existing figure of
+  design-language.md covers a panel that shares a scroll column, so it is this doc's, with what it leaves
+  (test:browser, pinned Chrome): at 390x844 the open card fits whole; at 390x508 (a keyboard simulated by
+  the viewport's height) the dock gets 186 px and the feed keeps 187 px with the box and Answer in view,
+  the composer below; folded, the dock is one 44 px line (28 px at the desktop control height).
+- **The reading filter does not hide it.** Every open ask to the person is docked whatever the filter
+  shows, and answering one from an agent outside the filter is allowed: the answer goes to its asker by
+  the ask's own id, never through the composer's send, so #482's lock is not what this is
+  (hub-composer.md § The reading filter locks the target). The asker's name is on the line at all times.
+- **Drafts per room and ask, in memory**: another room's drafts are kept aside and come back with it; one
+  whose ask closed or is no longer listed at the return's full read is dropped. A reload loses a draft.
+- **Discuss from the dock** arms Reply from the ask's ROW, never the feed's: `re` is the ask message's seq
+  (hub_post takes a seq or an id), the quote's sender the asker and its preview the question, so it works
+  for an ask whose message is older than the loaded page (leader note 20).
+- **Named limits**: a real phone keyboard is not tested here (the owner's look); the folded line and the
+  chevron are two controls with one toggle (the chevron is the fixed second-press target).
+- Pinned by `asks-dock.test.ts` (the derivation: oldest first, folded, held by seq, the next after a
+  close folded, previous/next, a room change, drafts across rooms), `Hub.ask-dock.mount.test.ts` (the
+  real Hub: the record and its door, ONE live card, a draft across a feed push and a room change, a
+  double press answering one ask only with focus on the line, a withdrawal and a dismissal, an arrival
+  folded, the filter row, the phone's composer focus, Discuss armed from the row with neither ask's
+  message in the loaded page), red on 8e76600e; and test:browser's dock cases
+  (`scripts/browser/ask-dock.mjs`, on the pure black page's two loads): the line inside the viewport
+  between the feed and the composer with the ask's message 50 lines above, folded at first, the open card
+  whole inside the viewport at 1280 and 390; two REAL presses at ONE point on the folded line's left end
+  open and fold it with no answer or dismissal asked for, the line's box unmoved, the chevron likewise,
+  the chevron at the row's end and the folded question at least half the line; a 64-letter and a
+  one-letter asker at 390 and 1280, judged by what is VISIBLE (the question's intersection with the line
+  and the viewport, the name shown, the count between the line and the chevron, the chevron inside the
+  viewport at one place, the accessible name whole), red on 7bfdd6a2's layout;
+  and at 1280 the card's left edge on the bubbles'; a press held on the feed while an ask arrives and
+  released on its line opening and answering nothing; the top line moving at most 1 px when the dock folds, opens,
+  goes and arrives, and the back-to-tail control reaching the tail with the dock up (1280); the keyboard
+  cap at 390x508; the edge under pure black. Frames (`dock-*.png` in the run's `frames/`): default dark at
+  1280 and 390, pure black at 390.
+
 ## Not here
 
 The chat bubble and the bell (#107), the dashboard's read and view (#108,

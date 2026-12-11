@@ -213,6 +213,33 @@ test('the pure black cases: black at 1280 and 390, and the other three styles at
   assert.equal(judge(brand, { ...OTHER_STYLES.brand, feed: [14, 12, 18, 255] }).length, 1);
 });
 
+test('the ask dock cases ride the pure black page; the visible judge fails main\'s page and an open dock by default (board #259)', async () => {
+  const { ASK_DOCK_CASES, judgeVisible } = await import('./browser/ask-dock.mjs');
+  assert.deepEqual(ASK_DOCK_CASES.map((c: { id: string }) => c.id), ['desktop-1280/visible', 'desktop-1280/position', 'phone-390/visible', 'phone-390/keyboard', 'phone-390/black', 'phone-390/names', 'desktop-1280/names']);
+  // Measured on the dock's page at 1280 (the test:browser run of #259).
+  const feed = { top: 42, bottom: 790, height: 748 }, composer = { top: 859, bottom: 893, height: 34 }, record = { top: -2921, bottom: -2869, height: 52 };
+  const folded = { vh: 900, feed, dock: { top: 790, bottom: 819, height: 29 }, line: { top: 791, bottom: 819, height: 28 }, composer, record, opts: 0, open: 'false', who: 'alice', more: '+1', count: null };
+  const opened = { ...folded, feed: { top: 42, bottom: 560, height: 518 }, dock: { top: 560, bottom: 819, height: 260 }, card: { top: 589, bottom: 811, height: 222 }, opts: 2, open: 'true', count: '1 / 2' };
+  assert.deepEqual(judgeVisible(folded, opened), []);
+  // main 8e76600e: no dock at all, the card in the feed 2,508 px and more above the viewport.
+  const main = { vh: 900, feed: { top: 42, bottom: 819, height: 777 }, dock: null, line: null, composer, record, opts: 0, open: null, who: null, more: null, count: null };
+  assert.deepEqual(judgeVisible(main, main), ['no dock']);
+  assert.match(judgeVisible({ ...folded, open: 'true', opts: 2 }, opened).join(), /did not start folded/u, 'an arrival that opens the dock fails');
+  assert.match(judgeVisible({ ...folded, record: { top: 300, bottom: 352, height: 52 } }, opened).join(), /proves nothing/u, 'the ask in view: the fixture failed, not the dock');
+  assert.match(judgeVisible(folded, { ...opened, card: { top: 589, bottom: 880, height: 291 } }).join(), /not inside the viewport above the composer/u);  // Ruling 259-3: the same point pressed twice. With the line at the dock's TOP (64b114e9) opening moved it up;
+  // a close asked for, a moved line or a card off the bubbles' edge each fail by name.
+  const { judgeSamePoint } = await import('./browser/ask-dock.mjs');
+  const ln = { top: 791, bottom: 819, left: 287 }, chev = { left: 1036, right: 1060 };
+  const good = { folded: { line: ln }, pressedOpen: { open: 'true', line: ln }, second: { open: 'false', chev, closes: 0, head: { right: 1080 }, headPad: 20, q: { left: 420, right: 900 }, qLine: { left: 287, right: 1034 } }, chevOpen: { open: 'true', chev }, opened: { closes: 0, cardBox: { left: 291 }, bubble: { left: 291 }, cap: '374px' } };
+  assert.deepEqual(judgeSamePoint(good), []);
+  assert.match(judgeSamePoint({ ...good, pressedOpen: { open: 'true', line: { ...ln, top: 561 } } }).join(), /the line moved/u);
+  assert.match(judgeSamePoint({ ...good, opened: { ...good.opened, closes: 1 } }).join(), /1 close\(s\) asked for/u);
+  assert.match(judgeSamePoint({ ...good, opened: { ...good.opened, cardBox: { left: 252 } } }).join(), /left edge 252/u);
+  assert.match(judgeSamePoint({ ...good, opened: { ...good.opened, cap: '' } }).join(), /no cap/u);
+  // b1fb3702 at 390: the line stopped at the reading column, the question 14 characters wide.
+  assert.match(judgeSamePoint({ ...good, second: { ...good.second, chev: { left: 1000, right: 1000 }, q: { left: 420, right: 520 } } }).join(), /not at the row's end.*under half/u);
+});
+
 test('the device-road cases: the road on a non-secure origin at 390, and a control without wasm-unsafe-eval at 1280 (board #236)', async () => {
   const { NOISE_CASES } = await import('./browser/noise.mjs');
   assert.deepEqual(NOISE_CASES.map((c: { id: string }) => c.id), ['phone-390/device-road', 'desktop-1280/control-no-wasm-unsafe-eval']);

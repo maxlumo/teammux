@@ -89,6 +89,10 @@ export function launch(binary, { answerMs = 15_000 } = {}) {
       prefers: (scheme) => send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: scheme }] }, s),
       /** The mouse moved to (x, y): what lies there is hovered (board #260: a hovered row's wash). */
       hover: (x, y) => send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y }, s),
+      /** The left button pressed or released at (x, y), as a hand would (board #259: what lies under the point). */
+      mouse: (type, x, y) => send('Input.dispatchMouseEvent', { type, x, y, button: 'left', buttons: type === 'mousePressed' ? 1 : 0, clickCount: 1 }, s),
+      /** The viewport changed in place (board #259: a phone's keyboard simulated by the viewport's height). */
+      resize: (w, h) => send('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 1, mobile: touch }, s),
       /** The page as it is drawn now, a PNG's bytes (a failed case's evidence). */
       screenshot: async () => Buffer.from((await send('Page.captureScreenshot', { format: 'png' }, s)).data, 'base64'),
       /** Poll `expression` until it is truthy (25 ms steps, `ms` at most); its value, or a named failure. */

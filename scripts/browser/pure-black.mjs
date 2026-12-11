@@ -88,7 +88,8 @@ const apply = (style) => { const [theme, look] = STYLE[style]; return `(() => { 
   ${look ? `h.setAttribute('data-style', ${JSON.stringify(look)});` : `h.removeAttribute('data-style');`} return true; })()`; };
 const settled = `!document.getAnimations().some((x) => x.playState === 'running')`;
 
-export async function runPureBlackCases({ browser, base, frames, log }) {
+/** `more`: further cases on the same loaded pages, by layout name, before they close (the ask dock's, #259). */
+export async function runPureBlackCases({ browser, base, frames, log, more = async () => [] }) {
   const failed = [];
   mkdirSync(frames, { recursive: true });
   // One page and ONE load of the Hub per layout (the tier is past 27 s, #250): its first case is black; each
@@ -124,6 +125,7 @@ export async function runPureBlackCases({ browser, base, frames, log }) {
       failed.push(`black ${c.id}`); log(`FAIL black ${c.id} — ${e.message}`);
     }
   }
+  failed.push(...await more(pages));
   for (const page of pages.values()) await page.close().catch(() => {});
   return failed;
 }

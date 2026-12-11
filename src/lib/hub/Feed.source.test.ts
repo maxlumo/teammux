@@ -124,7 +124,7 @@ test('the agent filter is shown by the strip, never a banner in the feed (owner,
 
 test('compact tail padding contains the floating command targets without opening-time layout changes (#166)', () => {
   const compact = /:global\(\.hub-root\.compact\) \.feed \{([^}]+)\}/u.exec(source)?.[1] ?? '';
-  assert.match(compact, /padding: 14px 10px max\(6px, calc\(var\(--control-height\) \/ 2\)\)/u,
+  assert.match(compact, /padding: 14px var\(--feed-inline\) max\(6px, calc\(var\(--control-height\) \/ 2\)\)/u,
     'the absolute action overhang is reserved even before the row opens');
   assert.doesNotMatch(compact, /msgOpen/u);
 });

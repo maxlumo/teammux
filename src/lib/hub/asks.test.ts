@@ -315,7 +315,7 @@ test('a reconcile begun for room A never lands in room B after a switch (leader 
   assert.deepEqual(Object.keys(book.rows), ['20'], 'only room B\'s rows');
 });
 
-test('the draft is the store\'s: kept until that ask\'s close lands (by anyone), dropped on a room change (#107 round 5)', async () => {
+test('the draft is the store\'s: kept until that ask\'s close lands (by anyone); another room shows none of it (#107 round 5; kept for the return since #259, asks-dock.test.ts)', async () => {
   const r = room([row(7), row(8)]);
   const book = new AskBook(r.api as never);
   await book.load('p');
@@ -327,7 +327,7 @@ test('the draft is the store\'s: kept until that ask\'s close lands (by anyone),
   assert.equal(book.drafts[7], undefined, 'a close that lands clears that ask\'s draft');
   assert.deepEqual(book.drafts[8], { text: 'other' }, 'and only that one');
   await book.load('q');
-  assert.deepEqual({ ...book.drafts }, {}, 'a room change drops them with the rest');
+  assert.deepEqual({ ...book.drafts }, {}, 'another room shows none of them');
 });
 
 test('setDraft is a no-op for a closed ask or one the store has no row for (#107 round 5 guard)', async () => {

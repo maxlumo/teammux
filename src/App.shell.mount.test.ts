@@ -11474,7 +11474,7 @@ test('#109: Discuss on the Dashboard s ask opens the chat at it with Reply armed
     const chip = () => front().querySelector('.hub-root .pend-chip.reply');
     for (let i = 0; i < 20 && !chip() && !(!armed && front().querySelector('.page-layer:not(.hidden) .hub-root .ask-card') && i > 6); i++) { await h.app.advance(300); await h.settle(); }
     assert.ok(front().querySelector('.page-layer:not(.hidden) .hub-root'), `${asker}: the chat is open`);
-    assert.ok(front().querySelector('.page-layer:not(.hidden) .hub-root .ask-card .ask-opt button'), `${asker}: at the ask, still open`);
+    assert.ok(front().querySelector('.page-layer:not(.hidden) .hub-root .bubble .ask-card[data-ask-seq="9"] .ask-open'), `${asker}: at the ask, still open (its record's door to the dock, #259)`);
     assert.equal(!!chip(), armed, `${asker}: Reply armed only for a live asker`);
     if (armed) assert.match(chip()!.textContent ?? '', /Replying to dev/u);
     await h.app.close();

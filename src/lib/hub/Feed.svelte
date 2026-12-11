@@ -1095,7 +1095,7 @@
               {#if asks && isAskMessage(m) && asks.rows[m.seq] && rawOpen !== key}
                 {@const row = asks.rows[m.seq]}
                 <AskCard ask={row} {names} asker={askerState(row.asker, agents, stopped)} refused={asks.refused[m.seq] ?? ''} error={asks.errors?.[m.seq] ?? ''} stale={asks.failed} draft={asks.drafts?.[m.seq]} ondraft={(d) => asks.setDraft?.(m.seq, d)} busy={!!asks.busy[m.seq]}
-                  onanswer={(option, words) => asks.answer(m.seq, option, words)} ondismiss={() => asks.dismiss(m.seq)}
+                  onanswer={(option, words) => asks.answer(m.seq, option, words)} ondismiss={() => asks.dismiss(m.seq)} ondock={asks.openDock ? () => asks.openDock(m.seq) : null}
                   ondiscuss={() => { if (askerState(row.asker, agents, stopped) !== 'gone') ondiscuss?.(m); }} />
               {:else if b.command && rawOpen !== key}
                 <!-- The command in the bubble's own atoms, as plain text (no
@@ -1281,7 +1281,7 @@
   .door-copy { position: fixed; z-index: 8; display: flex; border-radius: var(--control-radius); }
   /* Bottom padding tight against the composer: the capsule brings its own 8px
      (owner, 2026-08-21: "最后一个消息框，和发送框中间的高度也有点大"). */
-  :global(.hub-root.compact) .feed { padding: 14px 10px max(6px, calc(var(--control-height) / 2)); gap: 9px; }
+  :global(.hub-root.compact) .feed { padding: 14px var(--feed-inline) max(6px, calc(var(--control-height) / 2)); gap: 9px; }
   :global(.hub-root.compact) .msg, :global(.hub-root.compact) .prompt { max-width: 91%; }
 
   :global(.hub-root.compact) .s-head { min-height: 34px; }
@@ -1296,7 +1296,7 @@
      conversation and the owner asked for it gone — flat is calmer. */
   .feed-wrap { flex: 1; position: relative; display: flex; min-height: 0; background: var(--chat-canvas); }
   .feed {
-    flex: 1; overflow-y: auto; padding: 18px clamp(18px, 4vw, 64px) 24px;
+    flex: 1; overflow-y: auto; padding: 18px var(--feed-inline) 24px;
     display: flex; flex-direction: column; gap: 10px;
     /* THE reason a held bubble may change its own height. Chromium's scroll
        anchoring compensated `scrollTop` whenever the held bubble grew or shrank;

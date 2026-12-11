@@ -85,8 +85,14 @@ export class AskBook {
   #asked = new Set<number>();
   /** The person's unsent words and the option they last tried, per ask (round 5): the
    * STORE's, so a card that unmounts (a socket loss clears the capability) comes back with
-   * them; cleared once that ask's close lands, by anyone; dropped on a room change. */
+   * them; cleared once that ask's close lands, by anyone. Another room's are kept aside in
+   * memory and come back with it (#259); a reload loses them. */
   drafts = $state<Record<number, AskDraft>>({});
+  #roomDrafts = new Map<string, Record<number, AskDraft>>();
+  /** The dock (#259, asks.md § The dock): the ask the person last chose and whether they opened
+   * it. Which ask is SHOWN is derived (`shown`): that one while it is open, else the oldest open
+   * one, folded, so a closing control never arrives under the person without their own act. */
+  #dock = $state<{ seq: number; open: boolean }>({ seq: 0, open: false });
   /** Per closed row, the full reads made while its delivery was unknown. */
   #nullReads: Record<number, number> = {};
   #session = '';
@@ -112,12 +118,15 @@ export class AskBook {
   /** Read the room's asks (every one: a closed ask still renders its outcome). */
   load(session: string, expect: number[] = []): Promise<void> {
     if (session !== this.#session) {
+      if (this.#session && Object.keys(this.drafts).length) this.#roomDrafts.set(this.#session, this.drafts);
       this.#session = session;
       this.rows = {};
       this.refused = {};
       this.busy = {};
       this.errors = {};
-      this.drafts = {};
+      this.drafts = this.#roomDrafts.get(session) ?? {};
+      this.#roomDrafts.delete(session);
+      this.#dock = { seq: 0, open: false };
       this.missing = {};
       this.#asked = new Set();
       this.#nullReads = {};
@@ -215,14 +224,42 @@ export class AskBook {
     this.drafts = { ...this.drafts, [seq]: draft };
   }
 
-  /** The ONE place rows are replaced: a row that is no longer open takes its draft with it. */
+  /** The ONE place rows are replaced: a row that is no longer open, or no longer listed (closed
+   * or gone while its room was not shown, #259), takes its draft with it. "No longer listed" holds
+   * only because every caller passes the room's WHOLE set: the full read, the open read merged onto
+   * the loaded rows, a close applied onto them. A caller with a partial set would drop drafts. */
   #setRows(rows: Record<number, AskRow>): void {
     this.rows = rows;
-    const done = Object.keys(this.drafts).map(Number).filter((seq) => rows[seq] && rows[seq].state !== 'open');
+    const done = Object.keys(this.drafts).map(Number).filter((seq) => rows[seq]?.state !== 'open');
     if (!done.length) return;
     const next = { ...this.drafts };
     for (const seq of done) delete next[seq];
     this.drafts = next;
+  }
+
+  /** The open asks of the room, oldest first: what the dock holds. */
+  get docked(): AskRow[] {
+    return Object.values(this.rows).filter((r) => r.state === 'open').sort((a, b) => a.seq - b.seq);
+  }
+  get shown(): AskRow | null {
+    const chosen = this.rows[this.#dock.seq];
+    return chosen?.state === 'open' ? chosen : this.docked[0] ?? null;
+  }
+  get dockOpen(): boolean {
+    return this.#dock.open && this.shown?.seq === this.#dock.seq;
+  }
+  /** The person's press on the dock's line or on the feed message's door. */
+  openDock(seq: number): void {
+    if (this.rows[seq]?.state === 'open') this.#dock = { seq, open: true };
+  }
+  foldDock(): void {
+    this.#dock = { seq: this.shown?.seq ?? 0, open: false };
+  }
+  /** Previous (-1) or next (1) open ask, by the person's press; the dock stays as it is. */
+  stepDock(by: -1 | 1): void {
+    const list = this.docked, at = list.findIndex((r) => r.seq === this.shown?.seq);
+    const to = list[Math.max(0, Math.min(list.length - 1, at + by))];
+    if (to) this.#dock = { seq: to.seq, open: this.dockOpen };
   }
 
   /** Read the room's asks if the feed shows one this book has no row for and no read has

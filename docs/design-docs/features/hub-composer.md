@@ -1032,6 +1032,10 @@ that as "I am talking to X". But every dimmed control still worked. The phone's
 way in, the card menu's "Only its messages", never touched the target, and a
 filtered agent that stopped let the next roster answer seat another lead.
 
+An answer to an ask from the dock is not a send and is not locked (board #259): it goes to its asker by
+the ask's own id (`hub_ask_answer`), never through the composer's payload, and the dock names the asker
+at all times (asks.md § The dock).
+
 While the filter shows one agent, that agent is the only target. The lock is
 on target changes WITHOUT a filter change: showing another agent (its
 double-click, its menu's "Only its messages") is an explicit filter change and

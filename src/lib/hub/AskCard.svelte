@@ -16,7 +16,7 @@
   let {
     ask, names = NO_LABELS, asker = 'live' as AskerState, refused = '', error = '', stale = false, busy = false, draft, ondraft,
     onanswer = async (_option?: string, _text?: string) => false, ondismiss = () => {}, ondiscuss = () => {}, onopen = null,
-    compact = false, now = 0,
+    compact = false, now = 0, ondock = null,
   }: {
     /** The Dashboard's form (board #109, leader note 88): the asker and the ask's age on the
      * card, the question clamped and expanded by a tap on it; everything else as in the chat. */
@@ -30,6 +30,9 @@
     /** Board #150: on the Dashboard the asker line is a door to the ask's bubble in the chat
      * (the question keeps its own expand toggle). Absent: plain text, as in the feed. */
     onopen?: (() => void) | null;
+    /** Board #259: in the feed while the dock holds the live controls, an open ask is the record:
+     * its question and one door that opens the dock on it, never a second set of controls. */
+    ondock?: (() => void) | null;
   } = $props();
 
   // svelte-ignore state_referenced_locally
@@ -86,7 +89,9 @@
   /** The option this card last tried to send; it stays marked until a send lands (F2). */
   // svelte-ignore state_referenced_locally
   let tried = $state<string | undefined>(draft?.tried);
-  $effect(() => { if (open) ondraft?.({ text, tried }); });
+  // Only the card that holds the controls writes the draft: the feed's record of a docked ask has
+  // no box, and writing its empty one would erase the dock's words (#259).
+  $effect(() => { if (open && !ondock) ondraft?.({ text, tried }); });
   /** The control that started the close in flight: it alone wears the atom's pending state
    * (contrast kept, its icon slot, aria-busy); the others are only unavailable. */
   let acting = $state<string>('');
@@ -119,7 +124,9 @@
   {:else}
     <div class="ask-q">{@html renderMarkdown(ask.question)}</div>
   {/if}
-  {#if open}
+  {#if open && ondock}
+    <button type="button" class="ask-meta ask-open" onclick={ondock}>{t('askDocked')}</button>
+  {:else if open}
     {#if ask.options.length}
       <div class="ask-opts" role="group" aria-label={ask.question}>
         {#each ask.options as o (o.key)}
