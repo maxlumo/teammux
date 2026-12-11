@@ -30,7 +30,7 @@ while True:
 pub(super) struct Rig {
     pub(super) session: String,
     pub(super) room: String,
-    ws: std::path::PathBuf,
+    pub(super) ws: std::path::PathBuf,
 }
 
 impl Drop for Rig {

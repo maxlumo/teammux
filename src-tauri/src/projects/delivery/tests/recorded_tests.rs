@@ -68,16 +68,30 @@ fn a_posts_row_is_decided_as_main_decides_a_new_line_for_every_backend_class() {
 /// every class, idle, busy or unknown, with and without an older line held; the old door's answer is the new one's.
 #[test]
 fn a_roads_row_is_decided_as_the_routed_loops_door_decided_its_line_for_every_backend_class() {
-    let mut scratch = crate::tmux::Scratch::new("rec-roads");
+    old_door_against_the_held_row("rec-roads", |s| { deliver_for(s, "dev", "t", NEW, 0, "m-new", None); });
+}
+
+/// Board #271 (ruling 271-1 (G), r11): the final reply's return took `deliver_chat_line`'s door, `deliver` with no
+/// message id and no lifetime; it now holds its row in the reply's transaction and is delivered by
+/// `deliver_recorded`. The same table, every class, turn and older line: the old door's answer is the held row's.
+#[test]
+fn a_returns_row_is_decided_as_deliver_chat_lines_door_decided_it_for_every_backend_class() {
+    old_door_against_the_held_row("rec-return", |s| { deliver(s, "dev", "t", NEW, 0, ""); });
+}
+
+/// The table both rows run: `old` types the line through a road's old door on one session; the other session holds
+/// the same line as a road's row and delivers it; each case's (typed, held, typed rows, steered) must be equal.
+fn old_door_against_the_held_row(tag: &str, old: impl Fn(&str)) {
+    let mut scratch = crate::tmux::Scratch::new(tag);
     let classes: [(&str, &str, &str); 3] = [("none", "claude", ""), ("queue", "codex", "queue"), ("steer", "codex", "steer")];
     let mut cases = 0;
     for (class, backend, recipe_mode) in classes {
         for turn in ["idle", "busy", "unknown"] {
             for older in [false, true] {
-                let tag = format!("roads-{class}-{turn}-{older}");
-                let (old, new) = (scratch.session(&format!("{tag}-old")), scratch.session(&format!("{tag}-new")));
+                let tag = format!("{tag}-{class}-{turn}-{older}");
+                let (on_old_door, new) = (scratch.session(&format!("{tag}-old")), scratch.session(&format!("{tag}-new")));
                 fake();
-                for s in [&old, &new] {
+                for s in [&on_old_door, &new] {
                     agent_with_recipe(&scratch, s, "dev", backend, recipe_mode);
                     if older {
                         telemetry::record_held(s, "dev", OLDER, 0, "m-older").unwrap();
@@ -89,8 +103,8 @@ fn a_roads_row_is_decided_as_the_routed_loops_door_decided_its_line_for_every_ba
                     }
                 }
                 let from = typed().len();
-                deliver_for(&old, "dev", "t", NEW, 0, "m-new", None);
-                let on_old = outcome(&old, from);
+                old(&on_old_door);
+                let on_old = outcome(&on_old_door, from);
                 let from = typed().len();
                 telemetry::record_held(&new, "dev", NEW, 0, "m-new").unwrap();
                 deliver_recorded(&new, "dev", "t");

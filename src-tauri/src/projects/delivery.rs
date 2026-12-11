@@ -25,9 +25,9 @@ use super::telemetry;
 
 pub(crate) mod picker_hold;
 pub use picker_hold::release as release_closed_pickers;
-mod when_idle;
+pub(crate) mod when_idle;
 mod lifetime;
-mod undelivered;
+pub(crate) mod undelivered;
 mod notices;
 pub use notices::{join_notice, left_notice, moved_in_notice, moved_notice};
 pub(crate) use undelivered::{retire as retire_undelivered, WINDOW_CLOSED};
@@ -861,17 +861,11 @@ pub fn unconfirmed_notice(items: &[(&str, &str)], stamp: &str) -> String {
 pub(crate) fn take_in_flight(session: &str, window: &str, why: &str) -> Result<Taken, String> {
     let room = super::rooms::session_room(session);
     let now = chrono::Local::now();
-    let mut items: Vec<(String, String)> = Vec::new();
+    let mut items = notices::Named::default();
     let found = telemetry::take_in_flight(session, window, |msgs, once_id| {
         let room = room.as_ref().map_err(|e| format!("the room could not be read: {e}"))?;
-        let mut named = Vec::new();
-        for id in msgs {
-            if let Some(m) = super::with_store(|s| s.hub_message_by_id(room, id))? {
-                named.push((m.sender, short_when(m.ts, now)));
-            }
-        }
-        items = named;
-        Ok(super::store::OnceLine { room: room.clone(), id: once_id.to_string(), sender: NOTICE_SENDER.to_string(), body: may_be_lost_line(window, why, &items) })
+        items = notices::named(room, msgs, |m| short_when(m.ts, now))?;
+        Ok(super::store::OnceLine { room: room.clone(), id: once_id.to_string(), sender: NOTICE_SENDER.to_string(), body: may_be_lost_line(window, why, &items.all) })
     })
     .map_err(|e| format!("'{window}' was not {why}: what was typed to it could not be recorded ({e})"))?;
     Ok(Taken { found, items, why: why.to_string(), stamp: now.format("%Y-%m-%d %H:%M").to_string() })
@@ -880,7 +874,7 @@ pub(crate) fn take_in_flight(session: &str, window: &str, why: &str) -> Result<T
 /// What `take_in_flight` committed, for after the kill.
 pub(crate) struct Taken {
     found: telemetry::InFlight,
-    items: Vec<(String, String)>,
+    items: notices::Named,
     why: String,
     stamp: String,
 }
@@ -892,8 +886,8 @@ impl Taken {
         super::rooms::push_stored(&[message]);
         telemetry::record_may_be_lost(session, window, self.found.lost, &self.why);
         let mut by_sender: std::collections::BTreeMap<String, Vec<String>> = Default::default();
-        for (sender, when) in &self.items {
-            if sender != window && sender != "human" && !sender.is_empty() {
+        for (sender, when) in &self.items.told {
+            if sender != window {
                 by_sender.entry(sender.clone()).or_default().push(when.clone());
             }
         }
@@ -966,12 +960,12 @@ fn unconfirmed_report(session: &str, room: &str, row: &super::store::DeliveryRow
         return Ok(None);
     }
     let named: Vec<(String, String)> = later.iter().map(|m| (m.sender.clone(), short_when(m.ts, now))).collect();
+    let items = anchor.iter().chain(&later).filter_map(|m| notices::told(m).map(|s| telemetry::ReportItem { sender: s.into(), when: short_when(m.ts, now) })).collect();
     let anchor_item = anchor.map(|m| (m.sender, short_when(m.ts, now)));
     let body = match &anchor_item {
         Some((sender, when)) => unconfirmed_line(&row.window, sender, when, &named),
         None => unconfirmed_line_without_source(&row.window, &named),
     };
-    let items = anchor_item.into_iter().chain(named).map(|(sender, when)| telemetry::ReportItem { sender, when }).collect();
     Ok(Some(telemetry::Report {
         line: super::store::OnceLine { room: room.to_string(), id: format!("unconfirmed:{}", row.id), sender: NOTICE_SENDER.to_string(), body },
         recipient: row.window.clone(),

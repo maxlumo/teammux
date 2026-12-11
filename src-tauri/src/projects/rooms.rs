@@ -88,9 +88,12 @@ pub fn post_routed_as(
 
 /// `post_routed_as` for the final reply OF the end written as activity row `end` (board #67): the room row and
 /// that end's discharge in ONE transaction (`Store::hub_append_discharging`).
-pub fn post_routed_discharging(room: &str, id: &str, from: &str, body: &str, to: &[String], end: i64) -> Result<serde_json::Value, String> {
+///
+/// Board #271: `lines` holds the reply's return in `session` in that same transaction.
+#[allow(clippy::too_many_arguments)]
+pub fn post_routed_discharging(room: &str, id: &str, from: &str, body: &str, to: &[String], end: i64, session: &str, lines: impl FnOnce(&super::store::Store, &HubMsg) -> Vec<super::store::post_requests::HeldLine>) -> Result<serde_json::Value, String> {
     let to_json = serde_json::to_string(to).unwrap_or_else(|_| "[]".into());
-    let stored = with_store(|s| s.hub_append_discharging(room, id, now_ms(), from, &to_json, "msg", body, end))?;
+    let stored = with_store(|s| s.hub_append_discharging(room, id, now_ms(), from, &to_json, "msg", body, end, session, lines))?;
     let json = message_json(&stored);
     let _ = channel().send(json.to_string());
     Ok(json)
@@ -133,13 +136,41 @@ pub fn post_held(
     to: &[String],
     lines: impl FnOnce(&super::store::Store, &HubMsg) -> Vec<super::store::post_requests::HeldLine>,
 ) -> Result<Result<(serde_json::Value, bool), String>, String> {
-    use super::store::post_requests::{NewPost, Requested};
-    let to_json = serde_json::to_string(to).unwrap_or_else(|_| "[]".into());
     let made = uuid::Uuid::new_v4().to_string();
     let (id, digest) = match request {
         Some((id, digest)) => (id, Some(digest)),
         None => (made.as_str(), None),
     };
+    post_held_with(room, session, id, digest, from, body, to, lines)
+}
+
+/// `post_held` under an id the SERVER made (board #271: a provider's notice, `delivery::when_idle::notice_id`), with no
+/// request digest.
+pub fn post_held_as(
+    room: &str,
+    session: &str,
+    id: &str,
+    from: &str,
+    body: &str,
+    to: &[String],
+    lines: impl FnOnce(&super::store::Store, &HubMsg) -> Vec<super::store::post_requests::HeldLine>,
+) -> Result<Result<(serde_json::Value, bool), String>, String> {
+    post_held_with(room, session, id, None, from, body, to, lines)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn post_held_with(
+    room: &str,
+    session: &str,
+    id: &str,
+    digest: Option<&str>,
+    from: &str,
+    body: &str,
+    to: &[String],
+    lines: impl FnOnce(&super::store::Store, &HubMsg) -> Vec<super::store::post_requests::HeldLine>,
+) -> Result<Result<(serde_json::Value, bool), String>, String> {
+    use super::store::post_requests::{NewPost, Requested};
+    let to_json = serde_json::to_string(to).unwrap_or_else(|_| "[]".into());
     let post = NewPost { room, id, ts: now_ms(), sender: from, to_json: &to_json, body, digest, session, held_ts: now() };
     Ok(match with_store(|s| s.hub_post_held(&post, lines))? {
         Requested::Recorded(m) => {

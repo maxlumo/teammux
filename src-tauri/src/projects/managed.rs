@@ -805,8 +805,8 @@ pub fn spawned_by(workspace: Option<&str>, window_name: &str) -> Option<String> 
 /// combined at its turn's end (board #257), the agent's turn-start echo acks
 /// it and the reply edge names the line's sender). Quiet on every miss:
 /// a dead window or an unmanaged name simply has nobody to wake. Used by the
-/// done-summary feedback edge, the board's review handoff, the `[reply]`
-/// return and — since board #224 — a spawn whose backend takes its first
+/// done-summary feedback edge, the board's review handoff (the `[reply]`
+/// return holds its rows with the reply since board #271) and — since board #224 — a spawn whose backend takes its first
 /// prompt TYPED (kimi): all DELIVERIES the server decides on, never mention
 /// scans, so the record-only invariant of hook-sourced posts stays intact.
 pub fn deliver_chat_line(session: &str, target_name: &str, line: &str) -> bool {

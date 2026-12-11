@@ -32,14 +32,15 @@ pub(crate) fn retire(session: &str, window: &str, rows: &[DeliveryRow], reason: 
         Err(e) => return kept(format!("the room cannot be read ({e})")),
     };
     let now = chrono::Local::now();
-    // (sender, "HH:MM \"excerpt\"") of each row's own message, by row id; a
-    // row with none (a board notice, a typed first prompt) names no sender.
-    let named_of: std::collections::HashMap<i64, (String, String)> = rows
+    // Each row's own message, by row id; a row with none (a board notice, a typed first prompt) names no sender.
+    let msg_of: std::collections::HashMap<i64, super::super::store::HubMsg> = rows
         .iter()
         .filter(|r| !r.msg_id.is_empty())
         .filter_map(|r| super::super::with_store(|s| s.hub_message_by_id(&room, &r.msg_id)).ok().flatten().map(|m| (r.id, m)))
-        .map(|(id, m)| (id, (m.sender, format!("{} \"{}\"", super::short_when(m.ts, now), excerpt(&m.body)))))
         .collect();
+    // (sender, "HH:MM \"excerpt\"") of each, for the room line.
+    let what = |m: &super::super::store::HubMsg| format!("{} \"{}\"", super::short_when(m.ts, now), excerpt(&m.body));
+    let named_of: std::collections::HashMap<i64, (String, String)> = msg_of.iter().map(|(id, m)| (*id, (m.sender.clone(), what(m)))).collect();
     let ids: Vec<i64> = rows.iter().map(|r| r.id).collect();
     let line_for = |retired: &[i64]| {
         let named: Vec<(String, String)> = retired.iter().filter_map(|id| named_of.get(id).cloned()).collect();
@@ -54,11 +55,11 @@ pub(crate) fn retire(session: &str, window: &str, rows: &[DeliveryRow], reason: 
     for row in rows.iter().filter(|r| retired.contains(&r.id)) {
         telemetry::record_undelivered(session, window, &row.shown(), reason);
     }
-    let named: Vec<(String, String)> = retired.iter().filter_map(|id| named_of.get(id).cloned()).collect();
+    // Who is told, through the one rule (`notices::told`, board #271).
     let mut by_sender: std::collections::BTreeMap<String, Vec<String>> = Default::default();
-    for (sender, what) in named {
-        if sender != window && sender != "human" && !sender.is_empty() {
-            by_sender.entry(sender).or_default().push(what);
+    for m in retired.iter().filter_map(|id| msg_of.get(id)) {
+        if let Some(sender) = super::notices::told(m).filter(|s| *s != window) {
+            by_sender.entry(sender.to_string()).or_default().push(what(m));
         }
     }
     if by_sender.is_empty() {

@@ -73,3 +73,36 @@ pub fn moved_notice(agent: &str, team: &str, left: &str, mates: &[(String, Strin
 pub fn left_notice(agent: &str, team: &str, stamp: &str) -> String {
     format!("[tmm chat {stamp}] {NOTICE_SENDER}: [reply] @{agent} left your team {team}; it is no longer your teammate.")
 }
+
+/// WHO IS TOLD (board #271, ruling 271-3 (1)): the sender a pane notice about `msg` goes to, when one of its lines
+/// was not confirmed, not delivered, or may be lost: none for a final reply's RETURN (`when_idle::is_return`, by
+/// the ids only the server makes: its sender is the agent that just ended its turn, and a notice would open
+/// another), for the person (no pane: the room is where they read) and for a message with no sender. The ONE place:
+/// the sweep, #219's retire and a kill's in-flight take build their notice items only through it, while their room
+/// lines name every message as before (pinned by `notice_pin_tests`).
+pub(crate) fn told(msg: &crate::projects::store::HubMsg) -> Option<&str> {
+    let sender = msg.sender.as_str();
+    (!super::when_idle::is_return(msg) && sender != crate::address::HUMAN && !sender.is_empty()).then_some(sender)
+}
+
+/// The messages a kill's in-flight take read (board #41), as its room line names them, `all`, and as `told` sends
+/// their senders a notice, `told`: each `(sender, when)`.
+#[derive(Default)]
+pub(crate) struct Named {
+    pub(crate) all: Vec<(String, String)>,
+    pub(crate) told: Vec<(String, String)>,
+}
+
+/// Read each of `ids` in `room` (`Err` on a failed read, a message no longer there left out) into `Named`.
+pub(crate) fn named(room: &str, ids: &[String], when: impl Fn(&crate::projects::store::HubMsg) -> String) -> Result<Named, String> {
+    let mut out = Named::default();
+    for id in ids {
+        if let Some(m) = super::super::with_store(|s| s.hub_message_by_id(room, id))? {
+            out.all.push((m.sender.clone(), when(&m)));
+            if let Some(sender) = told(&m) {
+                out.told.push((sender.to_string(), when(&m)));
+            }
+        }
+    }
+    Ok(out)
+}

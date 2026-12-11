@@ -167,7 +167,7 @@ fn a_late_answer_of_the_old_incarnation_credits_the_old_revision() {
         store.insert_dated_activity("s", "a", ts, "prompt", "go", "", "local", "", "").unwrap();
         let e = store.insert_dated_activity("s", "a", ts + 100, "notif", "completed", "", crate::projects::telemetry::OWES_REPLY, "", "").unwrap();
         assert_eq!(store.mark_answered_by("s", "a", e, "dsh", rev), Ok(true));
-        store.hub_append_discharging("proj:s", &format!("r-{e}"), 1, "a", "[]", "msg", "done", e).unwrap();
+        store.hub_append_discharging("proj:s", &format!("r-{e}"), 1, "a", "[]", "msg", "done", e, "s", |_, _| Vec::new()).unwrap();
     };
     end(1_000_000, Some(2)); // B's first answer
     end(2_000_000, Some(1)); // A's late answer, after the save and B's start

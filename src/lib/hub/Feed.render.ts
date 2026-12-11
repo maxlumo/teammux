@@ -261,3 +261,30 @@ test('a human message with a picture folds behind Expand with an [Image] line; a
   assert.equal(row('agent').querySelector('.m-unfold'), null);
   assert.equal(row('agent').querySelector('.m-imgs'), null);
 });
+
+test('a final reply\u2019s row wears no delivery mark, settled or pending; the person\u2019s does (#271)', { timeout: RENDER_TIMEOUT_MS }, async () => {
+  const Feed = (await h.load('/src/lib/hub/Feed.svelte')).default;
+  const { createRawSnippet } = await h.load('svelte');
+  const messages = [
+    { id: 'ask', ts: 1, from: 'human', body: '@lead @dev check it' },
+    { id: 'settled', ts: 2, from: 'dev', to: ['lead', 'human'], body: 'done, settled' },
+    { id: 'pending', ts: 3, from: 'dev', to: ['lead', 'human'], body: 'done, pending' },
+  ];
+  // lead's echo names the settled return's row by its message id, as the server's receipt does since #271.
+  const events: HubActivityEvent[] = [
+    { id: 1, ts: 4, window: 'lead', kind: 'prompt', via: 'app', text: '[tmm chat] dev: [reply] done, settled', deliveries: [{ id: 7, msg: 'settled' }] },
+  ];
+  const tree = h.fragment(h.render(Feed, { props: {
+    selected: 'fixture', roomReady: true, agents: [], managedNames: ['lead', 'dev'],
+    blocks: feedBlocks(messages, events, 'chat', (n) => n),
+    stepsRows: 5, following: false, newBelow: false,
+    emptyFeed: createRawSnippet(() => ({ render: () => '<div></div>' })),
+  } }).body as string);
+  const rows = [...tree.querySelectorAll('.msg')];
+  const row = (text: string) => rows.find((r) => r.textContent?.includes(text))!;
+  assert.ok(row('check it').querySelector('.m-state'), 'the person\u2019s message wears its mark');
+  for (const text of ['done, settled', 'done, pending']) {
+    assert.ok(row(text), text);
+    assert.equal(row(text).querySelector('.m-state'), null, `${text}: an agent\u2019s reply wears no mark`);
+  }
+});

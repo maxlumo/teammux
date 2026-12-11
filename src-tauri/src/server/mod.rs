@@ -125,36 +125,42 @@ struct HubRoomPoster;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 impl crate::agent_notifications::RoomPoster for HubRoomPoster {
     fn post_final(&self, session: &str, agent: &str, end: Option<i64>, body: &str, reply_to: &[String]) -> Result<(), String> {
-        post_final_with(session, agent, end, body, reply_to, |target, line| {
-            hub_rpc::deliver_chat_line(session, target, line);
-        })
+        post_final_with(session, agent, end, body, reply_to, |_, _| {})
     }
 }
 
-/// `post_final` with the typing injected (board #289, validator 11:34: the
-/// rule must be pinned where it is applied, not only in `pane_targets`).
-/// Recorded to every edge target; typed only to the ones with a pane — the
-/// human has none, and reads the room. The room row is the posting outcome
-/// (board #404 round 6): when it cannot be written nothing is typed and the
-/// error is returned, so a numbered consumer retries the post.
+/// `post_final`, with each requester's line handed to `said` after the record (board #289, validator 11:34: the rule
+/// must be pinned where it is applied; the tests' seam, a no-op in production). Recorded to every edge target; a line
+/// for the ones with a pane only — the human has none, and reads the room. Board #271: those requesters are resolved
+/// BEFORE the store, bound to their lifetime at the reply, and their held rows are written in the reply's own
+/// transaction (the reply row, an end's discharge, the rows: all or none), then delivered through the one path; the
+/// start's flush types a row a stop left. A requester not reached is said nowhere, as before. The room row is the
+/// posting outcome (board #404 round 6): when it cannot be written nothing is held or typed and the error is
+/// returned, so a numbered consumer retries the post.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn post_final_with(session: &str, agent: &str, end: Option<i64>, body: &str, reply_to: &[String], mut deliver: impl FnMut(&str, &str)) -> Result<(), String> {
+fn post_final_with(session: &str, agent: &str, end: Option<i64>, body: &str, reply_to: &[String], mut said: impl FnMut(&str, &str)) -> Result<(), String> {
     // A failed project read is this post's Err (board #121), like a room that could
     // not be written: nothing stored, nothing typed, and the consumer retries.
     let room = hub_rpc::project_room(session)?;
+    // Typed under the replying agent's label (board #20), like every typed
+    // line; the row keeps the physical sender and recipients.
+    let names = crate::projects::names::names(session);
+    let requesters: Vec<String> = crate::address::pane_targets(reply_to).map(|t| names.resolve(t).to_string()).collect();
+    let held = hub_rpc::posted::prepare_return(session, agent, requesters);
+    let (shown, shown_body) = (names.shown(agent), names.show_body(body));
+    let stamp = hub_rpc::stamp_now();
+    let line_of = |seq: i64| format!("[tmm chat {stamp}] {shown}: [reply] {}", typed_reply(&shown_body, Some(seq)));
+    let lines = |_: &crate::projects::store::Store, m: &crate::projects::store::HubMsg| held.return_lines(&names.show_body(&line_of(m.seq)));
     // The final reply OF an end discharges that end, in the row's transaction (board #67); a notice none.
     let row = match end {
-        Some(end) => crate::projects::rooms::post_routed_discharging(&room, &crate::projects::delivery::reply_id(end), agent, body, reply_to, end)?,
-        None => crate::projects::rooms::post_routed(&room, agent, body, reply_to)?,
+        Some(end) => crate::projects::rooms::post_routed_discharging(&room, &crate::projects::delivery::reply_id(end), agent, body, reply_to, end, session, lines)?,
+        None => crate::projects::rooms::post_held_as(&room, session, &crate::projects::delivery::when_idle::notice_id(), agent, body, reply_to, lines)??.0,
     };
-    // Typed under the replying agent's label (board #20), like every typed
-    // line; the row above keeps the physical sender and recipients.
-    let names = crate::projects::names::names(session);
-    let (shown, shown_body) = (names.shown(agent), typed_reply(&names.show_body(body), row.get("seq").and_then(|v| v.as_i64())));
+    let line = line_of(row.get("seq").and_then(|v| v.as_i64()).unwrap_or_default());
     for target in crate::address::pane_targets(reply_to) {
-        let line = format!("[tmm chat {}] {shown}: [reply] {shown_body}", hub_rpc::stamp_now());
-        deliver(target, &line);
+        said(target, &line);
     }
+    held.deliver(&room);
     Ok(())
 }
 

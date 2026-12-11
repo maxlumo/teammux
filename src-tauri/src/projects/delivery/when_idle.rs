@@ -50,6 +50,24 @@ pub fn is_reply_id(id: &str) -> bool {
     id.strip_prefix("reply-").and_then(|n| n.parse::<i64>().ok()).is_some_and(|n| reply_id(n) == id)
 }
 
+/// The room id of a provider's notice a final reply's road posts (board #271, the arm with no end): server-made and
+/// random, with a ':' that a client's id cannot carry (#270's rule).
+pub fn notice_id() -> String {
+    format!("notice:{}", uuid::Uuid::new_v4())
+}
+
+/// Is `id` one `notice_id` makes? Read by its maker, as a round trip: the text after the prefix is a uuid, written as
+/// `notice_id` writes it.
+pub fn is_notice_id(id: &str) -> bool {
+    id.strip_prefix("notice:").and_then(|u| uuid::Uuid::parse_str(u).ok()).is_some_and(|u| format!("notice:{u}") == id)
+}
+
+/// Is `msg` a final reply's RETURN (board #271): an end's reply or a provider's notice, known POSITIVELY by the ids
+/// only the server makes for them, never by a line's text.
+pub fn is_return(msg: &crate::projects::store::HubMsg) -> bool {
+    is_reply_id(&msg.id) || is_notice_id(&msg.id)
+}
+
 /// May `from` send the `/command` `name` to ITSELF (board #67)? Only a context command its backend
 /// declares (`Backend::context_commands`), and only with `--when-idle`: typed now it would land in the
 /// very turn that sent it. Held, it is typed at the window's idle edge after that turn has ended and its
@@ -827,6 +845,11 @@ mod tests {
         fn post_final(&self, session: &str, agent: &str, end: Option<i64>, body: &str, reply_to: &[String]) -> Result<(), String> {
             super::super::flush_idle(&self.0);
             let answer = self.2.lock().unwrap().remove(0);
+            if answer.as_ref().err().map(String::as_str) == Some(RECORD_THEN_STOP) {
+                // The reply's transaction commits; the gateway stops before the envelope is accepted.
+                crate::server::post_final_for_test(session, agent, end, body, reply_to, |target, _| self.3.lock().unwrap().push(target.to_string()))?;
+                return Err("test: the gateway stopped after the reply's transaction".into());
+            }
             let mut log = self.1.lock().unwrap();
             log.extend(typed().into_iter().map(|t| format!("typed {t}")));
             log.push(if answer.is_ok() { "reply recorded".into() } else { "reply refused".into() });
@@ -834,6 +857,8 @@ mod tests {
             crate::server::post_final_for_test(session, agent, end, body, reply_to, |target, _| self.3.lock().unwrap().push(target.to_string()))
         }
     }
+    /// A Gate answer: the reply is recorded, then the gateway stops before the Stop is accepted (board #271).
+    const RECORD_THEN_STOP: &str = "record-then-stop";
     struct Teardown(Vec<std::path::PathBuf>);
     impl Drop for Teardown {
         fn drop(&mut self) {
@@ -1474,5 +1499,26 @@ mod tests {
         rig.stop("");
         assert!(rig.seen().is_empty(), "nothing was posted");
         assert_eq!(typed(), ["/compact"], "released by the end's own flush");
+    }
+
+    /// Board #271, the NAMED LIMIT (ruling 271-1 Q1; its cure is #273's), on the room's side: a stop after the reply's
+    /// transaction and before the Stop is accepted. The replayed Stop finds its end discharged, writes a new end and
+    /// posts the reply once more, to nobody: two room rows, the second `to: []`; the line is SAID to the requester
+    /// once (the `said` seam: this rig has no requester pane; what its pane submits is read in
+    /// `hub_rpc/return_tests.rs`'s `a_stop_after_the_replys_transaction_types_the_return_once_and_…`).
+    #[test]
+    fn a_stop_after_the_replys_transaction_posts_it_once_more_to_nobody_and_says_its_line_to_the_requester_once() {
+        let scope = crate::tmux::test_support::GlobalSocket::hold();
+        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "wi-a_stop_after_r");
+        let mut rig = OrderRig::start(&server, vec![Err(RECORD_THEN_STOP.into()), Ok(()), Ok(())]);
+        rig.stop("done");
+        assert_eq!((rig.replies(), rig.answered()), (1, vec!["lead".to_string()]), "recorded, the Stop not accepted");
+        rig.hub = OrderRig::hub(&rig.root, Some(&rig.gate));
+        super::super::flush_on_start();
+        rig.hub.consume_inbox();
+        let room = crate::projects::rooms::session_room(&rig.session).unwrap();
+        let to: Vec<serde_json::Value> = crate::projects::rooms::history_page(&room, None, 50)["messages"].as_array().unwrap().iter().filter(|m| m["from"] == "dev").map(|m| m["to"].clone()).collect();
+        assert_eq!(to, vec![serde_json::json!(["lead"]), serde_json::json!([])], "the second row is to nobody");
+        assert_eq!(rig.answered(), vec!["lead".to_string()], "the requester's line said once (the seam, not a pane)");
     }
 }

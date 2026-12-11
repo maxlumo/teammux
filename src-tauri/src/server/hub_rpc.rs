@@ -46,7 +46,7 @@ mod post;
 mod routed;
 /// A post's message and its held deliveries, one transaction (board #261).
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-mod posted;
+pub(super) mod posted;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use routed::offline_report;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]

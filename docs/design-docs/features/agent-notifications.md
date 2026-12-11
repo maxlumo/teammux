@@ -109,11 +109,20 @@ twice. Only a crash (or a restart), or a room write that succeeded but
 reported failure, repeats an effect. Unnumbered producers log a refused room
 post and go on, as before. An unnumbered
 producer's failed INSERT stays fail-soft telemetry (the file is consumed).
-What is promised is that the reply reaches the ROOM at least once, NOT that it
-reaches the requester's pane at least once: the reread recovers the reply
-edge from the log (`recovered_targets`), which already holds the end written
-before the crash, so the re-posted reply has no recipients (docs/todo.md).
-Recovering who was waiting durably is a separate, possible follow-up.
+What is promised is that the reply reaches the ROOM at least once, and since
+board #271 that its return reaches each requester's pane once or is said once:
+the return's held rows are written in the reply's own transaction, so the
+start's flush types a return a stop left. The reread recovers the reply edge
+from the log (`recovered_targets`), which already holds the end written
+before the crash, so the RE-POSTED reply has no recipients. NAMED LIMIT,
+measured (#271 note 3, run 20261211T132720Z-2432643a, on 3efd1591): a stop
+anywhere between the reply's commit and the envelope's acceptance (the
+deliveries, the flush, then `remove_file` for an unnumbered producer or the
+mark for a numbered one), with or without the typing, leaves the room showing
+the reply twice, the second row `to: []`, typed to nobody. Its cure, the
+envelope's own name on the end row, is board #273's. Pinned by
+`a_stop_after_the_replys_transaction_posts_it_once_more_to_nobody_and_gives_it_to_its_requester_once`
+(`delivery/when_idle.rs`).
 Pinned by `dsh_consumption_is_at_least_once_and_never_guesses_a_fence` (a
 crash after the end row, a crash after the reply, a failed end INSERT, an
 unreadable mark), `a_numbered_window_waits_behind_its_unaccepted_envelope` (a

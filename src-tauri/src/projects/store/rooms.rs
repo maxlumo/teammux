@@ -222,12 +222,16 @@ impl Store {
     /// transaction (board #67, ruling 67-6): the end row's `via` goes from owes-reply to `REPLIED`, keyed by the
     /// end it discharges and written only by this post; a purge or archive of the room row later changes nothing.
     #[allow(clippy::too_many_arguments)]
-    pub fn hub_append_discharging(&self, room: &str, id: &str, ts: i64, sender: &str, to_json: &str, kind: &str, body: &str, end: i64) -> Result<HubMsg, String> {
+    ///
+    /// Board #271: `lines` holds the reply's return to its requesters (in `session`) in the same transaction.
+    #[allow(clippy::too_many_arguments)]
+    pub fn hub_append_discharging(&self, room: &str, id: &str, ts: i64, sender: &str, to_json: &str, kind: &str, body: &str, end: i64, session: &str, lines: impl FnOnce(&Store, &HubMsg) -> Vec<super::post_requests::HeldLine>) -> Result<HubMsg, String> {
         let tx = self.conn.unchecked_transaction().map_err(|e| format!("begin: {e}"))?;
         let msg = self.hub_append(room, id, ts, sender, to_json, kind, body)?;
         self.conn
             .execute("UPDATE activity SET via = ?2 WHERE id = ?1 AND via = ?3", rusqlite::params![end, super::REPLIED, crate::projects::telemetry::OWES_REPLY])
             .map_err(|e| format!("discharge end {end}: {e}"))?;
+        self.insert_held_lines(session, (ts / 1000).max(0) as u64, &msg, lines)?;
         tx.commit().map_err(|e| format!("commit: {e}"))?;
         Ok(msg)
     }

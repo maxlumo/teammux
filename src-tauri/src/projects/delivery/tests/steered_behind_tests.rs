@@ -79,7 +79,9 @@ fn lines_steered_behind_a_swallowed_line_are_reported_with_it() {
     assert_eq!(reports.len(), 1, "one report for the group");
     let mut told: Vec<(&str, &str)> = reports[0].items.iter().map(|i| (i.sender.as_str(), "")).collect();
     told.sort();
-    assert_eq!(told, vec![("bob", ""), ("dev", ""), ("human", ""), ("lead", "")], "the row's sender first, then each later one");
+    // Since #271 a report's items are built through notices::told, which leaves the person out (no pane) where
+    // senders_to_tell used to: the human's message is still named in the room line below.
+    assert_eq!(told, vec![("bob", ""), ("dev", ""), ("lead", "")], "the row's sender first, then each later one");
     let lines = unconfirmed_lines(&st.room);
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert_eq!((lines[0].0.as_str(), lines[0].1.as_str()), (format!("unconfirmed:{}", st.row).as_str(), "tmm"));

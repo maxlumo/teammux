@@ -14,7 +14,7 @@ fn turn(store: &Store, w: &str, ts: u64, prompts: &[&str], end_text: &str) -> i6
 }
 
 fn replied(store: &Store, end: i64) {
-    store.hub_append_discharging("proj:s", &format!("reply-{end}"), 1, "dev", "[]", "msg", "done", end).unwrap();
+    store.hub_append_discharging("proj:s", &format!("reply-{end}"), 1, "dev", "[]", "msg", "done", end, "s", |_, _| Vec::new()).unwrap();
 }
 
 #[test]

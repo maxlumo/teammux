@@ -22,6 +22,11 @@ pub(super) struct Post<'a> {
     pub(super) record_only: bool,
 }
 
+/// Board #271: the final reply's return, through the rows of this module (kept beside it, as hub_rpc.rs may not grow).
+#[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
+#[path = "return_tests.rs"]
+mod return_tests;
+
 // Board #261's boundary: a gateway that stops right after the post's transaction, taken once.
 #[cfg(test)]
 thread_local! { pub(crate) static STOP_AFTER_RECORD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
@@ -61,7 +66,7 @@ pub(super) fn post_found(p: Post<'_>) -> Result<Result<(serde_json::Value, bool,
 /// resolved, an ask's asker, board #116), and the hold's own marks taken (`before_hold`). Then `lines`, INSIDE the
 /// road's own transaction, builds each bound recipient's held row from the stored message; and `deliver`, AFTER it
 /// commits, delivers those rows through the one decision.
-pub(super) struct Held<'a> {
+pub(in crate::server) struct Held<'a> {
     session: &'a str,
     from: &'a str,
     pub(super) recipients: Vec<String>,
@@ -71,6 +76,9 @@ pub(super) struct Held<'a> {
     names: crate::address::Names,
     /// The shown line of each refused bind, built with the rows, for its `undelivered` record.
     refused_lines: std::cell::RefCell<Vec<String>>,
+    /// A final reply's return (board #271): a recipient not reached is said nowhere (no offline room line, no notice
+    /// typed into the agent that just ended its turn), as `deliver_chat_line` was quiet.
+    quiet: bool,
 }
 
 /// `Held` for `recipients` of a message `from` sends (`to_sender`: it may reach its own sender, a fired wake or a
@@ -91,8 +99,22 @@ pub(super) fn prepare_held_with<'a>(
     record_only: bool,
     list_panes: impl FnOnce(&str) -> Result<Vec<crate::tmux::TmuxPane>, String>,
 ) -> Held<'a> {
+    prepare_in(session, from, recipients, to_sender, given, record_only, routed::Expand::Mentions, list_panes)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn prepare_in<'a>(
+    session: &'a str,
+    from: &'a str,
+    recipients: Vec<String>,
+    to_sender: bool,
+    given: Option<&str>,
+    record_only: bool,
+    expand: routed::Expand,
+    list_panes: impl FnOnce(&str) -> Result<Vec<crate::tmux::TmuxPane>, String>,
+) -> Held<'a> {
     // Everything that asks tmux, the project or a lifetime happens HERE, before the store's lock (code-quality.md).
-    let reach = (!record_only && !recipients.is_empty()).then(|| resolve(session, from, &recipients, to_sender, list_panes));
+    let reach = (!record_only && !recipients.is_empty()).then(|| resolve(session, from, &recipients, to_sender, expand, list_panes));
     let bound: Vec<_> = match &reach {
         Some(Reach::Found(r)) => r.targets.iter().map(|t| crate::projects::delivery::bind_lifetime(session, &t.window, given)).collect(),
         _ => Vec::new(),
@@ -108,7 +130,18 @@ pub(super) fn prepare_held_with<'a>(
     if let Some(f) = BEFORE_RECORD.lock().unwrap().take() {
         f()
     }
-    Held { session, from, recipients, reach, bound, names: crate::projects::names::names(session), refused_lines: Default::default() }
+    Held { session, from, recipients, reach, bound, names: crate::projects::names::names(session), refused_lines: Default::default(), quiet: false }
+}
+
+/// `Held` for a final reply's return (road 6, board #271): `from` the replying agent, `requesters` the physical names
+/// its edge carries that may have a pane, each bound to its lifetime AT THE REPLY (#116); quiet on a miss.
+///
+/// Its requesters are EXACT agent names by construction (ruling 271-3 (3), 271-4 (c)): a reserved word
+/// (`address::is_routing_word`, the one definition that keeps any agent or label from holding it) is dropped, and the
+/// rest are resolved with no expansion at all (`Expand::Exact`), as the old door looked for a window of that exact name.
+pub(in crate::server) fn prepare_return<'a>(session: &'a str, from: &'a str, requesters: Vec<String>) -> Held<'a> {
+    let requesters: Vec<String> = requesters.into_iter().filter(|name| !crate::address::is_routing_word(name)).collect();
+    Held { quiet: true, ..prepare_in(session, from, requesters, false, None, false, routed::Expand::Exact, crate::tmux::list_panes) }
 }
 
 impl Held<'_> {
@@ -137,9 +170,25 @@ impl Held<'_> {
         held
     }
 
+    /// The held row of each bound requester of a final reply (board #271): `line`, the reply's own typed text, built
+    /// by its caller from the stored row; no team context and no read of the room (ruling 271-1 (D)).
+    pub(in crate::server) fn return_lines(&self, line: &str) -> Vec<crate::projects::store::post_requests::HeldLine> {
+        let Some(r) = self.found() else { return Vec::new() };
+        let mut held = Vec::new();
+        let mut refused = self.refused_lines.borrow_mut();
+        refused.clear();
+        for (t, bound) in r.targets.iter().zip(&self.bound) {
+            match bound {
+                Ok(home) => held.push(crate::projects::store::post_requests::HeldLine { window: t.window.clone(), line: line.to_string(), ask_at: 0, home: home.clone() }),
+                Err(_) => refused.push(line.to_string()),
+            }
+        }
+        held
+    }
+
     /// After the road's transaction committed: each bound recipient's rows through the one decision, a refused bind
     /// said, the recipients not reached reported. The windows found, and the names not reached with why.
-    pub(super) fn deliver(self, room: &str) -> (Vec<String>, Vec<(String, &'static str)>) {
+    pub(in crate::server) fn deliver(self, room: &str) -> (Vec<String>, Vec<(String, &'static str)>) {
         let session = self.session;
         #[cfg(test)]
         if STOP_AFTER_RECORD.with(|s| s.replace(false)) {
@@ -147,6 +196,7 @@ impl Held<'_> {
         }
         match &self.reach {
             None => (Vec::new(), Vec::new()),
+            Some(Reach::Unreached { .. }) if self.quiet => (Vec::new(), Vec::new()),
             Some(Reach::Unreached { ws, checked }) => (Vec::new(), offline_report(session, room, self.from, &self.recipients, &[], ws.as_deref(), *checked)),
             Some(Reach::Found(r)) => {
                 let mut refused: Vec<(String, &'static str)> = Vec::new();
@@ -167,7 +217,7 @@ impl Held<'_> {
                     }
                 }
                 let reached: Vec<String> = r.targets.iter().map(|t| t.window.clone()).collect();
-                let mut offline = offline_report(session, room, self.from, &self.recipients, &reached, r.ws.as_deref(), true);
+                let mut offline = if self.quiet { Vec::new() } else { offline_report(session, room, self.from, &self.recipients, &reached, r.ws.as_deref(), true) };
                 offline.extend(refused);
                 (reached, offline)
             }

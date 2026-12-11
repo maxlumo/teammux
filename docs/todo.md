@@ -517,9 +517,9 @@ closed; kept as the record of what the scattering looked like.
   route's `qa`) start `cat` by `send_command` without waiting and assert that it receives NOTHING, so a slow shell
   cannot turn them red but can make their control vacuous; `projects/exited.rs` waits.
 
-- **The final reply's return still records before it types** (board #271, cut from #267): a stop between the
-  reply's transaction and its typing loses the return, and the replay posts the reply a second time to nobody.
-  Counted by `server/hub_rpc/roads_pin_tests.rs`.
+- **A final reply can be shown twice in the room after a stop** (board #273): a stop between the reply's commit
+  and its envelope's acceptance makes the replayed Stop post it once more, to nobody (agent-notifications.md §
+  Consumption is at least once). Its return is typed once since #271.
 
 - **A line not typed after a kiro restart, UNEXPLAINED** (board #226, rulings 226-5, 226-6). In the live rig's
   run B (`live-check kiro-v3 --turns`, kiro-cli 3.10.0 self-updating to 3.10.1 during the run), a V2 agent moved

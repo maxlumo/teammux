@@ -33,14 +33,26 @@ pub(super) struct Target {
     team: bool,
 }
 
+/// How `resolve` reads its names: as a message's MENTIONS (`all` is everyone), or as EXACT agent names, each a
+/// window of that name and nothing else (a final reply's requesters, board #271: an element of the reply edge is
+/// never routing syntax).
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Expand {
+    Mentions,
+    Exact,
+}
+
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub(super) fn resolve(
     session: &str,
     from: &str,
     mentions: &[String],
     to_sender: bool,
+    expand: Expand,
     list_panes: impl FnOnce(&str) -> Result<Vec<crate::tmux::TmuxPane>, String>,
 ) -> Reach {
+    let everyone = |name: &str| expand == Expand::Mentions && name == "all";
     use crate::projects::agents;
     // A failed project read (board #118) is a tmux that could not be asked: every
     // mention `unchecked`, nothing typed.
@@ -68,7 +80,7 @@ pub(super) fn resolve(
         .into_iter()
         .collect();
     let needs_context = panes.iter().any(|pane| {
-        mentions.iter().any(|name| name == &pane.window_name || name == "all")
+        mentions.iter().any(|name| name == &pane.window_name || everyone(name))
             && crate::projects::team_of(ws.as_deref(), &pane.window_name).is_some()
     });
     let mut seen = std::collections::HashSet::new();
@@ -92,7 +104,7 @@ pub(super) fn resolve(
         if !crate::projects::is_managed_in(ws.as_deref(), &p.window_name) {
             continue;
         }
-        let matched = mentions.iter().any(|m| m == &p.window_name || m == "all");
+        let matched = mentions.iter().any(|m| m == &p.window_name || everyone(m));
         if !matched {
             continue;
         }
