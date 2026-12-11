@@ -224,25 +224,57 @@ fn a_return_steered_behind_an_ordinary_line_tells_that_lines_sender_and_not_the_
     assert_eq!((notices_in(&rig, "bob"), notices_in(&rig, "dev")), (1, 0), "bob told, the replier not");
 }
 
-/// NAMED LIMIT (ruling 271-3 (4), #275: main's for every typed line, measured by validator on 3efd1591): a return the
-/// sweep reported is named again when its requester is then stopped. Two room lines, and no pane notice into the
-/// replier from either.
+/// Board #275 (ruling 275-1; the limit ruling 271-3 (4) named, measured on main by validator, #271 note 36): a return
+/// the sweep reported is NOT named again when its requester is then stopped: one room line naming it. The mirror and
+/// the positive control: zed's line typed AFTER the sweep is unreported, so the stop names it once and tells zed; the
+/// stop's notices run on their own thread in name order, so zed's second notice is the fact that dev's turn came.
 #[test]
-fn a_return_reported_by_the_sweep_is_named_again_when_its_requester_is_stopped_and_the_replier_is_never_told() {
+fn a_return_reported_by_the_sweep_is_named_once_when_its_requester_is_stopped_and_the_replier_is_never_told() {
     let scope = GlobalSocket::hold();
-    let server = PrivateTmux::start(&scope, "r271-twice");
-    let rig = Rig::start(&server, "rtwice", &[("lead", None), ("dev", None), ("zed", None)]);
-    // The control: zed's ordinary line goes the same way and zed IS told, by the sweep and by the stop; the stop's
-    // notices run on their own thread in name order, so zed's second notice is the fact that dev's turn came.
-    rig.post(serde_json::json!({ "from": "zed", "body": "@lead ZEDLINE-271" }));
-    reply(&rig, Some(910_013), "TWICE-271", &["lead"]).unwrap();
-    assert_eq!(rig.submits("lead", "TWICE-271"), 1);
+    let server = PrivateTmux::start(&scope, "r275-once");
+    let rig = Rig::start(&server, "ronce", &[("lead", None), ("dev", None), ("zed", None)]);
+    rig.post(serde_json::json!({ "from": "zed", "body": "@lead ZEDLINE-275" }));
+    reply(&rig, Some(910_013), "ONCE-275", &["lead"]).unwrap();
+    assert_eq!(rig.submits("lead", "ONCE-275"), 1);
     rig.sweep();
     assert_eq!(tmm_lines(&rig, "dev's message").len(), 1, "the sweep's line: {:?}", rig.bodies());
+    rig.post(serde_json::json!({ "from": "zed", "body": "@lead ZEDLATE-275" }));
+    assert_eq!(rig.submits("lead", "ZEDLATE-275"), 1, "typed after the sweep, unreported");
     call(&rig, "hub_agent_stop", serde_json::json!({ "agent": "lead" })).unwrap();
     crate::test_wait::until_saying("zed's two notices", std::time::Duration::from_secs(10), || notices_seen(&rig, "zed") == 2, || rig.screen("zed"));
-    assert_eq!(tmm_lines(&rig, "dev's message").len(), 2, "named again by the stop (#275): {:?}", rig.bodies());
-    assert_eq!(notices_in(&rig, "dev"), 0, "the replier is told by neither: {:?}", rig.screen("dev"));
+    assert_eq!(tmm_lines(&rig, "dev's message").len(), 1, "named once, by the sweep: {:?}", rig.bodies());
+    let stopped = tmm_lines(&rig, "stopped mid-turn");
+    assert_eq!((stopped.len(), stopped.first().map(|l| l.matches("zed's message").count())), (1, Some(1)), "the stop names zed's later line once: {stopped:?}");
+    assert_eq!((notices_in(&rig, "zed"), notices_in(&rig, "dev")), (2, 0), "zed: the sweep's and the stop's; the replier: none");
+}
+
+/// Board #275, validator's control (an ordinary post, #271 note 36): reported by the sweep, then its recipient
+/// stopped. Every pending line was reported, so the stop writes NO room line, no feed warn and no notice, retires the
+/// row, and answers and says itself as before. The positive control: zed's unreported line to dev, dev stopped, is
+/// named and zed told for it. (A pane shows a typed `@` as `＠`, so the screen is matched without it.)
+#[test]
+fn a_stop_whose_every_line_was_reported_says_nothing_more_and_retires_them() {
+    let scope = GlobalSocket::hold();
+    let server = PrivateTmux::start(&scope, "r275-nothing");
+    let rig = Rig::start(&server, "rnothing", &[("lead", None), ("dev", None), ("zed", None)]);
+    rig.post(serde_json::json!({ "from": "zed", "body": "@lead ORDLINE-275" }));
+    assert_eq!(rig.submits("lead", "ORDLINE-275"), 1);
+    rig.sweep();
+    assert_eq!(tmm_lines(&rig, "zed's message").len(), 1, "the sweep's line: {:?}", rig.bodies());
+    let answer = call(&rig, "hub_agent_stop", serde_json::json!({ "agent": "lead" })).unwrap();
+    assert_eq!(answer, serde_json::json!({ "stopped": "lead" }), "the answer, as before");
+    assert!(rig.bodies().iter().any(|b| b == "[tmm] stopped lead"), "the room's stop line, as before");
+    assert_eq!((tmm_lines(&rig, "unconfirmed lead — stopped").len(), rig.pending("lead").len()), (0, 0), "no second line, the row retired: {:?}", rig.bodies());
+    let warned = telemetry::recent_events(&rig.session, 0).into_iter().filter(|e| e.window == "lead" && e.text.starts_with("may be lost")).count();
+    assert_eq!(warned, 0, "no feed warn");
+    rig.post(serde_json::json!({ "from": "zed", "body": "@dev CONTROL-275" }));
+    assert_eq!(rig.submits("dev", "CONTROL-275"), 1);
+    call(&rig, "hub_agent_stop", serde_json::json!({ "agent": "dev" })).unwrap();
+    crate::test_wait::until_saying("zed's notice for dev", std::time::Duration::from_secs(10), || rig.screen("zed").contains("dev may be lost"), || rig.screen("zed"));
+    assert_eq!(tmm_lines(&rig, "unconfirmed dev — stopped").len(), 1, "the control is named: {:?}", rig.bodies());
+    let told = notices_in(&rig, "zed");
+    let screen = rig.screen("zed");
+    assert_eq!((screen.matches("lead may be lost").count(), told), (0, 2), "zed: the sweep's and dev's stop's: {screen}");
 }
 
 /// Ruling 271-3 (3), 271-4 (c) (the reviewer's P2, confirmed by validator): a final reply's requesters are EXACT agent

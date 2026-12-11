@@ -862,10 +862,10 @@ pub(crate) fn take_in_flight(session: &str, window: &str, why: &str) -> Result<T
     let room = super::rooms::session_room(session);
     let now = chrono::Local::now();
     let mut items = notices::Named::default();
-    let found = telemetry::take_in_flight(session, window, |msgs, once_id| {
-        let room = room.as_ref().map_err(|e| format!("the room could not be read: {e}"))?;
+    let room = room.as_deref().map_err(|e| format!("the room could not be read: {e}"));
+    let found = telemetry::take_in_flight(session, window, room, |room, msgs, once_id| {
         items = notices::named(room, msgs, |m| short_when(m.ts, now))?;
-        Ok(super::store::OnceLine { room: room.clone(), id: once_id.to_string(), sender: NOTICE_SENDER.to_string(), body: may_be_lost_line(window, why, &items.all) })
+        Ok(super::store::OnceLine { room: room.to_string(), id: once_id.to_string(), sender: NOTICE_SENDER.to_string(), body: may_be_lost_line(window, why, &items.all) })
     })
     .map_err(|e| format!("'{window}' was not {why}: what was typed to it could not be recorded ({e})"))?;
     Ok(Taken { found, items, why: why.to_string(), stamp: now.format("%Y-%m-%d %H:%M").to_string() })

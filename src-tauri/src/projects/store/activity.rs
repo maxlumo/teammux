@@ -177,6 +177,9 @@ impl CommandHold {
 /// Test seam (#41 round 1): the next in-flight commits fail as a whole.
 #[cfg(test)]
 pub static IN_FLIGHT_FAILS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Test seam (board #275): the read of which rows were reported fails.
+#[cfg(test)]
+pub static REPORTED_READ_FAILS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Test seam (board #219): the retire door's room line cannot be written.
 #[cfg(test)]
 pub static RETIRE_LINE_FAILS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -945,10 +948,10 @@ impl Store {
 
     /// A kill's in-flight step (board #41), ONE transaction: the `retire` rows (typed to the old
     /// CLI, not confirmed) are deleted and `line`, the room's record that they may be lost, is
-    /// inserted once by its id. The record and the retire commit together (validator, round 1):
+    /// inserted once by its id (none, #275: every row was already reported). The record and the retire commit together (validator, round 1):
     /// a row is never gone without its report. Every id must still be pending, else nothing
     /// changes. `Some(msg)` when the line is new.
-    pub fn commit_in_flight(&mut self, retire: &[i64], line: &super::OnceLine, ts: i64) -> Result<Option<super::HubMsg>, String> {
+    pub fn commit_in_flight(&mut self, retire: &[i64], line: Option<&super::OnceLine>, ts: i64) -> Result<Option<super::HubMsg>, String> {
         #[cfg(test)]
         if IN_FLIGHT_FAILS.load(std::sync::atomic::Ordering::Relaxed) {
             return Err("the in-flight commit failed (test)".into());
@@ -960,9 +963,30 @@ impl Store {
                 return Err(format!("delivery {id} is not pending"));
             }
         }
-        let message = super::rooms::hub_append_once_in(&tx, line, ts)?;
+        let message = match line {
+            Some(line) => super::rooms::hub_append_once_in(&tx, line, ts)?,
+            None => None,
+        };
         tx.commit().map_err(|e| format!("commit in-flight: {e}"))?;
         Ok(message)
+    }
+
+    /// Of `ids`, the delivery rows whose unconfirmed report is in `room` (board #275): the sweep's line
+    /// `unconfirmed:<row id>` (`delivery::unconfirmed_report`), written in the transaction that marks the row, asked of
+    /// that room and that id together (ruling 275-2). A failed read is an `Err`, never "reported".
+    pub fn unconfirmed_lines(&self, room: &str, ids: &[i64]) -> Result<std::collections::HashSet<i64>, String> {
+        #[cfg(test)]
+        if REPORTED_READ_FAILS.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err("the reported lines could not be read (test)".into());
+        }
+        let mut stmt = self.conn.prepare("SELECT 1 FROM hub_msgs WHERE id = ?1 AND room = ?2").map_err(|e| format!("prepare reported lines: {e}"))?;
+        let mut out = std::collections::HashSet::new();
+        for id in ids {
+            if stmt.exists(rusqlite::params![format!("unconfirmed:{id}"), room]).map_err(|e| format!("read reported lines: {e}"))? {
+                out.insert(*id);
+            }
+        }
+        Ok(out)
     }
 
     /// The retire door's commit (board #219, ruling 219-6), ONE transaction:

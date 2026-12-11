@@ -373,6 +373,7 @@ impl Store {
             // 2026-08-19: "后台的工具调用 status之类的是不是没有持久化，好像重启就
             // 没了"). One flat table, written fail-soft: telemetry may never
             // block the thing it observes.
+            // A rebuild of activity keeps its ids or its sequence: room lines are keyed by them (#270's reply ids).
             self.conn
                 .execute_batch(
                     "CREATE TABLE activity (
@@ -480,6 +481,7 @@ impl Store {
             // One row per outstanding line, keyed by the line itself: re-typing
             // the same text replaces its entry rather than queueing a duplicate
             // that could never be acked twice, exactly like the in-memory queue.
+            // A rebuild of deliveries keeps its ids or its sequence: room lines are keyed by them (#275).
             self.conn
                 .execute_batch(
                     "CREATE TABLE IF NOT EXISTS deliveries (

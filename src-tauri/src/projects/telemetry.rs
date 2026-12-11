@@ -1135,6 +1135,8 @@ mod owed;
 mod gone;
 #[path = "telemetry/hold.rs"]
 mod hold;
+#[path = "telemetry/in_flight.rs"]
+mod in_flight;
 pub use hold::*;
 pub use gone::retain_windows;
 pub(crate) use gone::forget_kept_dead;
@@ -1889,52 +1891,38 @@ pub struct InFlight {
 ///   QUEUES a line, and a kill drops its queue).
 /// The rows are retired in the SAME transaction that writes `report`'s room line
 /// (`Store::commit_in_flight`), so a line is never gone without its record, and the
-/// unconfirmed sweep never reports it a second time. Decided and committed BEFORE the kill
-/// (reviewer P1-R2: after it, a failed record would leave lines gone with no trace): any read,
-/// report or commit that fails is an `Err`, nothing has changed, and the caller refuses the
-/// kill. Under the turn-fact lock, so no echo settles a row between the read and the commit.
-/// Held lines (#38: never typed) and command rows are left alone.
+/// unconfirmed sweep never reports it a second time; nor does the take (#275): a line the
+/// sweep already reported is retired unnamed (`in_flight::left_to_name`). Decided and
+/// committed BEFORE the kill (reviewer P1-R2: after it, a failed record would leave lines
+/// gone with no trace): any read, report or commit that fails is an `Err`, nothing has
+/// changed, and the caller refuses the kill. Under the turn-fact lock, so no echo settles a
+/// row between the read and the commit. Held lines (#38: never typed) and command rows are
+/// left alone.
 pub fn take_in_flight(
     session: &str,
     window: &str,
-    report: impl FnOnce(&[String], &str) -> Result<super::store::OnceLine, String>,
+    room: Result<&str, String>,
+    report: impl FnOnce(&str, &[String], &str) -> Result<super::store::OnceLine, String>,
 ) -> Result<InFlight, String> {
     let _order = turn_order();
-    let mut out = InFlight::default();
     let rows: Vec<super::store::DeliveryRow> = queue(|s| s.pending_deliveries(session, Some(window)))
         .map_err(|e| format!("its unechoed lines could not be read: {e}"))?
         .into_iter()
         .filter(|r| r.command.is_none())
         .collect();
-    let mut msgs: Vec<String> = rows.iter().map(|r| r.msg_id.clone()).filter(|m| !m.is_empty()).collect();
-    let mut newest_unknown = 0;
     let events = queue(|s| s.since_end(session, window)).map_err(|e| format!("what reached its turn could not be read: {e}"))?;
-    let mut opened = false;
-    for (id, kind, via, json) in &events {
-        if kind == "prompt" && !opened {
-            opened = true; // the killed turn's own first prompt
-            continue;
-        }
-        if kind == "prompt" && via != "app" {
-            continue;
-        }
-        newest_unknown = *id;
-        let refs = delivery_refs(json).map_err(|e| format!("activity {id} does not decode: {e}"))?;
-        msgs.extend(refs.into_iter().map(|r| r.msg).filter(|m| !m.is_empty()));
-    }
-    let mut seen = std::collections::HashSet::new();
-    msgs.retain(|m| seen.insert(m.clone()));
+    let ids: Vec<i64> = rows.iter().map(|r| r.id).collect();
+    let lined = in_flight::lined(&room, &ids)?;
+    let left = in_flight::left_to_name(&rows, &lined, &events)?;
     let newest_row = rows.iter().map(|r| r.id).max().unwrap_or(0);
-    if newest_row == 0 && newest_unknown == 0 {
-        return Ok(out);
+    if newest_row == 0 && left.newest_unknown == 0 {
+        return Ok(InFlight::default());
     }
-    let line = report(&msgs, &format!("lost:{window}:{newest_unknown}:{newest_row}"))?;
-    let retire: Vec<i64> = rows.iter().map(|r| r.id).collect();
-    // One commit: the retired rows and their record, or nothing.
-    out.message = queue(|s| s.commit_in_flight(&retire, &line, now_ms() as i64))?;
-    out.lost = msgs.len().max(1);
-    out.msgs = msgs;
-    Ok(out)
+    let line = if left.any { Some(report(room?, &left.msgs, &format!("lost:{window}:{}:{newest_row}", left.newest_unknown))?) } else { None };
+    // One commit: the retired rows (all of them) and their record (none when all was reported), or nothing.
+    let message = queue(|s| s.commit_in_flight(&ids, line.as_ref(), now_ms() as i64))?;
+    let lost = if line.is_some() { left.msgs.len().max(1) } else { 0 };
+    Ok(InFlight { lost, message, msgs: left.msgs })
 }
 
 /// The feed's half of a kill's report (board #41): lines the kill may have lost.

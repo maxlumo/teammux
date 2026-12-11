@@ -121,7 +121,7 @@ deliveries, the flush, then `remove_file` for an unnumbered producer or the
 mark for a numbered one), with or without the typing, leaves the room showing
 the reply twice, the second row `to: []`, typed to nobody. Its cure, the
 envelope's own name on the end row, is board #273's. Pinned by
-`a_stop_after_the_replys_transaction_posts_it_once_more_to_nobody_and_gives_it_to_its_requester_once`
+`a_stop_after_the_replys_transaction_posts_it_once_more_to_nobody_and_says_its_line_to_the_requester_once`
 (`delivery/when_idle.rs`).
 Pinned by `dsh_consumption_is_at_least_once_and_never_guesses_a_fence` (a
 crash after the end row, a crash after the reply, a failed end INSERT, an
