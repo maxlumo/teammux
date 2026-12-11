@@ -174,6 +174,12 @@ impl CommandHold {
     }
 }
 
+/// The room id of the sweep's one unconfirmed line for delivery row `row` (board #437): its writer
+/// (`delivery::unconfirmed_report`) and its reader (`Store::unconfirmed_lines`, #275) both spell it here.
+pub fn unconfirmed_line_id(row: i64) -> String {
+    format!("unconfirmed:{row}")
+}
+
 /// Test seam (#41 round 1): the next in-flight commits fail as a whole.
 #[cfg(test)]
 pub static IN_FLIGHT_FAILS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -972,7 +978,7 @@ impl Store {
     }
 
     /// Of `ids`, the delivery rows whose unconfirmed report is in `room` (board #275): the sweep's line
-    /// `unconfirmed:<row id>` (`delivery::unconfirmed_report`), written in the transaction that marks the row, asked of
+    /// `unconfirmed_line_id(row)` (`delivery::unconfirmed_report`), written in the transaction that marks the row, asked of
     /// that room and that id together (ruling 275-2). A failed read is an `Err`, never "reported".
     pub fn unconfirmed_lines(&self, room: &str, ids: &[i64]) -> Result<std::collections::HashSet<i64>, String> {
         #[cfg(test)]
@@ -982,7 +988,7 @@ impl Store {
         let mut stmt = self.conn.prepare("SELECT 1 FROM hub_msgs WHERE id = ?1 AND room = ?2").map_err(|e| format!("prepare reported lines: {e}"))?;
         let mut out = std::collections::HashSet::new();
         for id in ids {
-            if stmt.exists(rusqlite::params![format!("unconfirmed:{id}"), room]).map_err(|e| format!("read reported lines: {e}"))? {
+            if stmt.exists(rusqlite::params![unconfirmed_line_id(*id), room]).map_err(|e| format!("read reported lines: {e}"))? {
                 out.insert(*id);
             }
         }
@@ -1121,12 +1127,12 @@ impl Store {
         rows.collect::<Result<_, _>>().map_err(|e| format!("read since end: {e}"))
     }
 
-    /// A line is settled — acknowledged by its echo, or reported as
-    /// unconfirmed. By ROW, so a duplicate body's sibling stays outstanding.
-    /// Report a row once: true only for the call that flipped it (board #249).
+    /// The held warning's mark (board #257 decision 2): a HELD row's one "held (…)" report. True only for the call
+    /// that flipped it. Only a held row (board #277): a pending row's mark is the sweep's report alone
+    /// (`report_unconfirmed`), so a row released meanwhile, or one whose rehold failed, is still swept and reported.
     pub fn mark_delivery_warned(&self, id: i64) -> Result<bool, String> {
         self.conn
-            .execute("UPDATE deliveries SET warned = 1 WHERE id = ?1 AND warned = 0", rusqlite::params![id])
+            .execute("UPDATE deliveries SET warned = 1 WHERE id = ?1 AND warned = 0 AND held = 1", rusqlite::params![id])
             .map(|n| n > 0)
             .map_err(|e| format!("mark delivery warned: {e}"))
     }
@@ -1579,11 +1585,15 @@ mod tests {
         store.insert_dated_activity("s", "w1", 1001, "prompt", "typed", "", "local", "", "").unwrap();
         let evs = store.activity_since("s", 0, 10).unwrap();
         assert_eq!(evs.iter().map(|e| e.deliveries.as_str()).collect::<Vec<_>>(), vec![refs.as_str(), ""]);
-        // Reported once: only the first call flips the mark, and the row stays.
-        assert!(store.mark_delivery_warned(left[0].id).unwrap());
+        // The held warning's mark is a HELD row's (#277): a pending row is not marked by it, so the sweep still reports it.
         assert!(!store.mark_delivery_warned(left[0].id).unwrap());
         let after = store.pending_deliveries("s", Some("w1")).unwrap();
-        assert_eq!(after.iter().map(|r| r.warned).collect::<Vec<_>>(), vec![true, false], "warned, still outstanding");
+        assert_eq!(after.iter().map(|r| r.warned).collect::<Vec<_>>(), vec![false, false], "still unreported, still outstanding");
+        // A held row: only the first call flips the mark.
+        store.insert_held_delivery("s", "w1", "held", 0, 103, "m3").unwrap();
+        let held = store.held_deliveries("s", "w1").unwrap()[0].id;
+        assert!(store.mark_delivery_warned(held).unwrap());
+        assert!(!store.mark_delivery_warned(held).unwrap());
     }
 
     #[test]

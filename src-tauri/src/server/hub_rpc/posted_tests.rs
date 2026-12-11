@@ -433,3 +433,34 @@ fn a_post_to_a_queue_mode_backend_whose_turn_is_unknown_stays_held() {
     assert_eq!(rig.held("a1").len(), 1, "held while the turn is unknown");
     assert_eq!(rig.submits("a1", "QUEUE-UNKNOWN-261"), 0);
 }
+
+/// Board #277 (ruling 277-1 (5)), the reviewer's note 9 (b) on a real pane: a post to an idle agent whose pane is in
+/// copy mode is refused before any key, and putting its row back on hold FAILS (the planted trigger stands for a real
+/// store failure at the rehold: a full disk, a locked or read-only state.db). The row is then pending and was never
+/// typed: no trigger types it later (read from the pane after copy mode ends; the positive control, a line posted
+/// at the end, IS typed into the same pane), the feed does not say it "will be typed", and the sweep reports it once.
+#[test]
+fn a_post_refused_by_copy_mode_whose_rehold_fails_is_reported_once_and_never_typed() {
+    const NO_REHOLD: &str =
+        concat!("CREATE TEMP TRIGGER no_rehold_277 BEFORE UPDATE OF held ON deliveries ", "WHEN NEW.held > OLD.held BEGIN SELECT RAISE(ABORT, 'no rehold'); END;");
+    let scope = GlobalSocket::hold();
+    let server = PrivateTmux::start(&scope, "p277-rehold");
+    let rig = Rig::start(&server, "rehold277", &[("a1", None)]);
+    let pane = rig.target("a1");
+    crate::tmux::run_tmux(&["copy-mode", "-t", &pane]).unwrap();
+    crate::projects::restore_hold::with_store_for_test(|s| s.exec_test_sql(NO_REHOLD)).unwrap();
+    rig.post(serde_json::json!({ "from": "human", "body": "@a1 REHOLD-277" }));
+    crate::projects::restore_hold::with_store_for_test(|s| s.exec_test_sql("DROP TRIGGER IF EXISTS no_rehold_277;")).unwrap();
+    assert_eq!((rig.held("a1").len(), rig.pending("a1").len()), (0, 1), "neither held nor typed: a pending row");
+    crate::tmux::run_tmux(&["send-keys", "-t", &pane, "-X", "cancel"]).unwrap();
+    delivery::flush(&rig.session, "a1");
+    rig.restart();
+    assert_eq!(rig.submits("a1", "REHOLD-277"), 0, "never typed: {}", rig.screen("a1"));
+    let held_warns = telemetry::recent_events(&rig.session, 0).into_iter().filter(|e| e.kind == "warn" && e.text.starts_with("held (")).count();
+    assert_eq!(held_warns, 0, "no 'will be typed' warning for a row that is not held");
+    rig.sweep();
+    rig.sweep();
+    assert_eq!(rig.reports("a1"), 1, "reported once: {:?}", rig.bodies());
+    rig.post(serde_json::json!({ "from": "human", "body": "@a1 CONTROL-277" }));
+    assert_eq!((rig.submits("a1", "CONTROL-277"), rig.submits("a1", "REHOLD-277")), (1, 0), "the control IS typed into this pane");
+}

@@ -967,7 +967,7 @@ fn unconfirmed_report(session: &str, room: &str, row: &super::store::DeliveryRow
         None => unconfirmed_line_without_source(&row.window, &named),
     };
     Ok(Some(telemetry::Report {
-        line: super::store::OnceLine { room: room.to_string(), id: format!("unconfirmed:{}", row.id), sender: NOTICE_SENDER.to_string(), body },
+        line: super::store::OnceLine { room: room.to_string(), id: super::store::unconfirmed_line_id(row.id), sender: NOTICE_SENDER.to_string(), body },
         recipient: row.window.clone(),
         items,
     }))
@@ -1466,12 +1466,18 @@ fn flush_locked(session: &str, window: &str, target: &str, steered: Option<i64>,
         Err(WriteFailed::Before(e)) if e == REPLACED => lifetime::not_owed(session, window, batch),
         // Refused before any pane-writing command (ruling 261-4 (i): copy mode, a pane that cannot be observed):
         // held again, said once, retried at the next trigger.
+        // If the batch cannot be put back on hold (a store write that fails), its rows stay pending, never typed: the
+        // held warning names only the rows still held, and the sweep reports the batch's once (board #277).
         Err(WriteFailed::Before(e)) => {
-            if let Err(err) = telemetry::rehold(batch) {
-                eprintln!("⚠️  could not re-hold deliveries for {session}:{window} ({err})");
-            }
+            let still_held = match telemetry::rehold(batch) {
+                Ok(()) => &rows[..],
+                Err(err) => {
+                    eprintln!("⚠️  could not re-hold deliveries for {session}:{window} ({err}); they are reported unconfirmed");
+                    &rows[take..]
+                }
+            };
             let reason = if e.trim() == crate::tmux::PANE_IN_MODE { "pane in copy mode".to_string() } else { e.trim().to_string() };
-            telemetry::record_held_blocked(session, window, &rows, &reason);
+            telemetry::record_held_blocked(session, window, still_held, &reason);
         }
         // A write that was invoked and failed (261-4 (ii), 261-5 (1)): the text may be in the pane's input, so it is
         // NEVER typed again; its rows stay typed and unechoed, and the sweep reports them once.
@@ -2432,33 +2438,6 @@ mod tests {
         assert!(typed().is_empty(), "nothing retried");
     }
 
-    /// Decision 2: copy mode at the flush keeps the lines held, says so ONCE,
-    /// and the next trigger types them.
-    #[test]
-    fn copy_mode_at_flush_keeps_lines_held_warns_once_and_retries() {
-        let s = setup("copy");
-        busy(&s, "dev");
-        deliver_as(&s, "dev", "t", "[tmm chat 03:00] lead: @dev a", "", true);
-        deliver_as(&s, "dev", "t", "[tmm chat 03:00] lead: @dev b", "", true);
-        end(&s, "dev");
-        refuse(Some(crate::tmux::PANE_IN_MODE));
-        flush_at(&s, "dev", "t");
-        flush_at(&s, "dev", "t");
-        assert_eq!((held(&s, "dev"), pending(&s, "dev")), (2, 0), "still owed, not typed");
-        assert_eq!(warns(&s), vec!["held (pane in copy mode): 2 lines will be typed when it clears".to_string()]);
-        // A line arriving meanwhile queues behind them, still one warn.
-        deliver_as(&s, "dev", "t", "[tmm chat 03:01] lead: @dev c", "", true);
-        assert_eq!(held(&s, "dev"), 3);
-        assert_eq!(warns(&s).len(), 2, "the new row gets its own single report");
-        refuse(None);
-        flush_at(&s, "dev", "t");
-        assert_eq!(typed().len(), 1);
-        assert_eq!((held(&s, "dev"), pending(&s, "dev")), (0, 3));
-        // Released rows start fresh: their ack clock and report are the
-        // ordinary delivery's (the held-time report does not suppress it).
-        assert!(crate::projects::with_store(|st| st.pending_deliveries(&s, Some("dev"))).unwrap().iter().all(|r| !r.warned));
-    }
-
     /// A restart keeps held lines (they are rows): an idle agent gets them
     /// at the next trigger, a running one at its turn's end.
     #[test]
@@ -2981,6 +2960,8 @@ mod tests {
     mod steered_behind_tests;
     #[path = "recorded_tests.rs"]
     mod recorded_tests;
+    #[path = "held_warning_tests.rs"]
+    mod held_warning_tests;
 
     /// Board #57 (token-porta's reviewer, 2026-11-07 01:57: "'reviewer' was not
     /// restarted: … activity 41764 does not decode: EOF while parsing a value"):

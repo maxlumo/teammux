@@ -343,7 +343,8 @@ fn a_later_anchor_reports_only_its_own_group() {
 #[test]
 fn a_reported_row_is_no_anchor_even_when_it_reads_young() {
     let st = stuck("behind-warned", "lead", None);
-    assert!(crate::projects::with_store(|s| s.mark_delivery_warned(st.row)).unwrap());
+    // The sweep's mark (#277: the held warning's mark is for held rows only).
+    telemetry::test_exec_sql(&format!("UPDATE deliveries SET warned = 1 WHERE id = {}", st.row));
     assert_eq!(telemetry::in_flight_row(&st.session, "dev"), None, "young but warned");
     let id = say(&st.room, "bob", "dev", "after the report");
     assert!(deliver_with(&st.session, "dev", "t", &line_of("bob", "dev", "after the report"), 0, &id, steer));

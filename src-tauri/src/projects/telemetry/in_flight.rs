@@ -72,7 +72,7 @@ fn since_end_refs(events: &[(i64, String, String, String)], reported: &HashSet<i
 /// from the store; its pane notices are server/hub_rpc/return_tests.rs's, on a real stop).
 #[cfg(test)]
 mod tests {
-    use super::super::{queue, record_delivery, record_held_blocked, record_steered, PERSIST_IN_TEST};
+    use super::super::{queue, record_delivery, record_steered, PERSIST_IN_TEST};
     use crate::projects::{delivery, rooms, store::DeliveryRow};
 
     /// A line `from` → `to` typed and not echoed: (room, its row).
@@ -128,12 +128,13 @@ mod tests {
         assert!(pending(&s, "dev").is_empty(), "retired");
     }
 
-    /// The held warning's mark on a pending row (#277's case): no room line, so the stop names the message.
+    /// A mark with no room line on a pending row, as an older gateway's held warning left one before #277 (since then
+    /// it marks only held rows): the stop names the message.
     #[test]
-    fn a_pending_row_marked_by_the_held_warning_is_named_by_the_stop() {
+    fn a_pending_row_marked_by_an_older_gateway_is_named_by_the_stop() {
         let s = session("heldmark");
-        let (room, _) = typed(&s, "lead", "dev", "marked");
-        record_held_blocked(&s, "dev", &pending(&s, "dev"), "a stale snapshot");
+        let (room, row) = typed(&s, "lead", "dev", "marked");
+        super::super::test_exec_sql(&format!("UPDATE deliveries SET warned = 1 WHERE id = {row}"));
         assert!(pending(&s, "dev")[0].warned, "marked, with no room line");
         stop(&s, "dev").unwrap();
         let (swept, stopped) = lines(&room);
