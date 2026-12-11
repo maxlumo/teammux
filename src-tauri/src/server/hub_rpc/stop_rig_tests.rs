@@ -31,7 +31,7 @@ while True:
         buf += c
 ";
 
-fn bin(name: &str) -> std::path::PathBuf {
+pub(super) fn bin(name: &str) -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/debug").join(name)
 }
 

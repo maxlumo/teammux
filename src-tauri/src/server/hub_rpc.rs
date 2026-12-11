@@ -300,7 +300,7 @@ fn dispatch_hub(req: &Request, notifications: Option<&crate::agent_notifications
                     });
                 // Through the one send door: a restore-bound window is
                 // written only while its bound pane is the one there.
-                match crate::projects::delivery::send_into(session, &pane.window_name, &target, text) {
+                match posted::command_after_rows(session, &pane.window_name, &target, text) {
                     Ok(()) => sent.push(pane.window_name.clone()),
                     // Board #250: a pane in copy-mode refuses. The same plain
                     // warn as a refused chat line, on THAT window, whatever the
@@ -1115,7 +1115,7 @@ fn dispatch_hub(req: &Request, notifications: Option<&crate::agent_notifications
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub(super) fn handle_hub_request(req: &Request, notifications: Option<&crate::agent_notifications::AgentNotificationHub>) -> Response {
-    Response::from_outcome(req.id, dispatch_hub(req, notifications))
+    Response::owing(req.id, posted::answering(|| dispatch_hub(req, notifications)))
 }
 
 
@@ -1986,7 +1986,7 @@ fn issue_brief(session: &str, room: &str, who: &str, name: &str, id: i64) -> Res
     let Some(m) = stored else { return Ok(None) };
     rooms::push_stored(std::slice::from_ref(&m));
     let mut msg = rooms::message_json(&m);
-    routed::with_offline(&mut msg, &held.deliver(room).1);
+    routed::with_offline(&mut msg, &held.deliver_after_answer(room).1);
     Ok(Some(msg))
 }
 
@@ -3008,7 +3008,7 @@ mod tests {
     /// Answers the whole result.
     fn save_issue(session: &str, mut params: serde_json::Value) -> serde_json::Value {
         params["session"] = serde_json::json!(session);
-        let r = handle_hub_request(&req("hub_board_save", params), None);
+        let r = handle_hub_request(&req("hub_board_save", params), None).typed();
         assert!(r.error.is_none(), "{:?}", r.error.map(|e| e.message));
         r.result.expect("result")
     }
@@ -3058,7 +3058,7 @@ mod tests {
             let mut params = params;
             params["session"] = serde_json::json!(session);
             params["id"] = serde_json::json!(id);
-            handle_hub_request(&req("hub_board_note", params), None)
+            handle_hub_request(&req("hub_board_note", params), None).typed()
         };
         assert!(note(serde_json::json!({ "body": "plain", "who": "builder" })).error.is_none());
         let r = note(serde_json::json!({ "body": "agreed: A", "who": "orchestrator", "agreement": true }));
@@ -3140,13 +3140,13 @@ mod tests {
         let recorded = records(&session).len();
         let r = handle_hub_request(&req("hub_board_save", serde_json::json!({
             "session": session, "title": "x", "blocked_by": [a, 999], "assignee": "builder", "dispatch": true
-        })), None);
+        })), None).typed();
         assert_eq!(r.error.unwrap().message, "no issue #999 on this board");
         assert_eq!(issue_count(&session), before, "nothing filed");
         assert_eq!(told(&session).len(), posts, "nothing handed over");
         assert_eq!(records(&session).len(), recorded, "no assignment record for an issue that does not exist");
 
-        let r = handle_hub_request(&req("hub_board_save", serde_json::json!({ "session": session, "id": id, "status": "doing", "blocked_by": [] })), None);
+        let r = handle_hub_request(&req("hub_board_save", serde_json::json!({ "session": session, "id": id, "status": "doing", "blocked_by": [] })), None).typed();
         assert!(r.error.unwrap().message.contains("hub_board_block"));
         assert_eq!(stored(&session, id).unwrap()["status"], "todo", "the refused patch saved nothing");
     }
@@ -3763,9 +3763,9 @@ mod tests {
         let id = issue_id(&save_issue(&session, serde_json::json!({ "title": "T" })));
         for bad in ["dev @all", "all", "All", "@x", "dev ops", "a/b"] {
             for dispatch in [true, false] {
-                let create = handle_hub_request(&req("hub_board_save", serde_json::json!({ "session": session, "title": "Nope", "assignee": bad, "dispatch": dispatch })), None);
+                let create = handle_hub_request(&req("hub_board_save", serde_json::json!({ "session": session, "title": "Nope", "assignee": bad, "dispatch": dispatch })), None).typed();
                 assert!(create.error.is_some(), "create with {bad:?} must be refused");
-                let patch = handle_hub_request(&req("hub_board_save", serde_json::json!({ "session": session, "id": id, "assignee": bad, "dispatch": dispatch })), None);
+                let patch = handle_hub_request(&req("hub_board_save", serde_json::json!({ "session": session, "id": id, "assignee": bad, "dispatch": dispatch })), None).typed();
                 assert_eq!(patch.error.as_ref().map(|e| e.code), Some(-32602), "{bad:?}: {:?}", patch.error.map(|e| e.message));
             }
         }
@@ -4610,7 +4610,7 @@ mod tests {
         let r = handle_hub_request(
             &req("hub_post", serde_json::json!({ "session": session, "from": "lead", "body": "@reviewer 看一下" })),
             None,
-        );
+        ).typed();
         assert!(r.error.is_none(), "{}", r.error.map(|e| e.message).unwrap_or_default());
         let msg = r.result.clone().expect("the stored message comes back");
         assert_eq!(msg["room"], room);
@@ -4667,7 +4667,7 @@ mod tests {
         crate::projects::adopt(&session, Some("offline-live-test")).expect("adopt project");
         let target = format!("{session}:dev");
         let post = |body: &str| {
-            let r = handle_hub_request(&req("hub_post", serde_json::json!({ "session": session, "from": "lead", "body": body })), None);
+            let r = handle_hub_request(&req("hub_post", serde_json::json!({ "session": session, "from": "lead", "body": body })), None).typed();
             assert!(r.error.is_none(), "{}", r.error.map(|e| e.message).unwrap_or_default());
             r.result.expect("posted")
         };
@@ -4724,7 +4724,7 @@ mod tests {
         let from_dev = handle_hub_request(
             &req("hub_post", serde_json::json!({ "session": session, "from": "dev", "body": "@ghost are you back" })),
             None,
-        );
+        ).typed();
         assert!(from_dev.error.is_none());
         let wanted = "tmm: [reply] offline \u{2014} ＠ghost (stopped)"; // a kiro pane: `@` typed as `＠` (#436)
         crate::test_wait::shown(&target, wanted);
@@ -4776,7 +4776,7 @@ mod tests {
         assert!(tmux(&["new-window", "-d", "-t", &session, "-n", "lead", "-c", &ws.to_string_lossy(), "cat"]));
         crate::projects::adopt(&session, Some("label-doors-test")).expect("adopt project");
         let call = |method: &str, params: serde_json::Value| {
-            let r = handle_hub_request(&req(method, params), None);
+            let r = handle_hub_request(&req(method, params), None).typed();
             r.result.ok_or_else(|| r.error.map(|e| e.message).unwrap_or_default())
         };
         let renamed = call("hub_agent_rename", serde_json::json!({ "session": session, "agent": "dev", "label": "bob" })).unwrap();
@@ -4915,7 +4915,7 @@ mod tests {
                 "body": "@reviewer 自动结果", "record_only": true
             })),
             None,
-        );
+        ).typed();
         assert!(r.error.is_none(), "{}", r.error.map(|e| e.message).unwrap_or_default());
         // The message is stored in the room even though delivery was skipped.
         let msgs = rooms::history_page(&room, None, 10);
@@ -4934,7 +4934,7 @@ mod tests {
                 "body": "reviewing @reviewer output", "status": true
             })),
             None,
-        );
+        ).typed();
         assert!(r.error.is_none(), "{}", r.error.map(|e| e.message).unwrap_or_default());
         let msgs = rooms::history_page(&room, None, 10);
         let msgs = msgs["messages"].as_array().unwrap();
@@ -5047,7 +5047,7 @@ mod tests {
         let post = |session: &str, body: &str, re: Option<serde_json::Value>| {
             let mut p = serde_json::json!({ "session": session, "from": "lead", "body": body, "record_only": true });
             if let Some(re) = re { p["re"] = re; }
-            handle_hub_request(&req("hub_post", p), None)
+            handle_hub_request(&req("hub_post", p), None).typed()
         };
         let first = post(&s, "@lead please review #289\nsecond line", None).result.expect("posted");
         let there = post(&other, "elsewhere", None).result.expect("posted");
@@ -5126,7 +5126,7 @@ mod tests {
     /// test's private server (board #229), so a test that fails part-way
     /// leaves no live session for the server on the same tmux to adopt as a
     /// project (2026-09-27, the #250 negative controls).
-    struct Cleanup(std::path::PathBuf);
+    pub(super) struct Cleanup(pub(super) std::path::PathBuf);
     impl Drop for Cleanup {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
@@ -5201,7 +5201,7 @@ mod tests {
                             "body": format!("@{name} first line for {name}\nsecond line for {name}"),
                         })),
                         None,
-                    )
+                    ).typed()
                 })
             })
             .collect();
@@ -5301,7 +5301,7 @@ while True:
 
         // The owner's case, through the real wake path, ten times: the shape
         // of row 13432 (the self-wake, a fenced block, nine newlines).
-        let call = |m: &str, params: serde_json::Value| handle_hub_request(&req(m, params), None);
+        let call = |m: &str, params: serde_json::Value| handle_hub_request(&req(m, params), None).typed();
         let now = crate::projects::now() as i64;
         for i in 0..10 {
             let body = format!("@engineer task fashion{i} exited:0 after 23m; last lines:\n```\nfashion status=0\n>> RTF: 1.1734\n{{\"id\": \"M4-luxury-s33\", \"mail\": \"a@b.dev\"}}\n```\nContinue the work this task was for: read the output and post the result.");
@@ -5410,7 +5410,7 @@ while True:
         crate::tmux::send_keys(&target, "C-u", false).unwrap(); // clear the unsent line, as a person would
 
         // validator-2's line, through the real hub_post path.
-        let call = |m: &str, params: serde_json::Value| handle_hub_request(&req(m, params), None);
+        let call = |m: &str, params: serde_json::Value| handle_hub_request(&req(m, params), None).typed();
         let r = call("hub_post", serde_json::json!({ "session": session, "from": "lead", "body": "@dev it moves on to @reviewer" }));
         assert!(r.error.is_none(), "{:?}", r.error.map(|e| e.message));
         wait("SUBMIT:", 1);
@@ -5460,7 +5460,7 @@ while True:
             server.run(&["new-window", "-d", "-t", &session, "-n", name, "-c", &ws.to_string_lossy(), "cat"]).unwrap();
         }
         crate::projects::adopt(&session, Some("unconf-test")).expect("adopt project");
-        let call = |m: &str, params: serde_json::Value| handle_hub_request(&req(m, params), None);
+        let call = |m: &str, params: serde_json::Value| handle_hub_request(&req(m, params), None).typed();
         let post = |from: &str, body: &str| assert!(call("hub_post", serde_json::json!({ "session": session, "from": from, "body": body })).error.is_none());
         post("lead", "@dev first check");
         post("lead", "@qa second check");
@@ -5541,7 +5541,7 @@ while True:
         let r = handle_hub_request(
             &req("hub_post", serde_json::json!({ "session": session, "from": "human", "body": "@lead @solo read this" })),
             None,
-        );
+        ).typed();
         assert!(r.error.is_none(), "{:?}", r.error.map(|e| e.message));
         let msg_id = r.result.as_ref().and_then(|m| m.get("id")).and_then(|v| v.as_str()).unwrap().to_string();
         // Six more triggers while the mode stays (a feed read is one, every 0.5 s): the warning is said ONCE
@@ -5639,175 +5639,6 @@ while True:
         crate::test_wait::shown(&format!("{session}:lead"), "/goal free");
     }
 
-    /// Board #422 round 3, H2 review P1-D residuals: a slot a restore
-    /// RELEASED is bound to that generation's own pane, in the ONE send door
-    /// every input branch takes — a hub @mention (delivery) and a verbatim
-    /// `hub_command` alike. In place: both are typed, under the in-server
-    /// guard, with the text intact. The window swapped for a same-name one:
-    /// the command is refused, the mention is held, nothing reaches the
-    /// impostor. Back in place but its pane respawned after the door
-    /// resolved it (same `%id`, a new process): the guarded write is refused
-    /// and the new process gets neither the text nor the Enter.
-    #[test]
-    fn every_input_branch_types_a_released_slot_only_into_its_bound_pane() {
-        let scope = crate::tmux::test_support::GlobalSocket::hold();
-        let server = crate::tmux::test_support::PrivateTmux::start(&scope, "hub-every_input_br");
-        crate::projects::tests::use_test_store();
-        let session = format!("tmm-bound-{}", uuid::Uuid::new_v4());
-        let ws = crate::config::test_scratch("tmm-bound-ws");
-        let home = ws.join(".tmm/agents/lead");
-        std::fs::create_dir_all(&home).unwrap();
-        std::fs::write(home.join("launch.json"), serde_json::json!({ "backend": "claude", "cmd": "claude", "team": "" }).to_string()).unwrap();
-        let created = server.run(&["new-session", "-d", "-s", &session, "-n", "lead", "-c", &ws.to_string_lossy(), "cat"]).is_ok();
-        if !created {
-            eprintln!("no tmux server — skipping");
-            let _ = std::fs::remove_dir_all(&ws);
-            return;
-        }
-        let _cleanup = Cleanup(ws.clone());
-        let elsewhere = format!("{session}-elsewhere");
-        let _cleanup2 = Cleanup(ws.clone());
-        crate::tmux::run_tmux(&["new-window", "-d", "-t", &format!("={session}:"), "-n", "spare", "cat"]).unwrap();
-        crate::projects::adopt(&session, Some("bound-test")).expect("adopt project");
-        let id = crate::projects::project_for_session(&session).unwrap().unwrap().id;
-        let id2 = id.clone();
-        let socket = crate::projects::restore::socket_key();
-        let f: Vec<String> = crate::tmux::run_tmux(&["display-message", "-p", "-t", &format!("={session}:lead"), "#{pane_id}\t#{pane_pid}\t#{window_id}\t#{session_id}\t#{pid}\t#{start_time}"])
-            .unwrap()
-            .trim()
-            .split('\t')
-            .map(str::to_string)
-            .collect();
-        let (pane, wid) = (f[0].clone(), f[2].clone());
-        let hold = crate::projects::store::Hold {
-            socket: socket.clone(),
-            project_id: id,
-            batch: "b-bound".into(),
-            ord: 0,
-            slot: "lead".into(),
-            launch: uuid::Uuid::new_v4().to_string(),
-            stage: crate::projects::store::HoldStage::Released,
-            pane: Some(crate::projects::store::HoldPane {
-                instance: crate::projects::store::TmuxInstance { socket: socket.clone(), pid: f[4].parse().unwrap(), start_time: f[5].parse().unwrap() },
-                session_id: f[3].clone(),
-                window_id: wid.clone(),
-                pane_id: pane.clone(),
-                pane_pid: f[1].parse().unwrap(),
-            }),
-            since: 1,
-            accepted_seq: None,
-            not_ready: false,
-            reported: false,
-            merging: false,
-        };
-        let batch = crate::projects::store::Batch {
-            batch: "b-bound".into(),
-            socket: format!("{socket}-unrelated"),
-            boot_id: None,
-            owner_pid: 0, attempt: 0,
-            instance: None,
-            source: crate::projects::store::Checkpoint { gen: 0, at: 0, boot_id: None, tmux: None, projects: vec![] },
-            closed: None,
-            projects: vec![],
-        };
-        crate::projects::restore_hold::with_store_for_test(|s| s.open_batch(&batch, &[hold], "x")).unwrap();
-        let screen = |t: &str| crate::tmux::capture_pane_plain(t, Some(0)).unwrap_or_default();
-        let wait_for = |t: &str, text: &str| crate::test_wait::shown(t, text);
-        let command = |text: &str| handle_hub_request(&req("hub_command", serde_json::json!({ "session": session, "agent": "lead", "text": text })), None).error.map(|e| e.message).unwrap_or_default();
-        let mention = |body: &str| handle_hub_request(&req("hub_post", serde_json::json!({ "session": session, "from": "human", "body": body })), None);
-        // In place: both branches are typed under the guard, text intact.
-        assert_eq!(command("/goal one #422 $HOME; \"q\""), "");
-        wait_for(&pane, "/goal one #422 $HOME; \"q\"");
-        mention("@lead in place");
-        wait_for(&pane, "in place");
-        // A binding that cannot be read writes nothing.
-        crate::projects::restore_hold::LIST_FAILS.with(|f| f.set(true));
-        let unread = crate::projects::delivery::send_into(&session, "lead", &pane, "four");
-        crate::projects::restore_hold::LIST_FAILS.with(|f| f.set(false));
-        assert!(unread.is_err());
-        crate::test_wait::fenced(&pane);
-        assert!(!screen(&pane).contains("four"), "{}", screen(&pane));
-        // Nor do holds the store cannot read.
-        let launch0 = crate::projects::restore_hold::with_store_for_test(|s| s.project_holds(&socket, &id2)).unwrap().pop().unwrap().launch;
-        crate::projects::restore_hold::with_store_for_test(|s| s.corrupt_hold_for_test(&launch0)).unwrap();
-        let unread = crate::projects::delivery::send_into(&session, "lead", &pane, "five");
-        crate::projects::restore_hold::with_store_for_test(|s| s.exec_test_sql(&format!("UPDATE restore_holds SET stage = 'released' WHERE launch = '{launch0}'"))).unwrap();
-        assert!(unread.is_err());
-        crate::test_wait::fenced(&pane);
-        assert!(!screen(&pane).contains("five"), "{}", screen(&pane));
-        // Swapped right before the write (after every check passed): the
-        // name-resolved target now leads to a same-name window, and the
-        // write still goes to the bound %id, never to the impostor.
-        crate::tmux::run_tmux(&["new-session", "-d", "-s", &elsewhere, "cat"]).unwrap();
-        let (w2, s2, e2) = (wid.clone(), session.clone(), elsewhere.clone());
-        let raced = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
-        let r2 = raced.clone();
-        crate::tmux::BEFORE_GUARDED_WRITE.with(|h| {
-            *h.borrow_mut() = Some(Box::new(move || {
-                crate::tmux::run_tmux(&["move-window", "-s", &w2, "-t", &format!("={e2}:")]).unwrap();
-                *r2.lock().unwrap() = crate::tmux::run_tmux(&["new-window", "-d", "-t", &format!("={s2}:"), "-n", "lead", "-P", "-F", "#{pane_id}", "cat"]).unwrap().trim().to_string();
-            }))
-        });
-        let index_target = format!("{session}:{}", crate::tmux::run_tmux(&["display-message", "-p", "-t", &pane, "#{window_index}.#{pane_index}"]).unwrap().trim());
-        assert_eq!(crate::projects::delivery::send_into(&session, "lead", &index_target, "/goal raced"), Ok(()));
-        wait_for(&pane, "/goal raced");
-        crate::test_wait::fenced(&raced.lock().unwrap());
-        assert!(!screen(&raced.lock().unwrap()).contains("raced"), "the impostor at the resolved index got nothing");
-        crate::tmux::run_tmux(&["kill-pane", "-t", &raced.lock().unwrap()]).unwrap();
-        crate::tmux::run_tmux(&["move-window", "-s", &wid, "-t", &format!("={session}:")]).unwrap();
-        // Swapped: moved away, a same-name window in its place.
-        crate::tmux::run_tmux(&["move-window", "-s", &wid, "-t", &format!("={elsewhere}:")]).unwrap();
-        let impostor = crate::tmux::run_tmux(&["new-window", "-d", "-t", &format!("={session}:"), "-n", "lead", "-P", "-F", "#{pane_id}", "cat"]).unwrap().trim().to_string();
-        assert!(command("/goal two").contains("lead: restoring, not ready"), "the command is refused");
-        mention("@lead while swapped");
-        assert_eq!(crate::projects::telemetry::held_rows(&session, "lead").len(), 1, "the mention is held");
-        crate::test_wait::fenced(&impostor);
-        assert!(!screen(&impostor).contains("two") && !screen(&impostor).contains("while swapped"), "nothing reached the impostor");
-        // Back in place. Between the outer checks and the send door's read, a
-        // restart of the in-progress restore replaces the generation with an
-        // ARMED one: the door's one read refuses, the held line is kept and
-        // the pane gets nothing.
-        crate::tmux::run_tmux(&["kill-pane", "-t", &impostor]).unwrap();
-        crate::tmux::run_tmux(&["move-window", "-s", &wid, "-t", &format!("={session}:")]).unwrap();
-        let current = || crate::projects::restore_hold::with_store_for_test(|s| s.project_holds(&socket, &id2)).unwrap().pop().unwrap();
-        let released = current();
-        let l2 = uuid::Uuid::new_v4().to_string();
-        let (rel, l2c) = (released.clone(), l2.clone());
-        *crate::projects::restore_hold::BEFORE_SEND_GATE.lock().unwrap() = Some(Box::new(move || {
-            assert!(crate::projects::restore_hold::with_store_for_test(|s| s.install_hold(&rel, &l2c, crate::projects::store::HoldStage::Armed, rel.pane.as_ref().unwrap(), 1)).unwrap());
-        }));
-        crate::projects::delivery::flush(&session, "lead");
-        assert_eq!(current().stage, crate::projects::store::HoldStage::Armed, "(the replace happened)");
-        assert_eq!(crate::projects::telemetry::held_rows(&session, "lead").len(), 1, "the held line is kept");
-        crate::test_wait::fenced(&pane);
-        assert!(!screen(&pane).contains("while swapped"), "the armed generation's pane got nothing: {}", screen(&pane));
-        // (back to a released generation for the next case)
-        let armed = current();
-        assert!(crate::projects::restore_hold::with_store_for_test(|s| s.install_hold(&armed, &uuid::Uuid::new_v4().to_string(), crate::projects::store::HoldStage::Released, armed.pane.as_ref().unwrap(), 1)).unwrap());
-        // Respawned between the door's resolve and its write.
-        let p2 = pane.clone();
-        crate::tmux::BEFORE_GUARDED_WRITE.with(|h| {
-            *h.borrow_mut() = Some(Box::new(move || {
-                crate::tmux::run_tmux(&["respawn-pane", "-k", "-t", &p2, "cat"]).unwrap();
-            }))
-        });
-        let err = command("/goal three");
-        assert!(err.contains(crate::tmux::BOUND_REFUSED), "{err:?}");
-        crate::test_wait::fenced(&pane);
-        assert!(!screen(&pane).contains("three"), "the new process got neither the text nor the Enter: {}", screen(&pane));
-        // P2: a guarded write's payload is never read as options — a literal
-        // `-t`, alone or after a C0 key, is typed as it is.
-        let f: Vec<String> = crate::tmux::run_tmux(&["display-message", "-p", "-t", &pane, "#{pane_pid}\t#{pid}\t#{start_time}"]).unwrap().trim().split('\t').map(str::to_string).collect();
-        let guard = crate::tmux::WriteGuard { pid: f[1].parse().unwrap(), start_time: f[2].parse().unwrap(), pane_id: pane.clone(), pane_pid: f[0].parse().unwrap() };
-        crate::tmux::with_write_guard(Some(guard), || {
-            crate::tmux::send_keys(&pane, "P2:", true).unwrap();
-            crate::tmux::send_keys(&pane, "-t", true).unwrap();
-            crate::tmux::send_keys(&pane, "\x0b-t|", true).unwrap();
-        });
-        wait_for(&pane, "P2:-t^K-t|");
-        assert!(!screen(&pane).contains("-t%"), "{}", screen(&pane));
-        let _ = std::fs::remove_dir_all(&ws);
-    }
 
     /// Board #422 round 3 (orchestrator 14:59, the reviewer's version): the
     /// live mode toggle goes through the one send door — refused on an
@@ -6012,7 +5843,7 @@ while True:
         crate::projects::adopt(&session, Some("cmd-busy-test")).expect("adopt project");
         // A turn is open: lead is running, so chat lines are held (#257).
         crate::projects::telemetry::record_prompt(&session, "lead", "a long task");
-        let chat = handle_hub_request(&req("hub_post", serde_json::json!({ "session": session, "from": "human", "body": "@lead read this later" })), None);
+        let chat = handle_hub_request(&req("hub_post", serde_json::json!({ "session": session, "from": "human", "body": "@lead read this later" })), None).typed();
         assert!(chat.error.is_none(), "{:?}", chat.error.map(|e| e.message));
         let cmd = handle_hub_request(&req("hub_command", serde_json::json!({ "session": session, "agent": "lead", "text": "/goal next step" })), None);
         assert!(cmd.error.is_none(), "{:?}", cmd.error.map(|e| e.message));
@@ -6304,7 +6135,7 @@ while True:
         let _cleanup = Cleanup(ws.clone());
         server.run(&["new-window", "-d", "-t", &session, "-n", "lead", "-c", &ws.to_string_lossy(), "cat"]).unwrap();
         crate::projects::adopt(&session, Some("wake-test")).expect("adopt project");
-        let control = handle_hub_request(&req("hub_post", serde_json::json!({ "session": session, "from": "dev", "body": "@dev note to self now" })), None);
+        let control = handle_hub_request(&req("hub_post", serde_json::json!({ "session": session, "from": "dev", "body": "@dev note to self now" })), None).typed();
         assert!(control.error.is_none(), "{:?}", control.error.map(|e| e.message));
         let now = crate::projects::now() as i64;
         let add = handle_hub_request(&req("hub_wake_add", serde_json::json!({ "session": session, "from": "dev", "body": "@dev check the build", "due": now })), None);
@@ -6338,7 +6169,7 @@ while True:
         assert_eq!(list.result.unwrap()["wakes"], serde_json::json!([]), "a fired wake is no longer pending");
         // Board #285: a post the CLI found DETACHED from dev's turn (its
         // watcher, left behind) reaches dev too, and @lead as ever.
-        let watcher = handle_hub_request(&req("hub_post", serde_json::json!({ "session": session, "from": "dev", "body": "@lead @dev [watcher] job done", "detached": true })), None);
+        let watcher = handle_hub_request(&req("hub_post", serde_json::json!({ "session": session, "from": "dev", "body": "@lead @dev [watcher] job done", "detached": true })), None).typed();
         assert!(watcher.error.is_none(), "{:?}", watcher.error.map(|e| e.message));
         crate::test_wait::fenced(&format!("{session}:dev")); crate::test_wait::fenced(&format!("{session}:lead"));
         let dev = crate::tmux::capture_pane_plain(&format!("{session}:dev"), Some(0)).unwrap_or_default();
@@ -6375,7 +6206,7 @@ while True:
         let _cleanup_c = Cleanup(ws.clone());
         crate::projects::adopt(&session, Some("wake-rename-test")).expect("adopt project");
         let id = crate::projects::project_for_session(&session).unwrap().expect("tracked").id;
-        let call = |m: &str, params: serde_json::Value| handle_hub_request(&req(m, params), None);
+        let call = |m: &str, params: serde_json::Value| handle_hub_request(&req(m, params), None).typed();
         let now = crate::projects::now() as i64;
         let keep = call("hub_wake_add", serde_json::json!({ "session": session, "from": "lead", "body": "@dev after two renames", "due": now + 3600 }));
         let gone = call("hub_wake_add", serde_json::json!({ "session": session, "from": "lead", "body": "@dev to cancel", "due": now + 3600 }));
@@ -6504,7 +6335,7 @@ while True:
         let _cleanup = Cleanup(ws.clone());
         crate::projects::adopt(&session, Some("inword-test")).expect("adopt project");
         let post = |body: &str| {
-            let r = handle_hub_request(&req("hub_post", serde_json::json!({ "session": session, "from": "human", "body": body })), None);
+            let r = handle_hub_request(&req("hub_post", serde_json::json!({ "session": session, "from": "human", "body": body })), None).typed();
             assert!(r.error.is_none(), "{:?}", r.error.map(|e| e.message));
             r.result.unwrap()
         };
@@ -6566,7 +6397,7 @@ while True:
                 "session": session, "from": "human", "body": "@lead @solo decide",
             })),
             None,
-        );
+        ).typed();
         assert!(response.error.is_none(), "{:?}", response.error.map(|error| error.message));
         crate::test_wait::fenced(&format!("{session}:lead")); crate::test_wait::fenced(&format!("{session}:solo"));
         let lead = crate::tmux::capture_pane_plain(&format!("{session}:lead"), Some(0)).unwrap_or_default();
@@ -6652,7 +6483,7 @@ while True:
                 "body": "Please cover the restart case",
             })),
             None,
-        );
+        ).typed();
         assert!(r.error.is_none(), "{:?}", r.error.map(|e| e.message));
 
         let issue = crate::projects::board_get(&session, issue_id).unwrap();
@@ -6692,7 +6523,7 @@ while True:
             let r = handle_hub_request(
                 &req("hub_board_note", serde_json::json!({ "session": session, "id": id, "who": who, "body": body })),
                 None,
-            );
+            ).typed();
             assert!(r.error.is_none(), "{:?}", r.error.map(|e| e.message));
         }
         let lines: Vec<String> = crate::projects::telemetry::owed_rows(&session, "dev")
@@ -6739,7 +6570,7 @@ while True:
         server.run(&["new-window", "-d", "-t", &session, "-n", "lead", "-c", &ws.to_string_lossy(), "cat"]).unwrap();
         crate::projects::adopt(&session, Some("ship-once-test")).expect("adopt test project");
         let call = |method: &str, params: serde_json::Value| {
-            let r = handle_hub_request(&req(method, params), None);
+            let r = handle_hub_request(&req(method, params), None).typed();
             assert!(r.error.is_none(), "{method}: {:?}", r.error.map(|e| e.message));
         };
         let lines = |window: &str, id: i64| -> Vec<String> {
@@ -6820,7 +6651,7 @@ while True:
                 "session": session, "id": id, "who": "validator", "body": "first note",
             })),
             None,
-        );
+        ).typed();
         assert!(plain.error.is_none(), "{:?}", plain.error.map(|e| e.message));
         assert_eq!(plain.result.unwrap(), serde_json::json!({ "ok": true }), "the flagless answer gains no field");
         let dev_rows = |marker: &str| {
@@ -6842,7 +6673,7 @@ while True:
                 "notify": ["dev", "human", "qa"],
             })),
             None,
-        );
+        ).typed();
         assert!(notified.error.is_none(), "{:?}", notified.error.map(|e| e.message));
         let answer = notified.result.unwrap();
         assert_eq!(answer["note"], "stored");
@@ -6887,7 +6718,7 @@ while True:
                 "session": session, "id": id, "who": "validator", "body": "third note", "notify": ["lead"],
             })),
             None,
-        );
+        ).typed();
         let refused = refused.result.expect("a refusing pane is not an error");
         assert_eq!(refused["announce"]["attempted"], serde_json::json!(["lead"]), "{refused}");
         assert!(refused.get("offline").is_none(), "a live pane in copy mode is not offline: {refused}");
@@ -7004,7 +6835,7 @@ while True:
         // A turn is open (its prompt, no Stop), and a line is held behind it.
         crate::projects::telemetry::record_prompt(&session, "dev", "[tmm chat 2026-11-06 01:50] human: @dev a long task");
         assert_eq!(state(), "running");
-        let call = |m: &str, params: serde_json::Value| handle_hub_request(&req(m, params), None);
+        let call = |m: &str, params: serde_json::Value| handle_hub_request(&req(m, params), None).typed();
         let r = call("hub_post", serde_json::json!({ "session": session, "from": "lead", "body": "@dev reply only BETAWORD" }));
         assert!(r.error.is_none(), "{:?}", r.error.map(|e| e.message));
         assert_eq!(crate::projects::telemetry::held_rows(&session, "dev").len(), 1, "held behind the open turn");
@@ -7124,7 +6955,7 @@ while True:
         while std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().subsec_millis() > 100 {
             std::thread::sleep(std::time::Duration::from_millis(10)); // wait: the wall clock enters the first 100 ms of a second, so a case that restarts at once stays in it
         }
-        let r = handle_hub_request(&req("hub_post", serde_json::json!({ "session": session, "from": "lead", "body": format!("@dev reply only {word}") })), None);
+        let r = handle_hub_request(&req("hub_post", serde_json::json!({ "session": session, "from": "lead", "body": format!("@dev reply only {word}") })), None).typed();
         assert!(r.error.is_none(), "{:?}", r.error.map(|e| e.message));
         let s2 = screen.clone();
         crate::test_wait::until_saying("typed into the OLD CLI", std::time::Duration::from_millis(5000), || s2().lines().any(|l| l.starts_with("SUBMIT:") && l.contains(word)), || format!("{:?}", s2()));
@@ -7162,7 +6993,7 @@ while True:
 
         // A STOP the same way: reported once, and the next Start types nothing of it.
         crate::projects::telemetry::record_prompt(&session, "dev", "[tmm chat 2026-11-06 10:50] human: @dev another task");
-        let r = handle_hub_request(&req("hub_post", serde_json::json!({ "session": session, "from": "lead", "body": "@dev reply only STOPWORD" })), None);
+        let r = handle_hub_request(&req("hub_post", serde_json::json!({ "session": session, "from": "lead", "body": "@dev reply only STOPWORD" })), None).typed();
         assert!(r.error.is_none(), "{:?}", r.error.map(|e| e.message));
         crate::test_wait::until_saying("typed into the busy CLI", std::time::Duration::from_millis(5000), || submits().iter().any(|l| l.contains("STOPWORD")), || format!("{:?}", submits()));
         let r = handle_hub_request(&req("hub_agent_stop", serde_json::json!({ "session": session, "agent": "dev" })), None);
@@ -7492,7 +7323,7 @@ while True:
         crate::projects::adopt(&session, Some("never-ready-test")).expect("adopt project");
         let target = format!("{session}:dev");
         let screen = || crate::tmux::capture_pane_plain(&target, Some(200)).unwrap_or_default();
-        let call = |m: &str, params: serde_json::Value| handle_hub_request(&req(m, params), None);
+        let call = |m: &str, params: serde_json::Value| handle_hub_request(&req(m, params), None).typed();
         // The first window's fake waits for the gate too; open it so that CLI is up.
         std::fs::write(&gate, "").unwrap();
         crate::test_wait::until_saying("the first CLI shows ready", std::time::Duration::from_secs(10), || screen().contains("Ask Codex"), || format!("{:?}", screen()));
@@ -7582,7 +7413,7 @@ while True:
         fn submitted(&self, w: &str) -> usize { self.screen().lines().filter(|l| l.starts_with("SUBMIT:") && l.trim_end().ends_with(&format!("only {w}"))).count() }
         fn hold(&self, word: &str) {
             crate::projects::telemetry::record_prompt(&self.session, "dev", "[tmm chat 2026-11-06 03:40] human: @dev a long task");
-            let r = handle_hub_request(&req("hub_post", serde_json::json!({ "session": self.session, "from": "lead", "body": format!("@dev reply only {word}") })), None);
+            let r = handle_hub_request(&req("hub_post", serde_json::json!({ "session": self.session, "from": "lead", "body": format!("@dev reply only {word}") })), None).typed();
             assert!(r.error.is_none(), "{:?}", r.error.map(|e| e.message));
             crate::projects::telemetry::record_interrupt(&self.session, "dev"); // the kill's end
         }
@@ -7892,7 +7723,7 @@ while True:
         assert!(window_of_agent(&session, &name).is_none(), "no shell is left to type into");
         assert!(crate::projects::projects::agent_is_stopped(&session, &name).unwrap(), "stopped by the Stop door, so no up or restore starts it on its own");
         assert_eq!(std::fs::read_to_string(home.join("launch.json")).unwrap(), recipe, "nothing was written for the refused start");
-        let posted = handle_hub_request(&req("hub_post", serde_json::json!({ "session": session, "from": "lead", "body": format!("@{name} hello") })), None);
+        let posted = handle_hub_request(&req("hub_post", serde_json::json!({ "session": session, "from": "lead", "body": format!("@{name} hello") })), None).typed();
         let answer = posted.result.expect("posted");
         assert_eq!(answer["offline"], serde_json::json!([{ "name": name, "why": "stopped" }]), "shown stopped, never idle: {answer}");
         assert!(crate::projects::telemetry::held_rows(&session, &name).is_empty() && window_of_agent(&session, &name).is_none(), "the line is not typed anywhere");
@@ -8014,7 +7845,7 @@ while True:
         b.window(); // the window came back; its CLI never shows ready (a shell, in life)
         crate::projects::delivery::start_failed(&b.session, "dev", id.as_deref(), "its CLI did not launch");
         assert!(crate::projects::delivery::is_starting(&b.session, "dev"), "the window exists: the hold stays");
-        let r = handle_hub_request(&req("hub_post", serde_json::json!({ "session": b.session, "from": "lead", "body": "@dev reply only MUWORD" })), None);
+        let r = handle_hub_request(&req("hub_post", serde_json::json!({ "session": b.session, "from": "lead", "body": "@dev reply only MUWORD" })), None).typed();
         assert!(r.error.is_none());
         for _ in 0..10 {
             crate::projects::delivery::flush_idle(&b.session);
@@ -8161,7 +7992,7 @@ while True:
         b.window();
         b.up();
         crate::projects::telemetry::record_prompt(&b.session, "dev", "[tmm chat 2026-11-06 04:30] human: @dev a long task");
-        let r = handle_hub_request(&req("hub_post", serde_json::json!({ "session": b.session, "from": "lead", "body": "@dev reply only NUWORD" })), None);
+        let r = handle_hub_request(&req("hub_post", serde_json::json!({ "session": b.session, "from": "lead", "body": "@dev reply only NUWORD" })), None).typed();
         assert!(r.error.is_none());
         let pane = crate::tmux::find_window_by_name(&b.session, "dev");
         crate::projects::delivery::MARK_WRITE_FAILS.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -8216,7 +8047,7 @@ while True:
         assert_ne!(crate::tmux::find_window_by_name(&b.session, "dev").as_deref(), Some(old_pane.as_str()), "replaced");
         assert!(crate::projects::delivery::is_starting(&b.session, "dev"), "the new start's hold is set");
         // A line for the replacement is held, and nothing reaches it yet.
-        let r = handle_hub_request(&req("hub_post", serde_json::json!({ "session": b.session, "from": "lead", "body": "@dev reply only OMICRONWORD" })), None);
+        let r = handle_hub_request(&req("hub_post", serde_json::json!({ "session": b.session, "from": "lead", "body": "@dev reply only OMICRONWORD" })), None).typed();
         assert!(r.error.is_none());
         for _ in 0..5 { crate::projects::delivery::flush_idle(&b.session); std::thread::sleep(std::time::Duration::from_millis(100)); } // grace: five triggers 100 ms apart, the held count below is the witness (the fake reads nothing while gated; unmeasured, first in this file at 2970b21d, 2026-11-06)
         assert_eq!((b.submitted("XIWORD"), b.submitted("OMICRONWORD")), (0, 0), "zero input to the replacement: {:?}", b.screen());
@@ -8888,6 +8719,9 @@ mod roads_held_tests;
 mod roads_pin_tests;
 #[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
 mod stop_rig_tests;
+/// Board #422 round 3: every input branch types a released slot only into its bound pane (moved whole, #263).
+#[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
+mod bound_pane_tests;
 
 /// Board #118: a failed project read is an error at the door and inside every method.
 #[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]

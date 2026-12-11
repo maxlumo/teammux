@@ -133,15 +133,18 @@ pub(super) fn typed_line(names: &crate::address::Names, from: &str, body: &str, 
 /// `[tmm]` row and a Team agent's delta excludes its own messages: review
 /// P1-A). A human or a UI sender has no pane, and `deliver_chat_line` is
 /// quiet about that; a sender pane that refuses the notice gets the ordinary
-/// `undelivered` warn and nothing is retried.
+/// `undelivered` warn and nothing is retried. The notice is the last step
+/// of `typing` (board #263: typed after the rows, after the answer on a road
+/// that answers first).
 ///
 /// `checked` is whether tmux could answer at all. When it could not, no
 /// name is called stopped: `declared` is withheld and every name reads
 /// `unchecked`.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[allow(clippy::too_many_arguments)]
 pub(super) fn offline_report(
     session: &str, room: &str, from: &str, mentions: &[String], found: &[String],
-    ws: Option<&str>, checked: bool,
+    ws: Option<&str>, checked: bool, typing: &mut super::posted::Typing,
 ) -> Vec<(String, &'static str)> {
     let declared: Vec<String> = mentions
         .iter()
@@ -169,7 +172,7 @@ pub(super) fn offline_report(
         );
     }
     let notice = crate::projects::delivery::offline_notice(&offline, &stamp_now());
-    crate::projects::deliver_chat_line(session, from, &notice);
+    typing.notice(session, from, notice);
     offline.into_iter().map(|(name, why)| (name.to_string(), why)).collect()
 }
 

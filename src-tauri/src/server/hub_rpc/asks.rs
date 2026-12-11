@@ -150,7 +150,7 @@ fn close_by_person(session: &str, a: &AskRow, state: &'static str, key: Option<S
     }
     let word = match (held, home) {
         (Some(held), _) => {
-            let (found, offline) = held.deliver(&a.room);
+            let (found, offline) = held.deliver_after_answer(&a.room);
             delivery_word(&a.asker, &found, &offline).to_string()
         }
         (None, Ok(_)) => "gone".to_string(),

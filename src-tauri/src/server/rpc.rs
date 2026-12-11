@@ -24,13 +24,34 @@ pub(super) struct Request {
     pub(super) params: serde_json::Value,
 }
 
-#[derive(Serialize, Clone)]
+#[derive(Serialize)]
 pub(super) struct Response {
     pub(super) id: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) result: Option<serde_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) error: Option<ErrorInfo>,
+    /// The typing this answer's request still owes (board #263), run by the connection's tail after the answer is
+    /// queued (`answer::send`). Never on the wire.
+    #[serde(skip)]
+    pub(super) typing: Typing,
+}
+
+/// The typing a hub request owes after its answer (board #263): `posted`'s on the desktop; the phone's hub answers
+/// nothing that types.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub(super) use super::hub_rpc::posted::Typing;
+#[cfg(any(target_os = "android", target_os = "ios"))]
+#[derive(Default)]
+pub(super) struct Typing;
+#[cfg(any(target_os = "android", target_os = "ios"))]
+impl Typing {
+    pub(super) fn is_empty(&self) -> bool {
+        true
+    }
+    pub(super) fn after_answer(self, _method: &str) -> Option<String> {
+        None
+    }
 }
 
 #[derive(Serialize, Clone)]
@@ -73,6 +94,7 @@ impl Response {
             id,
             result: Some(result),
             error: None,
+            typing: Typing::default(),
         }
     }
     pub(super) fn err(id: Option<u64>, code: i32, message: String) -> Self {
@@ -80,6 +102,7 @@ impl Response {
             id,
             result: None,
             error: Some(ErrorInfo { code, message, data: None }),
+            typing: Typing::default(),
         }
     }
     /// The one place an `RpcError` becomes wire bytes (board #146): the code
@@ -93,12 +116,14 @@ impl Response {
                 id,
                 result: None,
                 error: Some(ErrorInfo { code: ERR_SCRATCH_HELD, message: m, data: Some(held) }),
+                typing: Typing::default(),
             },
             RpcError::ScratchStale(m) => Self::err(id, ERR_SCRATCH_STALE, m),
             RpcError::TeamStale(m, current) => Response {
                 id,
                 result: None,
                 error: Some(ErrorInfo { code: ERR_TEAM_STALE, message: m, data: Some(serde_json::json!({ "current": current })) }),
+                typing: Typing::default(),
             },
         }
     }
@@ -108,6 +133,23 @@ impl Response {
             Ok(v) => Self::ok(id, v),
             Err(e) => Self::from_error(id, e),
         }
+    }
+    /// A hub dispatch's outcome with the typing its request owes (board #263, `posted::answering`).
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub(super) fn owing(id: Option<u64>, (r, typing): (Result<serde_json::Value, RpcError>, Typing)) -> Self {
+        Self { typing, ..Self::from_outcome(id, r) }
+    }
+    /// A row that reads the panes after its call: the typing run as the connection's tail runs it, then the answer.
+    #[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
+    pub(super) fn typed(mut self) -> Self {
+        self.typing.run();
+        self
+    }
+    /// A row that means its rows to stay held (`Typing::leave_held`).
+    #[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
+    pub(super) fn left_held(mut self) -> Self {
+        std::mem::take(&mut self.typing).leave_held();
+        self
     }
 }
 

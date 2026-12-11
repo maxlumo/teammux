@@ -140,7 +140,8 @@ fn a_wake_moved_to_another_session_while_it_fires_rolls_back_and_fires_once_into
 
 fn call(rig: &Rig, method: &str, mut p: serde_json::Value) -> Result<serde_json::Value, String> {
     p["session"] = rig.session.clone().into();
-    let r = handle_hub_request(&super::super::test_util::req(method, p), None);
+    // The typing run as the connection's tail runs it, after the answer (board #263).
+    let r = handle_hub_request(&super::super::test_util::req(method, p), None).typed();
     match r.error {
         Some(e) => Err(e.message),
         None => Ok(r.result.unwrap()),

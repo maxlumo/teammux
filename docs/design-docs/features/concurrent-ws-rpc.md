@@ -163,6 +163,47 @@ pages of at most 128,000 B on the wire, the full form stays the Board page's and
 `fs_download` (kept for old apps), and the rest with no cap counted. They are #269's, not changed by #265. Pushes
 (`pane_output` snapshots) are another writer and are not counted by the log line (measured 22-25 KB, #264).
 
+## A post's answer does not wait for its typing (board #263, 2026-12-11)
+
+MEASURED on main ff38c764 (#263 notes 4-7), a real gateway of the tree with fake agents in the isolated runner:
+`hub_post` answered after the LAST recipient's Enter, about 235 ms a recipient in sequence (the 200 ms beat before
+each Enter, `tmux::send_command_with`), so 25 recipients took 5.9 s idle and 7.3 s under load, past the app's 6 s
+timer, and `tmm send @all` waited the same (tenet 4: `tmm` never blocks). By source nothing in the answer is known
+only after the typing: its row comes from the transaction, `offline` from the resolution and the binds.
+
+- **The rule (ruling 263-1).** On the four RPC roads a caller waits on (`hub_post` and `tmm send` through it, `board
+  note --notify`, the dispatching save's brief, an ask's answer or dismissal) NOTHING is typed before the answer: the
+  report half runs in the request (`Held::report`: a refused bind said, the `[tmm] offline` room lines, the answer's
+  `offline`), and the typing (each bound recipient's rows through `delivery::deliver_recorded`, then the poster's
+  offline notice) is handed to the request's list (`Held::deliver_after_answer`). A fired wake and a final reply's
+  return type at once as before (`Held::deliver`): nobody waits on their answer.
+- **The answer carries it.** `posted::answering`, called by `handle_hub_request` alone, collects the list on the
+  request's thread; `rpc::Response::typing` (an opaque `posted::Typing`, `#[serde(skip)]`, never on the wire: an
+  older app and `tmm` read the same keys) carries it out. `Typing::run` takes its steps, so running it twice types
+  once, and a window whose held rows are gone types nothing.
+- **One exit** (`server/answer.rs` `send`): the answer is serialised, #265's bound noted, #266's slow line written and
+  the frame queued, THEN the typing runs on the blocking pool. The request's task is detached, so a socket closed in
+  between (the queue's send fails, ignored as always) does not stop the typing. The typing logs its end when it took
+  1 s or more (`⏱ slow typing after the answer: <method> <ms> ms, <n> steps: <windows>`) and a panic by name (`✗
+  typing after the answer panicked: <method> in <session>: <why>; not reached: <windows>`): its rows stay held.
+- **Measured after** (the rig below on this ticket's code, isolated runner, 24 fake agents; 1-minute load 4.8 to 5.8
+  in the idle rounds, 12.2 to 13.2 under 16 busy processes): the answer took 12 to 14 ms idle and 22 to 38 ms loaded
+  at 1, 6, 12 and 24 recipients, with 0 of n typed at it (main: 243, 1,415 and 2,819 ms at 1, 6 and 12, n of n
+  typed); the last of 24 was typed 5.6 s (idle) and 7.1 s (loaded) after the post; `tmm send` to 24 returned in
+  22 ms, exit 0, `✓ sent`.
+- **Named limits.** The last of n recipients is still reached about n × 235 ms after the post (serial, as before).
+  A list whose typing never ran (a panic, a gateway stopped in between) waits for the next flush: the recipient's
+  turn end, a later line to it, an open Hub's 5 s `hub_activity` read, a restart; there is no clock. A held row is
+  typed by whichever typist reaches its window first, in row order (the window lock). The live page's own read
+  (`hub_activity`'s `flush_idle`) and the board's notices still type inside their request: not this rule's.
+- **Pinned by** `server/hub_rpc/answer_tests.rs` (in-process, private tmux: post A, post B, B's list run first then
+  A's: A then B on every pane, once; a duplicate owes nothing; a plain command after an unrun post follows its line;
+  the answer serialises as one without a list, two runs type once; the tail types with the socket's receiver gone; a
+  panic and a slow end said; the test guard; the door's one production caller, the three deferring call sites and
+  the tail's order, counted over production source) and `answer_rig_tests.rs` (ignored, a real gateway: fewer than n
+  typed at the answer for n = 12 and 24, each typed once after, a socket closed at once, `tmm send` to 24; times and
+  load printed, never asserted). Red on main: the rig read 12 of 12 typed at the answer.
+
 ## Lessons Learned
 - AES-GCM nonce reuse is immediate data loss. Every variant of "share a
   cipher across tasks" needs a mutex; once you have the mutex you've

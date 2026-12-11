@@ -89,6 +89,43 @@ Source: #261's table of roads and ruling 261-3. MEASURED on main 7620fe52 in the
 - **Named limits** (ruling 267-1 (G)). These roads carry no request id, so a caller that repeats after a transport error makes a second note or brief, as on main; an ask's repeat is refused, a wake is never refired. #261's limits (a stop between a line's text and its Enter; a recipe that cannot be read while the turn is unknown) hold for these roads too.
 - **Pinned by** `server/hub_rpc/roads_held_tests.rs` (private tmux, posted_tests' fake queue-mode codex agents; the stop is the one seam in `Held::deliver`): per road, the stop after its transaction (typed once after the restart, no tmux while the store is held), the typed text as on main for an idle recipient, the all-or-none (a held row that cannot be stored leaves no message and no other fact), and what the road compares inside its transaction (a wake moved to another session: rolled back, fired once into the new one; an ask's close holds rows only when it applies; a hand-off holds them only with its fact). `roads_pin_tests.rs` names the roads still outside.
 
+### A post's answer leaves before its typing (board #263, 2026-12-11)
+
+Source: builder's measurement for #261 (the answer waited 244 ms a recipient, in sequence) and #263's design notes; the
+mechanism and its numbers are in concurrent-ws-rpc.md § A post's answer does not wait for its typing. What it means
+for the deliveries queue:
+
+- **#261's property is unchanged.** The rows are durable and held at the commit, in room order; the answer leaves
+  after it, and the typing follows through the one decision a turn's end runs (`delivery::deliver_recorded`), which
+  types ALL of a window's held rows in row order under its lock. So whichever typist reaches a window first (the
+  request's own list, a later post, a turn end, a feed read, a restart) types every earlier row first, and the others
+  find none. A stop between the answer and the typing is a stop between the commit and the typing: the start's flush
+  types the rows once, as #261 measured. The test seams split with `Held::deliver`: `posted::STOP_AFTER_RECORD` is
+  read by the report half (nothing after the transaction runs, the report included), `delivery::STOP_AT_FLIP` by the
+  typing (`Typing::run`, and inside each flush).
+- **A message, then a plain command, keeps its order** (ruling 263-1 (5)(a)). A caller that waits for a post's
+  answer and then sends `tmm send "@x /cmd"` used to find the line typed; now its rows may still be held. A plain
+  `/command` therefore first runs the window's releasable held rows by the same decision (`posted::command_after_rows`:
+  `deliver_recorded`, then `delivery::send_into`), and the pane shows the line, then the command. A row the decision
+  keeps (a busy queue-mode CLI) stays held behind the command, as on main; a command that must follow such a line uses
+  `--when-idle` (tmm-cli.md) A command whose own write is then REFUSED (copy mode, a restore's
+  bar, a respawned pane) has still run the release decision first: the RELEASABLE held rows were typed, and a row the
+  decision keeps (copy mode, a restore, a turn that does not take it) stays held (rulings 263-2 (C)(4), 263-3 (2)).
+- **Named** (ruling 263-1 (5)(b), (c)): an interrupt (`Escape`) sent straight after a post's answer drops the window's
+  held rows and says each once as undelivered (interrupted), where on main the line had been typed first; a stop or a
+  restart of the recipient or the gateway straight after a post finds rows held or mid-write, which #261's nets type
+  once or report once (a stop between a line's text and its Enter stays #261's named limit, now reachable from a
+  plain sequential script).
+- **Outside a request a road types at once** (`posted::owe` with no list open). No production caller reaches it:
+  the four roads run only inside `handle_hub_request`'s dispatch. Two rows owe typing there, by source, each calling
+  `post_and_deliver_routed` directly: `posted_tests::rows_are_typed_once_in_room_order_whoever_flushes_them` and
+  `ask_tests::a_confirmed_post_is_delivered_to_its_list_never_to_a_second_reading_of_all` (twice) (rulings 263-2
+  (C)(4), 263-3 (3)).
+- **The test guard** (ruling 263-1 (7)). A row that posts through the in-process door and reads a pane runs the
+  answer's typing by the function the tail runs (`Response::typed`, `Typing::run`); a list dropped with steps unrun
+  fails by name (`board #263: a request's typing was dropped unrun`) unless its row said `leave_held` (`Response::left_held`),
+  and never while the thread is already panicking. So no row passes on a line typed late by a later trigger.
+
 ### Killing an agent's CLI ends its open turn; held lines go to the next CLI on its ready edge (board #38, 2026-11-06)
 
 Validator, 01:43 on #29, reproduced on main `2ebb04d6` with codex 0.166.0: `tmm agent restart cx` 4 s into a long turn left cx `running` from the killed turn, and a later `@cx … BETAWORD` was not typed in 75 s. It stayed held across further restarts. The killed CLI never sends its Stop hook, so nothing ended the turn, and a queue-mode agent (kiro, codex, dsh: #257, #404) holds every line behind an open turn. This is not the SERVER restart of #249/#394, which rebuilds open turns on purpose because their CLIs are still running; here the CLI process itself is gone.

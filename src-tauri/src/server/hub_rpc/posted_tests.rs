@@ -91,11 +91,17 @@ impl Rig {
     }
 
     pub(super) fn post(&self, p: serde_json::Value) -> serde_json::Value {
+        let r = self.post_unrun(p).typed();
+        r.result.unwrap()
+    }
+
+    /// `post`, its typing not run (board #263): the answer as it leaves, before the typing its tail runs.
+    pub(super) fn post_unrun(&self, p: serde_json::Value) -> crate::server::rpc::Response {
         let mut p = p;
         p["session"] = self.session.clone().into();
         let r = handle_hub_request(&req("hub_post", p), None);
-        assert!(r.error.is_none(), "{:?}", r.error.map(|e| e.message));
-        r.result.unwrap()
+        assert!(r.error.is_none(), "{:?}", r.error.as_ref().map(|e| &e.message));
+        r
     }
 
     pub(super) fn held(&self, agent: &str) -> Vec<crate::projects::store::DeliveryRow> {

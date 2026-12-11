@@ -119,13 +119,13 @@ impl Case {
         if let Some(a) = agent {
             p["agent"] = a.into();
         }
-        let r = handle_hub_request(&req(m, p), None);
+        let r = handle_hub_request(&req(m, p), None).typed();
         assert!(r.error.is_none(), "{m}: {:?}", r.error.map(|e| e.message));
     }
 
     fn post(&self, word: &str) {
         let body = format!("@{} reply only {word}", self.agent);
-        let r = handle_hub_request(&req("hub_post", serde_json::json!({ "session": self.session, "from": "lead", "body": body })), None);
+        let r = handle_hub_request(&req("hub_post", serde_json::json!({ "session": self.session, "from": "lead", "body": body })), None).typed();
         assert!(r.error.is_none(), "{:?}", r.error.map(|e| e.message));
     }
 

@@ -208,7 +208,7 @@ fn dispatched() -> std::collections::BTreeSet<String> {
     };
     take(&region("rpc.rs", "fn dispatch(req: &Request", "pub(super) fn handle_request"));
     take(&region("hub_rpc.rs", "fn dispatch_hub(", "pub(super) fn handle_hub_request"));
-    take(&region("connection.rs", "let response = match method.as_str() {", "let body = serde_json::to_string(&response)"));
+    take(&region("connection.rs", "let response = match method.as_str() {", "super::answer::send("));
     take(&region("devices.rs", "pub(super) fn dispatch(&self, method: &str", "#[path = \"devices_tests.rs\"]"));
     for m in super::backend_settings_rpc::METHODS { out.insert(m.to_string()); }
     for n in NOT_METHODS { out.remove(*n); }

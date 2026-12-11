@@ -81,7 +81,7 @@ impl Rig {
     }
     fn call(&self, method: &str, mut params: Value) -> Result<Value, String> {
         params["session"] = json!(self.session);
-        let r = handle_hub_request(&req(method, params), None);
+        let r = handle_hub_request(&req(method, params), None).typed();
         match r.error {
             Some(e) => Err(e.message),
             None => Ok(r.result.unwrap_or(Value::Null)),

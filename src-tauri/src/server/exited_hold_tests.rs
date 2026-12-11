@@ -83,7 +83,7 @@ while True:
         self.screen().lines().filter(|l| l.starts_with("SUBMIT:")).map(str::to_string).collect()
     }
     fn post(&self, body: &str) {
-        let r = handle_hub_request(&req("hub_post", serde_json::json!({ "session": self.session, "from": "lead", "body": body })), None);
+        let r = handle_hub_request(&req("hub_post", serde_json::json!({ "session": self.session, "from": "lead", "body": body })), None).typed();
         assert!(r.error.is_none(), "{:?}", r.error.map(|e| e.message));
     }
     fn command(&self, text: &str) -> String {

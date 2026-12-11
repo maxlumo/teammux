@@ -7,6 +7,8 @@ use tokio::net::TcpListener;
 use tokio::sync::Mutex;
 mod wire;
 mod frame_bound;
+/// The one exit for an answer: its frame, then its request's typing (board #263).
+mod answer;
 pub mod noise;
 pub mod devices;
 #[cfg(test)]

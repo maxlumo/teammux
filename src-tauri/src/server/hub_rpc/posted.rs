@@ -26,6 +26,14 @@ pub(super) struct Post<'a> {
 #[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
 #[path = "return_tests.rs"]
 mod return_tests;
+/// Board #263: a post's answer leaves before its typing, on a real gateway (ignored: it runs this tree's binary).
+#[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
+#[path = "answer_rig_tests.rs"]
+mod answer_rig_tests;
+/// Board #263: the answer's typing, in-process: order, the tail, the guard, the door's one caller.
+#[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
+#[path = "answer_tests.rs"]
+mod answer_tests;
 
 // Board #261's boundary: a gateway that stops right after the post's transaction, taken once.
 #[cfg(test)]
@@ -56,7 +64,7 @@ pub(super) fn post_found(p: Post<'_>) -> Result<Result<(serde_json::Value, bool,
     if !recorded {
         return Ok(Ok((msg, false, Vec::new())));
     }
-    let (reached, offline) = held.deliver(room);
+    let (reached, offline) = held.deliver_after_answer(room);
     with_offline(&mut msg, &offline);
     Ok(Ok((msg, true, reached)))
 }
@@ -186,29 +194,48 @@ impl Held<'_> {
         held
     }
 
-    /// After the road's transaction committed: each bound recipient's rows through the one decision, a refused bind
-    /// said, the recipients not reached reported. The windows found, and the names not reached with why.
+    /// After the road's transaction committed, typing now: each bound recipient's rows through the one decision, a
+    /// refused bind said, the recipients not reached reported. The windows found, and the names not reached with why.
+    /// A fired wake and a final reply's return (board #263: nobody waits for their answer).
     pub(in crate::server) fn deliver(self, room: &str) -> (Vec<String>, Vec<(String, &'static str)>) {
+        let (reached, offline, mut typing) = self.report(room);
+        typing.run();
+        (reached, offline)
+    }
+
+    /// `deliver` for a road whose caller waits for its answer (board #263: hub_post and tmm send, board note
+    /// --notify, the dispatching save's brief, an ask's answer): the same report now, and the typing handed to the
+    /// request's list (`answering`), which runs after the answer has left. Outside a request it types now.
+    pub(in crate::server) fn deliver_after_answer(self, room: &str) -> (Vec<String>, Vec<(String, &'static str)>) {
+        let (reached, offline, typing) = self.report(room);
+        owe(typing);
+        (reached, offline)
+    }
+
+    /// The half of the delivery that types nothing (board #263): a refused bind said, the recipients not reached
+    /// reported in the room, and what is left to type, in the order it is typed: each bound recipient's rows, then
+    /// the poster's offline notice. `STOP_AFTER_RECORD` is read here (nothing after the transaction runs, the report
+    /// included); `delivery::STOP_AT_FLIP` in the typing (`Typing::run`).
+    fn report(self, room: &str) -> (Vec<String>, Vec<(String, &'static str)>, Typing) {
         let session = self.session;
+        let mut typing = Typing::default();
         #[cfg(test)]
         if STOP_AFTER_RECORD.with(|s| s.replace(false)) {
-            return (Vec::new(), Vec::new());
+            return (Vec::new(), Vec::new(), typing);
         }
         match &self.reach {
-            None => (Vec::new(), Vec::new()),
-            Some(Reach::Unreached { .. }) if self.quiet => (Vec::new(), Vec::new()),
-            Some(Reach::Unreached { ws, checked }) => (Vec::new(), offline_report(session, room, self.from, &self.recipients, &[], ws.as_deref(), *checked)),
+            None => (Vec::new(), Vec::new(), typing),
+            Some(Reach::Unreached { .. }) if self.quiet => (Vec::new(), Vec::new(), typing),
+            Some(Reach::Unreached { ws, checked }) => {
+                let offline = offline_report(session, room, self.from, &self.recipients, &[], ws.as_deref(), *checked, &mut typing);
+                (Vec::new(), offline, typing)
+            }
             Some(Reach::Found(r)) => {
                 let mut refused: Vec<(String, &'static str)> = Vec::new();
                 let mut lines = self.refused_lines.take().into_iter();
                 for (t, bound) in r.targets.iter().zip(&self.bound) {
-                    // A test's gateway stop mid fan-out: nothing after it runs.
-                    #[cfg(test)]
-                    if crate::projects::delivery::STOP_AT_FLIP.with(|s| s.get()) == crate::projects::delivery::STOPPED {
-                        return (Vec::new(), Vec::new());
-                    }
                     match bound {
-                        Ok(_) => crate::projects::delivery::deliver_recorded(session, &t.window, &t.target),
+                        Ok(_) => typing.steps.push(Step::Rows { session: session.to_string(), window: t.window.clone(), target: t.target.clone() }),
                         // A found agent whose bind refused the line (#116): no row, said as before.
                         Err(why) => {
                             crate::projects::telemetry::record_undelivered(session, &t.window, &lines.next().unwrap_or_default(), why.reason());
@@ -217,9 +244,9 @@ impl Held<'_> {
                     }
                 }
                 let reached: Vec<String> = r.targets.iter().map(|t| t.window.clone()).collect();
-                let mut offline = if self.quiet { Vec::new() } else { offline_report(session, room, self.from, &self.recipients, &reached, r.ws.as_deref(), true) };
+                let mut offline = if self.quiet { Vec::new() } else { offline_report(session, room, self.from, &self.recipients, &reached, r.ws.as_deref(), true, &mut typing) };
                 offline.extend(refused);
-                (reached, offline)
+                (reached, offline, typing)
             }
         }
     }
@@ -248,6 +275,15 @@ pub(in crate::server) fn fire_wake(id: i64) {
     let _ = held.deliver(&room);
 }
 
+/// A plain `/command` into `window` (board #263, ruling 263-1 (5)(a)): first the window's releasable held rows, by
+/// the decision the next delivery runs (`delivery::deliver_recorded`), then the command through the one send door.
+/// So a message whose answer left before its typing is still typed before a command sent after that answer, as
+/// when the answer waited for it; a row the decision keeps (a busy queue-mode CLI) stays held behind the command.
+pub(super) fn command_after_rows(session: &str, window: &str, target: &str, text: &str) -> Result<(), String> {
+    crate::projects::delivery::deliver_recorded(session, window, target);
+    crate::projects::delivery::send_into(session, window, target, text)
+}
+
 /// The room's history before `seq`, routed for the team context, read through the store the post's transaction
 /// holds (the same page and archive `deliver_routed_with` reads through the room).
 fn history_in(s: &crate::projects::store::Store, room: &str, seq: i64, managed: &[String]) -> (Vec<RoutedChat>, bool) {
@@ -255,4 +291,175 @@ fn history_in(s: &crate::projects::store::Store, room: &str, seq: i64, managed: 
     let hidden: std::collections::HashSet<String> = s.archived_ids(room).unwrap_or_default().into_iter().collect();
     let messages: Vec<serde_json::Value> = msgs.iter().map(crate::projects::rooms::message_json).collect();
     (route_chat_history_hiding(&messages, managed, &hidden), more)
+}
+
+/// Board #263: the typing a request still owes when its answer leaves. A post's answer is complete when its
+/// transaction commits (its rows are durable and held, its `offline` decided), so the roads a caller waits on hand
+/// their typing here instead of running it inside the request: the answer carries it (`rpc::Response::typing`, never
+/// on the wire) and the connection's one tail runs it after the answer is queued (`server::answer`). Each step is
+/// the one decision a turn's end runs (`delivery::deliver_recorded`), or the poster's offline notice. Running it
+/// twice is harmless: `run` takes its steps, and a window whose held rows are gone types nothing.
+#[derive(Default)]
+pub(in crate::server) struct Typing {
+    steps: Vec<Step>,
+    /// A row that means its rows to stay held said so (`leave_held`), so the test guard lets it go.
+    #[cfg(test)]
+    left: bool,
+}
+
+enum Step {
+    /// A recipient's held rows, typed in row order under its window lock, or kept held.
+    Rows { session: String, window: String, target: String },
+    /// The poster's offline notice (`routed::offline_report`), typed into an agent sender's pane.
+    Notice { session: String, to: String, line: String },
+}
+
+impl Step {
+    fn session(&self) -> &str {
+        match self {
+            Step::Rows { session, .. } | Step::Notice { session, .. } => session,
+        }
+    }
+    fn window(&self) -> &str {
+        match self {
+            Step::Rows { window, .. } => window,
+            Step::Notice { to, .. } => to,
+        }
+    }
+}
+
+// A test's panic in the typing at its Nth step (0: none), for the log row of `after_answer`.
+#[cfg(test)]
+thread_local! { pub(crate) static PANIC_AT_STEP: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
+impl Typing {
+    fn of(steps: Vec<Step>) -> Typing {
+        Typing {
+            steps,
+            #[cfg(test)]
+            left: false,
+        }
+    }
+
+    pub(in crate::server) fn is_empty(&self) -> bool {
+        self.steps.is_empty()
+    }
+
+    /// The poster's offline notice, typed after the rows (board #263: on a road that answers first, nothing is typed
+    /// before the answer).
+    pub(super) fn notice(&mut self, session: &str, to: &str, line: String) {
+        self.steps.push(Step::Notice { session: session.to_string(), to: to.to_string(), line });
+    }
+
+    /// Type every step now, in order. A test row that reads the panes after a post calls this, the function the
+    /// connection's tail runs.
+    pub(in crate::server) fn run(&mut self) {
+        let steps = std::mem::take(&mut self.steps);
+        type_steps(&steps, &std::cell::Cell::new(0));
+    }
+
+    /// The tail's run (`server::answer`), after the answer is queued: the line to log, if any. Its end when it took
+    /// `SLOW_TYPING` or more (the method, the milliseconds, the windows: #266's slow line no longer holds the
+    /// typing), or a panic by name with the session and the windows it did not reach.
+    pub(in crate::server) fn after_answer(mut self, method: &str) -> Option<String> {
+        let steps = std::mem::take(&mut self.steps);
+        let (started, done) = (std::time::Instant::now(), std::cell::Cell::new(0));
+        let typed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| type_steps(&steps, &done)));
+        let windows = |from: usize| steps[from..].iter().map(Step::window).collect::<Vec<_>>().join(" ");
+        match typed {
+            Err(panic) => {
+                let why = panic.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| panic.downcast_ref::<String>().cloned()).unwrap_or_default();
+                let session = steps.first().map(Step::session).unwrap_or_default();
+                Some(format!("✗ typing after the answer panicked: {method} in {session}: {why}; not reached: {}", windows(done.get())))
+            }
+            Ok(()) => slow_typing(method, started.elapsed(), steps.len(), &windows(0)),
+        }
+    }
+
+    /// A row that means the request's rows to stay held (a stop's row, or one that reads the held rows): says so,
+    /// and the test guard lets the list go unrun.
+    #[cfg(test)]
+    pub(in crate::server) fn leave_held(mut self) {
+        self.left = true;
+    }
+}
+
+/// A typing step that took this long says its end (ruling 263-1 (3)): #266's figure, kept here because the typing
+/// left that line's time for good while #266's line is temporary.
+pub(in crate::server) const SLOW_TYPING: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// The line for a typing step that took `took`, or None under `SLOW_TYPING`.
+pub(in crate::server) fn slow_typing(method: &str, took: std::time::Duration, steps: usize, windows: &str) -> Option<String> {
+    (took >= SLOW_TYPING).then(|| format!("⏱ slow typing after the answer: {method} {} ms, {steps} steps: {windows}", took.as_millis()))
+}
+
+/// The one loop over a list's steps; `done` counts the steps finished, for the panic's line.
+fn type_steps(steps: &[Step], done: &std::cell::Cell<usize>) {
+    for step in steps {
+        // A test's gateway stop mid fan-out: nothing after it runs.
+        #[cfg(test)]
+        if crate::projects::delivery::STOP_AT_FLIP.with(|s| s.get()) == crate::projects::delivery::STOPPED {
+            return;
+        }
+        #[cfg(test)]
+        if PANIC_AT_STEP.with(|p| p.replace(p.get().saturating_sub(1))) == 1 {
+            panic!("a test's panic in the typing");
+        }
+        match step {
+            Step::Rows { session, window, target } => crate::projects::delivery::deliver_recorded(session, window, target),
+            Step::Notice { session, to, line } => {
+                crate::projects::deliver_chat_line(session, to, line);
+            }
+        }
+        done.set(done.get() + 1);
+    }
+}
+
+/// The test guard (ruling 263-1 (7)): a list dropped with steps unrun fails by name, unless its row said
+/// `leave_held`; never while the thread is already panicking, so a failing row is not aborted.
+#[cfg(test)]
+impl Drop for Typing {
+    fn drop(&mut self) {
+        if !self.steps.is_empty() && !self.left && !std::thread::panicking() {
+            let windows: Vec<&str> = self.steps.iter().map(Step::window).collect();
+            panic!("board #263: a request's typing was dropped unrun ({windows:?}): call run() to type it, or leave_held() when the row means its rows to stay held");
+        }
+    }
+}
+
+// The list of the request this thread is answering (`answering`), None outside one.
+thread_local! { static OWED: std::cell::RefCell<Option<Vec<Step>>> = const { std::cell::RefCell::new(None) }; }
+
+/// Run `f`, a request's dispatch, collecting the typing its roads owe (`Held::deliver_after_answer`): its outcome,
+/// and that list. The one production caller is `handle_hub_request`. The thread's previous list is put back however
+/// `f` ends, so a panic leaves no open list behind on a pool thread.
+pub(in crate::server) fn answering<T>(f: impl FnOnce() -> T) -> (T, Typing) {
+    struct Restore(Option<Vec<Step>>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let before = self.0.take();
+            OWED.with(|o| *o.borrow_mut() = before);
+        }
+    }
+    let restore = Restore(OWED.with(|o| o.replace(Some(Vec::new()))));
+    let out = f();
+    let steps = OWED.with(|o| o.borrow_mut().take()).unwrap_or_default();
+    drop(restore);
+    (out, Typing::of(steps))
+}
+
+/// Hand `typing` to the request this thread is answering; outside one (a row calling a road's function itself), type
+/// it now.
+fn owe(mut typing: Typing) {
+    let steps = std::mem::take(&mut typing.steps);
+    let left = OWED.with(|o| match o.borrow_mut().as_mut() {
+        Some(list) => {
+            list.extend(steps);
+            None
+        }
+        None => Some(steps),
+    });
+    if let Some(steps) = left {
+        Typing::of(steps).run();
+    }
 }

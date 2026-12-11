@@ -943,10 +943,8 @@ where
                             .await
                             .unwrap_or_else(|e| Response::err(None, ERR_INTERNAL, format!("task panic: {}", e))),
                     };
-                    let body = serde_json::to_string(&response).unwrap();
-                    super::frame_bound::note(&method, body.len());
-                    super::frame_bound::slow(&method, started.elapsed(), post_id.as_deref(), &response);
-                    let _ = out_tx_c.send(Outbound::Encrypted(body));
+                    // The one exit (board #263): the answer's frame, then the typing its request owes.
+                    super::answer::send(&out_tx_c, &method, started, post_id.as_deref(), response).await;
                 });
             continue; // data frame handled
         }

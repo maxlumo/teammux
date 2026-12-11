@@ -82,7 +82,7 @@ impl Rig {
     }
     fn call(&self, method: &str, mut params: Value) -> Result<Value, String> {
         params["session"] = json!(self.session);
-        let r = handle_hub_request(&req(method, params), None);
+        let r = handle_hub_request(&req(method, params), None).typed();
         match r.error {
             Some(e) => Err(e.message),
             None => Ok(r.result.unwrap_or(Value::Null)),
@@ -312,7 +312,7 @@ fn an_answer_whose_asker_is_gone_at_the_bind_writes_no_row_and_says_gone() {
                 crate::projects::delete(&id).expect("deleted");
             }
         })));
-        let r = handle_hub_request(&req("hub_ask_answer", json!({ "session": rig.session, "seq": seq, "option": "B" })), None);
+        let r = handle_hub_request(&req("hub_ask_answer", json!({ "session": rig.session, "seq": seq, "option": "B" })), None).typed();
         crate::projects::delivery::BEFORE_BIND.with(|h| *h.borrow_mut() = None);
         let r = r.result.unwrap_or(Value::Null);
         assert_eq!((r["applied"].as_bool(), r["ask"]["delivery"].as_str()), (Some(true), Some("gone")), "{how}: {r}");

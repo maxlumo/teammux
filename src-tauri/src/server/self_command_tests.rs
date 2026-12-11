@@ -124,7 +124,7 @@ fn a_self_command_keeps_its_place_between_earlier_and_later_lines() {
     let scope = GlobalSocket::hold();
     let server = PrivateTmux::start(&scope, "67-order");
     let Some((s, _t)) = rig(&server, "order", &[("lead", "pi")]) else { return };
-    let post = |body: &str| handle_hub_request(&req("hub_post", json!({ "session": s, "body": body, "from": "human" })), None);
+    let post = |body: &str| handle_hub_request(&req("hub_post", json!({ "session": s, "body": body, "from": "human" })), None).typed();
     telemetry::record_prompt(&s, "lead", "[tmm chat 2026-12-03 11:02] human: @lead a task");
     assert!(post("@lead before").error.is_none());
     let text = pane(&s, "lead");
@@ -156,7 +156,7 @@ fn after_an_agents_own_new_the_next_delivery_is_typed_as_any_delivery() {
     assert_eq!(typed(&pane(&s, "lead"), "/new"), 1, "{:?}", pane(&s, "lead"));
     assert!(!telemetry::turn_busy(&s, "lead"), "the reset is no turn");
     assert!(telemetry::held_rows(&s, "lead").is_empty(), "no effect declared: nothing stays held");
-    let r = handle_hub_request(&req("hub_post", json!({ "session": s, "body": "@lead the next brief", "from": "human" })), None);
+    let r = handle_hub_request(&req("hub_post", json!({ "session": s, "body": "@lead the next brief", "from": "human" })), None).typed();
     assert!(r.error.is_none(), "{:?}", r.error.map(|e| e.message));
     let text = pane(&s, "lead");
     let line = text.lines().find(|l| l.contains("lead the next brief")).unwrap_or_else(|| panic!("typed at once: {text:?}"));
