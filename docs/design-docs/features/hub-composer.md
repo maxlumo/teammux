@@ -1396,7 +1396,8 @@ ONE palette"). It reads the last token like a mention (`issueQuery`): a `#`
 at the start or after whitespace, then letters, digits, `_` or `-`, so
 `page#3`, `##` and a slash-command line (typed verbatim, the command
 palette's) open nothing. The candidates are this project's issues
-(`hub_board_list`, the existing read; no new RPC): matched with
+(`hub_board_list`, the existing read; no new RPC; its light view in pages
+since #269, hub-feed.md § The chat page reads the board's light list): matched with
 `fuzzyRank` on the number and on the name (`board.ts` `issueRef`: the title,
 else a body excerpt, which is also the hint); an exact number first, then
 the better match, open (not `done`) before done, newest first. Accepting

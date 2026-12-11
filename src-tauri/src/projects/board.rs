@@ -28,9 +28,23 @@ pub(super) fn board_status_ok(status: Option<&str>) -> Result<(), String> {
 /// issue).
 pub const ISSUE_REF_CHARS: usize = 40;
 
+/// The chars a TITLE keeps where an issue is named (board #269, ruling 269-3): a real title is at most 267 B
+/// (this host's board, 2026-12-11), so nothing seen today is cut; the cap makes one issue's ref fit a page of the
+/// chat page's light list whatever its title. The `…` marker says the rest lives on the issue.
+pub const ISSUE_TITLE_CHARS: usize = 1_000;
+
+/// `text` whole when it has at most `max` chars; else its first `max` chars, trailing whitespace dropped, and `…`.
+fn cut_chars(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_string();
+    }
+    let cut: String = text.chars().take(max).collect();
+    format!("{}…", cut.trim_end())
+}
+
 /// The stable display identity of an issue (board #31: titles are optional,
 /// but nothing that SHOWS an issue may render an empty head): the trimmed
-/// title when there is one; else the body, whitespace-squashed to one line
+/// title when there is one, cut at ISSUE_TITLE_CHARS (#269); else the body, whitespace-squashed to one line
 /// and cut on a char boundary (Unicode-safe) with a `…` marker; a legacy
 /// all-empty issue falls back to `#id`. Every consumer — room lifecycle
 /// lines, review/change/note notices, the CLI's list/show — speaks THIS
@@ -38,21 +52,79 @@ pub const ISSUE_REF_CHARS: usize = 40;
 pub fn issue_ref(title: &str, body: &str, id: i64) -> String {
     let t = title.trim();
     if !t.is_empty() {
-        return t.to_string();
+        return cut_chars(t, ISSUE_TITLE_CHARS);
     }
     let squashed = body.split_whitespace().collect::<Vec<_>>().join(" ");
     if squashed.is_empty() {
         return format!("#{id}");
     }
-    if squashed.chars().count() <= ISSUE_REF_CHARS {
-        return squashed;
-    }
-    let cut: String = squashed.chars().take(ISSUE_REF_CHARS).collect();
-    format!("{}…", cut.trim_end())
+    cut_chars(&squashed, ISSUE_REF_CHARS)
 }
 
 pub fn board_list(session: &str) -> Result<Value, String> {
     with_store(|store| Ok(json!({ "issues": store.issues_list(session)?, "statuses": BOARD_STATUSES })))
+}
+
+/// The most bytes a page of the light list's RESULT holds (board #269, ruling 269-3): #265's figure for what may
+/// stand ahead of a small answer at the lowest supported rate is 128,000 B on the wire (5 s at 25 KiB/s, ruling
+/// 265-4); the JSON-RPC envelope around a result (`{"jsonrpc":"2.0","id":…,"result":…}`) and the sealed roads'
+/// overhead (deflate's few bytes a block where it does not help, AES-GCM's nonce and tag, Noise's frames) take
+/// far less than the 1,000 B left. One issue always fits: its ref is at most ISSUE_TITLE_CHARS + 1 chars, at most
+/// 6 B each as JSON escapes them, about 6 KB.
+pub const REFS_PAGE_BYTES: usize = 127_000;
+
+/// `hub_board_list`'s answer (board #269): with `view: "refs"` a page of the chat page's light list; without it
+/// today's full board, given to `labelled` (the RPC's one way to add the project's labels, hub_rpc.rs).
+pub fn board_list_answer(session: &str, p: &Value, labelled: impl FnOnce(Value) -> Value) -> Result<Value, String> {
+    match board_view(p)? {
+        Some(after) => board_refs(session, after),
+        None => board_list(session).map(labelled),
+    }
+}
+
+/// What `hub_board_list` is asked for (board #269): `None` for today's full answer (the Board page, `tmm board`),
+/// `Some(after)` for the chat page's light list, the page of issues numbered above `after`. Validated here, once.
+fn board_view(p: &Value) -> Result<Option<i64>, String> {
+    let after = p.get("after").filter(|a| !a.is_null());
+    match p.get("view").filter(|v| !v.is_null()) {
+        None if after.is_some() => Err("after is a cursor of view 'refs'".into()),
+        None => Ok(None),
+        Some(v) if v == "refs" => match after {
+            None => Ok(Some(0)),
+            Some(a) => a.as_i64().filter(|n| *n >= 0).map(Some).ok_or_else(|| format!("after must be an issue number — got {a}")),
+        },
+        Some(v) => Err(format!("view must be 'refs' — got {v}")),
+    }
+}
+
+/// One page of the chat page's light list (board #269): `{issues: [{id, ref, status}], next?}` in number order,
+/// issues added while the encoded result stays within REFS_PAGE_BYTES, at least one a page; `next` is the page's
+/// last number when more follow, absent at the end. The ref is `issue_ref`, the one definition.
+fn board_refs(session: &str, after: i64) -> Result<Value, String> {
+    with_store(|store| store.issue_heads(session, after, refs_page))
+}
+
+fn refs_page(heads: &mut dyn Iterator<Item = (i64, String, String, String)>) -> Value {
+    // `{"issues":[` … `],"next":<an i64, 20 chars at most>}`: the frame of the page, counted before any issue.
+    let mut used = r#"{"issues":["#.len() + r#"],"next":}"#.len() + 20;
+    let mut issues: Vec<Value> = Vec::new();
+    let mut more = false;
+    for (id, title, body, status) in heads {
+        let entry = json!({ "id": id, "ref": issue_ref(&title, &body, id), "status": status });
+        let n = entry.to_string().len() + usize::from(!issues.is_empty());
+        if !issues.is_empty() && used + n > REFS_PAGE_BYTES {
+            more = true;
+            break;
+        }
+        used += n;
+        issues.push(entry);
+    }
+    let next = issues.last().filter(|_| more).map(|last| last["id"].clone());
+    let mut page = json!({ "issues": issues });
+    if let Some(next) = next {
+        page["next"] = next;
+    }
+    page
 }
 
 /// The board half of the dashboard read (board #108), one store section:
@@ -211,6 +283,28 @@ mod tests {
         assert_eq!(issue_ref("", &exact, 7), exact);
         // Legacy all-empty → the id.
         assert_eq!(issue_ref("", "   ", 7), "#7");
+    }
+
+    /// Board #269 (ruling 269-2 (a), 269-3): the ONE table both twins run (issue-ref-cases.json; its TS row is in
+    /// src/lib/hub/board.test.ts), so an issue wears one name whichever side names it.
+    #[test]
+    fn issue_ref_answers_the_shared_table_of_awkward_inputs() {
+        let table: Value = serde_json::from_str(include_str!("issue-ref-cases.json")).unwrap();
+        let text = |parts: &Value| -> String {
+            parts.as_array().unwrap().iter().map(|p| match p {
+                Value::String(s) => s.clone(),
+                Value::Array(r) => r[0].as_str().unwrap().repeat(r[1].as_u64().unwrap() as usize),
+                other => panic!("a part is a string or [string, n]: {other}"),
+            }).collect()
+        };
+        let mut wrong = Vec::new();
+        for c in table["cases"].as_array().unwrap() {
+            let got = issue_ref(&text(&c["title"]), &text(&c["body"]), c["id"].as_i64().unwrap());
+            let n = got.chars().count();
+            let said = if n > 60 { format!("{n} chars ending {:?}", got.chars().skip(n - 3).collect::<String>()) } else { format!("{got:?}") };
+            if got != text(&c["ref"]) { wrong.push(format!("{}: got {said}", c["name"].as_str().unwrap())); }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
     #[test]

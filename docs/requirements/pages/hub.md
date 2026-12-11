@@ -616,8 +616,8 @@ has no issues. Design: [dashboard.md](../../design-docs/features/dashboard.md).
   (board #31): an issue needs title or body — never neither — and an empty
   title is STORED empty (no fabricated fallback in persistence). Everything
   that NAMES an issue (cards, delete confirm, room lines, notices, the CLI's
-  list/show) speaks ONE fallback — `issueRef`/`issue_ref`: trimmed title,
-  else the body squashed to one line and cut Unicode-safe with a `…`
+  list/show) speaks ONE fallback — `issueRef`/`issue_ref`: trimmed title
+  (cut at 1,000 chars with `…`, #269), else the body squashed to one line and cut Unicode-safe with a `…`
   marker, else `#id` — so a titleless card wears its body excerpt as the
   title and the preview line stays empty (the same text twice reads as a
   bug). The note reply box

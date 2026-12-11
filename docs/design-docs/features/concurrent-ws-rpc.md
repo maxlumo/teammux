@@ -158,7 +158,8 @@ as handed to the writer, before the sealed road's deflate. A file's bytes come u
 
 The OVER rows on main 8e76600e, sizes measured in the isolated runner (#265 note 17): `capture_pane` (500 lines of
 TUI colour 0.74 MB, 2,000 lines 2.76 MB), `git` (a large diff 4.4 MB), `fs_list` (20,000 entries 4.16 MB),
-`fs_read` (512 KiB of control bytes 3.1 MB), `hub_board_list` (this host's 268 issues about 0.64 MB, growing),
+`fs_read` (512 KiB of control bytes 3.1 MB), `hub_board_list` (this host's 268 issues about 0.64 MB, growing; since #269 the chat page reads its light view in
+pages of at most 128,000 B on the wire, the full form stays the Board page's and tmm's),
 `fs_download` (kept for old apps), and the rest with no cap counted. They are #269's, not changed by #265. Pushes
 (`pane_output` snapshots) are another writer and are not counted by the log line (measured 22-25 KB, #264).
 

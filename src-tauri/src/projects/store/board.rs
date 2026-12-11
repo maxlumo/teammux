@@ -406,6 +406,23 @@ impl Store {
         Ok(rows)
     }
 
+    /// The heads of a board's issues numbered above `after`, in number order (board #269): (number, title, body,
+    /// status), what the chat page's light list is made of. Read lazily: `take` stops the read when a page is full.
+    pub fn issue_heads<T>(&self, session: &str, after: i64, take: impl FnOnce(&mut dyn Iterator<Item = (i64, String, String, String)>) -> T) -> Result<T, String> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT project_number, title, body, status FROM issues WHERE session = ?1 AND project_number > ?2 ORDER BY project_number")
+            .map_err(|e| e.to_string())?;
+        let mut failed = None;
+        let mut rows = stmt
+            .query_map(rusqlite::params![session, after], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?)))
+            .map_err(|e| e.to_string())?
+            .map_while(|r| r.map_err(|e| failed = Some(e.to_string())).ok());
+        let out = take(&mut rows);
+        drop(rows);
+        failed.map_or(Ok(out), Err)
+    }
+
     /// Issue counts per (session, status) — ONE grouped query over every
     /// board (board #39): the sidebar wants "which projects have work, how
     /// much, in which column" for ALL projects at once, and asking

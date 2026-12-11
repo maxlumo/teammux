@@ -30,7 +30,7 @@
   import { createHubSearch } from './hub-search.svelte.ts';
   import { agentNames, applyRename, keepLabels, RESERVED_LABELS } from './names.ts';
   import { HUMAN, agentHue, quotePreview, stateDotColor, mergeMessages, mergeEvents, backendColor as colorOf, feedBlocks, filterBlocks, mergeStates, pickLead, pickDrawerAgent, addressed, addressedTeam, mentionTokens, mentionedAgents, unreadSenders, stoppedAgents, slashCommand, inputModeSwitch, issueSpans, systemLine, detailWords } from './hub.ts';
-  import { issueRef } from './board.ts';
+  import { boardRefs } from './board-refs.ts';
   import { AGENT_TEAM, ASKS, lacksCap, whenOnline } from '../core/login-caps.ts';
   import { AskBook, isAsk, closingSeq, askerState } from './asks.svelte.ts';
   import AskDock from './AskDock.svelte';
@@ -166,9 +166,8 @@
     if (!s) return;
     const seq = issueReads[s] = (issueReads[s] ?? 0) + 1;
     try {
-      const r = await boardList(s);
+      const list = await boardRefs(boardList, s);
       if (!alive || seq <= (issueBoards[s]?.seq ?? 0)) return;
-      const list = (r.issues ?? []).map((i) => ({ id: i.id, ref: issueRef(i), open: i.status !== 'done' }));
       issueBoards = { ...issueBoards, [s]: { list, max: list.reduce((m, i) => Math.max(m, i.id), 0), seq } };
     } catch { /* keep the last snapshot: "could not ask" is not "no issues" */ }
   }

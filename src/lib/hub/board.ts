@@ -48,20 +48,33 @@ export const isSubmitChord = (e: { key: string; metaKey: boolean; ctrlKey: boole
 /** The chars kept when a titleless issue is identified by its body. Mirrors
  * the Rust `projects::ISSUE_REF_CHARS` — the two ends of the same fallback. */
 export const ISSUE_REF_CHARS = 40;
+/** The chars a TITLE keeps where an issue is named (board #269). Mirrors the Rust
+ * `projects::ISSUE_TITLE_CHARS`: one cut on both sides, so a long title wears one name. */
+export const ISSUE_TITLE_CHARS = 1000;
+
+/** Whitespace as the gateway's `issue_ref` reads it (ruling 269-4): the Unicode property White_Space, which
+ * Rust's trim and split_whitespace name. JavaScript's trim and \s are another set (U+FEFF in, U+0085 out). */
+const WS_EDGES = /^\p{White_Space}+|\p{White_Space}+$/gu;
+const WS_END = /\p{White_Space}+$/u;
+const WS_RUNS = /\p{White_Space}+/gu;
+
+/** `text` whole within `max` code points; else its first `max`, trailing whitespace dropped, and `…`. */
+function cutChars(text: string, max: number): string {
+  const chars = [...text];
+  return chars.length <= max ? text : `${chars.slice(0, max).join('').replace(WS_END, '')}…`;
+}
 
 /** The stable display identity of an issue (board #31): the trimmed title
- * when there is one; else the body squashed to one line and cut on a code
+ * when there is one, cut at ISSUE_TITLE_CHARS (#269); else the body squashed to one line and cut on a code
  * point boundary (Unicode-safe) with a `…` marker; a legacy all-empty issue
  * falls back to `#id`. Mirrors Rust `projects::issue_ref` — every surface
  * that NAMES an issue (cards, dialogs, notices) speaks this one fallback. */
 export function issueRef(issue: { id?: number; title?: string; body?: string } | null | undefined): string {
-  const t = (issue?.title ?? '').trim();
-  if (t) return t;
-  const squashed = (issue?.body ?? '').trim().replace(/\s+/gu, ' ');
+  const t = (issue?.title ?? '').replace(WS_EDGES, '');
+  if (t) return cutChars(t, ISSUE_TITLE_CHARS);
+  const squashed = (issue?.body ?? '').replace(WS_EDGES, '').replace(WS_RUNS, ' ');
   if (!squashed) return `#${issue?.id ?? 0}`;
-  const chars = [...squashed];
-  if (chars.length <= ISSUE_REF_CHARS) return squashed;
-  return `${chars.slice(0, ISSUE_REF_CHARS).join('').trimEnd()}…`;
+  return cutChars(squashed, ISSUE_REF_CHARS);
 }
 
 /** ONLY the fields the USER changed, measured against the draft's own BASE —

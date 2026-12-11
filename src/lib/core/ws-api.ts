@@ -138,6 +138,13 @@ export interface BoardSaveAnswer {
   offline?: { name: string; why: string }[];
 }
 
+/** One page of the chat page's light list (board #269): each issue's number, its ref (the gateway's
+ * `projects::issue_ref`) and status; `next` is where the next page begins, absent at the end. */
+export interface BoardRefsPage {
+  issues: { id: number; ref: string; status: string }[];
+  next?: number;
+}
+
 /** The project task board: session-scoped issues in four fixed columns.
  * Humans write issues here; agents read and update them via `tmm board`. */
 export interface BoardIssue {
@@ -474,8 +481,14 @@ export function createWsApi(connection: Connection) {
    * ones included, `[{agent, label, aliases}]`; absent on an older server. */
   const hubAgents = (session: string) =>
     call<{ agents: HubAgent[]; labels?: AgentLabel[] }>('hub_agents', { session });
-  const boardList = (session: string) =>
-    call<{ issues: BoardIssue[]; statuses: string[] }>('hub_board_list', { session });
+  /** Without `opts`: every issue with its body (the Board page). With `view: 'refs'` (board #269): one page of the
+   * light list, `{issues: [{id, ref, status}], next?}`, issues numbered above `after`; an older gateway ignores
+   * the view and answers the full board, which `boardRefs` (hub/board-refs.ts) maps the same way. */
+  function boardList(session: string): Promise<{ issues: BoardIssue[]; statuses: string[] }>;
+  function boardList(session: string, opts: { view: 'refs'; after?: number }): Promise<BoardRefsPage>;
+  function boardList(session: string, opts?: { view: 'refs'; after?: number }) {
+    return call<{ issues: BoardIssue[]; statuses: string[] } | BoardRefsPage>('hub_board_list', { session, ...opts });
+  }
   /** Issue counts for EVERY project's board in one call (board #39) — the Board
    * sidebar's grouped read, like hubRooms: no session param, answered before the
    * per-session gate. A project with an EMPTY board is ABSENT from the map

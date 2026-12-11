@@ -1,0 +1,26 @@
+{
+  "about": "Board #269 (ruling 269-2 (a), 269-3): ONE table of awkward inputs run through both twins of an issue's ref, projects::issue_ref (board.rs) and issueRef (src/lib/hub/board.ts). A text is a list of parts; a part is a string, or [string, n] for that string n times. Expected values are written from the definition, never computed by either twin.",
+  "cases": [
+    { "name": "a titled issue, trimmed", "id": 7, "title": ["  Fix login  "], "body": ["whatever"], "ref": ["Fix login"] },
+    { "name": "a blank title and an empty body", "id": 7, "title": ["   "], "body": [""], "ref": ["#7"] },
+    { "name": "a body of tabs and newlines", "id": 7, "title": [""], "body": ["\tthe flow\n  breaks\r\n at\tstep 2\n"], "ref": ["the flow breaks at step 2"] },
+    { "name": "a body of whitespace only", "id": 9, "title": [""], "body": ["\t\n \r\n"], "ref": ["#9"] },
+    { "name": "a title's inner newline is kept", "id": 7, "title": ["one\ntwo"], "body": [""], "ref": ["one\ntwo"] },
+    { "name": "U+00A0 around a title", "id": 7, "title": ["\u00a0Fix\u00a0"], "body": [""], "ref": ["Fix"] },
+    { "name": "U+00A0 inside a body", "id": 7, "title": [""], "body": ["a\u00a0\u00a0b"], "ref": ["a b"] },
+    { "name": "U+0085 around a title", "id": 7, "title": ["\u0085Fix\u0085"], "body": [""], "ref": ["Fix"] },
+    { "name": "U+0085 inside a body", "id": 7, "title": [""], "body": ["a\u0085b"], "ref": ["a b"] },
+    { "name": "U+FEFF around a title", "id": 7, "title": ["\ufeffFix\ufeff"], "body": [""], "ref": ["\ufeffFix\ufeff"] },
+    { "name": "U+FEFF inside a body", "id": 7, "title": [""], "body": ["a\ufeffb"], "ref": ["a\ufeffb"] },
+    { "name": "a body of exactly 40 chars", "id": 7, "title": [""], "body": [["x", 40]], "ref": [["x", 40]] },
+    { "name": "a body of 41 chars", "id": 7, "title": [""], "body": [["x", 41]], "ref": [["x", 40], "…"] },
+    { "name": "an astral char at the body's cut", "id": 7, "title": [""], "body": [["x", 39], ["😀", 2]], "ref": [["x", 39], "😀…"] },
+    { "name": "a space at the body's cut", "id": 7, "title": [""], "body": [["x", 39], " ", ["y", 5]], "ref": [["x", 39], "…"] },
+    { "name": "a title of 999 chars", "id": 7, "title": [["t", 999]], "body": [""], "ref": [["t", 999]] },
+    { "name": "a title of exactly 1,000 chars", "id": 7, "title": [["t", 1000]], "body": [""], "ref": [["t", 1000]] },
+    { "name": "a title of 1,001 chars", "id": 7, "title": [["t", 1001]], "body": [""], "ref": [["t", 1000], "…"] },
+    { "name": "an astral char at the title's cut", "id": 7, "title": [["t", 999], ["😀", 2]], "body": [""], "ref": [["t", 999], "😀…"] },
+    { "name": "a space at the title's cut", "id": 7, "title": [["t", 999], " ", ["u", 5]], "body": [""], "ref": [["t", 999], "…"] },
+    { "name": "a long title", "id": 7, "title": [["标题", 1500]], "body": [""], "ref": [["标题", 500], "…"] }
+  ]
+}

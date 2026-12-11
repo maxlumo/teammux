@@ -586,6 +586,7 @@ test('the sidebar consumes ONE bulk counts read and reacts to local writes at on
     'boardCounts joins the Promise.all batch, fail-soft');
   assert.equal([...source.matchAll(/boardList\(/g)].length, 1,
     'exactly ONE boardList call site — the current board\'s own load(), no sidebar walk');
+  assert.match(source, /await boardList\(s\);/u, 'the Board page reads the FULL board, with no view: bodies, notes, assignees (#269)');
   // The sidebar list is DERIVED through the pure filter: only boards with
   // issues render (total>0), and a local counts change re-filters without
   // waiting for any poll.

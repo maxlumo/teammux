@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { createBackendCatalog } from '../core/agents.ts';
 import { boardStatusColor } from './hub.ts';
 import { draftOf, draftDirty, draftValid, draftPatch, isSubmitChord, rebaseDraft, issueRef, ISSUE_REF_CHARS, chipCols, assigneeView, countColor } from './board.ts';
@@ -131,6 +132,32 @@ test('issueRef: one fallback names every titleless issue (board #31)', () => {
   // Legacy all-empty → the id; missing fields never throw.
   assert.equal(issueRef({ id: 7, title: '', body: '   ' }), '#7');
   assert.equal(issueRef(null), '#0');
+});
+
+// Board #269 (ruling 269-2 (a), 269-3): the ONE table both twins run (its Rust row is board.rs's
+// issue_ref_answers_the_shared_table_of_awkward_inputs), so an issue wears one name whichever side names it.
+test('issueRef answers the shared table of awkward inputs', () => {
+  const table = JSON.parse(readFileSync(new URL('../../../src-tauri/src/projects/issue-ref-cases.json', import.meta.url), 'utf8'));
+  const text = (parts: (string | [string, number])[]) => parts.map((p) => (typeof p === 'string' ? p : p[0].repeat(p[1]))).join('');
+  const wrong = table.cases.flatMap((c: { name: string; id: number; title: never; body: never; ref: never }) => {
+    const got = issueRef({ id: c.id, title: text(c.title), body: text(c.body) });
+    const said = [...got].length > 60 ? `${[...got].length} chars ending ${JSON.stringify([...got].slice(-3).join(''))}` : JSON.stringify(got);
+    return got === text(c.ref) ? [] : [`${c.name}: got ${said}`];
+  });
+  assert.deepEqual(wrong, []);
+});
+
+// Ruling 269-4: the app reads whitespace as the gateway does, by the Unicode property White_Space, at every
+// place issueRef trims or splits (its title, its body, the cut's end); JavaScript's own set is not used there.
+test('issueRef and its cut read whitespace by the White_Space property only (source)', () => {
+  const source = readFileSync(new URL('./board.ts', import.meta.url), 'utf8');
+  const body = (name: string) => source.slice(source.indexOf(`function ${name}(`), source.indexOf('\n}\n', source.indexOf(`function ${name}(`)));
+  for (const name of ['issueRef', 'cutChars']) {
+    const fn = body(name);
+    assert.ok(fn.length > 40, `${name} is found`);
+    assert.doesNotMatch(fn, /\.trim(Start|End)?\(|\\s/u, `${name} trims or splits by JavaScript's set`);
+  }
+  assert.match(source, /const WS_EDGES = \/\^\\p\{White_Space\}\+\|\\p\{White_Space\}\+\$\/gu;/u);
 });
 
 // ── Sidebar counts (board #39) ──────────────────────────────────────────────

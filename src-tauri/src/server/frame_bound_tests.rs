@@ -152,7 +152,7 @@ const OVER: &[(&str, &str)] = &[
     ("fs_list", "every entry of a directory; no count cap"),
     ("skills_read", "a skill's file whole; no cap"),
     ("skills_file", "a skill's file whole; no cap"),
-    ("hub_board_list", "every issue of a project with its body; no cap"),
+    ("hub_board_list", "its full form: every issue of a project with its body, no cap (the Board page, tmm); its view 'refs' (#269, the chat page) is paged within 127,000 B a result"),
     ("hub_board_get", "one issue with every note; no cap on the notes"),
     ("hub_log", "a page of up to 1000 messages (the app asks 100: 42-92 KB measured on #264); bodies not capped"),
     ("hub_search", "a page of hits or files; its page is not counted in bytes"),
@@ -306,4 +306,111 @@ fn a_slow_answer_to_a_method_of_any_other_shape_is_logged_as_other() {
         slow_line(&format!("m{i}"), Duration::from_secs(2), None, None, t0, &mut last);
         assert!(last.len() <= SLOW_LABELS);
     }
+}
+
+// ── The chat page's light list (board #269, rulings 269-1 to 269-3) ─────────────────────────────────────────────
+
+/// The answer's frame on each road, in bytes: the plain text, the token road's AES-GCM, the device road's Noise.
+fn roads(r: &Response) -> [usize; 3] {
+    let plain = serde_json::to_string(r).unwrap();
+    let payload = super::wire::encode_wire_payload(&plain);
+    let (mut noise_tx, _) = super::noise_tests::halves();
+    [plain.len(), super::wire::SendHalf::aes(&[7u8; 32]).encrypt(&payload).len(), noise_tx.encrypt(&payload).len()]
+}
+/// #265's figure for what may stand ahead of a small answer (ruling 265-4): 128,000 B on the wire.
+const LIGHT_FRAME: usize = 128_000;
+
+fn board_list(params: serde_json::Value) -> Response {
+    super::hub_rpc::handle_hub_request(&req("hub_board_list", params), None)
+}
+
+/// Every page of a board's light list, asked as the app asks: from the start, then `after` each `next`.
+fn light_pages(session: &str, mut between: impl FnMut(usize)) -> Vec<Response> {
+    let mut pages = Vec::new();
+    let mut after = None::<serde_json::Value>;
+    loop {
+        let r = board_list(json!({ "session": session, "view": "refs", "after": after }));
+        let next = r.result.as_ref().unwrap_or_else(|| panic!("{:?}", r.error.as_ref().map(|e| &e.message)))["next"].clone();
+        pages.push(r);
+        if next.is_null() { return pages; }
+        between(pages.len());
+        after = Some(next);
+    }
+}
+fn listed(pages: &[Response]) -> Vec<(i64, String, String)> {
+    pages.iter().flat_map(|r| r.result.as_ref().unwrap()["issues"].as_array().unwrap().clone()).map(|i| {
+        assert_eq!(i.as_object().unwrap().len(), 3, "id, ref and status only: {i}");
+        (i["id"].as_i64().unwrap(), i["ref"].as_str().unwrap().to_string(), i["status"].as_str().unwrap().to_string())
+    }).collect()
+}
+
+#[test]
+fn the_light_list_names_each_issue_by_its_ref_and_status_and_the_full_answer_is_unchanged() {
+    crate::projects::tests::use_test_store();
+    let s = format!("refs-shape-{}", uuid::Uuid::new_v4());
+    let titled = crate::projects::board_save(&s, None, Some("  Fix login  "), Some("a body the list does not carry"), None, None, "human").unwrap();
+    let titleless = crate::projects::board_save(&s, None, None, Some("the flow\n  breaks"), Some("doing"), None, "human").unwrap();
+    let done = crate::projects::board_save(&s, None, Some("shipped"), None, Some("done"), None, "human").unwrap();
+    let pages = light_pages(&s, |_| panic!("three issues are one page"));
+    assert_eq!(pages[0].result.as_ref().unwrap().as_object().unwrap().keys().collect::<Vec<_>>(), ["issues"], "no next at the end, no statuses or labels");
+    assert_eq!(listed(&pages), [
+        (titled, "Fix login".to_string(), "todo".to_string()),
+        (titleless, "the flow breaks".to_string(), "doing".to_string()),
+        (done, "shipped".to_string(), "done".to_string()),
+    ]);
+    // Without a view: today's answer, the Board page's and tmm's (bodies, statuses, labels).
+    let full = board_list(json!({ "session": s })).result.unwrap();
+    assert_eq!(full.as_object().unwrap().keys().map(String::as_str).collect::<std::collections::BTreeSet<_>>(), ["issues", "labels", "statuses"].into());
+    assert_eq!(full["issues"].as_array().unwrap().len(), 3);
+    assert!(full["issues"].as_array().unwrap().iter().any(|i| i["body"] == "a body the list does not carry"));
+    // Refused at the door, by name.
+    let refused = |p: serde_json::Value| board_list(p).error.map(|e| e.message).unwrap_or_default();
+    assert_eq!(refused(json!({ "session": s, "view": "bodies" })), "view must be 'refs' — got \"bodies\"");
+    assert_eq!(refused(json!({ "session": s, "after": 3 })), "after is a cursor of view 'refs'");
+    assert_eq!(refused(json!({ "session": s, "view": "refs", "after": -1 })), "after must be an issue number — got -1");
+}
+
+#[test]
+fn a_board_of_a_thousand_longest_refs_answers_in_frames_within_the_figure_and_lists_every_issue_once() {
+    crate::projects::tests::use_test_store();
+    let s = format!("refs-pages-{}", uuid::Uuid::new_v4());
+    // The longest ref there is: a title over the cut, of a char JSON writes as six bytes (`\u0001`).
+    let longest = "\u{1}".repeat(crate::projects::ISSUE_TITLE_CHARS + 5);
+    let cut = format!("{}…", "\u{1}".repeat(crate::projects::ISSUE_TITLE_CHARS));
+    let mut want = Vec::new();
+    for n in 0..1000 {
+        let status = ["todo", "doing", "review", "done"][n % 4];
+        let id = crate::projects::board_save(&s, None, Some(&longest), None, Some(status), None, "human").unwrap();
+        want.push((id, cut.clone(), status.to_string()));
+    }
+    // The board changes between pages: an issue of a later page is deleted, one is filed, one moves to done.
+    let (gone, moved) = (want[900].0, want[950].0);
+    let mut filed = None;
+    let pages = light_pages(&s, |n| if n == 1 {
+        crate::projects::board_delete(&s, gone).unwrap();
+        crate::projects::board_save(&s, Some(moved), None, None, Some("done"), None, "human").unwrap();
+        filed = Some(crate::projects::board_save(&s, None, Some("filed meanwhile"), None, None, None, "human").unwrap());
+    });
+    for (i, r) in pages.iter().enumerate() {
+        let [plain, aes, noise] = roads(r);
+        assert!(plain.max(aes).max(noise) <= LIGHT_FRAME, "page {i}: plain {plain} B, aes {aes} B, noise {noise} B, over {LIGHT_FRAME}");
+    }
+    want.retain(|w| w.0 != gone);
+    want.iter_mut().filter(|w| w.0 == moved).for_each(|w| w.2 = "done".into());
+    want.push((filed.unwrap(), "filed meanwhile".into(), "todo".into()));
+    let got = listed(&pages);
+    assert_eq!(got.len(), want.len(), "every issue once: {} pages", pages.len());
+    assert!(got == want, "the list the chat page ends with is the board's, in number order");
+    assert!(pages.len() > 2, "pieced: {} pages", pages.len());
+    eprintln!("[frame-bound] 1000 longest refs: {} pages, the largest plain {} B", pages.len(), pages.iter().map(|r| roads(r)[0]).max().unwrap());
+}
+
+#[test]
+fn one_issue_with_a_title_of_200000_chars_answers_in_one_frame_within_the_figure() {
+    crate::projects::tests::use_test_store();
+    let s = format!("refs-one-{}", uuid::Uuid::new_v4());
+    let id = crate::projects::board_save(&s, None, Some(&"标".repeat(200_000)), None, None, None, "human").unwrap();
+    let pages = light_pages(&s, |_| panic!("one issue is one page"));
+    assert!(roads(&pages[0]).into_iter().all(|n| n <= LIGHT_FRAME), "{:?}", roads(&pages[0]));
+    assert_eq!(listed(&pages), [(id, format!("{}…", "标".repeat(crate::projects::ISSUE_TITLE_CHARS)), "todo".to_string())]);
 }

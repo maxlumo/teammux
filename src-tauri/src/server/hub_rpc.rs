@@ -554,7 +554,7 @@ fn dispatch_hub(req: &Request, notifications: Option<&crate::agent_notifications
         // Both carry the project's labels (board #20): an assignee, an
         // opener and a note's author are stored as physical names and shown
         // by the reader through `Names`.
-        "hub_board_list" => Ok(with_labels(session, crate::projects::board_list(session).map_err(RpcError::InvalidParams)?)),
+        "hub_board_list" => crate::projects::board_list_answer(session, p, |v| with_labels(session, v)).map_err(RpcError::InvalidParams),
         "hub_board_get" => {
             let Some(issue_id) = p.get("id").and_then(|v| v.as_i64()) else {
                 return Err(RpcError::InvalidParams("id required".into()));
