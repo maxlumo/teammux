@@ -41,6 +41,14 @@ mod agent_settings;
 /// `hub_post`, the one door a message takes into a room (moved here as it was, board #257).
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod post;
+/// The routed delivery of a stored message and its offline report (moved here as it was, board #261).
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod routed;
+/// A post's message and its held deliveries, one transaction (board #261).
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod posted;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+use routed::{deliver_routed_with, deliver_stored, offline_report, Routed};
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use brief::{board_assign_brief, board_assign_pointer};
 use brief::BRIEF_KIND;
@@ -1965,17 +1973,6 @@ fn board_dispatch(name: &str, managed: bool, post: impl FnOnce() -> Result<serde
 pub(crate) const MAX_SEARCH_TERMS: usize = 32;
 const MAX_SEARCH_BYTES: usize = 4096;
 
-/// The ONE carrier of a posted line to its readers: store it, route it to the
-/// names it `@mention`s and type it into their panes (`deliver_mentions`).
-/// `hub_post` and an assignment's hand-off (board #377) both come through
-/// here, so a hand-off is delivered exactly as a person's message is. The
-/// answer is the stored row, with `offline` (#347) when a mention reached no
-/// pane.
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn post_and_deliver(session: &str, room: &str, from: &str, body: &str, detached: bool) -> Result<serde_json::Value, String> {
-    post_and_deliver_found(session, room, from, body, detached).map(|(msg, _found)| msg)
-}
-
 /// Board #120 (note 57): store a hand-off's brief and its fact together, then publish the
 /// row to the room's readers. The composer is `brief.rs`'s, run inside the store call.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -2006,7 +2003,8 @@ fn deliver_issued(session: &str, room: &str, from: &str, mut msg: serde_json::Va
     msg
 }
 
-/// `post_and_deliver`, also returning the names a live managed pane was FOUND
+/// Store a line, route it to the names it `@mention`s and deliver it (`deliver_stored`), also returning the names a
+/// live managed pane was FOUND
 /// for — the line was handed to the one delivery path for each (board #507
 /// review P1-D). Kept out of `hub_post`'s answer, whose shape is a contract;
 /// `board note --notify` reports it as what it ATTEMPTED.
@@ -2025,7 +2023,7 @@ pub(super) fn post_and_deliver_routed(session: &str, room: &str, from: &str, bod
 
     let recipients = to.clone().unwrap_or_else(|| addressed(session, body));
     let msg = rooms::post_routed(room, from, body, &recipients)?;
-    Ok(post::deliver_stored(session, room, from, body, detached, to, msg))
+    Ok(deliver_stored(session, room, from, body, detached, to, msg))
 }
 
 /// Pure half of the assignee notification (owner, 2026-08-30): given the
@@ -2689,215 +2687,6 @@ pub(super) struct Recipient<'a> {
 pub(super) fn deliver_to(session: &str, from: &str, body: &str, room: &str, before_seq: Option<i64>, msg_id: &str, to: Recipient<'_>) -> (Vec<String>, Vec<(String, &'static str)>) {
     let names = crate::projects::names::names(session);
     deliver_routed_with(Routed { session, from, body, room, before_seq, msg_id, to_sender: false, names, to: vec![to.name.to_string()], home: Some(to.home.to_string()) }, crate::tmux::list_panes)
-}
-
-/// One delivery as the routed path takes it: what is said, by whom, in which
-/// session and room, after which room message (the team-context edge), and
-/// to whom. `to` is read from the body by `deliver_mentions`, given by
-/// `deliver_to`.
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-struct Routed<'a> {
-    session: &'a str,
-    from: &'a str,
-    body: &'a str,
-    room: &'a str,
-    before_seq: Option<i64>,
-    msg_id: &'a str,
-    /// A fired wake or a detached post may reach its own sender (#285).
-    to_sender: bool,
-    names: crate::address::Names,
-    to: Vec<String>,
-    /// The recipients' lifetime when the caller resolved it (board #116).
-    home: Option<String>,
-}
-
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn deliver_routed_with(
-    r: Routed<'_>,
-    list_panes: impl FnOnce(&str) -> Result<Vec<crate::tmux::TmuxPane>, String>,
-) -> (Vec<String>, Vec<(String, &'static str)>) {
-    use crate::projects::agents;
-    let Routed { session, from, body, room, before_seq, msg_id, to_sender, names, to: mentions, home: given_home } = r;
-
-    if mentions.is_empty() {
-        return (Vec::new(), Vec::new());
-    }
-    // A failed project read (board #118) is a tmux that could not be asked: every
-    // mention `unchecked`, nothing typed.
-    let ws = match crate::projects::project_for_session(session) {
-        Ok(project) => project.map(|p| p.path),
-        Err(_) => return (Vec::new(), offline_report(session, room, from, &mentions, &[], None, false)),
-    };
-    // A session we cannot list is a session that typed NOTHING, so every
-    // mention is unreachable and the sender must still hear it (board #347
-    // review P1-B: the whole session being stopped was the one case that
-    // stayed silent). `offline_report` runs with no panes and no deliveries.
-    let panes = match list_panes(session) {
-        Ok(panes) => panes,
-        // Two different facts (review P1-A, 02:30): tmux SAYS the session is
-        // not there — then every declared name is honestly `stopped` — or
-        // tmux could not be asked at all, and then we cannot call anyone
-        // stopped, only `unchecked`.
-        Err(e) => {
-            let checked = crate::tmux::session_confirmed_absent(&e);
-            return (Vec::new(), offline_report(session, room, from, &mentions, &[], ws.as_deref(), checked));
-        }
-    };
-    let managed_names: Vec<String> = panes
-        .iter()
-        .filter(|pane| crate::projects::is_managed_in(ws.as_deref(), &pane.window_name))
-        .map(|pane| pane.window_name.clone())
-        .collect::<std::collections::HashSet<_>>()
-        .into_iter()
-        .collect();
-    let needs_context = panes.iter().any(|pane| {
-        mentions.iter().any(|name| name == &pane.window_name || name == "all")
-            && crate::projects::team_of(ws.as_deref(), &pane.window_name).is_some()
-    });
-    let (history, history_clipped) = if needs_context {
-        let page = crate::projects::rooms::history_page(room, before_seq, TEAM_CONTEXT_HISTORY_LIMIT);
-        let hidden: std::collections::HashSet<String> =
-            crate::projects::archived_ids(room).into_iter().collect();
-        let messages: Vec<serde_json::Value> = page
-            .get("messages")
-            .and_then(|v| v.as_array())
-            .cloned()
-            .unwrap_or_default();
-        (
-            route_chat_history_hiding(&messages, &managed_names, &hidden),
-            page.get("has_more").and_then(|v| v.as_bool()).unwrap_or(false),
-        )
-    } else {
-        (Vec::new(), false)
-    };
-    let mut seen = std::collections::HashSet::new();
-    // Who was FOUND: a live managed pane that a mention matched. Whether the
-    // one delivery path then typed the line, held it for a busy queue-mode
-    // agent (#257) or had it refused by the pane (copy mode, #250) is
-    // `deliver`'s to say — the last has its own `undelivered` warn — so none
-    // of the three makes a found agent "offline". Deriving offline from "not
-    // accepted" reported a live agent whose pane merely refused as `stopped`
-    // (review P1-A, 02:30).
-    let mut found: Vec<String> = Vec::new();
-    let mut refused: Vec<(String, &'static str)> = Vec::new();
-    for p in &panes {
-        if !seen.insert(p.window) || !p.active {
-            continue;
-        }
-        let is_agent = agents::detect_pane(ws.as_deref(), p).is_some();
-        // The sender is skipped: a line is never typed back into the pane
-        // that sent it. A fired wake is the one exception (`to_sender`,
-        // board #275): an agent that scheduled "@me later" must be woken;
-        // so is a post the CLI found detached from the sender's turn (#285).
-        if !is_agent || (p.window_name == from && !to_sender) {
-            continue;
-        }
-        // MANAGED windows only. `@all` would otherwise type into a kiro the user
-        // started by hand in this directory — the app does not own that session,
-        // and injecting a chat line into it is not ours to do. Same gate as
-        // hub_agents' participant list and the stop-hook auto-post.
-        if !crate::projects::is_managed_in(ws.as_deref(), &p.window_name) {
-            continue;
-        }
-        let matched = mentions.iter().any(|m| m == &p.window_name || m == "all");
-        if !matched {
-            continue;
-        }
-        let target = format!("{}:{}.{}", session, p.window, p.pane);
-        // The stamp is for the agent, not for us: a CLI reads this line inside a
-        // conversation that may have been idle for hours, and "when was this
-        // said" is context it otherwise has no way to recover — its own clock
-        // only tells it `now`. Local wall time, minute precision; seconds would
-        // be noise in a chat line.
-        let context = crate::projects::team_of(ws.as_deref(), &p.window_name)
-            .and_then(|_| team_context(&history, &p.window_name, history_clipped, &names));
-        // What is TYPED shows current labels (board #20): the sender and the
-        // body's addresses. The stored row keeps what was said.
-        let line = delivered_chat_line(names.shown(from), &names.show_body(body), context.as_deref());
-        // The one delivery path (board #257): typed now, or — for a busy
-        // queue-mode agent — held and typed combined at its turn's end. The
-        // context is computed HERE, at the line's own moment, so held lines'
-        // deltas abut instead of overlapping. Typed is not confirmed: the
-        // agent's userPromptSubmit echo settles it, and a pane that refused
-        // it (#250, copy mode) is said in the feed.
-        found.push(p.window_name.clone());
-        // The recipient's LIFETIME as resolved here (board #116): the line is
-        // typed, or held, for this agent only, never for a same-name agent
-        // created before the keys. A composer line is addressed to a NAME, so
-        // it is bound to whoever holds the name as it is resolved here; a
-        // lifetime that cannot be read refuses it, said (#116 F1).
-        match crate::projects::delivery::bind_lifetime(session, &p.window_name, given_home.as_deref()) {
-            Ok(home) => {
-                crate::projects::delivery::deliver_for(session, &p.window_name, &target, &line.text, line.ask_at, msg_id, home.as_deref());
-            }
-            Err(why) => {
-                crate::projects::telemetry::record_undelivered(session, &p.window_name, &crate::address::shown(&line.text, line.ask_at), why.reason());
-                refused.push((p.window_name.clone(), why.word()));
-            }
-        }
-    }
-    // A mention that matched no live managed agent is SAID (board #347,
-    // owner: "当这个 agent 不在会话，或者停止什么的时候要返回一个 warning，提示
-    // agent 不在线"). It used to be dropped in silence, which reads exactly
-    // like a delivery that landed — the sender waits for an answer that
-    // cannot come. `offline_report` writes the record and tells the sender's
-    // pane; `tmm send` prints the same words on stderr from the list this
-    // returns. The `declared` half inside it — which of these names this
-    // project HAS a managed home for — is what separates a stopped teammate
-    // from a name that was never here.
-    let mut offline = offline_report(session, room, from, &mentions, &found, ws.as_deref(), true);
-    // A found agent whose bind refused the line (#116) is answered with its
-    // own word, `gone` or `unchecked`: it was not typed or held.
-    offline.extend(refused);
-    (found, offline)
-}
-
-/// Say which mentions matched no live managed agent, and return them for the
-/// caller's own answer (board #347). Two channels, because they reach
-/// different readers: one room line per name — the record, which the feed
-/// and `tmm log` show — and ONE line typed into the SENDER's pane, which is
-/// the only thing that reaches an agent sender (the team context drops every
-/// `[tmm]` row and a Team agent's delta excludes its own messages: review
-/// P1-A). A human or a UI sender has no pane, and `deliver_chat_line` is
-/// quiet about that; a sender pane that refuses the notice gets the ordinary
-/// `undelivered` warn and nothing is retried.
-///
-/// `checked` is whether tmux could answer at all. When it could not, no
-/// name is called stopped: `declared` is withheld and every name reads
-/// `unchecked`.
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn offline_report(
-    session: &str, room: &str, from: &str, mentions: &[String], found: &[String],
-    ws: Option<&str>, checked: bool,
-) -> Vec<(String, &'static str)> {
-    let declared: Vec<String> = mentions
-        .iter()
-        .filter(|name| crate::projects::is_managed_in(ws, name))
-        .cloned()
-        .collect();
-    let offline = crate::projects::delivery::offline_mentions(
-        mentions, found, checked.then_some(declared.as_slice()), from,
-    );
-    if offline.is_empty() {
-        return Vec::new();
-    }
-    for (name, why) in &offline {
-        // Posted under the SENDER's name with no recipients, which is what
-        // the feed's `offline` row reads. Addressing it to the sender looked
-        // like the way to reach them and is the way to hide it: `team_context`
-        // takes the newest row whose `to` holds the target as that target's
-        // delivery cursor, so the delta would start AFTER the warning (and
-        // would drop a row whose `from` is the target anyway). The sender's
-        // pane gets its own copy below instead.
-        let _ = crate::projects::rooms::post(
-            room,
-            from,
-            &crate::projects::delivery::offline_line(name, why, from),
-        );
-    }
-    let notice = crate::projects::delivery::offline_notice(&offline, &stamp_now());
-    crate::projects::deliver_chat_line(session, from, &notice);
-    offline.into_iter().map(|(name, why)| (name.to_string(), why)).collect()
 }
 
 /// The soonest pending wake addressed to `name` (an `@name` or `@all` in
@@ -4994,8 +4783,9 @@ mod tests {
         assert!(crate::tmux::run_tmux(&["copy-mode", "-t", &target]).is_ok());
         let refused = post("@dev are you there");
         assert_eq!(offline_of(&refused), serde_json::json!([]), "a found agent is not offline: {refused}");
+        // Board #261 (ruling 261-3 (C)): a message line is the queue's on a refusal: held, its warn once.
         assert!(
-            warns().iter().any(|w| w.starts_with("undelivered (pane is in copy mode)")),
+            warns().iter().any(|w| w.starts_with("held (pane in copy mode)")),
             "the refusal keeps ITS OWN warn: {:?}", warns()
         );
         assert!(
@@ -5812,11 +5602,13 @@ while True:
 
     /// Board #250 (orchestrator 17:00/17:21), through hub_post: a message to
     /// an agent whose pane is in copy-mode is refused, not typed — the mode
-    /// stays, no pending row is written, and ONE plain warn names the window,
-    /// the reason and the line at once, with no delivery reference. The other recipient of the same message is
-    /// delivered as usual.
+    /// stays. Board #261 (ruling 261-3 (C): a person scrolling an agent's
+    /// terminal must not cost it a message): the line is HELD, its row is no
+    /// pending promise, ONE warn on its window says so with the reason, and
+    /// it is typed once when the mode clears. The other recipient of the same
+    /// message is delivered as usual.
     #[test]
-    fn a_mention_to_a_pane_in_copy_mode_warns_at_once_and_owes_nothing() {
+    fn a_mention_to_a_pane_in_copy_mode_is_held_said_once_and_typed_when_it_clears() {
         let scope = crate::tmux::test_support::GlobalSocket::hold();
         let server = crate::tmux::test_support::PrivateTmux::start(&scope, "hub-a_mention_to_a");
         crate::projects::tests::use_test_store();
@@ -5850,6 +5642,11 @@ while True:
         );
         assert!(r.error.is_none(), "{:?}", r.error.map(|e| e.message));
         let msg_id = r.result.as_ref().and_then(|m| m.get("id")).and_then(|v| v.as_str()).unwrap().to_string();
+        // Six more triggers while the mode stays (a feed read is one, every 0.5 s): the warning is said ONCE
+        // (validator's control on 03d8a6b1, #261 note 27: a refusal before any key keeps the row's mark).
+        for _ in 0..6 {
+            crate::projects::delivery::flush(&session, "lead");
+        }
         let still = crate::tmux::pane_in_mode(&lead).unwrap(); // hub_post typed, refused and recorded before it returned
         let owed = crate::projects::telemetry::owed_message_ids(&session);
         let warns: Vec<_> = crate::projects::telemetry::recent_events(&session, 0).into_iter().filter(|e| e.kind == "warn").collect();
@@ -5863,12 +5660,17 @@ while True:
         assert_eq!(owed, vec![msg_id.clone()], "only solo's line is owed; lead's refused line is no pending row");
         assert_eq!(warns.len(), 1, "{warns:?}");
         assert_eq!(warns[0].window, "lead");
-        assert!(warns[0].text.starts_with("undelivered (pane is in copy mode): "), "{}", warns[0].text);
-        assert!(warns[0].text.contains("@lead @solo read this"), "the note carries the line: {}", warns[0].text);
-        // No row, so no reference: `deliveries` names real rows only (#249),
-        // and the wire form has no `deliveries` key at all.
-        assert!(warns[0].deliveries.is_empty(), "{:?}", warns[0].deliveries);
-        assert!(serde_json::to_value(&warns[0]).unwrap().get("deliveries").is_none());
+        assert_eq!(warns[0].text, "held (pane in copy mode): 1 line will be typed when it clears");
+        let held = crate::projects::telemetry::held_rows(&session, "lead");
+        assert_eq!(held.len(), 1, "lead's line is held: {held:?}");
+        assert!(held[0].line.contains("@lead @solo read this") && held[0].msg_id == msg_id, "{:?}", held[0]);
+        // The mode is gone: the next trigger (a feed read's flush) types it once, and a second types nothing.
+        crate::projects::delivery::flush(&session, "lead");
+        crate::projects::delivery::flush(&session, "lead");
+        crate::test_wait::fenced(&lead);
+        let lead_text = crate::tmux::capture_pane_plain(&lead, Some(0)).unwrap_or_default();
+        assert_eq!(lead_text.matches("read this").count(), 2, "typed once (cat echoes it): {lead_text:?}");
+        assert!(crate::projects::telemetry::held_rows(&session, "lead").is_empty());
     }
 
     /// Board #422 round 3 (R4): a /command is the one typer outside
@@ -7713,6 +7515,12 @@ while True:
         }.write(&lead_home).unwrap();
         crate::tmux::new_named_window(&session, "lead", &ws.to_string_lossy()).unwrap();
         crate::tmux::send_command(&format!("{session}:lead"), "stty -echo; exec cat").unwrap();
+        // The sender's pane must be its CLI before the kill (board #261): a pane still at its shell holds the notice
+        // by #77's exited guard ("held (the agent is not running …)"), and nothing in this row flushes it. Under load
+        // the shell reads the line late; measured on main 6d4ac943 with the pane left at its shell: held, red.
+        let lead_command = || crate::tmux::pane_format(&format!("{session}:lead"), "#{pane_current_command}");
+        let runs_cat = || lead_command().as_deref() == Some("cat");
+        crate::test_wait::until_saying("the sender's pane runs cat", std::time::Duration::from_millis(10000), runs_cat, || format!("{:?}", lead_command()));
         let lead_screen = || crate::tmux::capture_pane_plain(&format!("{session}:lead"), Some(200)).unwrap_or_default();
         let notices = || lead_screen().matches("may be lost").count();
         assert!(crate::projects::telemetry::pending_receipts(&session, "dev").is_empty(), "a steered line has no row (#276)");
@@ -9169,6 +8977,13 @@ mod restart_tests;
 /// Board #219: a held line is delivered once, or its sender is told.
 #[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
 mod held_stop_tests;
+/// Board #261: a posted message and its deliveries are recorded together; the roads that are not yet.
+#[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
+mod posted_tests;
+#[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
+mod roads_pin_tests;
+#[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
+mod stop_rig_tests;
 
 /// Board #118: a failed project read is an error at the door and inside every method.
 #[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]

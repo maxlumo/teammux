@@ -150,26 +150,6 @@ pub(super) fn key_guard(bound: Option<crate::tmux::WriteGuard>, target: &str) ->
     }
 }
 
-/// `type_text` under an observation already taken (a steer flush's).
-#[cfg(not(test))]
-pub(super) fn type_observed(session: &str, window: &str, observed: &Observed, text: &str) -> Result<(), String> {
-    super::write_observed(session, window, observed, &super::typed_form(session, window, text))
-}
-
-/// `type_observed` behind the tests' typing seam.
-#[cfg(test)]
-pub(super) fn type_observed(session: &str, window: &str, observed: &Observed, text: &str) -> Result<(), String> {
-    let text = &super::typed_form(session, window, text);
-    if super::TYPED.with(|t| t.borrow().is_none()) {
-        return super::write_observed(session, window, observed, text);
-    }
-    if let Some(e) = super::REFUSE.with(|r| r.borrow().clone()) {
-        return Err(e);
-    }
-    super::TYPED.with(|t| t.borrow_mut().as_mut().unwrap().push(text.to_string()));
-    Ok(())
-}
-
 /// What a write refused by the native guard of an ordinary window says: nothing
 /// was written into a pane other than the one observed, and the line is kept
 /// (`kept_at_write`), so the next bind or flush decides by its lifetime:
@@ -177,9 +157,12 @@ pub(super) fn type_observed(session: &str, window: &str, observed: &Observed, te
 /// once. A restored window's own refusal keeps its own words.
 pub(crate) const NOT_OBSERVED: &str = "held: the pane is not the one checked: ";
 
-pub(super) fn refused_natively(written: Result<(), String>, ordinary: bool) -> Result<(), String> {
+pub(super) fn refused_natively(written: Result<(), crate::tmux::WriteFailed>, ordinary: bool) -> Result<(), crate::tmux::WriteFailed> {
+    use crate::tmux::WriteFailed;
+    let changed = || format!("{NOT_OBSERVED}its server, pane or process changed since the check");
     match written {
-        Err(e) if ordinary && e == crate::tmux::BOUND_REFUSED => Err(format!("{NOT_OBSERVED}its server, pane or process changed since the check")),
+        Err(WriteFailed::Before(e)) if ordinary && e == crate::tmux::BOUND_REFUSED => Err(WriteFailed::Before(changed())),
+        Err(WriteFailed::Invoked(e)) if ordinary && e == crate::tmux::BOUND_REFUSED => Err(WriteFailed::Invoked(changed())),
         other => other,
     }
 }
@@ -493,7 +476,7 @@ mod tests {
             telemetry::record_held_for(&t.s, "dev", "[tmm chat 03:04] human: @dev LATE-116", 0, "", Some(&home)).unwrap();
             let id = telemetry::held_rows(&t.s, "dev")[0].id;
             if mode == "steer" {
-                // Overdue in a running steer turn: flushed by `flush_steered`.
+                // Overdue in a running steer turn: flushed by `flush_locked`'s steered branch.
                 sql(&format!("UPDATE deliveries SET ts = ts - {HOLD_MAX_SECS} WHERE id = {id}"));
             } else {
                 end(&t.s, "dev");
@@ -604,11 +587,15 @@ mod tests {
     }
 
     /// #117 F1 (validator-2's probe on the retired path): a HELD steer line,
-    /// flushed into a running steer turn (`flush_steered`, rows retired
-    /// before the keys, #276), whose write tmux refuses AFTER the retire, the
-    /// pane's process replaced inside the write before its text or between
-    /// its text and its Enter. The stated bound: one report, and never typed
-    /// again: not into the new process, not after the turn ends.
+    /// flushed into a running steer turn, whose write tmux refuses natively,
+    /// the pane's process replaced inside the write before its text or between
+    /// its text and its Enter. Board #261 (rulings 261-4, 261-5) changed what
+    /// each leaves, because the rows are no longer retired before the keys but
+    /// flipped to typed: refused at the TEXT, the guard proves nothing was
+    /// written, so the row is held again and typed once into the new process
+    /// at the next trigger; refused at the ENTER, the text was written, so it
+    /// is never typed again and the sweep reports it once. Never typed into
+    /// the old process's Enter, never twice into any process.
     #[test]
     fn a_held_steer_line_refused_after_its_retire_is_said_once_and_never_retyped() {
         let scope = crate::tmux::test_support::GlobalSocket::hold();
@@ -633,18 +620,23 @@ mod tests {
             crate::tmux::BEFORE_ENTER.with(|h| *h.borrow_mut() = None);
             let new = crate::tmux::pane_format(&format!("={}:dev", t.s), "#{pane_pid}").unwrap();
             assert_ne!(old, new, "{at}: a new process");
-            assert_eq!(held(&t.s, "dev"), 0, "{at}: retired before the keys (#276), not re-held");
+            assert_eq!(held(&t.s, "dev"), usize::from(at == "text"), "{at}: held again only when nothing was written (#261)");
             end(&t.s, "dev");
             flush(&t.s, "dev");
             byte_fenced(&format!("={}:dev", t.s), || fence_logged(&log, &new));
             let enters = |v: &[String]| v.iter().filter(|k| k.as_str() == "key:\\r").count();
             let (first, second) = (keys_of(&log, old.trim()), keys_of(&log, new.trim()));
-            eprintln!("[DEBUG-117] steer retired, refused at {at}: old process {} keys {} Enter, new process {} keys", first.len(), enters(&first), second.len());
+            eprintln!("[DEBUG-117] steer, refused at {at}: old process {} keys {} Enter, new process {} keys", first.len(), enters(&first), second.len());
             assert_eq!(enters(&first), 0, "{at}: the old process never got the Enter");
-            assert!(second.is_empty(), "{at}: the new process got nothing: {second:?}");
             let said: Vec<String> = warns(&t.s).into_iter().filter(|w| w.contains(&format!("RETIRED-{at}-117"))).collect();
-            assert_eq!(said.len(), 1, "{at}: said once: {said:?}");
-            assert!(said[0].starts_with("undelivered (the pane is not the one checked: "), "{at}: {said:?}");
+            assert!(said.is_empty(), "{at}: nothing said lost at the write: {said:?}");
+            if at == "text" {
+                assert_eq!(enters(&second), 1, "{at}: the new process got the line once: {second:?}");
+                assert_eq!(super::super::tests::pending(&t.s, "dev"), 1, "{at}: typed, owed its echo");
+            } else {
+                assert!(second.is_empty(), "{at}: the new process got nothing: {second:?}");
+                assert_eq!((held(&t.s, "dev"), super::super::tests::pending(&t.s, "dev")), (0, 1), "{at}: never held again; a typed row the sweep reports once (posted_tests)");
+            }
         }
     }
 

@@ -119,13 +119,29 @@ pub fn post_prior(room: &str, id: &str, digest: &str) -> Result<Option<Result<se
     }))
 }
 
-/// Board #257: `post_routed_as` under the CLIENT'S id with its request's `digest` (`Store::hub_append_requested`).
-/// `Ok(Ok((json, true)))` recorded now and broadcast; `Ok(Ok((json, false)))` the row an earlier post under that id
-/// recorded (not broadcast again); `Ok(Err(why))` refused.
-pub fn post_requested(room: &str, id: &str, from: &str, body: &str, to: &[String], digest: &str) -> Result<Result<(serde_json::Value, bool), String>, String> {
-    use super::store::post_requests::Requested;
+/// Board #261: a post with its held deliveries rows, in ONE transaction (`Store::hub_post_held`), under the
+/// CLIENT'S id and its request's `digest` when it named one (#257), else a new id. `lines` builds the rows inside the
+/// store step, from the stored row. `Ok(Ok((json, true)))` recorded now and broadcast; `Ok(Ok((json, false)))` the row
+/// an earlier post under that id recorded (not broadcast again, nothing held); `Ok(Err(why))` refused.
+#[allow(clippy::too_many_arguments)]
+pub fn post_held(
+    room: &str,
+    session: &str,
+    request: Option<(&str, &str)>,
+    from: &str,
+    body: &str,
+    to: &[String],
+    lines: impl FnOnce(&super::store::Store, &HubMsg) -> Vec<super::store::post_requests::HeldLine>,
+) -> Result<Result<(serde_json::Value, bool), String>, String> {
+    use super::store::post_requests::{NewPost, Requested};
     let to_json = serde_json::to_string(to).unwrap_or_else(|_| "[]".into());
-    Ok(match with_store(|s| s.hub_append_requested(room, id, now_ms(), from, &to_json, "msg", body, digest))? {
+    let made = uuid::Uuid::new_v4().to_string();
+    let (id, digest) = match request {
+        Some((id, digest)) => (id, Some(digest)),
+        None => (made.as_str(), None),
+    };
+    let post = NewPost { room, id, ts: now_ms(), sender: from, to_json: &to_json, body, digest, session, held_ts: now() };
+    Ok(match with_store(|s| s.hub_post_held(&post, lines))? {
         Requested::Recorded(m) => {
             let json = message_json(&m);
             let _ = channel().send(json.to_string());

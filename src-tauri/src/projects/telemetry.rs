@@ -1133,6 +1133,9 @@ pub fn end_row(session: &str, window: &str) -> Option<i64> { store().lock().unwr
 mod owed;
 #[path = "telemetry/gone.rs"]
 mod gone;
+#[path = "telemetry/hold.rs"]
+mod hold;
+pub use hold::*;
 pub use gone::retain_windows;
 pub(crate) use gone::forget_kept_dead;
 use gone::kept_dead;
@@ -1566,25 +1569,6 @@ pub fn forget_delivery(id: i64) {
     let _ = queue(|s| s.delete_delivery_id(id));
 }
 
-/// A line for a busy queue-mode agent (board #257): a row in the ONE
-/// deliveries table, persisted like every other, but not typed yet. It is
-/// invisible to the echo match and the sweep until `release_held` marks it
-/// typed at the turn's end.
-/// `Err` when the row could not be written: the caller must not report the
-/// line as queued (it falls back to typing it now, board #257 review).
-pub fn record_held(session: &str, window: &str, line: &str, ask_at: usize, msg_id: &str) -> Result<(), String> {
-    record_held_for(session, window, line, ask_at, msg_id, None)
-}
-
-/// `record_held` with the LIFETIME the line is for (board #116): the
-/// recipient's home id, which the flush compares before it types. `None`
-/// stores none, and the line is typed as before.
-pub fn record_held_for(session: &str, window: &str, line: &str, ask_at: usize, msg_id: &str, home: Option<&str>) -> Result<(), String> {
-    recovery_mark(session);
-    with_rec(session, window, |_| {});
-    queue(|s| s.insert_held(&super::store::NewHeld { session, window, line, ask_at, ts: now(), msg_id, home }))
-}
-
 /// A `/command` held for the window's next idle edge (board #45): a held
 /// row in the same queue as the lines (`record_held`), marked verbatim. Its
 /// id is returned for `tmm send --cancel`. `Err`: nothing is held, and the
@@ -1823,21 +1807,6 @@ pub(crate) fn backdate_deliveries_for_test(session: &str, secs: u64) {
     queue(|s| s.backdate_deliveries(session, now().saturating_sub(secs))).unwrap();
 }
 
-/// The rows are about to be typed: they become ordinary pending deliveries
-/// whose ack clock starts now. Called BEFORE the typing, like
-/// `record_delivery` is the record of a promise — an echo racing the end
-/// of `send_command` must already find them. All or nothing (one
-/// transaction); on `Err` nothing flipped and the caller must type nothing.
-pub fn release_held(ids: &[i64]) -> Result<(), String> {
-    queue(|s| s.set_deliveries_held(ids, false, now()))
-}
-
-/// The typing failed: the batch goes back to held, still owed. All or
-/// nothing, like the release.
-pub fn rehold(ids: &[i64]) -> Result<(), String> {
-    queue(|s| s.set_deliveries_held(ids, true, now()))
-}
-
 /// Held lines could not be typed at the turn's end (board #257 decision 2:
 /// the pane was in copy mode). They stay held and are retried at the next
 /// trigger; this reports it ONCE per row — the `warned` mark — so a person
@@ -1896,13 +1865,6 @@ pub fn record_steered(session: &str, window: &str, line: &str, msgs: &[&str], be
     with_rec(session, window, |_| {});
     let refs = msgs.iter().filter(|m| !m.is_empty()).map(|m| DeliveryRef { id: 0, msg: m.to_string(), behind }).collect();
     push_full(session, window, "steered", truncate_chars(line, 160), String::new(), String::new(), refs);
-}
-
-/// Retire held rows that will be steered into a running turn (#276): they
-/// owe no echo. ONE transaction, all or nothing, and only rows still held —
-/// the caller types nothing unless this succeeded.
-pub fn retire_held(ids: &[i64]) -> Result<(), String> {
-    queue(|s| s.delete_held_deliveries(ids))
 }
 
 /// What a kill of `window`'s CLI did with what was in flight (board #41).

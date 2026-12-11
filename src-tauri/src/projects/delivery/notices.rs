@@ -1,0 +1,75 @@
+//! The notices a team's members are typed when its roster changes at runtime (boards #382, #384), moved verbatim
+//! out of delivery.rs (board #261: a move-only commit, so that file does not grow).
+use super::NOTICE_SENDER;
+
+/// What a team's CURRENT members are told when an agent JOINS their team at
+/// runtime (board #382, reviewer P1-B on 56a3ad44). They are not
+/// re-materialized (their prompts keep the roster they were started with),
+/// and the room's `[tmm] spawned … — joined team` line never reaches them:
+/// `context_noise` drops every `[tmm]` row from the team context. So the
+/// join is TYPED to each of them, once, in the stamped RESULT shape the
+/// offline notice uses (`[tmm chat <stamp>] tmm: [reply] …`, see
+/// `offline_notice`): it asks nothing, so it opens no reply edge, and the
+/// agent's answer to it is not taken for an answer to anyone. Names the
+/// joiner, its backend, who started it, that the team's definition does not
+/// list it, and how to address it; its brief, if any, on one line.
+pub fn join_notice(joiner: &str, team: &str, backend: &str, by: &str, brief: &str, stamp: &str) -> String {
+    joined_notice(joiner, team, backend, "started", by, brief, stamp)
+}
+
+/// `join_notice` for an agent that was already running and was MOVED into
+/// the team (board #384): the same line, saying who moved it, not who
+/// started it (it may have been started long before, by someone else).
+pub fn moved_in_notice(joiner: &str, team: &str, backend: &str, by: &str, stamp: &str) -> String {
+    joined_notice(joiner, team, backend, "moved in", by, "", stamp)
+}
+
+fn joined_notice(joiner: &str, team: &str, backend: &str, how: &str, by: &str, brief: &str, stamp: &str) -> String {
+    let who = if by.trim().is_empty() { "human" } else { by.trim() };
+    // An agent whose backend is not known (a stopped one moved by the CLI has
+    // no pane to read) is "an agent", never "a  agent".
+    let what = if backend.trim().is_empty() { "an agent".to_string() } else { format!("a {} agent", backend.trim()) };
+    let mut line = format!(
+        "[tmm chat {stamp}] {NOTICE_SENDER}: [reply] @{joiner} joined your team {team}: {what} {how} by {who}; the team's definition does not list it (a team restart leaves it running). Address it with tmm send \"@{joiner} …\"."
+    );
+    let flat = brief.split_whitespace().collect::<Vec<_>>().join(" ");
+    if !flat.is_empty() {
+        let cut: String = flat.chars().take(120).collect();
+        let more = if flat.chars().count() > 120 { "…" } else { "" };
+        line += &format!(" Its brief: {cut}{more}");
+    }
+    line
+}
+
+/// What the MOVED agent is told when its runtime team changes (board #384,
+/// the Hub's drag / "Move to team" / `tmm agent team`): where it is now, who
+/// its teammates are (each with its role in the team's definition, if any),
+/// and, plainly, that its prompt changes at its next start, not now (its
+/// running CLI is neither rewritten nor restarted). The stamped result shape
+/// of `join_notice`: it asks nothing. `team` "" = it left `left` and is
+/// standalone; `mates` are (window, role).
+pub fn moved_notice(agent: &str, team: &str, left: &str, mates: &[(String, String)], stamp: &str) -> String {
+    let head = format!("[tmm chat {stamp}] {NOTICE_SENDER}: [reply]");
+    if team.is_empty() {
+        return format!(
+            "{head} @{agent}: you left team {left} and are standalone now. Your prompt still describes the team until your next start, when its team section is dropped."
+        );
+    }
+    let list = if mates.is_empty() {
+        "nobody else yet".to_string()
+    } else {
+        mates.iter().map(|(w, r)| {
+            let r = r.split_whitespace().collect::<Vec<_>>().join(" ");
+            if r.is_empty() { format!("@{w}") } else { format!("@{w} ({})", r.chars().take(60).collect::<String>()) }
+        }).collect::<Vec<_>>().join(", ")
+    };
+    format!(
+        "{head} @{agent}: you were moved into team {team} at runtime (its definition does not list you). Your teammates: {list}. Your prompt changes at your next start; until then this is how you know the team."
+    )
+}
+
+/// What a team's CURRENT members are told when an agent LEAVES their team at
+/// runtime (board #384): the counterpart of `join_notice`, same shape.
+pub fn left_notice(agent: &str, team: &str, stamp: &str) -> String {
+    format!("[tmm chat {stamp}] {NOTICE_SENDER}: [reply] @{agent} left your team {team}; it is no longer your teammate.")
+}

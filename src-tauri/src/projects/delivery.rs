@@ -28,11 +28,14 @@ pub use picker_hold::release as release_closed_pickers;
 mod when_idle;
 mod lifetime;
 mod undelivered;
+mod notices;
+pub use notices::{join_notice, left_notice, moved_in_notice, moved_notice};
 pub(crate) use undelivered::{retire as retire_undelivered, WINDOW_CLOSED};
 pub use lifetime::{bind_lifetime, forget_removed, Unbound, UNCHECKED};
 #[cfg(test)]
 pub(crate) use lifetime::BEFORE_BIND;
-use lifetime::{hold_bound, observe, type_observed, Observed, NOT_OBSERVED, REPLACED, REPLACED_REASON, UNCHECKED_LIFETIME};
+use crate::tmux::WriteFailed;
+use lifetime::{hold_bound, observe, Observed, NOT_OBSERVED, REPLACED, REPLACED_REASON, UNCHECKED_LIFETIME};
 #[cfg(test)]
 use lifetime::lifetime_matches;
 pub use when_idle::{accepted_line, cancel_command, check_command_effects, command_session_started, command_when_idle, reply_id, self_command, self_refusal, WhenIdle};
@@ -62,6 +65,27 @@ pub const HOLD_MAX_SECS: u64 = 300;
 /// What separates two held lines in the combined prompt: a blank line, the
 /// same break a team context block already sits behind.
 pub(super) const SEPARATOR: &str = "\n\n";
+
+// Board #261: the test's gateway stop between `flush_locked`'s flip and its keys, at the Nth flip from now (0: none);
+// once it has stopped (`STOPPED`), no later flush of this thread types anything, as in a process that is gone.
+#[cfg(test)]
+thread_local! { pub(crate) static STOP_AT_FLIP: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+#[cfg(test)]
+pub(crate) const STOPPED: usize = usize::MAX;
+#[cfg(test)]
+fn stop_at_flip() -> bool {
+    STOP_AT_FLIP.with(|s| match s.get() {
+        0 => false,
+        1 | STOPPED => {
+            s.set(STOPPED);
+            true
+        }
+        n => {
+            s.set(n - 1);
+            false
+        }
+    })
+}
 
 /// A switch reached its window lock (board #142: the witness the switch-race row waits for).
 #[cfg(test)]
@@ -1031,78 +1055,6 @@ pub fn offline_notice(offline: &[(&str, &'static str)], stamp: &str) -> String {
     )
 }
 
-/// What a team's CURRENT members are told when an agent JOINS their team at
-/// runtime (board #382, reviewer P1-B on 56a3ad44). They are not
-/// re-materialized (their prompts keep the roster they were started with),
-/// and the room's `[tmm] spawned … — joined team` line never reaches them:
-/// `context_noise` drops every `[tmm]` row from the team context. So the
-/// join is TYPED to each of them, once, in the stamped RESULT shape the
-/// offline notice uses (`[tmm chat <stamp>] tmm: [reply] …`, see
-/// `offline_notice`): it asks nothing, so it opens no reply edge, and the
-/// agent's answer to it is not taken for an answer to anyone. Names the
-/// joiner, its backend, who started it, that the team's definition does not
-/// list it, and how to address it; its brief, if any, on one line.
-pub fn join_notice(joiner: &str, team: &str, backend: &str, by: &str, brief: &str, stamp: &str) -> String {
-    joined_notice(joiner, team, backend, "started", by, brief, stamp)
-}
-
-/// `join_notice` for an agent that was already running and was MOVED into
-/// the team (board #384): the same line, saying who moved it, not who
-/// started it (it may have been started long before, by someone else).
-pub fn moved_in_notice(joiner: &str, team: &str, backend: &str, by: &str, stamp: &str) -> String {
-    joined_notice(joiner, team, backend, "moved in", by, "", stamp)
-}
-
-fn joined_notice(joiner: &str, team: &str, backend: &str, how: &str, by: &str, brief: &str, stamp: &str) -> String {
-    let who = if by.trim().is_empty() { "human" } else { by.trim() };
-    // An agent whose backend is not known (a stopped one moved by the CLI has
-    // no pane to read) is "an agent", never "a  agent".
-    let what = if backend.trim().is_empty() { "an agent".to_string() } else { format!("a {} agent", backend.trim()) };
-    let mut line = format!(
-        "[tmm chat {stamp}] {NOTICE_SENDER}: [reply] @{joiner} joined your team {team}: {what} {how} by {who}; the team's definition does not list it (a team restart leaves it running). Address it with tmm send \"@{joiner} …\"."
-    );
-    let flat = brief.split_whitespace().collect::<Vec<_>>().join(" ");
-    if !flat.is_empty() {
-        let cut: String = flat.chars().take(120).collect();
-        let more = if flat.chars().count() > 120 { "…" } else { "" };
-        line += &format!(" Its brief: {cut}{more}");
-    }
-    line
-}
-
-/// What the MOVED agent is told when its runtime team changes (board #384,
-/// the Hub's drag / "Move to team" / `tmm agent team`): where it is now, who
-/// its teammates are (each with its role in the team's definition, if any),
-/// and, plainly, that its prompt changes at its next start, not now (its
-/// running CLI is neither rewritten nor restarted). The stamped result shape
-/// of `join_notice`: it asks nothing. `team` "" = it left `left` and is
-/// standalone; `mates` are (window, role).
-pub fn moved_notice(agent: &str, team: &str, left: &str, mates: &[(String, String)], stamp: &str) -> String {
-    let head = format!("[tmm chat {stamp}] {NOTICE_SENDER}: [reply]");
-    if team.is_empty() {
-        return format!(
-            "{head} @{agent}: you left team {left} and are standalone now. Your prompt still describes the team until your next start, when its team section is dropped."
-        );
-    }
-    let list = if mates.is_empty() {
-        "nobody else yet".to_string()
-    } else {
-        mates.iter().map(|(w, r)| {
-            let r = r.split_whitespace().collect::<Vec<_>>().join(" ");
-            if r.is_empty() { format!("@{w}") } else { format!("@{w} ({})", r.chars().take(60).collect::<String>()) }
-        }).collect::<Vec<_>>().join(", ")
-    };
-    format!(
-        "{head} @{agent}: you were moved into team {team} at runtime (its definition does not list you). Your teammates: {list}. Your prompt changes at your next start; until then this is how you know the team."
-    )
-}
-
-/// What a team's CURRENT members are told when an agent LEAVES their team at
-/// runtime (board #384): the counterpart of `join_notice`, same shape.
-pub fn left_notice(agent: &str, team: &str, stamp: &str) -> String {
-    format!("[tmm chat {stamp}] {NOTICE_SENDER}: [reply] @{agent} left your team {team}; it is no longer your teammate.")
-}
-
 /// Deliver one line to one managed agent window whose pane is `target`.
 /// True when it was typed or held; false when the pane refused it (said in
 /// the feed as `undelivered`, board #250). `ask_at` is where the stamped
@@ -1191,6 +1143,57 @@ fn deliver_gated(
     if !gate() {
         return false;
     }
+    let d = decide(session, window, mode);
+    if d.steered && held.is_empty() {
+        return type_steered(session, window, target, l, d.behind);
+    }
+    if !d.busy && !d.unknown && held.is_empty() {
+        return type_now(session, window, target, l);
+    }
+    // Held — for the busy turn's end, or (idle) BEHIND lines still held from a
+    // copy-mode refusal or a restart, never ahead of them. A hold that could
+    // not be written is today's behaviour, never a silent loss (orchestrator
+    // 04:49): type it now, as an ordinary delivery; if that fails too, the
+    // existing `undelivered` warn says so. Not into an unknown turn (#394
+    // ruling): there the line is said undelivered, and nothing is typed.
+    // The lifetime a held row keeps (board #116); unreadable: refused, said.
+    let Some(bound) = lifetime::bind_or_refuse(session, window, l) else { return false };
+    if let Err(e) = telemetry::record_held_for(session, window, line, ask_at, msg_id, bound.as_deref()) {
+        // Typed into an occupied strict window the line is gone: never call
+        // that a delivery (review P1-A).
+        if d.strict == Some(true) {
+            eprintln!("⚠  could not hold a delivery for {session}:{window} ({e}); its CLI would lose a typed line, so nothing is typed");
+            telemetry::record_undelivered(session, window, &crate::address::shown(line, ask_at), "the agent is busy and the line could not be held");
+            return false;
+        }
+        if d.unknown {
+            eprintln!("⚠️  could not hold a delivery for {session}:{window} ({e}); its turn is unknown, so nothing is typed");
+            telemetry::record_undelivered(session, window, &crate::address::shown(line, ask_at), "its turn is unknown and the line could not be held");
+            return false;
+        }
+        eprintln!("⚠️  could not hold a delivery for {session}:{window} ({e}); typing it now");
+        // Into a steer turn it is steered, owing no echo (validator, #276).
+        return if d.steered { type_steered(session, window, target, l, d.behind) } else { type_now(session, window, target, l) };
+    }
+    release_or_keep(session, window, target, &d, &held, &_order);
+    true
+}
+
+/// The delivery decision for a window, read ONCE under its window lock and the turn-fact lock (board #261: one
+/// function, asked by a new line's delivery and by a post's held rows alike): whether its turn is known, the strict
+/// CLI's readiness, whether the window is open, and so busy (held) or steered, and the steer's anchor.
+struct Decision {
+    known: bool,
+    strict: Option<bool>,
+    /// The window's backend is KNOWN and declares no input mode (board #261, ruling 261-8): its turn is never asked.
+    modeless: bool,
+    unknown: bool,
+    busy: bool,
+    steered: bool,
+    behind: i64,
+}
+
+fn decide(session: &str, window: &str, mode: Option<&'static str>) -> Decision {
     // A steer window whose last line was typed idle but has not echoed yet
     // is already IN that turn (board #281): kiro took the first line, so a
     // second one lands in the running turn — steered, no hook. The owed
@@ -1229,46 +1232,51 @@ fn deliver_gated(
     // The anchor of a steer (board #442), decided ONCE, here, in the same step as the decision
     // and before anything is typed: a hook-known running turn is its own evidence (0); otherwise
     // the steer is only because a previous line is still in flight, and that row is what it sits
-    // behind. Carried down BOTH exits (`type_steered`, and `flush_locked` -> `flush_steered`):
+    // behind. Carried down BOTH exits (`type_steered`, and `flush_locked`'s steered branch):
     // the held tail of a long queue is released here too, and no function guesses it from its name.
     let behind = if steered && !hook_busy { in_flight.unwrap_or(0) } else { 0 };
-    if steered && held.is_empty() {
-        return type_steered(session, window, target, l, behind);
-    }
-    if !busy && !unknown && held.is_empty() {
-        return type_now(session, window, target, l);
-    }
-    // Held — for the busy turn's end, or (idle) BEHIND lines still held from a
-    // copy-mode refusal or a restart, never ahead of them. A hold that could
-    // not be written is today's behaviour, never a silent loss (orchestrator
-    // 04:49): type it now, as an ordinary delivery; if that fails too, the
-    // existing `undelivered` warn says so. Not into an unknown turn (#394
-    // ruling): there the line is said undelivered, and nothing is typed.
-    // The lifetime a held row keeps (board #116); unreadable: refused, said.
-    let Some(bound) = lifetime::bind_or_refuse(session, window, l) else { return false };
-    if let Err(e) = telemetry::record_held_for(session, window, line, ask_at, msg_id, bound.as_deref()) {
-        // Typed into an occupied strict window the line is gone: never call
-        // that a delivery (review P1-A).
-        if strict == Some(true) {
-            eprintln!("⚠  could not hold a delivery for {session}:{window} ({e}); its CLI would lose a typed line, so nothing is typed");
-            telemetry::record_undelivered(session, window, &crate::address::shown(line, ask_at), "the agent is busy and the line could not be held");
-            return false;
-        }
-        if unknown {
-            eprintln!("⚠️  could not hold a delivery for {session}:{window} ({e}); its turn is unknown, so nothing is typed");
-            telemetry::record_undelivered(session, window, &crate::address::shown(line, ask_at), "its turn is unknown and the line could not be held");
-            return false;
-        }
-        eprintln!("⚠️  could not hold a delivery for {session}:{window} ({e}); typing it now");
-        // Into a steer turn it is steered, owing no echo (validator, #276).
-        return if steered { type_steered(session, window, target, l, behind) } else { type_now(session, window, target, l) };
-    }
-    if may_release(known, busy, strict.is_some(), &held) {
-        flush_locked(session, window, target, steered.then_some(behind), Some(&_order));
-    } else if strict.is_some() {
+    Decision { known, strict, modeless: strict.is_none() && modeless(session, window), unknown, busy, steered, behind }
+}
+
+/// Is the window's backend KNOWN, by its launch recipe, and one that declares no input mode (claude, grok, kimi, omp,
+/// pi: `Backend::switches_input_mode`)? Decided positively (ruling 261-8, leader's note 49): a recipe that is missing,
+/// unreadable or names no backend we know answers false, and the turn's protection stays.
+fn modeless(session: &str, window: &str) -> bool {
+    recipe_mode(session, window).is_some_and(|(backend, _)| !backend.switches_input_mode())
+}
+
+/// What a window's held lines do once the decision is made, the new one among them: released through the one flush
+/// door when `may_release` allows it, else kept, a strict CLI's said blocked or overdue.
+fn release_or_keep(session: &str, window: &str, target: &str, d: &Decision, held: &[super::store::DeliveryRow], order: &std::sync::MutexGuard<'static, ()>) {
+    if may_release(d.known, d.busy, d.strict.is_some(), d.modeless, held) {
+        flush_locked(session, window, target, d.steered.then_some(d.behind), Some(order));
+    } else if d.strict.is_some() {
         if !super::restore_hold::held(session, window) && !starting(session, window) && super::exited::not_running(session, window) { telemetry::record_held_blocked(session, window, &telemetry::held_rows(session, window), &super::exited::held_reason(session, window)) } else { warn_if_overdue(session, window) }
     }
-    true
+}
+
+/// Board #261: deliver the lines a post HELD for `window` in its own transaction (`rooms::post_held`): the same
+/// decision as a new line's, under the same locks, with its row already written, so an idle window's line goes
+/// through `flush_locked` (marked typed BEFORE the keys) and a busy one's stays held. With the release rule asking a
+/// backend's turn only when it has an input mode (ruling 261-8), the release rule alone gives every class the answer
+/// `deliver_gated` gives a new line (`recorded_tests`). Rows another trigger typed meanwhile (a feed read's flush)
+/// leave nothing to do.
+pub fn deliver_recorded(session: &str, window: &str, target: &str) {
+    deliver_recorded_with(session, window, target, || input_mode(session, window))
+}
+
+/// `deliver_recorded` with the mode reading injected, as `deliver_with` takes it (board #261's table row).
+fn deliver_recorded_with(session: &str, window: &str, target: &str, mode: impl FnOnce() -> Option<&'static str>) {
+    let lock = window_lock(session, window);
+    let _guard = lock.lock().unwrap();
+    let held = telemetry::held_rows(session, window);
+    let mode = mode();
+    let order = telemetry::delivery_decision();
+    if held.is_empty() {
+        return;
+    }
+    let d = decide(session, window, mode);
+    release_or_keep(session, window, target, &d, &held, &order);
 }
 
 /// A line typed into a BUSY steer-mode session's running turn (board #276):
@@ -1367,7 +1375,8 @@ fn flush_at(session: &str, window: &str, target: &str) {
     let known = telemetry::turn_known(session, window);
     let strict = strict_occupied(session, window);
     let busy = strict.unwrap_or_else(|| known && telemetry::turn_busy(session, window));
-    if !may_release(known, busy, strict.is_some(), &telemetry::held_rows(session, window)) {
+    let modeless = strict.is_none() && modeless(session, window);
+    if !may_release(known, busy, strict.is_some(), modeless, &telemetry::held_rows(session, window)) {
         if strict.is_some() {
             warn_if_overdue(session, window);
         }
@@ -1395,18 +1404,26 @@ fn flush_at(session: &str, window: &str, target: &str) {
 /// overdue rule — typed into its running turn the lines are gone — and
 /// without asking the turn log. Past `HOLD_MAX_SECS` its lines are reported
 /// once instead (`warn_if_overdue`).
-fn may_release(known: bool, busy: bool, strict: bool, held: &[super::store::DeliveryRow]) -> bool {
+fn may_release(known: bool, busy: bool, strict: bool, modeless: bool, held: &[super::store::DeliveryRow]) -> bool {
     if strict {
         return !busy;
+    }
+    // A backend with no input mode (ruling 261-8): main never asks its turn for a new line, so an UNKNOWN turn does not
+    // keep its rows; only a turn KNOWN to be running does, until it ends or the rows are overdue, as main keeps a held
+    // row for it. The write's own observation before any key (restarting, unidentified pane, another lifetime, copy
+    // mode) can still refuse them.
+    if modeless {
+        return !(known && busy) || overdue(held);
     }
     known && (!busy || overdue(held))
 }
 
 /// Type the first combined prompt of the held lines. The rows are marked
 /// typed BEFORE the keys go in (an echo racing the Enter must find them) and
-/// put back on a refusal: a pane in copy mode keeps them held, reported once,
-/// retried at the next trigger (board #257 decision 2 — the sender was
-/// already told the line is queued).
+/// put back on a refusal made before any key: a pane in copy mode keeps them
+/// held, reported once, retried at the next trigger (board #257 decision 2 —
+/// the sender was already told the line is queued). A write that began and
+/// failed is never retried (board #261, rulings 261-4, 261-5).
 ///
 /// A held `/command` (board #45) is never part of a batch: lines in front of
 /// it are packed only up to it, a waiting one first in line is typed ALONE by
@@ -1432,64 +1449,55 @@ fn flush_locked(session: &str, window: &str, target: &str, steered: Option<i64>,
     let batch = &rows[..take];
     let ids: Vec<i64> = batch.iter().map(|r| r.id).collect();
     let text = batch.iter().map(|r| r.line.as_str()).collect::<Vec<_>>().join(SEPARATOR);
-    if let Some(behind) = steered {
-        return flush_steered(session, window, target, batch, &text, behind, expect);
-    }
-    // The batch flips as ONE transaction; if it cannot, nothing is typed and
-    // every row stays held for the next trigger (orchestrator 04:49).
+    // The batch flips as ONE transaction, BEFORE the keys, a steered one too (board #261, ruling 261-5): from here
+    // until its echo (or, steered, its success) a stop leaves typed rows that the sweep reports once, never held
+    // rows a trigger would type again. If it cannot flip, nothing is typed and every row stays held for the next
+    // trigger (orchestrator 04:49).
     if let Err(e) = telemetry::release_held(&ids) {
         eprintln!("⚠️  could not release held deliveries for {session}:{window} ({e}); kept held");
         return;
     }
-    match type_text(session, window, target, &text, expect) {
-        Ok(()) => super::vitals::sniff_window_soon(session, window),
-        Err(e) if e == REPLACED => lifetime::not_owed(session, window, batch),
-        Err(e) => {
-            if let Err(err) = telemetry::rehold(&ids) {
+    // Board #261's boundary: a gateway that stops after the flip and before the keys.
+    #[cfg(test)]
+    if stop_at_flip() {
+        return;
+    }
+    match type_text_checked(session, window, target, &text, expect) {
+        Ok(()) => {
+            if let Some(behind) = steered {
+                steered_into(session, window, batch, behind);
+            }
+            super::vitals::sniff_window_soon(session, window)
+        }
+        Err(WriteFailed::Before(e)) if e == REPLACED => lifetime::not_owed(session, window, batch),
+        // Refused before any pane-writing command (ruling 261-4 (i): copy mode, a pane that cannot be observed):
+        // held again, said once, retried at the next trigger.
+        Err(WriteFailed::Before(e)) => {
+            if let Err(err) = telemetry::rehold(batch) {
                 eprintln!("⚠️  could not re-hold deliveries for {session}:{window} ({err})");
             }
             let reason = if e.trim() == crate::tmux::PANE_IN_MODE { "pane in copy mode".to_string() } else { e.trim().to_string() };
             telemetry::record_held_blocked(session, window, &rows, &reason);
         }
+        // A write that was invoked and failed (261-4 (ii), 261-5 (1)): the text may be in the pane's input, so it is
+        // NEVER typed again; its rows stay typed and unechoed, and the sweep reports them once.
+        Err(WriteFailed::Invoked(e)) => eprintln!("⚠️  a write to {session}:{window} failed after it began ({}); not typed again, reported unconfirmed", e.trim()),
     }
 }
 
-/// Held lines flushed into a turn that runs steer (#276; orchestrator 09:28:
-/// close the window by ORDER). They owe no echo, so their rows are RETIRED
-/// in one transaction BEFORE the keys go in: no moment exists in which a
-/// typed line has a pending row (a crash or restart after the retire leaves
-/// nothing to sweep), and a steered line is typed at most once. The retire
-/// failing types nothing — the rows stay held, typed at the turn's end like
-/// any queue line. Typing failing after it is a line that did not land: the
-/// #250 `undelivered` warn, no row to point at.
-///
-/// Before the retire, the write's ONE observation is taken, nothing written
-/// (`lifetime::observe`, #116 F2, #117 F1): a "not now" answer leaves the
-/// rows exactly as they were; another lifetime retires them, said. The write
-/// runs under that observation's guard; one tmux refuses after the retire is
-/// a loss said once, never typed twice (a refused Enter does not tell us
-/// whether the text reached the old process).
-fn flush_steered(session: &str, window: &str, target: &str, batch: &[super::store::DeliveryRow], text: &str, behind: i64, expect: Option<&str>) {
+/// Held lines steered into a turn that runs steer (#276) owe no echo: once their keys are in, their typed rows are
+/// deleted in ONE transaction and THEN the steer is recorded (board #261, ruling 261-5 (2)). A stop before the delete
+/// is one `unconfirmed` report for a line that was typed (named in agent-status.md); a stop after it is a typed line
+/// whose `steered` event is missing; never a line lost and unsaid. Until #261 they were deleted BEFORE the keys, and
+/// a stop in between lost them with nothing said.
+fn steered_into(session: &str, window: &str, batch: &[super::store::DeliveryRow], behind: i64) {
     let ids: Vec<i64> = batch.iter().map(|r| r.id).collect();
-    let observed = match observe(session, window, target, expect) {
-        Ok(o) => Ok(o),
-        Err(e) if kept_at_write(&e) => return,
-        Err(e) if e == REPLACED => return retire_undelivered(session, window, batch, REPLACED_REASON),
-        Err(e) => Err(e),
-    };
-    if let Err(e) = telemetry::retire_held(&ids) {
-        eprintln!("⚠️  could not retire held deliveries for {session}:{window} ({e}); kept held for the turn's end");
-        return;
+    if let Err(e) = telemetry::settle_steered(&ids) {
+        eprintln!("⚠️  could not settle steered deliveries for {session}:{window} ({e}); the sweep will report them");
     }
     let msgs: Vec<&str> = batch.iter().map(|r| r.msg_id.as_str()).collect();
     let shown = batch.iter().map(|r| r.shown()).collect::<Vec<_>>().join(SEPARATOR);
-    match observed.and_then(|o| type_observed(session, window, &o, text)) {
-        Ok(()) => {
-            telemetry::record_steered(session, window, &shown, &msgs, behind);
-            super::vitals::sniff_window_soon(session, window);
-        }
-        Err(e) => telemetry::record_undelivered(session, window, &shown, e.trim().trim_start_matches("held: ")),
-    }
+    telemetry::record_steered(session, window, &shown, &msgs, behind);
 }
 
 /// An interrupt ends the window's turn and DROPS its held lines (board #257
@@ -1520,6 +1528,11 @@ fn first_prompt(lines: &[&str], max: usize) -> usize {
 #[cfg(not(test))]
 fn type_text(session: &str, window: &str, target: &str, text: &str, expect: Option<&str>) -> Result<(), String> {
     send_into_locked(session, window, target, &typed_form(session, window, text), expect)
+}
+/// `type_text`, saying where it failed (board #261: `tmux::WriteFailed`).
+#[cfg(not(test))]
+fn type_text_checked(session: &str, window: &str, target: &str, text: &str, expect: Option<&str>) -> Result<(), WriteFailed> {
+    send_into_checked(session, window, target, &typed_form(session, window, text), expect)
 }
 
 /// A held `/command`'s keys (board #45): verbatim, as `hub_command` types
@@ -1577,12 +1590,16 @@ fn send_into_locked(session: &str, window: &str, target: &str, text: &str, expec
     // ONE observation (boards #116, #117: `lifetime::observe`): the pane with
     // its server and process, then the lifetime; every write below runs under
     // its native guard, so tmux types only into what was checked, or nothing.
-    let observed = observe(session, window, target, expect)?;
+    send_into_checked(session, window, target, text, expect).map_err(WriteFailed::text)
+}
+/// `send_into_locked`, saying where it failed: the observation writes nothing (`Before`); the write says its own.
+fn send_into_checked(session: &str, window: &str, target: &str, text: &str, expect: Option<&str>) -> Result<(), WriteFailed> {
+    let observed = observe(session, window, target, expect).map_err(WriteFailed::Before)?;
     write_observed(session, window, &observed, text)
 }
 
-/// The writes of one line under its observation's guard (`send_into_locked`).
-fn write_observed(session: &str, window: &str, observed: &Observed, text: &str) -> Result<(), String> {
+/// The writes of one line under its observation's guard (`send_into_locked`), saying where they failed.
+fn write_observed(session: &str, window: &str, observed: &Observed, text: &str) -> Result<(), WriteFailed> {
     #[cfg(test)]
     if let Some(hook) = lifetime::AFTER_LIFETIME.with(|h| h.borrow_mut().take()) {
         hook();
@@ -1599,8 +1616,8 @@ fn write_observed(session: &str, window: &str, observed: &Observed, text: &str) 
     let paste = backend.is_some_and(|b| b.types_by_paste());
     let picker = backend.filter(|backend| backend.picker_guard(text));
     let written = crate::tmux::with_write_guard(observed.guard.clone(), || match picker {
-        None => crate::tmux::send_command_with(target, text, paste, || Ok(())),
-        Some(backend) => crate::tmux::send_command_with(target, text, paste, || {
+        None => crate::tmux::send_command_checked(target, text, paste, || Ok(())),
+        Some(backend) => crate::tmux::send_command_checked(target, text, paste, || {
             if backend.picker_open(&crate::tmux::capture_pane_plain(target, Some(8)).unwrap_or_default()) {
                 crate::tmux::send_keys(target, "Escape", false)?;
                 std::thread::sleep(std::time::Duration::from_millis(200));  // grace: the Enter must not reach the picker before its Escape repaints, or it selects a file (200 ms unmeasured, chosen by hand on 2026-09-03)
@@ -1659,7 +1676,7 @@ pub(crate) static BEFORE_FINAL: Mutex<Option<Box<dyn Fn() + Send>>> = Mutex::new
 pub(crate) fn send_key_into(session: &str, window: &str, target: &str, key: &str, interrupt: bool) -> Result<(), String> {
     // An ordinary window's key runs under the guard of one observation (#117).
     let (guard, ordinary) = lifetime::key_guard(gate(session, window, target, interrupt)?, target)?;
-    lifetime::refused_natively(crate::tmux::with_write_guard(Some(guard), || crate::tmux::send_keys(target, key, false)), ordinary)
+    lifetime::refused_natively(crate::tmux::with_write_guard(Some(guard), || crate::tmux::send_keys(target, key, false)).map_err(WriteFailed::Invoked), ordinary).map_err(WriteFailed::text)
 }
 
 /// What a refusal by the restore barrier says (the door's own decision, or
@@ -1695,6 +1712,8 @@ thread_local! {
     /// Board #45: for each faked verbatim typing, was the turn-fact lock held?
     static VERBATIM_UNDER_TURN_LOCK: std::cell::RefCell<Vec<bool>> = const { std::cell::RefCell::new(Vec::new()) };
     static REFUSE: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+    /// Board #261: the next faked write begins and fails (`WriteFailed::Invoked`), once.
+    pub(super) static REFUSE_INVOKED: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
 }
 
 #[cfg(test)]
@@ -1713,14 +1732,22 @@ fn type_verbatim(session: &str, window: &str, target: &str, text: &str, expect: 
 
 #[cfg(test)]
 fn type_text(session: &str, window: &str, target: &str, text: &str, expect: Option<&str>) -> Result<(), String> {
+    type_text_checked(session, window, target, text, expect).map_err(WriteFailed::text)
+}
+/// The tests' typing seam: `REFUSE` is a refusal before any key, `REFUSE_INVOKED` a write that began and failed.
+#[cfg(test)]
+fn type_text_checked(session: &str, window: &str, target: &str, text: &str, expect: Option<&str>) -> Result<(), WriteFailed> {
     let text = &typed_form(session, window, text);
     let faked = TYPED.with(|t| t.borrow().is_some());
     if !faked {
-        return send_into_locked(session, window, target, text, expect);
+        return send_into_checked(session, window, target, text, expect);
     }
-    lifetime_matches(session, window, expect)?;
+    lifetime_matches(session, window, expect).map_err(WriteFailed::Before)?;
     if let Some(e) = REFUSE.with(|r| r.borrow().clone()) {
-        return Err(e);
+        return Err(WriteFailed::Before(e));
+    }
+    if let Some(e) = REFUSE_INVOKED.with(|r| r.borrow_mut().take()) {
+        return Err(WriteFailed::Invoked(e));
     }
     TYPED.with(|t| t.borrow_mut().as_mut().unwrap().push(text.to_string()));
     Ok(())
@@ -1776,6 +1803,7 @@ mod tests {
         TYPED.with(|t| *t.borrow_mut() = Some(Vec::new())); crate::projects::exited::RUNNING_IN_TEST.with(|r| r.set(true)); picker_hold::COMPOSER_IN_TEST.with(|c| c.set(true));
         VERBATIM_UNDER_TURN_LOCK.with(|v| v.borrow_mut().clear());
         REFUSE.with(|r| *r.borrow_mut() = None);
+        REFUSE_INVOKED.with(|r| *r.borrow_mut() = None);
     }
     pub(super) fn typed() -> Vec<String> {
         TYPED.with(|t| t.borrow().clone().unwrap_or_default())
@@ -2801,52 +2829,72 @@ mod tests {
         assert_eq!(typed().len(), 1, "exactly once");
     }
 
-    /// Board #276 (validator 09:26, orchestrator 09:28): held lines flushed
-    /// into a turn that now runs steer are RETIRED before typing. A retire
-    /// that fails types nothing and keeps every row held (the queue path,
-    /// typed at the turn's end); a retire that succeeded leaves no pending
-    /// row even if the process dies before the keys — nothing to sweep.
+    /// Board #276, as board #261 (ruling 261-5 (2)) changed it: held lines
+    /// flushed into a turn that now runs steer are FLIPPED to typed before
+    /// the keys, as every flush is, and deleted only once the keys are in,
+    /// then recorded steered. A flip that fails types nothing and keeps every
+    /// row held; a stop after the flip leaves typed rows the sweep reports
+    /// once and nothing ever types again; a write that began and failed is
+    /// the same; a steer that landed owes nothing.
     #[test]
-    fn held_lines_steered_in_are_retired_before_typing_or_not_typed() {
-        let s = setup("steer-retire");
-        busy(&s, "dev");
-        for tag in ["a", "retire-fault-b"] {
-            deliver_as(&s, "dev", "t", &format!("[tmm chat 03:00] lead: @dev {tag}"), &format!("m-{tag}"), true);
-        }
-        assert_eq!(held(&s, "dev"), 2);
-        // The session switched to steer mid-turn; the rows are overdue.
-        crate::projects::with_store(|st| st.backdate_deliveries(&s, crate::projects::now() - HOLD_MAX_SECS - 1)).unwrap();
-        sql("CREATE TEMP TRIGGER retire_fault BEFORE DELETE ON deliveries
-             WHEN OLD.line LIKE '%retire-fault-b%'
+    fn held_lines_steered_in_are_flipped_before_typing_and_settled_after() {
+        // Two held lines flushed as a steer (the window is at rest, so the sweep may report what it owes).
+        let steered_pair = |tag: &str| {
+            let s = setup(tag);
+            for t in ["a", "flip-fault-b"] {
+                telemetry::record_held(&s, "dev", &format!("[tmm chat 03:00] lead: @dev {t}"), 0, &format!("m-{t}")).unwrap();
+            }
+            assert_eq!(held(&s, "dev"), 2);
+            s
+        };
+        let reported = |s: &str| {
+            telemetry::backdate_deliveries_for_test(s, 50);
+            telemetry::sweep_deliveries(s, &|_| Ok(None));
+            warns(s).into_iter().filter(|w| w.starts_with("unconfirmed")).count()
+        };
+        // The flip fails: nothing typed, both held.
+        let s = steered_pair("steer-flip");
+        sql("CREATE TEMP TRIGGER flip_fault BEFORE UPDATE ON deliveries
+             WHEN OLD.line LIKE '%flip-fault-b%' AND NEW.held = 0
              BEGIN SELECT RAISE(ABORT, 'locked'); END;");
         flush_locked(&s, "dev", "t", Some(0), None);
-        assert!(typed().is_empty(), "the retire failed: nothing typed");
-        assert_eq!((held(&s, "dev"), pending(&s, "dev")), (2, 0), "both rows still held (the first DELETE rolled back)");
-        sql("DROP TRIGGER retire_fault;");
+        sql("DROP TRIGGER flip_fault;");
+        assert!(typed().is_empty(), "the flip failed: nothing typed");
+        assert_eq!((held(&s, "dev"), pending(&s, "dev")), (2, 0), "both rows still held (the first UPDATE rolled back)");
 
-        // The retire succeeds, the "process dies" before typing: refuse the
-        // keys to stand in for the lost moment. No row is left to sweep.
-        refuse(Some("server gone"));
+        // A stop after the flip, before the keys: typed rows, nothing typed; no later trigger types them; one report each.
+        let s = steered_pair("steer-stop");
+        STOP_AT_FLIP.with(|c| c.set(1));
         flush_locked(&s, "dev", "t", Some(0), None);
-        assert_eq!((held(&s, "dev"), pending(&s, "dev")), (0, 0), "retired before the keys: nothing pending, ever");
-        let w = warns(&s);
-        assert_eq!(w.len(), 1, "a line that did not land is SAID once (#250): {w:?}");
-        assert!(w[0].starts_with("undelivered (server gone): "), "{w:?}");
-        end(&s, "dev");
-        telemetry::sweep_deliveries(&s, &|_| Ok(None));
-        assert_eq!(warns(&s).len(), 1, "and never an `unconfirmed` on top");
+        STOP_AT_FLIP.with(|c| c.set(0));
+        assert!(typed().is_empty());
+        assert_eq!((held(&s, "dev"), pending(&s, "dev")), (0, 2), "flipped, never lost");
+        flush_at(&s, "dev", "t");
+        assert!(typed().is_empty(), "nothing held, so nothing typed again");
+        assert_eq!(reported(&s), 2, "each line reported once");
+        assert_eq!(reported(&s), 2, "and never again");
 
-        // Typed: one steered event names both messages.
-        let t = setup("steer-retire-ok");
-        busy(&t, "dev");
+        // A write that began and failed: never typed again, reported once.
+        let s = steered_pair("steer-invoked");
+        REFUSE_INVOKED.with(|r| *r.borrow_mut() = Some("server gone".into()));
+        flush_locked(&s, "dev", "t", Some(0), None);
+        assert!(typed().is_empty());
+        assert_eq!((held(&s, "dev"), pending(&s, "dev")), (0, 2), "not held again");
+        flush_at(&s, "dev", "t");
+        assert!(typed().is_empty(), "never typed again");
+        assert_eq!(reported(&s), 2);
+
+        // Typed: settled, one steered event names both messages, nothing owed or reported.
+        let t = setup("steer-ok");
         for tag in ["x", "y"] {
-            deliver_as(&t, "dev", "t", &format!("[tmm chat 03:05] lead: @dev {tag}"), &format!("m-{tag}"), true);
+            telemetry::record_held(&t, "dev", &format!("[tmm chat 03:05] lead: @dev {tag}"), 0, &format!("m-{tag}")).unwrap();
         }
         flush_locked(&t, "dev", "t", Some(0), None);
         assert_eq!(typed().len(), 1);
         assert_eq!((held(&t, "dev"), pending(&t, "dev")), (0, 0));
         let named: Vec<String> = telemetry::recent_events(&t, 0).into_iter().filter(|e| e.kind == "steered").flat_map(|e| e.deliveries).map(|d| d.msg).collect();
         assert_eq!(named, vec!["m-x".to_string(), "m-y".to_string()]);
+        assert_eq!(reported(&t), 0, "a steer that landed owes no echo");
     }
 
     /// Board #276 (validator 09:26 finding 2): in a busy steer turn with
@@ -2935,376 +2983,10 @@ mod tests {
         assert!(typed()[0].chars().count() <= FLUSH_MAX_CHARS + 64);
     }
 
-    // ---- board #442: lines steered behind an in-flight row -----------------
-
-    fn steer() -> Option<&'static str> {
-        Some("steer")
-    }
-    /// A chat message in the session's room addressed to `to`; its id.
-    fn say(room: &str, from: &str, to: &str, text: &str) -> String {
-        let id = uuid::Uuid::new_v4().to_string();
-        crate::projects::rooms::post_routed_as(room, &id, from, &format!("@{to} {text}"), &[to.to_string()]).unwrap();
-        id
-    }
-    fn line_of(from: &str, to: &str, text: &str) -> String {
-        format!("[tmm chat 2026-10-20 08:40] {from}: @{to} {text}")
-    }
-    /// (id, sender, body) of the room's `[tmm] unconfirmed` lines.
-    fn unconfirmed_lines(room: &str) -> Vec<(String, String, String)> {
-        crate::projects::rooms::history_page(room, None, 1000)["messages"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|m| (m["id"].as_str().unwrap().to_string(), m["from"].as_str().unwrap_or_default().to_string(), m["body"].as_str().unwrap().to_string()))
-            .filter(|(_, _, b)| b.starts_with("[tmm] unconfirmed"))
-            .collect()
-    }
-    /// Every steered event of the session: (messages, behind of each).
-    fn steered_refs(session: &str) -> Vec<(String, i64)> {
-        telemetry::recent_events(session, 0).into_iter().filter(|e| e.kind == "steered").flat_map(|e| e.deliveries).map(|d| (d.msg, d.behind)).collect()
-    }
-    fn the_row(session: &str, window: &str) -> i64 {
-        crate::projects::with_store(|st| st.pending_deliveries(session, Some(window))).unwrap()[0].id
-    }
-    fn age(session: &str) {
-        telemetry::backdate_deliveries_for_test(session, 50);
-    }
-    /// The swallowing fake CLI of the #436 shape, in steer mode: it takes every typed line
-    /// (the `typed()` seam records it) and never fires a prompt hook, so the first line owes an
-    /// echo that does not come, and everything typed within its ack window is steered behind it.
-    struct Stuck {
-        session: String,
-        room: String,
-        first: String,
-        row: i64,
-    }
-    fn stuck(tag: &str, first_from: &str, first_msg: Option<&str>) -> Stuck {
-        telemetry::PERSIST_IN_TEST.with(|p| p.set(true));
-        let session = setup(tag);
-        let room = crate::projects::rooms::session_room(&session).unwrap();
-        let first = match first_msg {
-            Some(id) => id.to_string(),
-            None => say(&room, first_from, "dev", "first"),
-        };
-        assert!(deliver_with(&session, "dev", "t", &line_of(first_from, "dev", "first"), 0, &first, steer));
-        assert_eq!(pending(&session, "dev"), 1, "an idle window owes the echo");
-        let row = the_row(&session, "dev");
-        Stuck { session, room, first, row }
-    }
-    fn steer_in(st: &Stuck, from: &str, text: &str) -> String {
-        let id = say(&st.room, from, "dev", text);
-        assert!(deliver_with(&st.session, "dev", "t", &line_of(from, "dev", text), 0, &id, steer));
-        id
-    }
-
-    /// Board #442: the lines steered behind a line whose composer swallowed it are reported WITH
-    /// it, in its one transaction: one room line naming them, the feed warn once, and every agent
-    /// sender among them told once. A self-wake and a human are told nothing; a second sweep says
-    /// nothing; the anchor's late echo still settles it as before.
-    #[test]
-    fn lines_steered_behind_a_swallowed_line_are_reported_with_it() {
-        let st = stuck("behind-1", "lead", None);
-        let (m2, m3, m4) = (steer_in(&st, "bob", "two"), steer_in(&st, "human", "three"), steer_in(&st, "dev", "a self wake"));
-        assert_eq!(typed().len(), 4, "all four went into the pane");
-        assert_eq!(steered_refs(&st.session), vec![(m2.clone(), st.row), (m3.clone(), st.row), (m4.clone(), st.row)], "each names the row it sits behind");
-        age(&st.session);
-        let reports = report_unconfirmed(&st.session);
-        assert_eq!(reports.len(), 1, "one report for the group");
-        let mut told: Vec<(&str, &str)> = reports[0].items.iter().map(|i| (i.sender.as_str(), "")).collect();
-        told.sort();
-        assert_eq!(told, vec![("bob", ""), ("dev", ""), ("human", ""), ("lead", "")], "the row's sender first, then each later one");
-        let lines = unconfirmed_lines(&st.room);
-        assert_eq!(lines.len(), 1, "{lines:?}");
-        assert_eq!((lines[0].0.as_str(), lines[0].1.as_str()), (format!("unconfirmed:{}", st.row).as_str(), "tmm"));
-        assert!(lines[0].2.contains("lead's message of ") && lines[0].2.contains("3 later messages followed it into the same prompt: bob "), "{}", lines[0].2);
-        assert!(lines[0].2.contains(", human ") && lines[0].2.contains(", dev "), "{}", lines[0].2);
-        assert_eq!(warns(&st.session).len(), 1, "one feed warn, for the anchor");
-        assert!(report_unconfirmed(&st.session).is_empty(), "a second sweep says nothing");
-        assert_eq!(unconfirmed_lines(&st.room).len(), 1);
-        // Who is told: bob and lead, once each, for every message that names them; never the human or the self-wake.
-        let told = senders_to_tell(&reports);
-        assert_eq!(told.keys().copied().collect::<Vec<_>>(), vec!["bob", "lead"]);
-        assert_eq!(told["bob"].len(), 1);
-        // A late echo of the combined submit still settles the anchor as before.
-        assert!(record_prompt(&st.session, "dev", &format!("{}\n{}", line_of("lead", "dev", "first"), line_of("bob", "dev", "two"))));
-        assert_eq!(pending(&st.session, "dev"), 0);
-        assert_eq!(unconfirmed_lines(&st.room).len(), 1, "the report stays: it said only what was known then");
-    }
-
-    /// Board #442: the echo first. The anchor is settled by the prompt, so nothing is reported for
-    /// it or for anything steered behind it — their fate is its fate — and a steer into a
-    /// hook-known running turn has no anchor at all.
-    #[test]
-    fn an_echo_settles_the_group_and_a_hook_busy_steer_has_no_anchor() {
-        let st = stuck("behind-2", "lead", None);
-        steer_in(&st, "bob", "two");
-        assert!(record_prompt(&st.session, "dev", &line_of("lead", "dev", "first")), "the echo settles the anchor");
-        age(&st.session);
-        assert!(report_unconfirmed(&st.session).is_empty());
-        assert!(unconfirmed_lines(&st.room).is_empty() && warns(&st.session).is_empty());
-        // The turn is hook-known running now: a further steer has no anchor, and is never reported.
-        assert!(telemetry::turn_busy(&st.session, "dev"));
-        let id = say(&st.room, "bob", "dev", "mid turn");
-        assert!(deliver_with(&st.session, "dev", "t", &line_of("bob", "dev", "mid turn"), 0, &id, steer));
-        assert_eq!(steered_refs(&st.session).last().cloned(), Some((id.clone(), 0)), "behind = 0");
-        assert!(report_unconfirmed(&st.session).is_empty());
-        // Hook-busy AND a row in flight: the hook-known turn is the evidence, so no anchor. A person's
-        // own prompt opens a turn while our line is still owed its echo.
-        let both = stuck("behind-2b", "lead", None);
-        assert!(!record_prompt(&both.session, "dev", "a prompt the person typed at the keyboard"), "not ours: the row stays owed");
-        assert_eq!(pending(&both.session, "dev"), 1);
-        assert!(telemetry::turn_busy(&both.session, "dev") && telemetry::in_flight_row(&both.session, "dev") == Some(both.row));
-        let id = steer_in(&both, "bob", "into the person's turn");
-        assert_eq!(steered_refs(&both.session), vec![(id, 0)], "no anchor while the hook knows a turn runs");
-    }
-
-    /// Board #442 review P1-A: the HELD TAIL of a long queue is released through `flush_steered`
-    /// too. The first batch became the young row R; a new steer arrives while R is in flight and
-    /// the turn is not hook-busy: the tail and the new message are all behind R.
-    #[test]
-    fn a_held_tail_flushed_while_the_first_batch_is_in_flight_is_behind_it() {
-        telemetry::PERSIST_IN_TEST.with(|p| p.set(true));
-        let s = setup("behind-tail");
-        let room = crate::projects::rooms::session_room(&s).unwrap();
-        let long = "x".repeat(FLUSH_MAX_CHARS / 2 + 10);
-        // Three lines held (a restart's leftovers, a copy-mode refusal): the window is idle and known.
-        let mut ids = Vec::new();
-        for n in 0..3 {
-            let id = say(&room, "lead", "dev", &format!("q{n}"));
-            telemetry::record_held(&s, "dev", &format!("[tmm chat 2026-10-20 08:4{n}] lead: @dev {n} {long}"), 0, &id).unwrap();
-            ids.push(id);
-        }
-        assert_eq!(held(&s, "dev"), 3);
-        flush_at(&s, "dev", "t");
-        assert_eq!((typed().len(), held(&s, "dev"), pending(&s, "dev")), (1, 2, 1), "the first batch is typed and is now the young row R; the tail waits");
-        let row = the_row(&s, "dev");
-        assert!(!telemetry::turn_busy(&s, "dev"), "no hook-known turn: R is the only evidence");
-        let late = say(&room, "bob", "dev", "late");
-        assert!(deliver_with(&s, "dev", "t", &line_of("bob", "dev", "late"), 0, &late, steer));
-        let refs = steered_refs(&s);
-        assert_eq!(refs.iter().map(|(_, b)| *b).collect::<Vec<_>>(), vec![row; refs.len()], "every one sits behind R: {refs:?}");
-        // The flush took the first prompt's worth of the tail (one long line): it was steered
-        // through `flush_steered`, not `type_steered`, and still names R.
-        assert_eq!(refs, vec![(ids[1].clone(), row)], "the released part of the tail sits behind R");
-        assert_eq!(held(&s, "dev"), 2, "the rest of the tail and the new line wait for their turn: they get ordinary rows, as before");
-        age(&s);
-        let reports = report_unconfirmed(&s);
-        assert_eq!(reports.len(), 1);
-        let line = &unconfirmed_lines(&room)[0].2;
-        assert!(line.contains("1 later message followed it into the same prompt: lead "), "{line}");
-        let _ = late;
-        // The control: the same flush into a turn the HOOK knows is running has no anchor.
-        let b = setup("behind-tail-busy");
-        for n in 0..2 {
-            telemetry::record_held(&b, "dev", &format!("[tmm chat 2026-10-20 08:5{n}] lead: @dev {n} {long}"), 0, &format!("b{n}")).unwrap();
-        }
-        busy(&b, "dev");
-        flush_locked(&b, "dev", "t", Some(0), None);
-        assert_eq!(steered_refs(&b).len(), 1);
-        assert!(steered_refs(&b).iter().all(|(_, behind)| *behind == 0), "{:?}", steered_refs(&b));
-    }
-
-    /// Board #442 review P1-B: an anchor with no source (a board notice, a reply: no message id; or
-    /// a message since purged) must not swallow the lines behind it. The room line is written
-    /// without inventing its sender; only a group with no source at all is feed-only.
-    #[test]
-    fn an_anchor_without_a_source_still_reports_the_lines_behind_it() {
-        for (tag, first_msg) in [("behind-3a", Some("")), ("behind-3b", Some("purged-message-id"))] {
-            let st = stuck(tag, "tmm", first_msg);
-            steer_in(&st, "bob", "two");
-            steer_in(&st, "carol", "three");
-            age(&st.session);
-            let reports = report_unconfirmed(&st.session);
-            assert_eq!(reports.len(), 1, "{tag}");
-            assert_eq!(reports[0].items.iter().map(|i| i.sender.as_str()).collect::<Vec<_>>(), vec!["bob", "carol"], "{tag}: nobody is invented as the row's sender");
-            let lines = unconfirmed_lines(&st.room);
-            assert_eq!(lines.len(), 1, "{tag}");
-            assert!(lines[0].2.starts_with("[tmm] unconfirmed dev — no confirmation was seen for an earlier line typed to it; 2 later messages followed it into the same prompt: bob "), "{tag}: {}", lines[0].2);
-            assert!(!lines[0].2.contains("tmm's message"), "{tag}");
-            assert_eq!(warns(&st.session).len(), 1);
-        }
-        // Nothing in the group has a source: the feed warn alone, as #437.
-        let st = stuck("behind-3c", "tmm", Some(""));
-        let ghost = uuid::Uuid::new_v4().to_string();
-        assert!(deliver_with(&st.session, "dev", "t", &line_of("bob", "dev", "ghost"), 0, &ghost, steer));
-        age(&st.session);
-        assert!(report_unconfirmed(&st.session).is_empty(), "no sender to name");
-        assert!(unconfirmed_lines(&st.room).is_empty());
-        assert_eq!(warns(&st.session).len(), 1, "the warn is still there");
-    }
-
-    /// Board #442: a failed READ of any member consumes nothing; a member whose message the room
-    /// does not hold is not named and does not hide the others.
-    #[test]
-    fn a_failed_read_of_a_member_consumes_nothing_and_an_absent_member_hides_no_other() {
-        let st = stuck("behind-4", "lead", None);
-        let m2 = steer_in(&st, "bob", "two");
-        let ghost = uuid::Uuid::new_v4().to_string();
-        assert!(deliver_with(&st.session, "dev", "t", &line_of("carol", "dev", "ghost"), 0, &ghost, steer));
-        age(&st.session);
-        let sql = |q: &str| crate::projects::with_store(|s| s.exec_test_sql(q)).unwrap();
-        sql(&format!("UPDATE hub_msgs SET ts = 'unreadable' WHERE id = '{m2}'"));
-        assert!(report_unconfirmed(&st.session).is_empty());
-        assert!(unconfirmed_lines(&st.room).is_empty() && warns(&st.session).is_empty(), "nothing posted");
-        assert!(!crate::projects::with_store(|s| s.pending_deliveries(&st.session, Some("dev"))).unwrap()[0].warned, "not marked");
-        sql(&format!("UPDATE hub_msgs SET ts = 1000 WHERE id = '{m2}'"));
-        let reports = report_unconfirmed(&st.session);
-        assert_eq!(reports.len(), 1);
-        assert_eq!(reports[0].items.iter().map(|i| i.sender.as_str()).collect::<Vec<_>>(), vec!["lead", "bob"], "the absent member is not named");
-        assert!(unconfirmed_lines(&st.room)[0].2.contains("1 later message followed it into the same prompt: bob "));
-    }
-
-    /// Board #442 review P2: the group is read WHOLE from the durable log. A steered event that
-    /// does not decode is an error for the row (nothing consumed), a group larger than any page
-    /// is found at both ends, and a restart (nothing in memory) changes nothing.
-    #[test]
-    fn the_group_is_read_whole_from_the_durable_log() {
-        let st = stuck("behind-5", "lead", None);
-        let first_member = steer_in(&st, "bob", "early");
-        // Far more events than any page: they sit between the first member and the last.
-        for n in 0..1300 {
-            telemetry::record_steered(&st.session, "dev", "noise", &[&format!("noise-{n}")], 0);
-        }
-        // Steers into a hook-known running turn (behind 0) that the room DOES hold: they sit in the
-        // window's log right inside the anchor's time floor, and are nobody's group.
-        for n in 0..3 {
-            let id = say(&st.room, "dave", "dev", &format!("mid turn {n}"));
-            telemetry::record_steered(&st.session, "dev", "mid turn", &[&id], 0);
-        }
-        let last_member = steer_in(&st, "carol", "late");
-        age(&st.session);
-        assert!(crate::projects::with_store(|s| s.steered_events(&st.session, "dev")).unwrap().len() >= 1300, "the noise is in the durable log");
-        // An event whose JSON does not decode: the row is not reported and not consumed.
-        crate::projects::with_store(|s| s.exec_test_sql("UPDATE activity SET deliveries = 'not json' WHERE kind = 'steered' AND text = 'noise' AND id = (SELECT MIN(id) FROM activity WHERE kind = 'steered' AND text = 'noise')")).unwrap();
-        let untouched = report_unconfirmed(&st.session);
-        assert!(untouched.is_empty() && unconfirmed_lines(&st.room).is_empty(), "an undecodable event is an error, not a missing one");
-        assert!(!crate::projects::with_store(|s| s.pending_deliveries(&st.session, Some("dev"))).unwrap()[0].warned);
-        crate::projects::with_store(|s| s.exec_test_sql("UPDATE activity SET deliveries = '' WHERE deliveries = 'not json'")).unwrap();
-        let reports = report_unconfirmed(&st.session);
-        assert_eq!(reports.len(), 1);
-        assert_eq!(reports[0].items.iter().map(|i| i.sender.as_str()).collect::<Vec<_>>(), vec!["lead", "bob", "carol"], "both ends of a group no page could hold, and nobody steered into a running turn");
-        let _ = (first_member, last_member);
-    }
-
-    /// Board #442 review P1-A: the in-flight row is read ONCE per steer and that one answer decides
-    /// both "is the window open" and "behind which row". A second read could land after the row
-    /// crossed the 45 s edge and name nobody, leaving a steer that is anchor-less AND rowless. The
-    /// hook ages the row right after the first read; a second read would see it gone.
-    #[test]
-    fn the_in_flight_row_is_read_once_and_both_exits_keep_the_row_that_made_it_steered() {
-        // Exit 1: a direct steer (nothing held).
-        let st = stuck("once-1", "lead", None);
-        telemetry::IN_FLIGHT_READS.with(|n| n.set(0));
-        let s1 = st.session.clone();
-        telemetry::IN_FLIGHT_HOOK.with(|h| *h.borrow_mut() = Some(Box::new(move || telemetry::backdate_deliveries_for_test(&s1, 50))));
-        let id = say(&st.room, "bob", "dev", "across the edge");
-        assert!(deliver_with(&st.session, "dev", "t", &line_of("bob", "dev", "across the edge"), 0, &id, steer));
-        assert_eq!(telemetry::IN_FLIGHT_READS.with(|n| n.get()), 1, "asked once for the decision and the anchor together");
-        assert_eq!(steered_refs(&st.session), vec![(id, st.row)], "the row that made it steered is the row it names");
-        assert!(telemetry::in_flight_row(&st.session, "dev").is_none(), "and the row has indeed aged out since");
-
-        // Exit 2: the same through the held tail (`flush_locked` -> `flush_steered`).
-        telemetry::PERSIST_IN_TEST.with(|p| p.set(true));
-        let s = setup("once-2");
-        let room = crate::projects::rooms::session_room(&s).unwrap();
-        let long = "x".repeat(FLUSH_MAX_CHARS / 2 + 10);
-        let mut ids = Vec::new();
-        for n in 0..3 {
-            let m = say(&room, "lead", "dev", &format!("q{n}"));
-            telemetry::record_held(&s, "dev", &format!("[tmm chat 2026-10-20 08:4{n}] lead: @dev {n} {long}"), 0, &m).unwrap();
-            ids.push(m);
-        }
-        flush_at(&s, "dev", "t");
-        let row = the_row(&s, "dev");
-        telemetry::IN_FLIGHT_READS.with(|n| n.set(0));
-        let s2 = s.clone();
-        telemetry::IN_FLIGHT_HOOK.with(|h| *h.borrow_mut() = Some(Box::new(move || telemetry::backdate_deliveries_for_test(&s2, 50))));
-        let late = say(&room, "bob", "dev", "late");
-        assert!(deliver_with(&s, "dev", "t", &line_of("bob", "dev", "late"), 0, &late, steer));
-        assert_eq!(telemetry::IN_FLIGHT_READS.with(|n| n.get()), 1);
-        assert_eq!(steered_refs(&s), vec![(ids[1].clone(), row)], "the flushed tail names the row too");
-    }
-
-    /// Board #442 review P1-B: a member is a member by its `behind`, not by a clock. The activity
-    /// clock and the delivery clock are not comparable (a wall clock stepped back, a long quiet
-    /// spell), so the members here are dated far BEFORE their anchor and still belong to its report.
-    #[test]
-    fn a_member_dated_before_its_anchor_is_still_in_the_report() {
-        let st = stuck("behind-clock", "lead", None);
-        steer_in(&st, "bob", "two");
-        steer_in(&st, "carol", "three");
-        crate::projects::with_store(|s| s.exec_test_sql("UPDATE activity SET ts = 1000 WHERE kind = 'steered'")).unwrap();
-        age(&st.session);
-        let reports = report_unconfirmed(&st.session);
-        assert_eq!(reports.len(), 1);
-        assert_eq!(reports[0].items.iter().map(|i| i.sender.as_str()).collect::<Vec<_>>(), vec!["lead", "bob", "carol"]);
-    }
-
-    /// Board #442 (validator P2): attribution is EXACT. R1 was settled with its own steer behind it;
-    /// R2 is a later stuck line with its own. R2's report names R2's group and nobody else's: a rule
-    /// that took "any anchored steer" (`behind != 0`) would carry R1's steer into R2's report.
-    #[test]
-    fn a_later_anchor_reports_only_its_own_group() {
-        let st = stuck("behind-two", "lead", None);
-        steer_in(&st, "bob", "belongs to the first");
-        // R1's echo arrived: the row is gone (what `record_prompt` does to the table).
-        assert!(crate::projects::with_store(|s| s.delete_delivery_id(st.row)).unwrap());
-        assert_eq!(pending(&st.session, "dev"), 0);
-        // A later line is typed to the idle window: R2, owed its own echo; one more steers behind it.
-        let second = say(&st.room, "carol", "dev", "second stuck line");
-        assert!(deliver_with(&st.session, "dev", "t", &line_of("carol", "dev", "second stuck line"), 0, &second, steer));
-        let r2 = the_row(&st.session, "dev");
-        assert_ne!(r2, st.row);
-        let child = steer_in(&st, "dave", "belongs to the second");
-        let by_row: Vec<(String, i64)> = steered_refs(&st.session).into_iter().filter(|(m, _)| *m != second).collect();
-        assert_eq!(by_row.iter().map(|(_, b)| *b).collect::<Vec<_>>(), vec![st.row, r2], "each steer names its own anchor: {by_row:?}");
-        age(&st.session);
-        let reports = report_unconfirmed(&st.session);
-        assert_eq!(reports.len(), 1);
-        assert_eq!(reports[0].items.iter().map(|i| i.sender.as_str()).collect::<Vec<_>>(), vec!["carol", "dave"], "bob belongs to the settled first anchor");
-        let _ = child;
-        let lines = unconfirmed_lines(&st.room);
-        assert_eq!(lines.len(), 1);
-        assert!(lines[0].2.contains("1 later message followed it into the same prompt: dave ") && !lines[0].2.contains("bob"), "{}", lines[0].2);
-    }
-
-    /// Board #442 review P2: a row that has been REPORTED is no anchor, even while it still reads
-    /// young (a wall clock stepped back can make an old row young again): a new steer must not
-    /// hang off a report that has already been consumed. The line is typed as an ordinary delivery.
-    #[test]
-    fn a_reported_row_is_no_anchor_even_when_it_reads_young() {
-        let st = stuck("behind-warned", "lead", None);
-        assert!(crate::projects::with_store(|s| s.mark_delivery_warned(st.row)).unwrap());
-        assert_eq!(telemetry::in_flight_row(&st.session, "dev"), None, "young but warned");
-        let id = say(&st.room, "bob", "dev", "after the report");
-        assert!(deliver_with(&st.session, "dev", "t", &line_of("bob", "dev", "after the report"), 0, &id, steer));
-        assert!(steered_refs(&st.session).is_empty(), "not steered");
-        assert_eq!(pending(&st.session, "dev"), 2, "it owes its own echo, and will be swept on its own");
-    }
-
-    /// Board #442: only a typed CHAT line is an anchor. A slash command's expected echo is a row
-    /// too, but the sweep never reports it, so a steer "behind" it would be named nowhere.
-    #[test]
-    fn a_pending_command_row_is_no_anchor() {
-        let s = setup("behind-cmd");
-        telemetry::record_command_delivery(&s, "dev", "goal x", "m-cmd").unwrap();
-        assert_eq!(pending(&s, "dev"), 1, "the command's expected echo is a pending row");
-        assert_eq!(telemetry::in_flight_row(&s, "dev"), None);
-        assert!(!telemetry::line_in_flight(&s, "dev"));
-        let chat = stuck("behind-cmd2", "lead", None);
-        assert_eq!(telemetry::in_flight_row(&chat.session, "dev"), Some(chat.row), "a chat line is");
-    }
-
-    /// Board #442: a steer into a turn the HOOK knows is running names no row, so it is never
-    /// part of any group; and the wording of a group claims no more than "followed it".
-    #[test]
-    fn the_wording_claims_only_that_the_lines_followed() {
-        let line = unconfirmed_line("dev", "lead", "08:40", &[("bob".into(), "08:41".into()), ("human".into(), "08:42".into())]);
-        assert_eq!(line, "[tmm] unconfirmed dev — no confirmation was seen for lead's message of 08:40; 2 later messages followed it into the same prompt: bob 08:41, human 08:42; it may be waiting in its composer, or the confirmation is late. Look at its pane first; do not resend or press Enter because of this line alone.");
-        assert!(!line.contains("lost") && !line.contains("confirmed by"), "{line}");
-        assert_eq!(unconfirmed_line("dev", "lead", "08:40", &[]), "[tmm] unconfirmed dev — no confirmation was seen for lead's message of 08:40; it may be waiting in its composer, or the confirmation is late. Look at its pane first; do not resend or press Enter because of this line alone.", "with none it is #437's line");
-        assert!(unconfirmed_line_without_source("dev", &[("bob".into(), "08:41".into())]).contains("an earlier line typed to it; 1 later message followed it into the same prompt: bob 08:41;"));
-    }
+    #[path = "steered_behind_tests.rs"]
+    mod steered_behind_tests;
+    #[path = "recorded_tests.rs"]
+    mod recorded_tests;
 
     /// Board #57 (token-porta's reviewer, 2026-11-07 01:57: "'reviewer' was not
     /// restarted: … activity 41764 does not decode: EOF while parsing a value"):

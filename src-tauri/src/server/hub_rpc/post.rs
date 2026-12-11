@@ -1,6 +1,7 @@
 //! `hub_post`: the one door a message takes into a room (person, agent, a status line), moved out of hub_rpc.rs's
 //! dispatch arm (board #257: that file is over 2000 lines and does not grow); since then it also takes the client's
-//! message id (board #257) and delivers a stored row through `deliver_stored`.
+//! message id (board #257), and records the message with its held deliveries in one transaction (board #261,
+//! `posted`).
 use super::*;
 use crate::projects::rooms;
 
@@ -77,46 +78,29 @@ pub(super) fn hub_post(session: &str, p: &serde_json::Value, room: &str) -> Resu
         }
         confirmed = Some(want);
     }
-    if let Some((id, digest)) = requested {
-        #[cfg(not(any(target_os = "android", target_os = "ios")))]
-        let route = confirmed.clone();
-        #[cfg(any(target_os = "android", target_os = "ios"))]
-        let route: Option<Vec<String>> = None;
-        let recipients = route.clone().unwrap_or_else(|| addressed(session, &body));
-        return match rooms::post_requested(room, &id, from, &body, &recipients, &digest).map_err(RpcError::Internal)? {
-            Err(why) => Err(RpcError::InvalidParams(why)),
-            // A post that raced this one under the same id recorded it first.
-            Ok((msg, false)) => repeat(Ok(msg)),
-            Ok((msg, true)) if record_only => Ok(msg),
-            Ok((msg, true)) => {
-                let detached = p.get("detached").and_then(|v| v.as_bool()).unwrap_or(false);
-                Ok(deliver_stored(session, room, from, &body, detached, route, msg).0)
-            }
-        };
-    }
-    let msg = if record_only {
+    // `detached` (board #285): the CLI found the call is not the sender
+    // agent's own turn (a watcher it left behind, cron), so its copy is
+    // typed like a wake's. A courtesy flag, as `from` is: the skip only
+    // stops a turn looping into itself.
+    let detached = p.get("detached").and_then(|v| v.as_bool()).unwrap_or(false);
+    // A record-only post with no id of the client's is the message alone, as before.
+    if record_only && requested.is_none() {
         let recipients = addressed(session, &body);
-        rooms::post_routed(&room, from, &body, &recipients).map_err(RpcError::Internal)?
-    } else {
-        // DELIVERY: an idle agent sits at its prompt and reads
-        // nothing — @mentions are typed into the mentioned agents'
-        // panes so the chat actually reaches them. (An agent that
-        // is mid-task sees the line queued in its input box.)
-        // Hook-sourced posts skip delivery entirely to prevent
-        // reply loops (see record_only comment above).
-        //
-        // `detached` (board #285): the CLI found the call is not the
-        // sender agent's own turn (a watcher it left behind, cron),
-        // so its copy is typed like a wake's. A courtesy flag, as
-        // `from` is: the skip only stops a turn looping into itself.
-        let detached = p.get("detached").and_then(|v| v.as_bool()).unwrap_or(false);
-        #[cfg(not(any(target_os = "android", target_os = "ios")))]
-        if let Some(to) = confirmed {
-            return post_and_deliver_routed(session, &room, from, &body, detached, Some(to)).map(|(msg, _)| msg).map_err(RpcError::Internal);
-        }
-        post_and_deliver(session, &room, from, &body, detached).map_err(RpcError::Internal)?
-    };
-    Ok(msg)
+        return rooms::post_routed(room, from, &body, &recipients).map_err(RpcError::Internal);
+    }
+    // DELIVERY: an idle agent sits at its prompt and reads nothing — @mentions
+    // are typed into the mentioned agents' panes so the chat actually reaches
+    // them (an agent that is mid-task gets the line held for its turn's end).
+    // Board #261: the message and one held row per recipient are ONE
+    // transaction, delivered after it (`posted`). Hook-sourced posts skip
+    // delivery entirely to prevent reply loops (see record_only above).
+    let post = posted::Post { session, room, from, body: &body, detached, route: confirmed, request: requested, record_only };
+    match posted::post(post).map_err(RpcError::Internal)? {
+        Err(why) => Err(RpcError::InvalidParams(why)),
+        // A post that raced this one under the same id recorded it first.
+        Ok((msg, false)) => repeat(Ok(msg)),
+        Ok((msg, true)) => Ok(msg),
+    }
 }
 
 /// Board #257: a client-made message id: 8 to 64 characters of `[A-Za-z0-9_-]`, and not digits alone after an optional
@@ -150,29 +134,4 @@ fn request_digest(room: &str, p: &serde_json::Value) -> String {
         .collect();
     let canon = serde_json::json!([room, fields]).to_string();
     hex::encode(Sha256::digest(canon.as_bytes()))
-}
-
-/// Deliver a STORED row through the one delivery path (`deliver_mentions`, or the routed path when a person
-/// confirmed the set, board #112): the row, with `offline` (#347) when a mention reached no pane, and the names a
-/// live managed pane was found for. Moved out of `post_and_deliver_routed` (board #257) so a post the client named
-/// is delivered by the same code after its own record.
-pub(super) fn deliver_stored(session: &str, room: &str, from: &str, body: &str, detached: bool, to: Option<Vec<String>>, mut msg: serde_json::Value) -> (serde_json::Value, Vec<String>) {
-    let seq = msg.get("seq").and_then(|v| v.as_i64());
-    let id = msg.get("id").and_then(|v| v.as_str()).unwrap_or_default().to_string();
-    let (found, offline) = match to {
-        None => deliver_mentions(session, from, body, room, seq, &id, detached),
-        Some(to) => {
-            let names = crate::projects::names::names(session);
-            deliver_routed_with(Routed { session, from, body, room, before_seq: seq, msg_id: &id, to_sender: detached, names, to, home: None }, crate::tmux::list_panes)
-        }
-    };
-    if !offline.is_empty() {
-        // The answer carries it so the CALLER can say it where its user is
-        // looking — `tmm send` on stderr (#347).
-        let rows: Vec<serde_json::Value> = offline.iter().map(|(name, why)| serde_json::json!({ "name": name, "why": why })).collect();
-        if let Some(obj) = msg.as_object_mut() {
-            obj.insert("offline".into(), serde_json::Value::Array(rows));
-        }
-    }
-    (msg, found)
 }

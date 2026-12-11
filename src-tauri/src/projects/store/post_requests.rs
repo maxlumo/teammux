@@ -3,9 +3,10 @@
 //! client makes the message's id; the gateway stores the digest of the request AS IT ARRIVED beside that id, in
 //! the same transaction as the message, and a second post under that id is answered from the stored row when the
 //! digest is the same, refused by name when it is not. A repeat types nothing (257-3 (1)): what completes an
-//! interrupted post is the delivery queue, never a retry.
+//! interrupted post is the delivery queue, never a retry. Board #261: that transaction also writes one held deliveries
+//! row per recipient the post resolved (`hub_post_held`), so a stop between the record and the typing loses nothing.
 use super::rooms::HubMsg;
-use super::Store;
+use super::{NewHeld, Store};
 
 /// What a post under a client-made id found.
 #[derive(Debug, PartialEq)]
@@ -55,29 +56,61 @@ impl Store {
             .map_err(|e| format!("create hub_post_requests: {e}"))
     }
 
-    /// `hub_append` under the client's `id`, with the request's `digest`, in ONE transaction; or what an earlier
-    /// post under that id left (`Requested`). The read and the write are one transaction, so two posts racing on
-    /// one id record one row (and the table's key refuses a second writer outside this process).
-    #[allow(clippy::too_many_arguments)]
-    pub fn hub_append_requested(&self, room: &str, id: &str, ts: i64, sender: &str, to_json: &str, kind: &str, body: &str, digest: &str) -> Result<Requested, String> {
+    /// Board #261: a posted message, with its request (#257) when the client named it, and ONE HELD deliveries row
+    /// per line `lines` builds, in ONE transaction; or what an earlier post under that id left (`Requested`). `lines`
+    /// runs INSIDE the transaction with the stored row, so what it reads of the room (the team context's history) is
+    /// read in the same store step as the append: a message committed by another post is either before this one and
+    /// in that read, or after it. It is given the store and does no I/O of its own (no tmux, no file: its inputs are
+    /// resolved before the call). A failed insert stores nothing, the message included.
+    pub fn hub_post_held(&self, p: &NewPost<'_>, lines: impl FnOnce(&Store, &HubMsg) -> Vec<HeldLine>) -> Result<Requested, String> {
         let tx = self.conn.unchecked_transaction().map_err(|e| format!("begin: {e}"))?;
-        if let Some(found) = self.hub_post_prior(room, id, digest)? {
-            return Ok(found);
+        if let Some(digest) = p.digest {
+            if let Some(found) = self.hub_post_prior(p.room, p.id, digest)? {
+                return Ok(found);
+            }
+            let taken: bool = self
+                .conn
+                .query_row("SELECT EXISTS(SELECT 1 FROM hub_msgs WHERE id = ?1)", [p.id], |r| r.get(0))
+                .map_err(|e| format!("read message id: {e}"))?;
+            if taken {
+                return Ok(Requested::Refused(format!("message id {} is already used", p.id)));
+            }
         }
-        let taken: bool = self
-            .conn
-            .query_row("SELECT EXISTS(SELECT 1 FROM hub_msgs WHERE id = ?1)", [id], |r| r.get(0))
-            .map_err(|e| format!("read message id: {e}"))?;
-        if taken {
-            return Ok(Requested::Refused(format!("message id {id} is already used")));
+        let msg = self.hub_append(p.room, p.id, p.ts, p.sender, p.to_json, "msg", p.body)?;
+        if let Some(digest) = p.digest {
+            self.conn
+                .execute("INSERT INTO hub_post_requests (msg_id, room, digest) VALUES (?1, ?2, ?3)", rusqlite::params![p.id, p.room, digest])
+                .map_err(|e| format!("record post request: {e}"))?;
         }
-        let msg = self.hub_append(room, id, ts, sender, to_json, kind, body)?;
-        self.conn
-            .execute("INSERT INTO hub_post_requests (msg_id, room, digest) VALUES (?1, ?2, ?3)", rusqlite::params![id, room, digest])
-            .map_err(|e| format!("record post request: {e}"))?;
+        for h in lines(self, &msg) {
+            self.insert_held(&NewHeld { session: p.session, window: &h.window, line: &h.line, ask_at: h.ask_at, ts: p.held_ts, msg_id: &msg.id, home: h.home.as_deref() })?;
+        }
         tx.commit().map_err(|e| format!("commit: {e}"))?;
         Ok(Requested::Recorded(msg))
     }
+}
+
+/// A post as `hub_post_held` records it: the message's room, id, time, sender, stored recipients and body; the
+/// request's digest when the client named the id; and, for its held rows, the session and their time.
+pub struct NewPost<'a> {
+    pub room: &'a str,
+    pub id: &'a str,
+    pub ts: i64,
+    pub sender: &'a str,
+    pub to_json: &'a str,
+    pub body: &'a str,
+    pub digest: Option<&'a str>,
+    pub session: &'a str,
+    pub held_ts: u64,
+}
+
+/// One line held for a recipient (board #261): its window, the text typed, where its stamped part starts, and the
+/// lifetime bound before the transaction.
+pub struct HeldLine {
+    pub window: String,
+    pub line: String,
+    pub ask_at: usize,
+    pub home: Option<String>,
 }
 
 #[cfg(test)]
@@ -85,7 +118,8 @@ mod tests {
     use super::*;
 
     fn append(s: &Store, room: &str, id: &str, body: &str, digest: &str) -> Requested {
-        s.hub_append_requested(room, id, 1, "human", "[]", "msg", body, digest).unwrap()
+        let p = NewPost { room, id, ts: 1, sender: "human", to_json: "[]", body, digest: Some(digest), session: "p", held_ts: 1 };
+        s.hub_post_held(&p, |_, _| Vec::new()).unwrap()
     }
 
     #[test]

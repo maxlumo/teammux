@@ -500,6 +500,22 @@ closed; kept as the record of what the scattering looked like.
   three of them beside the same self-run, were green. A red witness now names its failing rows in its diagnostics.
   Not ruled rare and not fixed: the next red names the row.
 
+- **A stop between a line's text and its Enter** (board #261, ruling 261-2 (G), a named limit): the row is
+  typed and reported once (`[tmm] unconfirmed <agent>`), but its text may still sit in the pane's input and be
+  submitted glued to whatever is typed there next. Not new: any typed line has it. agent-status.md § A post's
+  deliveries are written with it.
+
+- **Rows that start a `cat` stand-in through a shell without waiting for it** (board #261, ruling 261-10, for
+  #231): a slow shell is still the pane's foreground, and #77's exited guard then holds a line for it. Fixed in the
+  row that failed (testing.md § The known failures: the steered-kiro sender notice). Counted: no other row types
+  into a `stty -echo; exec cat` pane; two rows of `server/ask_tests.rs` (the ask route's `other`, the confirmed
+  route's `qa`) start `cat` by `send_command` without waiting and assert that it receives NOTHING, so a slow shell
+  cannot turn them red but can make their control vacuous; `projects/exited.rs` waits.
+
+- **Roads (2)-(6) still record a message before they type it** (board #267): a board note's `--notify`, the
+  hand-off brief, an ask's close, a fired wake and the final reply's return can lose a line in a stop between the
+  two, as `hub_post` could before #261. Counted by `server/hub_rpc/roads_pin_tests.rs`.
+
 - **A line not typed after a kiro restart, UNEXPLAINED** (board #226, rulings 226-5, 226-6). In the live rig's
   run B (`live-check kiro-v3 --turns`, kiro-cli 3.10.0 self-updating to 3.10.1 during the run), a V2 agent moved
   to V3 and restarted came up on V3's ready screen, and a `tmm send` to it 60 s later was NOT typed within 60 s: no

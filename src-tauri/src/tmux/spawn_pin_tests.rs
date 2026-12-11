@@ -26,8 +26,9 @@ const ALLOWED: &[(&str, usize, &str)] = &[
     ("lib.rs", 1, "the embedded gateway's runtime thread: it IS the gateway; the server's start sets the process global from inside it (server/mod.rs set_socket) and the set_socket RPC changes it later, so a binding would pin it to the pre-start value and override both"),
 ];
 
-/// `src` without its standard test modules (rule (ii) above); every other line is kept.
-fn production(src: &str) -> String {
+/// `src` without its standard test modules (rule (ii) above); every other line is kept. Also the scope of
+/// board #261's count of delivery roads (`server/hub_rpc/roads_pin_tests.rs`).
+pub(crate) fn production(src: &str) -> String {
     let lines: Vec<&str> = src.lines().collect();
     let mut out = String::new();
     let mut i = 0;

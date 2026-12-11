@@ -327,6 +327,10 @@ pub(crate) fn run_tmux_on(socket: Option<&str>, args: &[&str]) -> Result<String,
 /// For a caller that must read what tmux said on a "success" (board #508: tmux 3.6a exits 0 when it cannot create an explicit `-S` socket).
 pub(crate) fn run_tmux_raw(socket: Option<&str>, args: &[&str]) -> std::io::Result<std::process::Output> {
     #[cfg(test)]
+    if crate::projects::tests::current_section().is_some() {
+        CALLS_IN_STORE.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+    #[cfg(test)]
     if let Some(calls) = CALLS.lock().unwrap().as_mut() {
         calls.push((socket.map(str::to_string), args.iter().map(|a| a.to_string()).collect()));
     }
@@ -1198,6 +1202,7 @@ pub fn with_write_guard<T>(guard: Option<WriteGuard>, f: impl FnOnce() -> T) -> 
 /// ones; anything else is `Err`, nothing written.
 fn write_pane(args: &[&str]) -> Result<(), String> {
     let Some(g) = WRITE_GUARD.with(|g| g.borrow().clone()) else {
+        PANE_WRITES.with(|n| n.set(n.get() + 1));
         return run_tmux(args).map(|_| ());
     };
     // Only the TARGET option is rewritten: never anything after `--`, where
@@ -1227,7 +1232,11 @@ fn write_pane(args: &[&str]) -> Result<(), String> {
     if let Some(hook) = BEFORE_GUARDED_WRITE.with(|h| h.borrow_mut().take()) {
         hook();
     }
-    let out = run_tmux(&["if-shell", "-F", "-t", &g.pane_id, &cond, &format!("{action} ; display -p TMM_BOUND_OK"), "display -p TMM_BOUND_REFUSED"])?;
+    let out = run_tmux(&["if-shell", "-F", "-t", &g.pane_id, &cond, &format!("{action} ; display -p TMM_BOUND_OK"), "display -p TMM_BOUND_REFUSED"]).inspect_err(|_| PANE_WRITES.with(|n| n.set(n.get() + 1)))?;
+    // Only the guard's own refusal proves its action did not run (board #261): every other answer counts as written.
+    if out.trim() != "TMM_BOUND_REFUSED" {
+        PANE_WRITES.with(|n| n.set(n.get() + 1));
+    }
     match out.trim() {
         "TMM_BOUND_OK" => Ok(()),
         "TMM_BOUND_REFUSED" => Err(BOUND_REFUSED.into()),
@@ -1283,67 +1292,16 @@ pub fn pane_in_mode(target: &str) -> Result<bool, String> {
     Ok(run_tmux(&["display-message", "-p", "-t", target, "#{pane_in_mode}"])?.trim() == "1")
 }
 
+/// The write of a line, and where it failed (board #261).
+mod write;
+pub use write::{send_command_checked, send_command_with, WriteFailed};
+use write::PANE_WRITES;
+#[cfg(test)]
+pub(crate) use write::CALLS_IN_STORE;
+
 /// 向 pane 发送文本 + Enter
 pub fn send_command(target: &str, command: &str) -> Result<(), String> {
     send_command_with(target, command, false, || Ok(()))
-}
-
-/// `send_command` with one step between the beat and the Enter, run under
-/// the same pane lock: `before_enter` may look at the pane and send a key
-/// (board #436: the kiro picker guard of a verbatim `/command`,
-/// `delivery::send_into`). An error from it sends no Enter. `paste` pastes
-/// even a one-line text, for a CLI whose typed keys can take the Enter
-/// (`Backend::types_by_paste`, board #85).
-pub fn send_command_with(target: &str, command: &str, paste: bool, before_enter: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
-    // Serialize per pane (board #122): the text→Enter pair below must land
-    // whole before another caller's does.
-    let lock = pane_send_lock(target);
-    let _guard = lock.lock().unwrap();
-    // A pane in a mode (copy-mode, a chooser) routes every key and paste to
-    // the MODE: the text is swallowed, and the mode's own bindings may even
-    // leave it (`q`, Enter), after which tmux reported success and nothing had
-    // been typed (board #250, measured on tmux 3.6a: send-keys and
-    // paste-buffer both vanish, `pane_in_mode` 1 → 0). The mode is a person
-    // reading scrollback, so it is never cancelled for them; the send fails
-    // instead and the caller says so.
-    if pane_in_mode(target)? {
-        return Err(PANE_IN_MODE.to_string());
-    }
-    if command.contains('\n') {
-        // A newline cannot ride send-keys: literal mode passes it as a raw C0
-        // byte inside `-l`, and with `extended-keys on` tmux silently DROPS
-        // raw C0 bytes for panes in an extended key mode — every modern agent
-        // TUI. The lines arrived GLUED together ("AgenticAI\nAgentic" reached
-        // the composer as "AgenticAIAgentic"), which both corrupted what the
-        // agent read and broke the delivery receipt (owner, 2026-08-24: "多行
-        // 内容…没办法正确已读"). Naming it `Enter` instead would submit the
-        // half-typed line. Bracketed paste is the one channel that carries a
-        // newline INTO a composer: paste_text wraps the block in ?2004 markers
-        // exactly when the pane app asked for them, and an agent TUI inserts
-        // the break instead of submitting.
-        paste_text(target, command)?;
-    } else if paste {
-        paste_text(target, command)?;
-    } else {
-        send_keys(target, command, true)?;
-    }
-    // backend-quirk(measured): a beat before the Enter (codex 0.148.0, kiro's picker guard).
-    // A beat between the text and the Enter. It was added for codex
-    // (0.148.0: a delivered line parked in its composer). That symptom is
-    // consistent with codex's paste-burst heuristic, measured on 0.162.1
-    // only (board #446), which no beat wins reliably: a long line still
-    // lost at 200 ms and 500 ms there. codex's own door switches it off
-    // (`tui.disable_paste_burst`, codex.rs). The beat stays for what reads
-    // the screen before the Enter (kiro's picker guard, `before_enter`);
-    // 200 ms is imperceptible next to a model turn.
-    std::thread::sleep(std::time::Duration::from_millis(200));  // grace: the pane gets a repaint before the before_enter read (kiro's picker guard) and the Enter; it does not reliably beat codex's paste burst (see above; 200 ms unmeasured, chosen by hand on 2026-08-22)
-    #[cfg(test)]
-    if let Some(hook) = BEFORE_ENTER.with(|h| h.borrow_mut().take()) {
-        hook();
-    }
-    before_enter()?;
-    send_keys(target, "Enter", false)?;
-    Ok(())
 }
 
 #[cfg(test)]
@@ -2687,4 +2645,4 @@ mod tests {
 
 #[cfg(test)]
 #[path = "tmux/spawn_pin_tests.rs"]
-mod spawn_pin_tests;
+pub(crate) mod spawn_pin_tests;

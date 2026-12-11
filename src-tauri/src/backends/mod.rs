@@ -1548,8 +1548,13 @@ mod tests {
             s.contains("backend-seeds:begin") && s.contains("backend-seeds:end")
         });
         assert!(fenced, "no file carries the backend-seeds fence");
-        let tmux = std::fs::read_to_string(root.join("tmux.rs")).unwrap();
-        assert!(tmux.matches("backend-quirk(measured):").count() >= 1, "tmux.rs lost its quirk marker");
+        // The measured quirk of the tmux layer, the beat before a line's Enter (codex 0.148.0, kiro's picker guard): in
+        // the write of a line, which board #261 moved from tmux.rs into tmux/write.rs.
+        let marked: usize = ["tmux.rs", "tmux/write.rs"]
+            .iter()
+            .map(|f| std::fs::read_to_string(root.join(f)).unwrap().matches("backend-quirk(measured):").count())
+            .sum();
+        assert!(marked >= 1, "the tmux layer (tmux.rs, tmux/write.rs) lost its quirk marker");
     }
 
     /// `describe` derives resource names by convention; this is where the

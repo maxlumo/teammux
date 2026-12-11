@@ -924,13 +924,16 @@ impl Store {
     /// again at the next trigger while the echo could not settle it. A row
     /// that no longer exists (settled or pruned meanwhile) is an error too:
     /// the caller then types nothing.
-    pub fn set_deliveries_held(&mut self, ids: &[i64], held: bool, ts: u64) -> Result<(), String> {
+    /// Each row is given with its `ts` and `warned`: the release's moment (the mark cleared), or (board #261) back to
+    /// held the time it was HELD at and the mark it had, so a refusal before any key neither restarts the overdue
+    /// clock of a line already waiting nor says its held warning again (validator's control, #261 note 27).
+    pub fn set_deliveries_held(&mut self, rows: &[(i64, u64, bool)], held: bool) -> Result<(), String> {
         let tx = self.conn.transaction().map_err(|e| format!("delivery batch transaction: {e}"))?;
-        for id in ids {
+        for (id, ts, warned) in rows {
             let n = if held {
-                tx.execute("UPDATE deliveries SET held = 1 WHERE id = ?1 AND held = 0", rusqlite::params![id])
+                tx.execute("UPDATE deliveries SET held = 1, ts = ?2, warned = ?3 WHERE id = ?1 AND held = 0", rusqlite::params![id, *ts as i64, *warned])
             } else {
-                tx.execute("UPDATE deliveries SET held = 0, warned = 0, ts = ?2 WHERE id = ?1 AND held = 1", rusqlite::params![id, ts as i64])
+                tx.execute("UPDATE deliveries SET held = 0, warned = 0, ts = ?2 WHERE id = ?1 AND held = 1", rusqlite::params![id, *ts as i64])
             }
             .map_err(|e| format!("set delivery held: {e}"))?;
             if n != 1 {
@@ -987,20 +990,13 @@ impl Store {
         Ok((retired, message))
     }
 
-    /// Delete a batch of HELD rows in one transaction (#276: steered into a
-    /// running turn, owed no echo). Every id must still be held, else nothing
-    /// changes.
-    pub fn delete_held_deliveries(&mut self, ids: &[i64]) -> Result<(), String> {
-        let tx = self.conn.transaction().map_err(|e| format!("delivery retire transaction: {e}"))?;
+    /// Delete typed (not held) rows by id, ONE transaction (board #261: a steered batch once its keys are in).
+    pub fn delete_typed_deliveries(&mut self, ids: &[i64]) -> Result<(), String> {
+        let tx = self.conn.transaction().map_err(|e| format!("delivery settle transaction: {e}"))?;
         for id in ids {
-            let n = tx
-                .execute("DELETE FROM deliveries WHERE id = ?1 AND held = 1", rusqlite::params![id])
-                .map_err(|e| format!("retire held delivery: {e}"))?;
-            if n != 1 {
-                return Err(format!("delivery {id} is not held"));
-            }
+            tx.execute("DELETE FROM deliveries WHERE id = ?1 AND held = 0", rusqlite::params![id]).map_err(|e| format!("settle steered delivery: {e}"))?;
         }
-        tx.commit().map_err(|e| format!("commit delivery retire: {e}"))
+        tx.commit().map_err(|e| format!("commit delivery settle: {e}"))
     }
 
     /// Outstanding TYPED lines, in the order they were typed (row id). Held
