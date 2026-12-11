@@ -39,3 +39,58 @@ pub(super) fn note(method: &str, bytes: usize) {
         eprintln!("{line}");
     }
 }
+
+/// Board #266, TEMPORARY (removed with the app's diagnostic): an answer that took at least this long to PRODUCE is
+/// logged, so the owner's paste (a post's id, the app's clock) can be joined to the gateway's clock.
+pub const SLOW: Duration = Duration::from_secs(1);
+
+/// The client's post id of a `hub_post`, only when it has the client alphabet's form (8 to 64 of `[A-Za-z0-9_-]`):
+/// what is logged is never raw text a client sent.
+pub(super) fn post_id_of(method: &str, params: &serde_json::Value) -> Option<String> {
+    let id = params.get("id")?.as_str()?;
+    (method == "hub_post" && (8..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')).then(|| id.to_string())
+}
+
+/// The line for an answer that took `took` to produce, or None: under `SLOW`, or a method other than `hub_post` that
+/// already said so within the last minute (`hub_post` says it every time). Content-free: the method, the
+/// milliseconds, and for a post its id and its recipient count.
+pub(super) fn slow_line(method: &str, took: Duration, post_id: Option<&str>, recipients: Option<usize>, now: Instant, last: &mut HashMap<String, Instant>) -> Option<String> {
+    if took < SLOW {
+        return None;
+    }
+    if method != "hub_post" {
+        if last.get(method).is_some_and(|t| now.duration_since(*t) < QUIET) {
+            return None;
+        }
+        if last.len() >= SLOW_LABELS {
+            last.clear();
+        }
+        last.insert(method.to_string(), now);
+    }
+    let post = if method == "hub_post" { format!(" post {} to {}", post_id.unwrap_or("-"), recipients.map_or("-".into(), |n| n.to_string())) } else { String::new() };
+    Some(format!("⏱ slow answer: {method} {} ms{post}", took.as_millis()))
+}
+
+/// The name a slow line gives a method, decided by its SHAPE (ruling 266-4 (2)): the method itself only when it is
+/// 1 to 48 characters of lower-case letters, digits and `_`, and not one the dispatch answered as not found; else
+/// `other`. So no client's text reaches the journal whichever door answered first.
+pub(super) fn method_label<'a>(method: &'a str, response: &super::rpc::Response) -> &'a str {
+    let shaped = (1..=48).contains(&method.len()) && method.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
+    if !shaped || response.error.as_ref().is_some_and(|e| e.code == super::rpc::ERR_METHOD_NOT_FOUND) { "other" } else { method }
+}
+
+/// The once-a-minute map holds at most this many labels, and is emptied when it reaches it (266-4 (2)).
+pub(super) const SLOW_LABELS: usize = 64;
+
+/// Called with every answer beside `note`.
+pub(super) fn slow(method: &str, took: Duration, post_id: Option<&str>, response: &super::rpc::Response) {
+    static LAST: Mutex<Option<HashMap<String, Instant>>> = Mutex::new(None);
+    if took < SLOW {
+        return;
+    }
+    let recipients = response.result.as_ref().and_then(|r| r.get("to")).and_then(|t| t.as_array()).map(Vec::len);
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(line) = slow_line(method_label(method, response), took, post_id, recipients, Instant::now(), last.get_or_insert_with(HashMap::new)) {
+        eprintln!("{line}");
+    }
+}

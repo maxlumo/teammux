@@ -124,3 +124,41 @@ test('the line is chosen by the login caps: post_id says sending again is safe, 
   assert.equal(unconfirmedKey(['asks']), 'hubPostMaybeSent');
   assert.equal(unconfirmedKey(undefined), 'hubPostMaybeSent');
 });
+
+// Board #266 (temporary): a staged post gives its diagnostic its COUNTS only, and #257's line carries a copy control
+// whose text is that post's record (or says there is none on this page).
+test('a staged post gives the diagnostic its chip kind and attachment count, and the unconfirmed line copies its record (#266)', async () => {
+  const { diagLog } = await import('../core/rpc-diag.ts');
+  let n = 0;
+  const p = createPendingPosts(memStore(), () => `cid-266-${++n}xxx`);
+  const atts = [{ path: '/NEVER/a.png', kind: 'image' as const, name: 'a.png', n: 1 }];
+  const one = p.stage('proj:r', { text: '@dev NEVER-RECORDED', raw: 'NEVER-RECORDED', re: undefined, quote: null, atts, to: 'dev' });
+  const team = p.stage('proj:r', { text: 'x', raw: 'x', re: undefined, quote: null, atts: [], to: 'team:lead' });
+  const all = p.stage('proj:r', { text: 'y', raw: 'y', re: undefined, quote: null, atts: [], to: 'all' });
+  assert.deepEqual(diagLog.meta(one), { chip: 'one', attachments: 1 });
+  assert.deepEqual(diagLog.meta(team), { chip: 'team', attachments: 0 });
+  assert.deepEqual(diagLog.meta(all), { chip: 'all', attachments: 0 });
+  assert.ok(!JSON.stringify(diagLog.meta(one)).includes('NEVER'));
+  const { unconfirmedLine } = await import('./send-outcome.ts');
+  const words = (k: string) => `<${k}>`;
+  const line = unconfirmedLine(['post_id'], one, words);
+  assert.deepEqual([line.kind, line.message, line.copy?.label, line.copy?.done, line.copy?.failed], ['error', '<hubPostUnconfirmed>', '<hubCopyDiagnostic>', '<copied>', '<hubCopyDiagnosticFailed>']);
+  assert.deepEqual(JSON.parse(line.copy!.text()), { v: 1, postId: one, none: 'no record on this page' });
+  diagLog.add({ v: 1, why: 'timeout', method: 'hub_post', postId: one, at: 1 } as never);
+  diagLog.add({ v: 1, why: 'unknown', method: 'hub_post', postId: one, at: 2 } as never);
+  assert.deepEqual(line.copy!.text().split('\n').map((l) => JSON.parse(l).why), ['timeout', 'unknown'], 'read at the press: EVERY record of the post, oldest first (266-3 (12))');
+  assert.equal(unconfirmedLine([], one, words).message, '<hubPostMaybeSent>', 'an older gateway keeps its words');
+});
+
+test('the copy control\'s labels are short words, 16 characters or fewer in both languages (#266, ruling 266-4 (4))', async () => {
+  const { composerWords } = await import('./composer-words.ts');
+  const { unconfirmedLine } = await import('./send-outcome.ts');
+  const { readFile } = await import('node:fs/promises');
+  const i18n = await readFile(new URL('../core/i18n.svelte.ts', import.meta.url), 'utf8');
+  const copied = [...i18n.matchAll(/^ {4}copied: '([^']*)',$/gmu)].map((m) => m[1]!);
+  assert.deepEqual(copied, ['Copied', '已复制'], 'the shared word, en then zh');
+  for (const [lang, words] of [['en', composerWords.en], ['zh', composerWords.zh]] as const) {
+    const line = unconfirmedLine(['post_id'], 'cid-266-lbls', (k) => (k === 'copied' ? copied[lang === 'en' ? 0 : 1]! : words[k] ?? k));
+    for (const label of [line.copy!.label, line.copy!.done]) assert.ok([...label].length <= 16, `${lang}: '${label}' is ${[...label].length} characters`);
+  }
+});

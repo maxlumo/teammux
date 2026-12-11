@@ -22,6 +22,7 @@ import { parseCaps } from './login-caps.ts';
 import { authKindOf, ERR_AUTH, loginMessage, type AuthKind } from './rpc-codes.ts';
 import { chooseAuth, noisePrologue } from './login-frame.ts';
 import { IK, loadNoise, Side } from './noise.ts';
+import { createRpcDiag, type Ended } from './rpc-diag.ts';
 
 // Cursor: x/y position, width, height, trailing trimmed lines.
 export interface Cursor { x: number; y: number; w: number; h: number; t: number }
@@ -386,6 +387,8 @@ export function createConnection(): Connection {
   let wsUrl: string | null = null;
   let requestId = 0;
   const pending = new Map<number, { resolve: (v: any) => void; reject: (e: RpcClientError) => void; written?: boolean }>();
+  // Board #266, TEMPORARY: what this socket was doing when an answer did not come (rpc-diag.ts; it only observes).
+  const diag = createRpcDiag();
   // Per-target listener registries. Each mounted Terminal registers a callback
   // keyed by its own target, so multiple terminals (split-screen) coexist —
   // pane_output / pane_closed are routed to the matching listeners instead of a
@@ -529,9 +532,13 @@ export function createConnection(): Connection {
     idleProbeInFlight = false;
   }
 
-  function rejectAllPending(reason?: string) {
+  /** `ended`: how the socket ended, REQUIRED of every caller (board #266, ruling 266-4 (1)): the diagnostic's
+   * records are told here, at the one place every pending call is rejected; nothing of it is kept for later. */
+  function rejectAllPending(reason: string, ended: Ended) {
+    diag.ended(ended);
     // A frame not yet written when its socket goes is never written: the write step checks the socket.
-    for (const { reject: rej, written } of pending.values()) {
+    for (const [id, { reject: rej, written }] of pending) {
+      diag.rejected(id, written ? 'unknown' : 'unsent', ended);
       rej(Object.assign(new Error(reason || 'disconnected'), { code: 'DISCONNECTED', outcome: written ? 'unknown' as const : 'unsent' as const }));
     }
     pending.clear();
@@ -585,7 +592,7 @@ export function createConnection(): Connection {
       ws = null;
       emitCaps();
       stopIdleProbe();
-      rejectAllPending('superseded by new connect');
+      rejectAllPending('superseded by new connect', { how: 'replaced' });
     }
     recoveryEnabled = false;
     disconnectNotified = false;
@@ -703,6 +710,7 @@ export function createConnection(): Connection {
         // Any inbound message resets the idle clock — the link is alive,
         // even if the message is just a handshake / push / heartbeat.
         lastInboundAt = Date.now();
+        diag.inbound(event.data);
         const job = socket._recvQueue.then(() => handleMessage(event));
         // A failed frame must not stall the chain. DURING THE HANDSHAKE any error that escapes
         // the handler — a malformed nonce, a key derivation that throws, a send on a socket
@@ -889,6 +897,7 @@ export function createConnection(): Connection {
           return;
         }
 
+        if (data.id != null) diag.answered(data.id, data);
         if (data.id != null && pending.has(data.id)) {
           const { resolve: res, reject: rej } = pending.get(data.id)!; // guarded by pending.has above
           pending.delete(data.id);
@@ -917,7 +926,7 @@ export function createConnection(): Connection {
         socket._authed = false;
         ws = null;
         emitCaps();
-        rejectAllPending(wasAuthed ? 'connection lost' : 'connection closed during auth');
+        rejectAllPending(wasAuthed ? 'connection lost' : 'connection closed during auth', { how: 'closed', code: ev.code });
         // Surface close-frame metadata so we can tell client-initiated from
         // server-initiated from network-killed disconnects:
         //   1000 = normal close
@@ -947,7 +956,7 @@ export function createConnection(): Connection {
     recoveryEnabled = false;
     disconnectNotified = false;
     stopIdleProbe();
-    rejectAllPending('disconnected');
+    rejectAllPending('disconnected', { how: 'disconnected' });
     cancelDialing('disconnected');
     if (!socket) return;
     socket._authed = false;
@@ -1010,7 +1019,7 @@ export function createConnection(): Connection {
     socket.onopen = null;
     try { socket.close(); } catch {}
     stopIdleProbe();
-    rejectAllPending(reason || 'forced disconnect');
+    rejectAllPending(reason || 'forced disconnect', { how: 'forced' });
     notifyDisconnect(reason || 'forced disconnect');
   }
 
@@ -1023,6 +1032,7 @@ export function createConnection(): Connection {
     return new Promise<T>((resolve, reject) => {
       if (!ws || ws.readyState !== WebSocket.OPEN) {
         notifyDisconnect('RPC attempted without an open socket');
+        diag.refusedNow(method, params, timeoutMs, 'not-connected');
         const error: RpcClientError = new Error('not connected');
         error.code = 'DISCONNECTED';
         error.outcome = 'unsent';
@@ -1031,11 +1041,13 @@ export function createConnection(): Connection {
       }
       // Open but not logged in yet (board #502): refused at once, with no timer and no
       // disconnect — the dial in flight decides this socket's fate, and nothing is queued.
-      if (!ws._authed) { reject(notYet()); return; }
+      if (!ws._authed) { diag.refusedNow(method, params, timeoutMs, 'not-logged-in'); reject(notYet()); return; }
       const socket = ws;
       const id = ++requestId;
+      diag.begin(id, method, params, timeoutMs);
       const timer = setTimeout(() => {
         pending.delete(id);
+        diag.timedOut(id, socket, [...pending.keys()]);
         rpcTimeouts++;
         // Only tear down the connection when consecutive timeouts *and* there
         // is nothing else still in flight. If another RPC is still pending
@@ -1064,8 +1076,9 @@ export function createConnection(): Connection {
       };
       pending.set(id, entry);
       const msg = JSON.stringify({ id, method, params });
-      sendOnSocket(socket, msg, !!opts.sealed, () => { entry.written = true; }).catch((error) => {
+      sendOnSocket(socket, msg, !!opts.sealed, () => { entry.written = true; diag.written(id, socket); }).catch((error) => {
         pending.delete(id);
+        diag.settled(id);
         clearTimeout(timer);
         if (error?.code !== 'NOT_SEALED') notifyDisconnect('RPC send lost its socket');
         reject(error);
@@ -1143,6 +1156,7 @@ export function createConnection(): Connection {
     for (const abort of [...capsWaiters]) abort(new Error('connection disposed'));
     capsListeners.clear();
     subRefcount.clear();
+    diag.dispose();
   }
 
   return {

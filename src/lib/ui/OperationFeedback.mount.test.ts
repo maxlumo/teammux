@@ -69,3 +69,31 @@ test('a download keeps its ring turning with a known percent; other progress kee
     } finally { await app.close(); }
   }
 });
+
+test('a line with a copy value: ONE copy control beside Close in three states, its label a short word; a refused copy puts the sentence in the message (#266, ruling 266-4 (4))', async context => {
+  for (const ok of [true, false]) {
+    const copied: string[] = [];
+    let asked = 0;
+    const app = await (await compiled).mount(context, {
+      props: { value: { kind: 'error', message: 'Not confirmed', copy: { label: 'Copy diagnostic', done: 'Copied', failed: 'Could not copy: the text is elsewhere', text: () => { asked++; return '{"v":1}'; } } }, ondismiss: () => {} },
+      modules: [],
+      setup(window) {
+        Object.defineProperty(window.navigator, 'clipboard', { value: { writeText: async (v: string) => { if (!ok) throw new Error('refused'); copied.push(v); } }, configurable: true });
+        if (!ok) window.document.execCommand = () => false;
+      },
+    });
+    try {
+      const names = () => [...app.document.querySelectorAll<HTMLButtonElement>('.feedback-actions button')].map((b) => b.getAttribute('aria-label') ?? b.textContent?.trim());
+      const body = () => app.document.querySelector('.feedback-body')!.textContent!.replace(/\s+/gu, ' ').trim();
+      assert.deepEqual(names(), ['Copy diagnostic', 'Close'], 'before the press');
+      assert.equal(body(), 'Not confirmed');
+      assert.equal(asked, 0, 'the text is read at the press, not before');
+      app.document.querySelector<HTMLButtonElement>('.feedback-actions button')!.click();
+      for (let i = 0; i < 8; i++) await app.flush();
+      assert.equal(asked, 1);
+      assert.deepEqual(copied, ok ? ['{"v":1}'] : []);
+      assert.deepEqual(names(), [ok ? 'Copied' : 'Copy diagnostic', 'Close'], ok ? 'copied' : 'refused: the label stays, it can be pressed again');
+      assert.equal(body(), ok ? 'Not confirmed' : 'Not confirmed Could not copy: the text is elsewhere', 'the sentence is in the message');
+    } finally { await app.close(); }
+  }
+});

@@ -81,3 +81,37 @@ test('THE MOUNTED TABLE (ruling 239-10 (E)): every run phase × every act in the
   console.log(`[g1-mount-table] ${cells} cells (${PHASES.length} phases × ${ACTS.length} acts)`);
   assert.equal(cells, PHASES.length * ACTS.length);
 });
+
+// Board #266 (temporary): the hidden entry shows the last RPC diagnostics as selectable text and copies them (266-2:
+// the copy road is not yet seen working on the owner's phone, so the text is on the page too); 266-3 (14): its copy
+// control comes BEFORE the text, the text newest first in the dialog's bounded block.
+test('the G1 page shows the kept RPC diagnostics newest first after their copy control, and copies them (#266)', async (context) => {
+  const s = stores();
+  const records = [1, 2].map((n) => JSON.parse(JSON.stringify({ v: 1, why: 'timeout', refused: null, conn: 1, method: 'hub_post', postId: `cid-266-g1g${n}`, build: 'b', platform: 'browser', at: n, sealed: true, timeoutMs: 6000,
+    written: null, timer: null, late: null, lateKind: null, lateCode: null, atWrite: null, atTimer: null, closed: null, pending: [],
+    inbound: { frames: 0, textUnits: 0, binaryBytes: 0, largest: 0, largestKind: null, lastAgo: null }, lastRoundTripAgo: null, visibleAtTimer: null, visibility: [], online: [], link: null, longestGap: null, chip: null, attachments: null })));
+  const copied: string[] = [];
+  const app = await (await compiled).mount(context, {
+    props: { onclose: () => {}, deps: s.deps, canRun: false },
+    modules: [{ loadNoise: async () => {}, keypair: () => new Uint8Array(64) }],
+    setup(window) {
+      window.localStorage.setItem('tmux_locale', 'en');
+      window.localStorage.setItem('tmm.rpcDiag', JSON.stringify(records));
+      Object.defineProperty(window.navigator, 'clipboard', { value: { writeText: async (v: string) => { copied.push(v); } }, configurable: true });
+    },
+  });
+  try {
+    for (let i = 0; i < 20; i++) await app.flush();
+    const shown = app.document.querySelector('pre[data-diag]')!;
+    assert.ok(shown.classList.contains('dlg-detail'), 'the dialog\'s bounded, scrolling block: no new form');
+    const newestFirst = [...records].reverse().map((r) => JSON.stringify(r)).join('\n');
+    assert.equal(shown.textContent, newestFirst, 'one JSON object a line, newest first');
+    const button = [...app.document.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === 'Copy diagnostic')!;
+    assert.ok(button, 'the copy control');
+    assert.ok(button.compareDocumentPosition(shown) & app.window.Node.DOCUMENT_POSITION_FOLLOWING, 'the control comes before its text');
+    button.click();
+    for (let i = 0; i < 10; i++) await app.flush();
+    assert.deepEqual(copied, [newestFirst]);
+    assert.equal(button.textContent?.trim(), 'Copied', 'it answers the press');
+  } finally { await app.close(); }
+});

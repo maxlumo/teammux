@@ -4,12 +4,17 @@
   import CommandButton from './CommandButton.svelte';
   import { t } from '../core/i18n.svelte.ts';
   import type { FeedbackValue } from './feedback-lifetime.ts';
+  import { copyText } from '../core/clipboard.ts';
 
   let { value, ondismiss, actions }: {
     value: FeedbackValue | null;
     ondismiss?: () => void;
     actions?: Snippet;
   } = $props();
+  // Board 266 (temporary): the copy control's answer to its last press, for this value only.
+  let copied = $state<{ of: FeedbackValue; ok: boolean } | null>(null);
+  const copyLabel = $derived(!value?.copy ? '' : copied?.of === value && copied.ok ? value.copy.done : value.copy.label);
+  const copyRefused = $derived(!!value?.copy && copied?.of === value && !copied.ok);
   // The download glyph's ring turns for the WHOLE progress phase: with real
   // byte progress (board 305) the percent is known from the first piece, and
   // a ring that stopped there read as stalled (owner, 2026-10-04: "圆圈都不动了").
@@ -28,6 +33,7 @@
     <div class="feedback-body">
       <span class="feedback-message" class:config-error={value.kind === 'error'}>{value.message}</span>
       {#if value.detail}<span class="feedback-detail">{value.detail}</span>{/if}
+      {#if copyRefused}<span class="feedback-detail">{value.copy?.failed}</span>{/if}
       {#if value.kind === 'progress'}
         {#if percent === null}
           <span role="progressbar" aria-label={value.message} aria-valuemin="0" aria-valuemax="100"></span>
@@ -39,9 +45,10 @@
         {/if}
       {/if}
     </div>
-    {#if actions || ondismiss}
+    {#if actions || ondismiss || value.copy}
       <div class="feedback-actions">
         {@render actions?.()}
+        {#if value.copy}{@const copy = value.copy}{@const of = value}<CommandButton label={copyLabel} onclick={async () => { copied = { of, ok: await copyText(copy.text()) }; }} />{/if}
         {#if ondismiss}<CommandButton variant="icon" icon="x" label={t('close')} onclick={ondismiss} />{/if}
       </div>
     {/if}

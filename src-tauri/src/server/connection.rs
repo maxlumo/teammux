@@ -880,6 +880,8 @@ where
                     // map edits stay on the async side — they hold an async
                     // mutex and do no I/O.
                     let method = req.method.clone();
+                    // Board #266, TEMPORARY: the time to PRODUCE the answer, taken here at the dispatch (no road is touched).
+                    let (started, post_id) = (std::time::Instant::now(), super::frame_bound::post_id_of(&method, &req.params));
                     let response = match method.as_str() {
                         #[cfg(not(any(target_os = "android", target_os = "ios")))]
                         super::backend_settings_rpc::WRITE if !confidential => Response::err(req.id, super::rpc::ERR_INVALID_PARAMS, super::backend_settings_rpc::NOT_CONFIDENTIAL.into()),
@@ -943,6 +945,7 @@ where
                     };
                     let body = serde_json::to_string(&response).unwrap();
                     super::frame_bound::note(&method, body.len());
+                    super::frame_bound::slow(&method, started.elapsed(), post_id.as_deref(), &response);
                     let _ = out_tx_c.send(Outbound::Encrypted(body));
                 });
             continue; // data frame handled

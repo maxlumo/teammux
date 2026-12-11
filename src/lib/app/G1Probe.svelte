@@ -11,6 +11,7 @@
   import { formatBuild, uiBuild } from '../core/build-info.ts';
   import { keypair, loadNoise } from '../core/noise.ts';
   import { localServer } from './server-mode.svelte.ts';
+  import { diagLog } from '../core/rpc-diag.ts';
   import { deviceDeps, Probe, report, storageOf, wasmCell, type Platform, type ProbeDeps, type ProbeView, type StorageCell } from './g1-probe.ts';
 
   // `busy`: an operation is under way; the host's Back does nothing then (ruling 239-8 (S)). `deps` is the
@@ -30,6 +31,9 @@
   let storage = $state<StorageCell>({ state: 'pending' });
   let wasm = $state('pending');
   let copied = $state(false);
+  // Board #266, TEMPORARY: the last 20 RPC diagnostics, as selectable text (the copy road is not yet seen on his phone).
+  const diagText = diagLog.text();
+  let diagCopied = $state<boolean | null>(null);
   let secondsLeft = $state(0);
   const idle = $derived(view.phase === 'idle');
   const text = $derived(report(view.tally, {
@@ -76,6 +80,8 @@
   {#if embedded}<p class="dlg-note" role="note">{w('embedded')}</p>{/if}
   {#each view.unrecorded as n (n)}<p class="dlg-error" role="alert">{w('unrecorded').replace('{n}', String(n))}</p>{/each}
   <pre class="g1-text">{text}</pre>
+  <div class="dlg-actions"><CommandButton label={diagCopied === true ? t('copied') : diagCopied === false ? t('copyFailed') : t('hubCopyDiagnostic')} onclick={async () => { diagCopied = await copyText(diagText); }} /></div>
+  <pre class="dlg-detail" data-diag>{diagText || '-'}</pre>
   <div class="dlg-actions">
     <CommandButton label={t('close')} onclick={close} disabled={!idle} />
     <CommandButton label={copied ? t('copied') : t('copy')} onclick={async () => { copied = await copyText(text); }} />

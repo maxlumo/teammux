@@ -11,6 +11,10 @@
 // the same draft again is the same message to a gateway that records it once, and any edit is a new message
 // (ruling 257-2 (3)).
 
+import { diagLog } from '../core/rpc-diag.ts';
+import { ALL_TARGET } from './hub-composer.ts';
+import type { FeedbackValue } from '../ui/feedback-lifetime.ts';
+
 export type PostOutcome = 'refused' | 'unsent' | 'unknown';
 
 /** The outcome of a failed post, from the error the connection gave. */
@@ -85,6 +89,9 @@ export function createPendingPosts(store: PendingStore, make: () => string = new
       const id = same?.id ?? make();
       put(room, [...entries.filter((e) => e !== same), { ...post, re: post.re ?? null, id, state: 'flight', written: same?.written ?? false, quiet: false }]);
       inFlight.add(id);
+      // Board #266 (temporary): the post's chip KIND and attachment count, never its text or its recipient's name.
+      const kind = post.to === ALL_TARGET ? 'all' : post.to.startsWith('team:') ? 'team' : post.to ? 'one' : 'none';
+      diagLog.post(id, { chip: kind, attachments: post.atts.length });
       return id;
     },
     /** The gateway answered (a success or a duplicate): the entry leaves. */
@@ -144,3 +151,8 @@ export function createPendingPosts(store: PendingStore, make: () => string = new
 /** The line for an unknown outcome, chosen by what the gateway announced at login BEFORE the words are chosen
  * (ruling 257-2 (4)): one that records a message once (`post_id`) makes sending again safe; an older one does not. */
 export const unconfirmedKey = (caps: readonly string[] | undefined) => (caps?.includes('post_id') ? 'hubPostUnconfirmed' : 'hubPostMaybeSent');
+
+/** #257's line for an unknown outcome, with (board #266, temporary) a control that copies that post's diagnostic. */
+export function unconfirmedLine(caps: readonly string[] | undefined, postId: string, t: (key: string) => string): FeedbackValue {
+  return { kind: 'error', message: t(unconfirmedKey(caps)), copy: { label: t('hubCopyDiagnostic'), done: t('copied'), failed: t('hubCopyDiagnosticFailed'), text: () => diagLog.text(postId) || JSON.stringify({ v: 1, postId, none: 'no record on this page' }) } };
+}

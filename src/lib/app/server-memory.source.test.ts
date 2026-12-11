@@ -58,6 +58,9 @@ const GLOBAL: Record<string, Record<string, string>> = {
   // PROCESS, begun once at load and awaited by every download, never of a server.
   'files/save-file.ts': { realm: 'once per page load, the process\'s claims in Rust' },
   'app/leave-guards.ts': { guards: 'instances unregister on unmount' },
+  // Board #266 (temporary): the page's one content-free diagnostic log, of every server's calls, kept across a
+  // switch on purpose: the owner pastes it after the fact.
+  'core/rpc-diag.ts': { diagLog: 'the page\'s one content-free diagnostic log (#266, temporary); no server\'s data', connections: 'the count that numbers connections in the page (#266, temporary): a number, no server\'s data' },
   // The app's own history.back() for a preview link (board #111): bounded to
   // a few hundred ms and consumed by the one popstate router; the window's, not a server's.
   'core/own-back.ts': { marked: 'a bounded mark of the window\'s own back(), consumed once' },

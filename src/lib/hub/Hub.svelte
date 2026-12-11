@@ -37,7 +37,7 @@
   import { discussFor, landingFor, stepLanding } from './agent-landing.ts';
   import { resolvePathRef } from '../core/path-links.ts';
   import { createStager } from './attachments.svelte.ts';
-  import { createPendingPosts, outcomeOf, unconfirmedKey } from './send-outcome.ts';
+  import { createPendingPosts, outcomeOf, unconfirmedLine } from './send-outcome.ts';
   import { ALL_TARGET, attachmentBody, busyTargetsFor, canAddress, lockedSend, targetMembers, targetTeam, teamRoot, teamTarget } from './hub-composer.ts';
   import { walkFeedGap } from './hub-history.ts';
   import { createHubBackRegistry } from './hub-back.ts';
@@ -1341,7 +1341,7 @@
     if (r.line && (!same || showing)) {
       const token = commandFeedbackLifetime.begin();
       commandFeedbackAnchor = composer?.feedbackAnchor() ?? null;
-      commandFeedbackLifetime.update(token, { kind: 'error', message: t(unconfirmedKey(loginCaps)) });
+      commandFeedbackLifetime.update(token, unconfirmedLine(loginCaps, r.line.id, t));
       pendingLine = { id: r.line.id, token };
     } else if (!r.line) pendingLine = null;
   }

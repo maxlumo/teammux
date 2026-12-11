@@ -382,7 +382,8 @@ test('a later identical message is a new message; a duplicate answer is said (#2
 // ── Ruling 257-9: a person's act is recorded at the gesture, never inferred from state.
 
 const closeLine = async (r: Awaited<ReturnType<typeof room>>) => {
-  const close = r.app.document.querySelector<HTMLButtonElement>('.operation-feedback button');
+  // The line's Close by its name: since #266 the row also holds a copy control.
+  const close = [...r.app.document.querySelectorAll<HTMLButtonElement>('.operation-feedback button')].find((b) => b.getAttribute('aria-label') === 'Close');
   assert.ok(close, 'the line has its Close');
   close!.click();
   await r.settle();

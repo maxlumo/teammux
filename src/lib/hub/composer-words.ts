@@ -10,6 +10,8 @@ export const composerWords: { en: Record<string, string>; zh: Record<string, str
     hubCommandFailedFor: '{command} failed for: {names}',
     hubPostUnconfirmed: 'Not confirmed: send again, it will not be sent twice.',
     hubPostMaybeSent: 'May have been sent: look at the room before sending again.',
+    hubCopyDiagnostic: 'Copy diagnostic',
+    hubCopyDiagnosticFailed: 'Could not copy: the text is in Settings › About (long-press TeamMux)',
     hubPostDuplicate: 'It was already in the room: nothing was sent again.',
   },
   zh: {
@@ -20,6 +22,8 @@ export const composerWords: { en: Record<string, string>; zh: Record<string, str
     hubCommandFailedFor: '{command} 未送达：{names}',
     hubPostUnconfirmed: '未确认送达：可以再发一次，不会重复发送。',
     hubPostMaybeSent: '可能已发出：再次发送前请先看一下房间。',
+    hubCopyDiagnostic: '复制诊断',
+    hubCopyDiagnosticFailed: '无法复制：文本在 设置 › 关于（长按 TeamMux）',
     hubPostDuplicate: '这条消息已经在房间里了：没有再次发送。',
   },
 };

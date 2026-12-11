@@ -8,6 +8,10 @@ export interface FeedbackValue {
   /** The progress glyph. Default 'refresh' (spins only while indeterminate);
    * 'download' is the Files download glyph (board #307). */
   glyph?: 'download';
+  /** Board #266, TEMPORARY: a 'copy this text' control in the line's actions row (the diagnostic of a post). Its
+   * label is a short word, never a sentence (266-4 (4)): `label`, then `done` after a copy; after a refused copy the
+   * label stays (it can be pressed again) and the line's message gains `failed`, where text wraps. */
+  copy?: { label: string; done: string; failed: string; text: () => string };
 }
 
 interface FeedbackClock {

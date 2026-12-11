@@ -257,3 +257,53 @@ fn frame_sizes_of_a_large_listing_and_a_full_text_preview() {
     eprintln!("[frame-sizes] fs_list of 20000 entries: {list} B; fs_read of 512 KiB with a control byte in 64: {read} B; every byte a control byte: {worst} B; bound {FRAME_BOUND} B");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Board #266 (temporary): an answer that took 1 s or more to produce is logged, content-free; hub_post every time,
+/// any other method once a minute.
+#[test]
+fn a_slow_answer_is_logged_with_its_method_and_milliseconds_and_a_post_with_its_id_and_count() {
+    use super::frame_bound::{post_id_of, slow_line, SLOW};
+    let (t0, mut last) = (Instant::now(), HashMap::new());
+    assert_eq!(slow_line("hub_agents", SLOW - Duration::from_millis(1), None, None, t0, &mut last), None, "under the figure: nothing");
+    assert_eq!(slow_line("hub_agents", Duration::from_millis(1500), None, None, t0, &mut last).as_deref(), Some("⏱ slow answer: hub_agents 1500 ms"));
+    assert_eq!(slow_line("hub_agents", Duration::from_millis(1800), None, None, t0 + Duration::from_secs(30), &mut last), None, "once a minute a method");
+    assert!(slow_line("hub_agents", Duration::from_millis(1800), None, None, t0 + Duration::from_secs(61), &mut last).is_some());
+    for at in [t0, t0 + Duration::from_secs(1)] {
+        assert_eq!(slow_line("hub_post", Duration::from_millis(2048), Some("cid-266-aaaa"), Some(3), at, &mut last).as_deref(), Some("⏱ slow answer: hub_post 2048 ms post cid-266-aaaa to 3"), "a post every time");
+    }
+    assert_eq!(slow_line("hub_post", Duration::from_millis(1000), None, None, t0, &mut last).as_deref(), Some("⏱ slow answer: hub_post 1000 ms post - to -"));
+    // The id is logged only in the client alphabet's form: never raw text a client sent.
+    assert_eq!(post_id_of("hub_post", &json!({ "id": "cid-266-aaaa" })).as_deref(), Some("cid-266-aaaa"));
+    for bad in [json!({ "id": "has space in it" }), json!({ "id": "short" }), json!({ "id": "line\nbreak-266" }), json!({ "id": 12345678 }), json!({})] {
+        assert_eq!(post_id_of("hub_post", &bad), None, "{bad}");
+    }
+    assert_eq!(post_id_of("hub_agents", &json!({ "id": "cid-266-aaaa" })), None, "only a post's");
+}
+
+/// Board #266 (rulings 266-3 (15), 266-4 (2)): the slow line's label is decided by SHAPE: a client's text never
+/// reaches the journal, whichever door answered first. Through the hub's door, which refuses a missing session
+/// BEFORE it looks at the method.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[test]
+fn a_slow_answer_to_a_method_of_any_other_shape_is_logged_as_other() {
+    use super::frame_bound::{method_label, slow_line, SLOW_LABELS};
+    let forged = "hub_x\nforged line";
+    let answer = super::hub_rpc::handle_hub_request(&req(forged, json!({})), None);
+    assert!(answer.error.as_ref().is_some_and(|e| e.code != super::rpc::ERR_METHOD_NOT_FOUND), "the hub's door refuses it for another reason first");
+    let label = method_label(forged, &answer);
+    assert_eq!(label, "other");
+    let line = slow_line(label, Duration::from_millis(1500), None, None, Instant::now(), &mut HashMap::new()).unwrap();
+    assert_eq!(line, "⏱ slow answer: other 1500 ms");
+    assert!(!line.contains('\n'), "one line");
+    for (method, want) in [("hub_agents", "hub_agents"), ("Hub_agents", "other"), (&"a".repeat(49) as &str, "other"), ("", "other"), ("ping", "ping")] {
+        assert_eq!(method_label(method, &call("ping", json!({}))), want, "{method:?}");
+    }
+    let not_found = handle_request(&req("zz_unknown", json!({})), &crate::server::keys::test_doors());
+    assert_eq!(method_label("zz_unknown", &not_found), "other", "a not-found answer is other too");
+    // The map's bound: it is emptied when it reaches SLOW_LABELS, so it never holds more.
+    let (mut last, t0) = (HashMap::new(), Instant::now());
+    for i in 0..SLOW_LABELS + 5 {
+        slow_line(&format!("m{i}"), Duration::from_secs(2), None, None, t0, &mut last);
+        assert!(last.len() <= SLOW_LABELS);
+    }
+}
