@@ -4,8 +4,8 @@
 // so the baseline only shrinks. The rule is the intent (testing.md § No long literal in a test); the pattern is
 // only what a scan can see. NAMED LIMITS: a literal split across concatenated strings, decoded from a shorter
 // form by a call, or written unquoted, is the same literal and this scan does not see it; the reviewer reads for
-// those. The lockfiles' checksum lines and the Noise module's manifest are IN the baseline until the owner
-// answers ask #33480 (whether they are exempt): until then a ticket that adds or removes a crate edits their row.
+// those. The ONE exemption (the owner, 2026-12-11 09:40, answer EXEMPT to ask #33480; board #272) is EXEMPT below:
+// the lockfiles' checksum lines and the Noise manifest's hash fields, each a whole line of one shape in one file.
 // The row guards against FORGETTING in this repository as git presents it (its index, replacement off, UTF-8
 // names, the repository at cwd whatever GIT_DIR and its kin say); a repository arranged to answer differently
 // (grafts, alternates configured in it, another git first on PATH, a clean/smudge or textconv filter) is a named
@@ -26,24 +26,32 @@ const Q = "['\"`]";
 const URLSAFE = '[A-Za-z0-9_-]';
 export const PATTERN = `${Q}[A-Fa-f0-9]{40,}${Q}|${Q}[A-Za-z0-9+/]{48,}={0,2}${Q}|${Q}(?=${URLSAFE}*[0-9])(?=${URLSAFE}*[A-Z])(?=${URLSAFE}*[a-z])${URLSAFE}{48,}${Q}`;
 
-/** file → its count today, recounted with the union PATTERN (ruling 251-3 (1)). Every row but the lockfiles and
- * the manifest equals that file's count on origin/main (f338f933) when the rule came; the lockfiles' checksums and
- * the Noise module's manifest are here pending the owner's answer to ask #33480. Lower a row
- * when a literal goes; never raise one; a file not listed holds none. */
+/** The values not counted (the owner, 2026-12-11 09:40: "扫描固定豁免这两类：Cargo.lock 的 checksum 行，和这一个
+ * manifest.json 的哈希字段；其他位置照旧拦"): by exact path, on a WHOLE line of the shape (no other text on it),
+ * the 64-hex value only (`hash`); the rest of that line is counted (validator, #272: a long field NAME on an exempt
+ * line is another literal). The manifest's indent is spaces, as noise:wasm writes it (ruling 272-1: the two
+ * languages' \s differ). The same line in any other file, and any other literal in these, is counted. The push scan keeps its own copy
+ * (temp/ops/push-filter.py), independent on purpose; the two are compared at review, not shared. */
+export const EXEMPT = [
+  { path: 'src-tauri/Cargo.lock', line: /^checksum = "(?<hash>[0-9a-f]{64})"$/du },
+  { path: 'crates/noise-wasm/Cargo.lock', line: /^checksum = "(?<hash>[0-9a-f]{64})"$/du },
+  { path: 'src/lib/core/noise/manifest.json', line: /^ +"[A-Za-z0-9_./-]+": "(?<hash>[0-9a-f]{64})",?$/du },
+];
+
+/** file → its count today, recounted with the union PATTERN (ruling 251-3 (1)). Every row equals that file's count
+ * on origin/main (f338f933) when the rule came. Lower a row when a literal goes; never raise one; a file not listed
+ * holds none. */
 export const BASELINE = new Map([
   ['assets/icon.svg', 1],
-  ['crates/noise-wasm/Cargo.lock', 89],
   ['public/assets/icon.svg', 1],
   ['scripts/mac-check.test.ts', 6],
   ['scripts/scratch-env.test.ts', 5],
   ['scripts/wry-chrome-client.test.ts', 4],
-  ['src-tauri/Cargo.lock', 632],
   ['src-tauri/src/agent_notifications.rs', 1],
   ['src-tauri/src/backends/shared.rs', 2],
   ['src-tauri/src/projects/managed.rs', 7],
   ['src-tauri/src/server/download.rs', 1],
   ['src-tauri/src/server/wire.rs', 4],
-  ['src/lib/core/noise/manifest.json', 10],
   ['src/lib/core/qr.test.ts', 1],
   ['src/lib/core/ws.test.ts', 4],
 ]);
@@ -94,7 +102,11 @@ export function countLiterals(cwd) {
     const bytes = buf.subarray(nl + 1, nl + 1 + Number(size));
     at = nl + 1 + Number(size) + 1;
     if (type !== 'blob' || bytes.subarray(0, 8000).includes(0)) continue;
-    const n = bytes.toString('utf8').match(re)?.length ?? 0;
+    const exempt = EXEMPT.find((e) => e.path === file)?.line;
+    // On an exempt line only the hash's own characters go (by its position), so the rest of the line is counted.
+    const unhashed = (l) => { const at = exempt.exec(l)?.indices?.groups?.hash; return at ? l.slice(0, at[0]) + l.slice(at[1]) : l; };
+    const text = exempt ? bytes.toString('utf8').split('\n').map(unhashed).join('\n') : bytes.toString('utf8');
+    const n = text.match(re)?.length ?? 0;
     if (n) out.set(file, n);
   }
   return out;

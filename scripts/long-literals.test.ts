@@ -2,12 +2,12 @@
 import './test-git-env.mjs'; // first: no inherited GIT_ variable reaches this file's git (board #253)
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { BASELINE, PATTERN, countLiterals, judge } from './long-literals.mjs';
+import { BASELINE, EXEMPT, PATTERN, countLiterals, judge } from './long-literals.mjs';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -55,6 +55,37 @@ test('the count is the pattern over tracked text files only, by their whole name
     assert.deepEqual([...counted].sort(), [['a.ts', 6], ...odd.map((f) => [f, 1])].sort(), 'three hex, the two base64, one base64url; the 39, the names, the binary, the untracked file and the link\'s target are not counted; each odd name is its own file');
     assert.deepEqual(judge(counted, new Map([['a.ts', 6], ...odd.map((f): [string, number] => [f, 1])])), [], 'inherited names are counts like any other');
     assert.match(judge(new Map(), { constructor: 1 }).join('\n'), /^constructor: 0 long literal/u);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// Board #272 (the owner's answer EXEMPT to ask #33480, 2026-12-11 09:40): a lockfile's checksum line and the Noise
+// manifest's hash field are not counted, in those three files only, as a whole line of that shape only.
+test('the exemption is three files and one whole-line shape each; the same line elsewhere and any other literal there are counted', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'long-literals-exempt-'));
+  try {
+    const git = (...a: string[]) => assert.equal(spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { cwd: dir }).status, 0);
+    git('init', '-q');
+    const hex64 = 'c3'.repeat(32), hex40 = 'ab'.repeat(20);
+    const checksum = `checksum = "${hex64}"`, field = `    "noisewasm.js": "${hex64}",`;
+    const put = (f: string, text: string) => { mkdirSync(join(dir, dirname(f)), { recursive: true }); writeFileSync(join(dir, f), text); };
+    // In each lockfile: the exempt line, the same value in another shape, and another literal.
+    for (const lock of ['src-tauri/Cargo.lock', 'crates/noise-wasm/Cargo.lock']) put(lock, `[[package]]\n${checksum}\n  ${checksum}\nchecksum = "${hex64}" # x\nsource = "${hex40}"\n`);
+    // A long NAME on an exempt line is another literal (validator, #272): only the hash value is exempt.
+    const longName = 'Ab1'.repeat(16);
+    // A name equal to the hash is a literal too: the value is found by its position, never by its text. The indent
+    // is spaces (ruling 272-1): a tab-indented field is counted.
+    put('src/lib/core/noise/manifest.json', `{\n  "inputs": {\n${field}\n    "short": "${hex40}",\n    "list": ["${hex64}"],\n    "${hex64}",\n    "${longName}": "${hex64}",\n    "${hex64}": "${hex64}",\n\t"tabbed.js": "${hex64}"\n  }\n}\n`);
+    // The same exempt lines anywhere else: a test file, a lockfile at another path, a manifest of another name.
+    put('scripts/x.test.ts', `${checksum}\n`);
+    put('other/Cargo.lock', `${checksum}\n`);
+    put('src/lib/core/noise/manifest2.json', `${field}\n`);
+    git('add', '.');
+    assert.deepEqual([...countLiterals(dir)].sort(), [
+      ['crates/noise-wasm/Cargo.lock', 3], ['other/Cargo.lock', 1], ['scripts/x.test.ts', 1],
+      ['src-tauri/Cargo.lock', 3], ['src/lib/core/noise/manifest.json', 6], ['src/lib/core/noise/manifest2.json', 1],
+    ], 'only the whole exempt line in its own file is not counted');
+    assert.match(judge(countLiterals(dir), new Map()).join('\n'), /^scripts\/x\.test\.ts: 1 long literal\(s\), the baseline allows 0/mu, 'a checksum line in a test file fails by name');
+    assert.deepEqual(EXEMPT.map((e) => e.path), ['src-tauri/Cargo.lock', 'crates/noise-wasm/Cargo.lock', 'src/lib/core/noise/manifest.json'], 'ONE list of three');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
