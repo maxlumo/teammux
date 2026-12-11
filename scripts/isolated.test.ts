@@ -736,14 +736,18 @@ test('no run without its evidence: the run dir is made exclusively, an existing 
   } finally { rmSync(wt, { recursive: true, force: true }); }
 });
 
-test('a recorded run: the caller sees the same bytes and exit code; output.log holds both streams in arrival order; meta.json holds names, never values', async () => {
+test('a recorded run: the caller sees the same bytes and exit code; output.log holds both streams in arrival order; meta.json holds names, never values', { timeout: 60_000 }, async () => {
   const wt = realpathSync(mkdtempSync(join(tmpdir(), 'iso-rec-')));
   try {
     const dir = makeRunDir(wt, 'R');
     const out: Buffer[] = []; const err: Buffer[] = [];
     const sink = (to: Buffer[]) => ({ write: (b: Buffer) => { to.push(Buffer.from(b)); return true; } });
-    const script = "process.stdout.write('one\\n'); setTimeout(() => { process.stderr.write('two\\n'); setTimeout(() => { process.stdout.write('three\\n'); process.exit(3); }, 30); }, 30);";
-    const r = await runRecorded(process.execPath, ['-e', script], {
+    // Two pipes have no common order but their arrival at the parent (#274): the child writes its next piece only
+    // once the previous one is IN the log (it reads the log, path in argv), so the arrival order is the emission
+    // order by construction, however late the parent reads. A piece not in the log within 10 s ends the child with
+    // exit 9, so the run resolves and the exit-code assertion fails by name; nothing is left polling.
+    const script = "const fs = require('fs'); const t0 = Date.now(); const after = (s, next) => (fs.readFileSync(process.argv[1], 'utf8').endsWith(s) ? next() : Date.now() - t0 > 10000 ? process.exit(9) : setTimeout(() => after(s, next), 2)); process.stdout.write('one\\n'); after('one\\n', () => { process.stderr.write('two\\n'); after('two\\n', () => { process.stdout.write('three\\n'); process.exit(3); }); });";
+    const r = await runRecorded(process.execPath, ['-e', script, join(dir, 'output.log')], {
       dir, out: sink(out), err: sink(err),
       meta: { run: 'R', command: ['node', '-e', '…'], env: ['HOME', 'CARGO_BUILD_JOBS'] },
     });

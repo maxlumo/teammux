@@ -486,19 +486,24 @@ closed; kept as the record of what the scattering looked like.
   is not seen. A line to watch, not a known fault: it becomes one if an
   indicator gains an edge.
 
-- `scripts/isolated.test.ts` "a recorded run … arrival order" is
-  load-sensitive: its child writes to stdout and stderr 30 ms apart and the
-  row expects the parent to read the two pipes in that order, which an
-  overloaded parent does not guarantee. Seen red once (one/three/two) at a
-  1-minute load of about 24 beside a browser rig, green 3 of 3 alone (#172).
-  `output.log` therefore orders the two streams only to within the parent's
-  scheduling; a red of this row from a loaded run is re-run alone.
+- **EXPLAINED and fixed (board #274):** `scripts/isolated.test.ts` "a recorded run … arrival order" was
+  load-sensitive: its child wrote stdout, stderr and stdout 30 ms apart and the row asserted the log in that order,
+  which rests on the pause being longer than the parent's delay. Seen red at a 1-minute load of about 24 beside a
+  browser rig (#172, one/three/two) and on #269's frontend gate at 6870a59e (run 20261211T141640Z-7954eabb, through
+  #253's witness child; that the red was this row's inner assertion is inferred, it was not saved). The control
+  (validator, run 20261211T142307Z-bdddd6f5; builder-2, #274): with the parent's callbacks held, the child
+  completes one, two, three and the log reads one, three, two, 3 of 3; the per-stream sinks and the exit code stay
+  exact. `runRecorded` does what its doc says (arrival order at the parent). The row now waits on the log: the child
+  writes its next piece only once the previous one is in it, so it reads one, two, three under the same hold.
 
 - **The git witness failed once, UNEXPLAINED** (board #253, ruling 253-5). Once, under heavy parallel load (the
   witness beside `isolation-guard`'s 84 s self-run and `long-literals`), `scripts/test-git.test.ts`'s witness child
   reported 1 failed row of 275 (13 files under the GIT_ variables). The row's name was not kept. Nine runs since,
   three of them beside the same self-run, were green. A red witness now names its failing rows in its diagnostics.
-  Not ruled rare and not fixed: the next red names the row.
+  Not ruled rare and not fixed: the next red names the row. COULD IT HAVE BEEN THE ROW ABOVE (#274)? The record
+  allows it and does not show it: `scripts/isolated.test.ts` is one of the witness's 13 files, that row failed under
+  load through the same witness on 12-11, and a single failed row fits; the 12-10 row's name was not kept, so it
+  stays unexplained.
 
 - **A stop between a line's text and its Enter** (board #261, ruling 261-2 (G), a named limit): the row is
   typed and reported once (`[tmm] unconfirmed <agent>`), but its text may still sit in the pane's input and be

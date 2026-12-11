@@ -1081,6 +1081,10 @@ CPU for the whole tier alone; inside the suite the slowest suites are Drawer
 creeps back, that every `*.render.ts` is on the collector's list, uses the
 harness, sets no literal timeout and reaches for neither vite nor jsdom.
 
+**Two pipes have no common order but their arrival** (board #274): a test that asserts how a child's stdout and
+stderr interleave in one log makes the child wait on the log (write the next piece once the previous one is in it),
+never on a pause, which a loaded parent outlasts (`scripts/isolated.test.ts` "a recorded run").
+
 **A test harness holds no fixed port** (board #177, lead 2026-09-12). Several
 agents share this host, so two `pnpm test` runs at once — the launch checkout
 and a worktree — are normal, not a mistake. They collided: every render and
