@@ -27,9 +27,9 @@ while True:
         buf += c
 ";
 
-struct Rig {
-    session: String,
-    room: String,
+pub(super) struct Rig {
+    pub(super) session: String,
+    pub(super) room: String,
     ws: std::path::PathBuf,
 }
 
@@ -43,12 +43,12 @@ impl Drop for Rig {
 
 impl Rig {
     /// `agents` fake codex agents in an adopted project, each `(name, team)`, all at their prompt.
-    fn start(server: &PrivateTmux, tag: &str, agents: &[(&str, Option<&str>)]) -> Rig {
+    pub(super) fn start(server: &PrivateTmux, tag: &str, agents: &[(&str, Option<&str>)]) -> Rig {
         Rig::start_as(server, tag, agents, "codex", "queue")
     }
 
     /// `start` with the fake run as `backend` in `mode` ("" for a backend with no input mode).
-    fn start_as(server: &PrivateTmux, tag: &str, agents: &[(&str, Option<&str>)], backend: &str, mode: &str) -> Rig {
+    pub(super) fn start_as(server: &PrivateTmux, tag: &str, agents: &[(&str, Option<&str>)], backend: &str, mode: &str) -> Rig {
         crate::projects::tests::use_test_store();
         let session = format!("tmm-261-{tag}-{}", &uuid::Uuid::new_v4().to_string()[..8]);
         let ws = crate::config::test_scratch(&format!("tmm-261-{tag}"));
@@ -76,21 +76,21 @@ impl Rig {
         rig
     }
 
-    fn target(&self, agent: &str) -> String {
+    pub(super) fn target(&self, agent: &str) -> String {
         format!("{}:{agent}", self.session)
     }
 
-    fn screen(&self, agent: &str) -> String {
+    pub(super) fn screen(&self, agent: &str) -> String {
         crate::tmux::capture_pane_plain(&self.target(agent), Some(200)).unwrap_or_default()
     }
 
     /// How many times `agent` submitted a line holding `marker`, once every write before this call has been read.
-    fn submits(&self, agent: &str, marker: &str) -> usize {
+    pub(super) fn submits(&self, agent: &str, marker: &str) -> usize {
         crate::test_wait::fenced_submitted(&self.target(agent));
         self.screen(agent).lines().filter(|l| l.starts_with("SUBMIT:") && l.contains(marker)).count()
     }
 
-    fn post(&self, p: serde_json::Value) -> serde_json::Value {
+    pub(super) fn post(&self, p: serde_json::Value) -> serde_json::Value {
         let mut p = p;
         p["session"] = self.session.clone().into();
         let r = handle_hub_request(&req("hub_post", p), None);
@@ -98,26 +98,26 @@ impl Rig {
         r.result.unwrap()
     }
 
-    fn held(&self, agent: &str) -> Vec<crate::projects::store::DeliveryRow> {
+    pub(super) fn held(&self, agent: &str) -> Vec<crate::projects::store::DeliveryRow> {
         telemetry::held_rows(&self.session, agent)
     }
 
-    fn pending(&self, agent: &str) -> Vec<crate::projects::store::DeliveryRow> {
+    pub(super) fn pending(&self, agent: &str) -> Vec<crate::projects::store::DeliveryRow> {
         crate::projects::restore_hold::with_store_for_test(|s| s.pending_deliveries(&self.session, Some(agent))).unwrap()
     }
 
-    fn bodies(&self) -> Vec<String> {
+    pub(super) fn bodies(&self) -> Vec<String> {
         crate::projects::rooms::history_page(&self.room, None, 200)["messages"].as_array().unwrap().iter().map(|m| m["body"].as_str().unwrap_or("").to_string()).collect()
     }
 
     /// The room's `[tmm] unconfirmed <agent>` and `[tmm] not delivered to <agent>` lines.
-    fn reports(&self, agent: &str) -> usize {
+    pub(super) fn reports(&self, agent: &str) -> usize {
         self.bodies().iter().filter(|b| b.starts_with(&format!("[tmm] unconfirmed {agent} ")) || b.starts_with(&format!("[tmm] not delivered to {agent} "))).count()
     }
 
     /// What an agent's prompt hook does with the lines it submitted: each pending row is settled by its echo, and the
     /// turn the echo opened ends.
-    fn echo(&self, agent: &str) {
+    pub(super) fn echo(&self, agent: &str) {
         for row in self.pending(agent) {
             assert!(telemetry::record_prompt(&self.session, agent, &row.line), "the echo settles {}", row.id);
             telemetry::record_notification(&self.session, agent, "completed");
@@ -125,14 +125,14 @@ impl Rig {
     }
 
     /// The gateway's start: the turn recovery, then the start's flush of every held line.
-    fn restart(&self) {
+    pub(super) fn restart(&self) {
         delivery::STOP_AT_FLIP.with(|s| s.set(0));
         telemetry::recover_on_start();
         delivery::flush_on_start();
     }
 
     /// The capture tick's sweep, past the ack window.
-    fn sweep(&self) {
+    pub(super) fn sweep(&self) {
         telemetry::backdate_deliveries_for_test(&self.session, 50);
         delivery::report_unconfirmed(&self.session);
     }
@@ -196,7 +196,7 @@ fn a_stop_mid_fan_out_leaves_each_recipient_typed_once_or_reported_once() {
 /// Conditions (3), (4) and 261-2 (E), (F): rows are typed in room order whichever thread takes the window first, and a
 /// row another trigger typed is a no-op for the posting thread. A's post stops after its transaction (its row held);
 /// B's post then types A and B as ONE combined prompt, A first. C's row is typed by a turn-end flush; the posting
-/// thread's own delivery then types nothing. A road (2)-(5) line (board note --notify's `post_and_deliver_routed`)
+/// thread's own delivery then types nothing. A road (2) line (board note --notify's `post_and_deliver_routed`)
 /// for a window holding a road (1) row is held behind it and typed after it.
 #[test]
 fn rows_are_typed_once_in_room_order_whoever_flushes_them() {

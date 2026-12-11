@@ -408,32 +408,9 @@ fn asks_follow_the_room_through_a_rename_and_an_archive() {
     assert_eq!(r["asks"][0]["seq"].as_i64(), Some(seq), "renamed: {r}");
 }
 
-/// Item 3: nothing is typed before the commit. The delivery seam sees the
-/// ask already closed and its closing message already in the room, and a
-/// close that did not apply never reaches it.
-#[test]
-fn the_line_is_handed_to_delivery_only_after_the_commit_and_only_once() {
-    let scope = GlobalSocket::hold();
-    let server = PrivateTmux::start(&scope, "ask-order");
-    let Some(rig) = Rig::start(&server, "ask-order") else { return };
-    let seq = rig.ask("dev").unwrap();
-    let calls = std::cell::Cell::new(0);
-    let deliver = |_s: &str, to: &str, body: &str, room: &str, msg_seq: i64, _id: &str, home: &str| {
-        calls.set(calls.get() + 1);
-        assert_eq!(to, "dev", "the asker, alone");
-        assert_eq!(Some(home.to_string()), crate::projects::asks::home_id(&rig.session, "dev").unwrap(), "for its lifetime alone (#116)");
-        let a = crate::projects::asks::get(seq).unwrap().unwrap();
-        assert_eq!((a.state.as_str(), a.closed_seq), ("answered", Some(msg_seq)), "committed before delivery");
-        assert_eq!(crate::projects::asks::body_of(room, msg_seq).as_deref(), Some(body), "the line is the stored message");
-        (vec!["dev".to_string()], Vec::new())
-    };
-    let room = super::hub_rpc::project_room(&rig.session).unwrap();
-    let p = json!({ "seq": seq, "option": "A" });
-    let r = super::hub_rpc::asks::answer(&rig.session, &room, &p, &deliver).unwrap();
-    assert_eq!((r["applied"].as_bool(), calls.get()), (Some(true), 1));
-    let r = super::hub_rpc::asks::answer(&rig.session, &room, &p, &deliver).unwrap();
-    assert_eq!((r["applied"].as_bool(), calls.get()), (Some(false), 1), "a refused close delivers nothing");
-}
+// Item 3 (nothing typed before the commit, and a close that did not apply delivers nothing) is held by the close's
+// own transaction since board #267: the line is a held row written WITH the closing message, on the applied branch
+// alone, and delivered after the commit; pinned through the real door in `hub_rpc/roads_held_tests.rs` (road 4).
 
 /// Validator F1 (round 1): a supplied field of the wrong type is refused at
 /// the door, never defaulted away; nothing is stored.

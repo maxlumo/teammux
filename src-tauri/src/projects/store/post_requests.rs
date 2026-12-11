@@ -82,11 +82,20 @@ impl Store {
                 .execute("INSERT INTO hub_post_requests (msg_id, room, digest) VALUES (?1, ?2, ?3)", rusqlite::params![p.id, p.room, digest])
                 .map_err(|e| format!("record post request: {e}"))?;
         }
-        for h in lines(self, &msg) {
-            self.insert_held(&NewHeld { session: p.session, window: &h.window, line: &h.line, ask_at: h.ask_at, ts: p.held_ts, msg_id: &msg.id, home: h.home.as_deref() })?;
-        }
+        self.insert_held_lines(p.session, p.held_ts, &msg, lines)?;
         tx.commit().map_err(|e| format!("commit: {e}"))?;
         Ok(Requested::Recorded(msg))
+    }
+
+    /// The ONE step that holds a recorded message's lines (board #267): one HELD deliveries row per line `lines`
+    /// builds from `msg`, each carrying `msg`'s id. Called INSIDE the transaction that appended `msg` (a post's own,
+    /// a hand-off's, an ask's close, a wake's claim), so the message, the road's other fact and its rows are stored
+    /// together or not at all. `lines` is given the store and does no I/O of its own.
+    pub fn insert_held_lines(&self, session: &str, held_ts: u64, msg: &HubMsg, lines: impl FnOnce(&Store, &HubMsg) -> Vec<HeldLine>) -> Result<(), String> {
+        for h in lines(self, msg) {
+            self.insert_held(&NewHeld { session, window: &h.window, line: &h.line, ask_at: h.ask_at, ts: held_ts, msg_id: &msg.id, home: h.home.as_deref() })?;
+        }
+        Ok(())
     }
 }
 

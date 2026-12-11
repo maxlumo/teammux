@@ -567,9 +567,9 @@ mod tests {
         // derived, the brief composed from that row, its room row and its fact stored.
         let at = |number: i64| super::super::board::HandoffTarget { session: "alpha", number, name: "qa", room: "proj:alpha", sender: "lead", kind: "brief" };
         let compose = |issue: &serde_json::Value, since: Option<i64>| format!("brief for {} since {since:?}", issue["title"].as_str().unwrap_or(""));
-        let first = store.issue_handoff_issue(&at(again), "[\"qa\"]", 150_000, compose).unwrap().expect("the live #1");
+        let first = store.issue_handoff_issue(&at(again), "[\"qa\"]", 150_000, compose, |_, _| Vec::new()).unwrap().expect("the live #1");
         assert_eq!((first.kind.as_str(), first.body.as_str(), first.ts), ("brief", "brief for a different issue since None", 150_000));
-        let second = store.issue_handoff_issue(&at(again), "[\"qa\"]", 151_000, compose).unwrap().unwrap();
+        let second = store.issue_handoff_issue(&at(again), "[\"qa\"]", 151_000, compose, |_, _| Vec::new()).unwrap().unwrap();
         assert_eq!(second.body, "brief for a different issue since Some(150000)", "the second derives the first");
         // Validator's interleave: the project deleted and made again AFTER the hand-off was
         // issued (its delivery still to come): the fact went with the old issue.
@@ -584,11 +584,11 @@ mod tests {
         let rows = |s: &Store| -> i64 { s.conn.query_row("SELECT COUNT(*) FROM hub_msgs WHERE room = 'proj:alpha'", [], |r| r.get(0)).unwrap() };
         let before = rows(&store);
         store.conn.execute_batch("CREATE TEMP TRIGGER no_fact BEFORE INSERT ON issue_handoffs BEGIN SELECT RAISE(ABORT, 'the fact cannot be written'); END;").unwrap();
-        assert!(store.issue_handoff_issue(&at(third), "[\"qa\"]", 160_000, compose).is_err());
+        assert!(store.issue_handoff_issue(&at(third), "[\"qa\"]", 160_000, compose, |_, _| Vec::new()).is_err());
         assert_eq!(rows(&store), before, "the brief row rolled back with its fact");
         assert_eq!(store.issue_handoff_last("alpha", third, "qa").unwrap(), None);
         store.conn.execute_batch("DROP TRIGGER no_fact;").unwrap();
-        assert!(store.issue_handoff_issue(&at(99), "[]", 1, compose).unwrap().is_none(), "no such issue: nothing stored");
+        assert!(store.issue_handoff_issue(&at(99), "[]", 1, compose, |_, _| Vec::new()).unwrap().is_none(), "no such issue: nothing stored");
         let again = third;
         // The single-issue delete takes its record too.
         assert!(store.issue_handoff_record("alpha", again, "dev", 200_000).unwrap());
@@ -609,13 +609,13 @@ mod tests {
             CREATE TEMP TRIGGER bad_fact AFTER INSERT ON issue_handoffs BEGIN INSERT INTO c_h VALUES (1); END;").unwrap();
         let at = super::super::board::HandoffTarget { session: "alpha", number: one, name: "qa", room: "proj:alpha", sender: "lead", kind: "brief" };
         let compose = |_: &serde_json::Value, _: Option<i64>| "brief".to_string();
-        let err = store.issue_handoff_issue(&at, "[]", 1_000, compose).unwrap_err();
+        let err = store.issue_handoff_issue(&at, "[]", 1_000, compose, |_, _| Vec::new()).unwrap_err();
         assert!(err.contains("commit"), "{err}");
         assert!(store.conn.is_autocommit(), "no transaction left open");
         let rows: i64 = store.conn.query_row("SELECT COUNT(*) FROM hub_msgs WHERE room = 'proj:alpha'", [], |r| r.get(0)).unwrap();
         assert_eq!((rows, store.issue_handoff_last("alpha", one, "qa").unwrap()), (0, None), "neither the brief nor the fact");
         store.exec_test_sql("DROP TRIGGER bad_fact;").unwrap();
-        assert!(store.issue_handoff_issue(&at, "[]", 2_000, compose).unwrap().is_some(), "the next hand-off begins and commits");
+        assert!(store.issue_handoff_issue(&at, "[]", 2_000, compose, |_, _| Vec::new()).unwrap().is_some(), "the next hand-off begins and commits");
         assert_eq!(store.issue_handoff_last("alpha", one, "qa").unwrap(), Some(2_000));
     }
 

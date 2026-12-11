@@ -189,6 +189,7 @@ impl Store {
         to_json: &str,
         ts: i64,
         compose: impl FnOnce(&serde_json::Value, Option<i64>) -> String,
+        lines: impl FnOnce(&Store, &super::HubMsg) -> Vec<super::post_requests::HeldLine>,
     ) -> Result<Option<super::HubMsg>, String> {
         let HandoffTarget { session, number, name, room, sender, kind } = *at;
         self.in_transaction("hand-off", || {
@@ -199,6 +200,8 @@ impl Store {
             if !self.issue_handoff_record(session, number, name, msg.ts)? {
                 return Err(format!("#{number} left the board while its hand-off was stored"));
             }
+            // Board #267: its recipient's held row, with the brief and the fact, or none of them.
+            self.insert_held_lines(session, (ts / 1000).max(0) as u64, &msg, lines)?;
             Ok(Some(msg))
         })
     }

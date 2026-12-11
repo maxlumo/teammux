@@ -61,14 +61,20 @@ exits non-zero on it, saying nothing was written.
 
 The person's answer or dismissal is a message to the asker:
 `@<asker> [re <asker> HH:MM: 「…」] KEY · label — text`, the quote being the
-ask's, as `--re` would make it. It is pushed to the clients and handed to
-`hub_rpc::deliver_to` (the composer's path) only after `ask_close` committed,
-and only for an applied close. Pinned by
-`the_line_is_handed_to_delivery_only_after_the_commit_and_only_once` (the
-injected delivery sees the ask already closed and the line stored).
+ask's, as `--re` would make it. Since board #267 its asker's line is a HELD
+deliveries row written in `ask_close`'s own transaction, with the closing
+message and the ask's state, and only on the applied branch; it is delivered
+after the commit (`posted::prepare_held` before it, `Held::deliver` after), so a
+gateway that stops in between types it once at the restart instead of losing
+it, and a close that did not apply holds and types nothing. Pinned by
+`roads_held_tests.rs` (road 4: the stop after the close, for an answer and a
+dismissal; a repeat refused; the all-or-none; a busy asker held and said
+`found`, as before). **Named limit:** the ask's delivery word is written after the delivery, in its old words, so a gateway that stops between the close and that write leaves it unset FOR GOOD, though the restart types the held line: the card then says "no delivery recorded yet" and `tmm ask list` prints no delivery suffix (measured by validator at 16ef3709, #267 note 26). It never claims a delivery made or failed. The injected delivery seam and its row
+(`the_line_is_handed_to_delivery_only_after_the_commit_and_only_once`) went with
+the old door.
 
-The line goes to the asker ALONE (`hub_rpc::deliver_to`, the composer's path
-with its recipient given instead of read from the body). An `@other` or
+The line goes to the asker ALONE (`posted::prepare_held` with its one
+recipient given instead of read from the body). An `@other` or
 `@all` in an option label or the person's comment is text: before round 1
 `deliver_mentions` re-read the body and typed the answer into a second
 agent's pane (validator F2, measured in the rig). Pinned by
@@ -137,7 +143,7 @@ each; another agent's label refused), red with the resolution removed.
 ### A held answer and a removed asker (#116)
 
 The home id is checked where #106 hands the line over, and the delivery
-carries it on (`Deliver`'s `home`; `deliver_to`'s `Recipient { name, home }` carries it): the one
+carries it on (`prepare_held`'s given lifetime, bound before the close's transaction): the one
 delivery path types a line only into the lifetime it was meant for
 (hub-composer.md § A line is typed only into the lifetime it was meant for,
 #116). Its write step observes the pane with its server and process,

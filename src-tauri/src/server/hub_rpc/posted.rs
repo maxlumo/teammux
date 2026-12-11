@@ -34,78 +34,168 @@ pub(crate) static BEFORE_RECORD: std::sync::Mutex<Option<Box<dyn FnOnce() + Send
 /// recipient was not reached; `Ok(Ok((row, false)))` the row an earlier post under the same id recorded (nothing
 /// typed); `Ok(Err(why))` refused; `Err` the store failed, and nothing was recorded or typed.
 pub(super) fn post(p: Post<'_>) -> Result<Result<(serde_json::Value, bool), String>, String> {
+    Ok(post_found(p)?.map(|(msg, recorded, _)| (msg, recorded)))
+}
+
+/// `post`, also answering the windows a live managed pane was FOUND for (the line was handed to the one delivery
+/// path for each: board #507 review P1-D), which `board note --notify` reports as what it attempted (road 2, #267).
+pub(super) fn post_found(p: Post<'_>) -> Result<Result<(serde_json::Value, bool, Vec<String>), String>, String> {
     let Post { session, room, from, body, detached, route, request, record_only } = p;
     let recipients = route.unwrap_or_else(|| addressed(session, body));
+    let held = prepare_held(session, from, recipients, detached, None, record_only);
+    let stored = crate::projects::rooms::post_held(room, session, request.as_ref().map(|(id, digest)| (id.as_str(), digest.as_str())), from, body, &held.recipients, |s, msg| held.lines(s, msg))?;
+    let (mut msg, recorded) = match stored {
+        Ok(stored) => stored,
+        Err(why) => return Ok(Err(why)),
+    };
+    if !recorded {
+        return Ok(Ok((msg, false, Vec::new())));
+    }
+    let (reached, offline) = held.deliver(room);
+    with_offline(&mut msg, &offline);
+    Ok(Ok((msg, true, reached)))
+}
+
+/// A message's recipients, resolved BEFORE the store step that records it (board #261; #267: every road that records
+/// a message and then types it): who is found (`resolve`), each one's lifetime bound (`given`: the lifetime its caller
+/// resolved, an ask's asker, board #116), and the hold's own marks taken (`before_hold`). Then `lines`, INSIDE the
+/// road's own transaction, builds each bound recipient's held row from the stored message; and `deliver`, AFTER it
+/// commits, delivers those rows through the one decision.
+pub(super) struct Held<'a> {
+    session: &'a str,
+    from: &'a str,
+    pub(super) recipients: Vec<String>,
+    reach: Option<Reach>,
+    /// Per `reach`'s target, in order: its bound lifetime, or why the bind refused it.
+    bound: Vec<Result<Option<String>, crate::projects::delivery::Unbound>>,
+    names: crate::address::Names,
+    /// The shown line of each refused bind, built with the rows, for its `undelivered` record.
+    refused_lines: std::cell::RefCell<Vec<String>>,
+}
+
+/// `Held` for `recipients` of a message `from` sends (`to_sender`: it may reach its own sender, a fired wake or a
+/// detached post). `record_only`: nobody is resolved and nothing will be held.
+pub(super) fn prepare_held<'a>(session: &'a str, from: &'a str, recipients: Vec<String>, to_sender: bool, given: Option<&str>, record_only: bool) -> Held<'a> {
+    prepare_held_with(session, from, recipients, to_sender, given, record_only, crate::tmux::list_panes)
+}
+
+/// `prepare_held` with the pane lister injected (board #347 review P1-A): tmux answering with an ERROR is the one
+/// thing no real session can stage safely.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn prepare_held_with<'a>(
+    session: &'a str,
+    from: &'a str,
+    recipients: Vec<String>,
+    to_sender: bool,
+    given: Option<&str>,
+    record_only: bool,
+    list_panes: impl FnOnce(&str) -> Result<Vec<crate::tmux::TmuxPane>, String>,
+) -> Held<'a> {
     // Everything that asks tmux, the project or a lifetime happens HERE, before the store's lock (code-quality.md).
-    let reach = (!record_only && !recipients.is_empty()).then(|| resolve(session, from, &recipients, detached, crate::tmux::list_panes));
-    let names = crate::projects::names::names(session);
-    let found: Vec<(&routed::Target, Result<Option<String>, crate::projects::delivery::Unbound>)> = match &reach {
-        Some(Reach::Found(r)) => r.targets.iter().map(|t| (t, crate::projects::delivery::bind_lifetime(session, &t.window, None))).collect(),
+    let reach = (!record_only && !recipients.is_empty()).then(|| resolve(session, from, &recipients, to_sender, list_panes));
+    let bound: Vec<_> = match &reach {
+        Some(Reach::Found(r)) => r.targets.iter().map(|t| crate::projects::delivery::bind_lifetime(session, &t.window, given)).collect(),
         _ => Vec::new(),
     };
-    for (t, bound) in &found {
-        if bound.is_ok() {
-            crate::projects::telemetry::before_hold(session, &t.window);
+    if let Some(Reach::Found(r)) = &reach {
+        for (t, b) in r.targets.iter().zip(&bound) {
+            if b.is_ok() {
+                crate::projects::telemetry::before_hold(session, &t.window);
+            }
         }
     }
     #[cfg(test)]
     if let Some(f) = BEFORE_RECORD.lock().unwrap().take() {
         f()
     }
-    let mut refused_lines: Vec<String> = Vec::new();
-    let stored = crate::projects::rooms::post_held(room, session, request.as_ref().map(|(id, digest)| (id.as_str(), digest.as_str())), from, body, &recipients, |s, msg| {
-        let Some(Reach::Found(r)) = &reach else { return Vec::new() };
-        let (history, clipped) = if r.needs_context { history_in(s, room, msg.seq, &r.managed_names) } else { (Vec::new(), false) };
+    Held { session, from, recipients, reach, bound, names: crate::projects::names::names(session), refused_lines: Default::default() }
+}
+
+impl Held<'_> {
+    fn found(&self) -> Option<&routed::Resolved> {
+        match &self.reach {
+            Some(Reach::Found(r)) => Some(r),
+            _ => None,
+        }
+    }
+
+    /// The held row of each bound recipient of `msg`, built inside the road's transaction from the stored row (its
+    /// body, and the team context read at its own seq through the store that transaction holds).
+    pub(super) fn lines(&self, s: &crate::projects::store::Store, msg: &crate::projects::store::HubMsg) -> Vec<crate::projects::store::post_requests::HeldLine> {
+        let Some(r) = self.found() else { return Vec::new() };
+        let (history, clipped) = if r.needs_context { history_in(s, &msg.room, msg.seq, &r.managed_names) } else { (Vec::new(), false) };
         let mut held = Vec::new();
-        for (t, bound) in &found {
-            let line = typed_line(&names, from, body, t, &history, clipped);
+        let mut refused = self.refused_lines.borrow_mut();
+        refused.clear();
+        for (t, bound) in r.targets.iter().zip(&self.bound) {
+            let line = typed_line(&self.names, self.from, &msg.body, t, &history, clipped);
             match bound {
                 Ok(home) => held.push(crate::projects::store::post_requests::HeldLine { window: t.window.clone(), line: line.text, ask_at: line.ask_at, home: home.clone() }),
-                Err(_) => refused_lines.push(crate::address::shown(&line.text, line.ask_at)),
+                Err(_) => refused.push(crate::address::shown(&line.text, line.ask_at)),
             }
         }
         held
-    })?;
-    let (mut msg, recorded) = match stored {
-        Ok(stored) => stored,
-        Err(why) => return Ok(Err(why)),
-    };
-    if !recorded {
-        return Ok(Ok((msg, false)));
     }
-    #[cfg(test)]
-    if STOP_AFTER_RECORD.with(|s| s.replace(false)) {
-        return Ok(Ok((msg, true)));
-    }
-    let offline = match &reach {
-        None => Vec::new(),
-        Some(Reach::Unreached { ws, checked }) => offline_report(session, room, from, &recipients, &[], ws.as_deref(), *checked),
-        Some(Reach::Found(r)) => {
-            let mut refused: Vec<(String, &'static str)> = Vec::new();
-            let mut lines = refused_lines.into_iter();
-            for (t, bound) in &found {
-                // A test's gateway stop mid fan-out: nothing after it runs.
-                #[cfg(test)]
-                if crate::projects::delivery::STOP_AT_FLIP.with(|s| s.get()) == crate::projects::delivery::STOPPED {
-                    return Ok(Ok((msg, true)));
-                }
-                match bound {
-                    Ok(_) => crate::projects::delivery::deliver_recorded(session, &t.window, &t.target),
-                    // A found agent whose bind refused the line (#116): no row, said as before.
-                    Err(why) => {
-                        crate::projects::telemetry::record_undelivered(session, &t.window, &lines.next().unwrap_or_default(), why.reason());
-                        refused.push((t.window.clone(), why.word()));
+
+    /// After the road's transaction committed: each bound recipient's rows through the one decision, a refused bind
+    /// said, the recipients not reached reported. The windows found, and the names not reached with why.
+    pub(super) fn deliver(self, room: &str) -> (Vec<String>, Vec<(String, &'static str)>) {
+        let session = self.session;
+        #[cfg(test)]
+        if STOP_AFTER_RECORD.with(|s| s.replace(false)) {
+            return (Vec::new(), Vec::new());
+        }
+        match &self.reach {
+            None => (Vec::new(), Vec::new()),
+            Some(Reach::Unreached { ws, checked }) => (Vec::new(), offline_report(session, room, self.from, &self.recipients, &[], ws.as_deref(), *checked)),
+            Some(Reach::Found(r)) => {
+                let mut refused: Vec<(String, &'static str)> = Vec::new();
+                let mut lines = self.refused_lines.take().into_iter();
+                for (t, bound) in r.targets.iter().zip(&self.bound) {
+                    // A test's gateway stop mid fan-out: nothing after it runs.
+                    #[cfg(test)]
+                    if crate::projects::delivery::STOP_AT_FLIP.with(|s| s.get()) == crate::projects::delivery::STOPPED {
+                        return (Vec::new(), Vec::new());
+                    }
+                    match bound {
+                        Ok(_) => crate::projects::delivery::deliver_recorded(session, &t.window, &t.target),
+                        // A found agent whose bind refused the line (#116): no row, said as before.
+                        Err(why) => {
+                            crate::projects::telemetry::record_undelivered(session, &t.window, &lines.next().unwrap_or_default(), why.reason());
+                            refused.push((t.window.clone(), why.word()));
+                        }
                     }
                 }
+                let reached: Vec<String> = r.targets.iter().map(|t| t.window.clone()).collect();
+                let mut offline = offline_report(session, room, self.from, &self.recipients, &reached, r.ws.as_deref(), true);
+                offline.extend(refused);
+                (reached, offline)
             }
-            let reached: Vec<String> = found.iter().map(|(t, _)| t.window.clone()).collect();
-            let mut offline = offline_report(session, room, from, &recipients, &reached, r.ws.as_deref(), true);
-            offline.extend(refused);
-            offline
         }
+    }
+}
+
+/// Fire one scheduled wake (board #275), called by `projects::wakes::run` on a blocking thread with the wake's id.
+/// Its recipients are resolved first, for the session the pending row names (with its sender: a self-wake reaches
+/// its own pane); then ONE store transaction claims it, reads its project, appends its room line and holds each
+/// recipient's row (#122, #267), and is rolled back whole when anything fails or the row's session or recipients
+/// changed meanwhile (ruling 267-2: what the line stores as its recipients is what its rows were prepared for):
+/// the wake stays due and the sleeper tries again after its back-off. Only then is each row delivered. A fired wake
+/// has no caller to answer: its room line is the record.
+pub(in crate::server) fn fire_wake(id: i64) {
+    let w = match crate::projects::wakes::due(id) {
+        Ok(Some(w)) => w,
+        Ok(None) => return,
+        Err(e) => return eprintln!("[wake] {id} not fired, kept due: {e}"),
     };
-    with_offline(&mut msg, &offline);
-    Ok(Ok((msg, true)))
+    let held = prepare_held(&w.session, &w.sender, crate::projects::wakes::fired_recipients(&w), true, None, false);
+    let (_, crate::projects::Resolved { room, .. }, msg) = match crate::projects::wakes::fire_stored(id, &w.session, &held.recipients, |s, msg| held.lines(s, msg)) {
+        Ok(Some(fired)) => fired,
+        Ok(None) => return,
+        Err(e) => return eprintln!("[wake] {id} not fired, kept due: {e}"),
+    };
+    crate::projects::rooms::push_stored(std::slice::from_ref(&msg));
+    let _ = held.deliver(&room);
 }
 
 /// The room's history before `seq`, routed for the team context, read through the store the post's transaction

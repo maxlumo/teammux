@@ -15,15 +15,6 @@ use crate::projects::asks;
 use crate::projects::store::asks::{AskClose, AskRow, ASK_ANSWERED, ASK_DISMISSED, ASK_OPEN, ASK_WITHDRAWN};
 use serde_json::{json, Value};
 
-/// How the one delivery path is reached: injected so the doors and the
-/// order (commit, then deliver) are testable without a pane.
-/// `(session, to, body, room, msg_seq, msg_id, home)`: the line goes to `to`,
-/// the asker, ALONE (validator F2: an `@name` inside a label or a comment is
-/// text, not a recipient), and only to its LIFETIME `home` (board #116: the
-/// delivery's write step checks it, so a same-name agent created after the
-/// check below is never typed, nor held for).
-pub(in crate::server) type Deliver<'a> = &'a dyn Fn(&str, &str, &str, &str, i64, &str, &str) -> (Vec<String>, Vec<(String, &'static str)>);
-
 // The wire door (validator F1, security.md § 1): every supplied field has its
 // one type, or the call is refused before anything is written. Absent and
 // null mean "not given"; any other type is never defaulted away.
@@ -139,37 +130,39 @@ fn delivery_word(asker: &str, found: &[String], offline: &[(String, &'static str
     "unknown"
 }
 
-/// After an applied close by the person: type the line through the one
-/// path iff the asker's home is still the one that asked; record the outcome.
-fn deliver_close(session: &str, a: &AskRow, body: &str, msg_seq: i64, msg_id: &str, deliver: Deliver<'_>) -> String {
-    let word = match asks::home_id(session, &a.asker) {
-        Ok(Some(h)) if h == a.asker_home => {
-            let (found, offline) = deliver(session, &a.asker, body, &a.room, msg_seq, msg_id, &a.asker_home);
-            delivery_word(&a.asker, &found, &offline).to_string()
-        }
-        Ok(_) => "gone".to_string(),
-        Err(_) => "unchecked".to_string(),
-    };
-    let _ = asks::set_delivery(a.seq, &word);
-    word
-}
-
-/// Close an open ask by the person's act; the room and the seq are the row's.
-fn close_by_person(session: &str, a: &AskRow, state: &'static str, key: Option<String>, said: String, deliver: Deliver<'_>) -> Result<Value, RpcError> {
+/// Close an open ask by the person's act; the room and the seq are the row's. Board #267: the asker is resolved and
+/// bound to the lifetime that ASKED before the close's transaction (and only while its home is still that one: a
+/// same-name replacement is `gone`, an unreadable home `unchecked`), its line is a held row of that transaction on
+/// the applied branch alone, and it is delivered after the commit through the one path; then the outcome is
+/// recorded on the ask, in the words it always had.
+fn close_by_person(session: &str, a: &AskRow, state: &'static str, key: Option<String>, said: String) -> Result<Value, RpcError> {
     let body = quote_into(&quote_of(a), &format!("@{} {said}", a.asker));
     let to = serde_json::to_string(&[&a.asker]).unwrap_or_else(|_| "[]".into());
-    let out = asks::close(&AskClose { seq: a.seq, state, answer_key: key.as_deref(), said: &said, sender: "human", to_json: &to, body: &body }).map_err(RpcError::Internal)?;
+    let home = asks::home_id(session, &a.asker);
+    let held = match &home {
+        Ok(Some(h)) if *h == a.asker_home => Some(super::posted::prepare_held(session, "human", vec![a.asker.clone()], false, Some(&a.asker_home), false)),
+        _ => None,
+    };
+    let close = AskClose { seq: a.seq, state, answer_key: key.as_deref(), said: &said, sender: "human", to_json: &to, body: &body };
+    let out = asks::close(&close, session, |s, m| held.as_ref().map(|h| h.lines(s, m)).unwrap_or_default()).map_err(RpcError::Internal)?;
     if !out.applied {
         return Ok(answer_json(session, &out.ask, false));
     }
-    let m = out.message.as_ref().expect("an applied close has its message");
-    let word = deliver_close(session, &out.ask, &body, m.seq, &m.id, deliver);
+    let word = match (held, home) {
+        (Some(held), _) => {
+            let (found, offline) = held.deliver(&a.room);
+            delivery_word(&a.asker, &found, &offline).to_string()
+        }
+        (None, Ok(_)) => "gone".to_string(),
+        (None, Err(_)) => "unchecked".to_string(),
+    };
+    let _ = asks::set_delivery(a.seq, &word);
     let mut ask = out.ask.clone();
     ask.delivery = Some(word);
     Ok(answer_json(session, &ask, true))
 }
 
-pub(in crate::server) fn answer(session: &str, room: &str, p: &Value, deliver: Deliver<'_>) -> Result<Value, RpcError> {
+pub(in crate::server) fn answer(session: &str, room: &str, p: &Value) -> Result<Value, RpcError> {
     // Every supplied field's type BEFORE the ask's state is read (validator
     // note 44): a malformed call is refused whatever the state; only a
     // well-formed one reaches the state, where a retry reads the winner.
@@ -181,16 +174,16 @@ pub(in crate::server) fn answer(session: &str, room: &str, p: &Value, deliver: D
         return Ok(answer_json(session, &a, false));
     }
     let (key, said) = asks::answer_text(&a, key, text).map_err(RpcError::InvalidParams)?;
-    close_by_person(session, &a, ASK_ANSWERED, key, said, deliver)
+    close_by_person(session, &a, ASK_ANSWERED, key, said)
 }
 
-pub(super) fn dismiss(session: &str, room: &str, p: &Value, deliver: Deliver<'_>) -> Result<Value, RpcError> {
+pub(super) fn dismiss(session: &str, room: &str, p: &Value) -> Result<Value, RpcError> {
     let seq = seq_of(p)?;
     let a = ask_in_room(room, seq)?;
     if a.state != ASK_OPEN {
         return Ok(answer_json(session, &a, false));
     }
-    close_by_person(session, &a, ASK_DISMISSED, None, "dismissed: I will not answer this".into(), deliver)
+    close_by_person(session, &a, ASK_DISMISSED, None, "dismissed: I will not answer this".into())
 }
 
 pub(super) fn withdraw(session: &str, room: &str, p: &Value) -> Result<Value, RpcError> {
@@ -229,7 +222,7 @@ pub(super) fn withdraw(session: &str, room: &str, p: &Value) -> Result<Value, Rp
     }
     let said = format!("withdrawn: {why}{cite}");
     let body = format!("{}{said}", quote_of(&a));
-    let out = asks::close(&AskClose { seq, state: ASK_WITHDRAWN, answer_key: None, said: &said, sender: from, to_json: "[]", body: &body }).map_err(RpcError::Internal)?;
+    let out = asks::close(&AskClose { seq, state: ASK_WITHDRAWN, answer_key: None, said: &said, sender: from, to_json: "[]", body: &body }, session, |_, _| Vec::new()).map_err(RpcError::Internal)?;
     Ok(answer_json(session, &out.ask, out.applied))
 }
 

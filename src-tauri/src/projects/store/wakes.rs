@@ -102,6 +102,7 @@ impl Store {
         now: i64,
         ts: i64,
         compose: impl FnOnce(&Store, &Wake) -> Result<(T, String, String, String), String>,
+        lines: impl FnOnce(&Store, &super::HubMsg) -> Vec<super::post_requests::HeldLine>,
     ) -> Result<Option<(Wake, T, super::HubMsg)>, String> {
         self.in_transaction("fire wake", || {
             if !self.claim_wake(id, now)? {
@@ -110,6 +111,8 @@ impl Store {
             let Some(w) = self.wake_row(id)? else { return Ok(None) };
             let (extra, room, to_json, body) = compose(self, &w)?;
             let msg = self.hub_append(&room, &uuid::Uuid::new_v4().to_string(), ts, &w.sender, &to_json, "msg", &body)?;
+            // Board #267: its recipients' held rows in the same transaction as the claim and the line.
+            self.insert_held_lines(&w.session, now.max(0) as u64, &msg, lines)?;
             Ok(Some((w, extra, msg)))
         })
     }
@@ -150,15 +153,15 @@ mod tests {
             st.exec_test_sql("INSERT INTO c122 VALUES (99);")?; // violates the deferred key: COMMIT fails
             Ok(((), "proj:proj".into(), "[]".into(), "[wake] @dev check".into()))
         };
-        let err = s.wake_fire(w, 200, 200_000, compose).unwrap_err();
+        let err = s.wake_fire(w, 200, 200_000, compose, |_, _| Vec::new()).unwrap_err();
         assert!(err.contains("commit"), "{err}");
         let pending: i64 = s.conn.query_row("SELECT COUNT(*) FROM wakes WHERE id = ?1 AND fired_at IS NULL", [w], |r| r.get(0)).unwrap();
         assert_eq!(pending, 1, "the claim rolled back: still due");
         let rows: i64 = s.conn.query_row("SELECT COUNT(*) FROM hub_msgs WHERE room = 'proj:proj'", [], |r| r.get(0)).unwrap();
         assert_eq!(rows, 0, "and its line with it");
-        let fired = s.wake_fire(w, 210, 210_000, |_, _| Ok(((), "proj:proj".into(), "[]".into(), "[wake] @dev check".into()))).unwrap();
+        let fired = s.wake_fire(w, 210, 210_000, |_, _| Ok(((), "proj:proj".into(), "[]".into(), "[wake] @dev check".into())), |_, _| Vec::new()).unwrap();
         assert!(fired.is_some(), "the next fire is not 'within a transaction': it fires");
-        assert!(s.wake_fire(w, 220, 220_000, |_, _| Ok(((), "proj:proj".into(), "[]".into(), "x".into()))).unwrap().is_none(), "once");
+        assert!(s.wake_fire(w, 220, 220_000, |_, _| Ok(((), "proj:proj".into(), "[]".into(), "x".into())), |_, _| Vec::new()).unwrap().is_none(), "once");
     }
 
     #[test]

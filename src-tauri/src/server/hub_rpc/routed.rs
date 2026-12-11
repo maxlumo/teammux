@@ -1,108 +1,8 @@
-//! The routed delivery of one stored message to the live managed agents it names, and the report of those it did
-//! not reach (boards #347, #112, #116), moved out of hub_rpc.rs (board #261, so that file does not grow). Who a
-//! message reaches (`resolve`) and the line each is typed (`typed_line`) are one reading, shared by the roads that
-//! record a message first and deliver it after (`deliver_routed_with`) and by a post that holds its rows in its own
-//! transaction (`posted`).
+//! Who a message reaches (`resolve`), the line each is typed (`typed_line`) and the report of those it did not
+//! reach (`offline_report`; boards #347, #112, #116), moved out of hub_rpc.rs (board #261, so that file does not
+//! grow). One reading for every road that records a message: each holds its rows in its own transaction through
+//! `posted` (board #267), and the routed loop that delivered a message recorded first is gone with its last road.
 use super::*;
-
-/// One delivery as the routed path takes it: what is said, by whom, in which
-/// session and room, after which room message (the team-context edge), and
-/// to whom. `to` is read from the body by `deliver_mentions`, given by
-/// `deliver_to`.
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-pub(super) struct Routed<'a> {
-    pub(super) session: &'a str,
-    pub(super) from: &'a str,
-    pub(super) body: &'a str,
-    pub(super) room: &'a str,
-    pub(super) before_seq: Option<i64>,
-    pub(super) msg_id: &'a str,
-    /// A fired wake or a detached post may reach its own sender (#285).
-    pub(super) to_sender: bool,
-    pub(super) names: crate::address::Names,
-    pub(super) to: Vec<String>,
-    /// The recipients' lifetime when the caller resolved it (board #116).
-    pub(super) home: Option<String>,
-}
-
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-pub(super) fn deliver_routed_with(
-    r: Routed<'_>,
-    list_panes: impl FnOnce(&str) -> Result<Vec<crate::tmux::TmuxPane>, String>,
-) -> (Vec<String>, Vec<(String, &'static str)>) {
-    let Routed { session, from, body, room, before_seq, msg_id, to_sender, names, to: mentions, home: given_home } = r;
-
-    if mentions.is_empty() {
-        return (Vec::new(), Vec::new());
-    }
-    let reach = match resolve(session, from, &mentions, to_sender, list_panes) {
-        Reach::Found(reach) => reach,
-        Reach::Unreached { ws, checked } => return (Vec::new(), offline_report(session, room, from, &mentions, &[], ws.as_deref(), checked)),
-    };
-    let (history, history_clipped) = if reach.needs_context {
-        let page = crate::projects::rooms::history_page(room, before_seq, TEAM_CONTEXT_HISTORY_LIMIT);
-        let hidden: std::collections::HashSet<String> =
-            crate::projects::archived_ids(room).into_iter().collect();
-        let messages: Vec<serde_json::Value> = page
-            .get("messages")
-            .and_then(|v| v.as_array())
-            .cloned()
-            .unwrap_or_default();
-        (
-            route_chat_history_hiding(&messages, &reach.managed_names, &hidden),
-            page.get("has_more").and_then(|v| v.as_bool()).unwrap_or(false),
-        )
-    } else {
-        (Vec::new(), false)
-    };
-    // Who was FOUND: a live managed pane that a mention matched. Whether the
-    // one delivery path then typed the line, held it for a busy queue-mode
-    // agent (#257) or had it refused by the pane (copy mode, #250) is
-    // `deliver`'s to say — the last has its own `undelivered` warn — so none
-    // of the three makes a found agent "offline". Deriving offline from "not
-    // accepted" reported a live agent whose pane merely refused as `stopped`
-    // (review P1-A, 02:30).
-    let mut found: Vec<String> = Vec::new();
-    let mut refused: Vec<(String, &'static str)> = Vec::new();
-    for t in &reach.targets {
-        let line = typed_line(&names, from, body, t, &history, history_clipped);
-        // The one delivery path (board #257): typed now, or — for a busy
-        // queue-mode agent — held and typed combined at its turn's end. The
-        // context is computed HERE, at the line's own moment, so held lines'
-        // deltas abut instead of overlapping. Typed is not confirmed: the
-        // agent's userPromptSubmit echo settles it, and a pane that refused
-        // it (#250, copy mode) is said in the feed.
-        found.push(t.window.clone());
-        // The recipient's LIFETIME as resolved here (board #116): the line is
-        // typed, or held, for this agent only, never for a same-name agent
-        // created before the keys. A composer line is addressed to a NAME, so
-        // it is bound to whoever holds the name as it is resolved here; a
-        // lifetime that cannot be read refuses it, said (#116 F1).
-        match crate::projects::delivery::bind_lifetime(session, &t.window, given_home.as_deref()) {
-            Ok(home) => {
-                crate::projects::delivery::deliver_for(session, &t.window, &t.target, &line.text, line.ask_at, msg_id, home.as_deref());
-            }
-            Err(why) => {
-                crate::projects::telemetry::record_undelivered(session, &t.window, &crate::address::shown(&line.text, line.ask_at), why.reason());
-                refused.push((t.window.clone(), why.word()));
-            }
-        }
-    }
-    // A mention that matched no live managed agent is SAID (board #347,
-    // owner: "当这个 agent 不在会话，或者停止什么的时候要返回一个 warning，提示
-    // agent 不在线"). It used to be dropped in silence, which reads exactly
-    // like a delivery that landed — the sender waits for an answer that
-    // cannot come. `offline_report` writes the record and tells the sender's
-    // pane; `tmm send` prints the same words on stderr from the list this
-    // returns. The `declared` half inside it — which of these names this
-    // project HAS a managed home for — is what separates a stopped teammate
-    // from a name that was never here.
-    let mut offline = offline_report(session, room, from, &mentions, &found, reach.ws.as_deref(), true);
-    // A found agent whose bind refused the line (#116) is answered with its
-    // own word, `gone` or `unchecked`: it was not typed or held.
-    offline.extend(refused);
-    (found, offline)
-}
 
 /// Who a message reaches, resolved from tmux and the project BEFORE anything is typed (board #261: and before a
 /// post's transaction, which may hold no tmux call): the live managed agent panes its mentions match, each once, in
@@ -259,25 +159,6 @@ pub(super) fn offline_report(
     let notice = crate::projects::delivery::offline_notice(&offline, &stamp_now());
     crate::projects::deliver_chat_line(session, from, &notice);
     offline.into_iter().map(|(name, why)| (name.to_string(), why)).collect()
-}
-
-/// Deliver a STORED row through the one delivery path (`deliver_mentions`, or the routed path when a person
-/// confirmed the set, board #112): the row, with `offline` (#347) when a mention reached no pane, and the names a
-/// live managed pane was found for. Moved out of `post_and_deliver_routed` (board #257); since board #261 a post
-/// holds its rows in its own transaction (`posted`), and this delivers the roads that record first (board note
-/// --notify).
-pub(super) fn deliver_stored(session: &str, room: &str, from: &str, body: &str, detached: bool, to: Option<Vec<String>>, mut msg: serde_json::Value) -> (serde_json::Value, Vec<String>) {
-    let seq = msg.get("seq").and_then(|v| v.as_i64());
-    let id = msg.get("id").and_then(|v| v.as_str()).unwrap_or_default().to_string();
-    let (found, offline) = match to {
-        None => deliver_mentions(session, from, body, room, seq, &id, detached),
-        Some(to) => {
-            let names = crate::projects::names::names(session);
-            deliver_routed_with(Routed { session, from, body, room, before_seq: seq, msg_id: &id, to_sender: detached, names, to, home: None }, crate::tmux::list_panes)
-        }
-    };
-    with_offline(&mut msg, &offline);
-    (msg, found)
 }
 
 /// The answer carries the names a mention did not reach, so the CALLER can say it where its user is looking —

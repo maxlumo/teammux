@@ -62,6 +62,46 @@ fn a_posts_row_is_decided_as_main_decides_a_new_line_for_every_backend_class() {
     assert_eq!(cases, 18, "every case ran");
 }
 
+/// Board #267 (ruling 267-1 (E)): roads 2 to 5 (a board note's `--notify`, the hand-off brief, an ask's close, a fired
+/// wake) took ONE old door, the routed loop's `deliver_for` (through `deliver_routed_with`), with the mode read from
+/// the recipe; each now holds its row in its own transaction and is delivered by `deliver_recorded`. The same table:
+/// every class, idle, busy or unknown, with and without an older line held; the old door's answer is the new one's.
+#[test]
+fn a_roads_row_is_decided_as_the_routed_loops_door_decided_its_line_for_every_backend_class() {
+    let mut scratch = crate::tmux::Scratch::new("rec-roads");
+    let classes: [(&str, &str, &str); 3] = [("none", "claude", ""), ("queue", "codex", "queue"), ("steer", "codex", "steer")];
+    let mut cases = 0;
+    for (class, backend, recipe_mode) in classes {
+        for turn in ["idle", "busy", "unknown"] {
+            for older in [false, true] {
+                let tag = format!("roads-{class}-{turn}-{older}");
+                let (old, new) = (scratch.session(&format!("{tag}-old")), scratch.session(&format!("{tag}-new")));
+                fake();
+                for s in [&old, &new] {
+                    agent_with_recipe(&scratch, s, "dev", backend, recipe_mode);
+                    if older {
+                        telemetry::record_held(s, "dev", OLDER, 0, "m-older").unwrap();
+                    }
+                    match turn {
+                        "busy" => busy(s, "dev"),
+                        "unknown" => unknown(s),
+                        _ => {}
+                    }
+                }
+                let from = typed().len();
+                deliver_for(&old, "dev", "t", NEW, 0, "m-new", None);
+                let on_old = outcome(&old, from);
+                let from = typed().len();
+                telemetry::record_held(&new, "dev", NEW, 0, "m-new").unwrap();
+                deliver_recorded(&new, "dev", "t");
+                assert_eq!(outcome(&new, from), on_old, "{tag}: the road's held row as its old door's line");
+                cases += 1;
+            }
+        }
+    }
+    assert_eq!(cases, 18, "every case ran");
+}
+
 /// Ruling 261-8's condition (validator's note 48): "no input mode" is a positive fact. A window whose recipe cannot be
 /// read answers no mode to the reader too, but its row is NOT released into an unknown turn; a known mode-less one is.
 #[test]

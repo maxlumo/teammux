@@ -132,9 +132,24 @@ pub fn claim(id: i64) -> Option<Wake> {
 /// the project's names. A failure anywhere rolls the claim back: the wake stays due and the
 /// sleeper retries it after its back-off, never silently consumed. Delivery is the caller's,
 /// AFTER this returns, outside the store lock. None when it is no longer pending.
-pub fn fire_stored(id: i64) -> Result<Option<(Wake, super::Resolved, super::store::HubMsg)>, String> {
+///
+/// Board #267: the recipients were resolved BEFORE this call for the session `prepared` (tmux and lifetimes are never
+/// asked under the store's lock), and `lines` holds their rows in the same transaction. What the line stores as its
+/// recipients must be what its rows were prepared for (ruling 267-2): a claimed row whose session is no longer
+/// `prepared` (a rename), or whose recipients read now by the project's names (physical names) are not `recipients`
+/// (a label given or gone in between), is a failure: rolled back, the wake stays due, and the sleeper's next try
+/// (`run`'s back-off, 5 s after a fire that left it pending) prepares it afresh.
+pub fn fire_stored(
+    id: i64,
+    prepared: &str,
+    recipients: &[String],
+    lines: impl FnOnce(&super::store::Store, &super::store::HubMsg) -> Vec<super::store::post_requests::HeldLine>,
+) -> Result<Option<(Wake, super::Resolved, super::store::HubMsg)>, String> {
     super::with_store(|s| {
         s.wake_fire(id, now(), super::rooms::now_ms(), |s, w| {
+            if w.session != prepared {
+                return Err(format!("its session moved to {} while it fired; kept due", w.session));
+            }
             let project = super::projects::project_for_session_in(s, &w.session)?;
             // The labels are display metadata: unreadable, every name is its own (names::names).
             let names = match &project {
@@ -146,11 +161,27 @@ pub fn fire_stored(id: i64) -> Result<Option<(Wake, super::Resolved, super::stor
             };
             let resolved = super::Resolved::of(&w.session, project);
             let body = fired_body(w, now());
-            let to_json = serde_json::to_string(&names.addressed(&body)).unwrap_or_else(|_| "[]".into());
+            let to = names.addressed(&body);
+            if to != recipients {
+                return Err(format!("its recipients changed while it fired ({recipients:?} prepared, {to:?} now); kept due"));
+            }
+            let to_json = serde_json::to_string(&to).unwrap_or_else(|_| "[]".into());
             let room = resolved.room.clone();
             Ok((resolved, room, to_json, body))
-        })
+        }, lines)
     })
+}
+
+/// The pending wake `id` as it is now, read before its fire resolves its recipients (board #267); None when it is no
+/// longer pending.
+pub fn due(id: i64) -> Result<Option<Wake>, String> {
+    super::with_store(|s| s.wake(id))
+}
+
+/// Who a fired wake reaches: the addresses of the body it posts, by its session's names (the one reading
+/// `fire_stored` stores as the line's recipients).
+pub fn fired_recipients(w: &Wake) -> Vec<String> {
+    super::names::names(&w.session).addressed(&fired_body(w, now()))
 }
 
 fn notify() -> &'static tokio::sync::Notify {

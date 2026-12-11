@@ -212,8 +212,11 @@ impl Store {
     /// the state off `open`, both or neither. A close that finds the ask
     /// already closed (or its closing id taken) writes nothing and returns the
     /// row as the winner left it.
-    pub fn ask_close(&mut self, c: &AskClose<'_>, ts: i64) -> Result<AskClosed, String> {
-        let tx = self.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|e| format!("ask close transaction: {e}"))?;
+    ///
+    /// Board #267: `lines` holds the closing message's lines (its asker's row) in the same transaction, on the
+    /// applied branch only; a close that does not apply holds nothing.
+    pub fn ask_close(&mut self, c: &AskClose<'_>, ts: i64, session: &str, lines: impl FnOnce(&Store, &HubMsg) -> Vec<super::post_requests::HeldLine>) -> Result<AskClosed, String> {
+        let tx = rusqlite::Transaction::new_unchecked(&self.conn, rusqlite::TransactionBehavior::Immediate).map_err(|e| format!("ask close transaction: {e}"))?;
         let Some(ask) = ask_get_in(&tx, c.seq)? else {
             return Err(format!("no ask {}", c.seq));
         };
@@ -244,7 +247,6 @@ impl Store {
             return Err(format!("ask {}: the state did not move", c.seq));
         }
         let row = ask_get_in(&tx, c.seq)?.ok_or("the ask just closed is not there")?;
-        tx.commit().map_err(|e| format!("commit ask close: {e}"))?;
         let message = HubMsg {
             seq: closing,
             id,
@@ -255,6 +257,8 @@ impl Store {
             kind: "msg".into(),
             body: c.body.to_string(),
         };
+        self.insert_held_lines(session, (ts / 1000).max(0) as u64, &message, lines)?;
+        tx.commit().map_err(|e| format!("commit ask close: {e}"))?;
         Ok(AskClosed { applied: true, message: Some(message), ask: row })
     }
 
@@ -307,7 +311,7 @@ mod tests {
         for (state, key, sender, to) in [(ASK_ANSWERED, Some("A"), "human", "[\"leader\"]"), (ASK_ANSWERED, None, "human", "[\"leader\"]"), (ASK_DISMISSED, None, "human", "[\"leader\"]"), (ASK_WITHDRAWN, None, "leader", "[]")] {
             let mut s = Store::open_memory().unwrap();
             let row = open_one(&mut s, "proj:a", "q1");
-            let out = s.ask_close(&AskClose { seq: row.seq, state, answer_key: key, said: "closing", sender, to_json: to, body: "closing" }, 200).unwrap();
+            let out = s.ask_close(&AskClose { seq: row.seq, state, answer_key: key, said: "closing", sender, to_json: to, body: "closing" }, 200, "s", |_, _| Vec::new()).unwrap();
             assert!(out.applied, "{state}");
             let m = out.message.unwrap();
             assert_eq!((m.id.as_str(), m.room.as_str(), m.sender.as_str(), m.to_json.as_str(), m.kind.as_str()), ("ask:1:close", "proj:a", sender, to, "msg"));
@@ -323,9 +327,9 @@ mod tests {
     fn a_closed_ask_refuses_every_close_and_shows_the_winner() {
         let mut s = Store::open_memory().unwrap();
         let row = open_one(&mut s, "proj:a", "q1");
-        let won = s.ask_close(&answer(row.seq, Some("A"), "A · own row"), 200).unwrap();
+        let won = s.ask_close(&answer(row.seq, Some("A"), "A · own row"), 200, "s", |_, _| Vec::new()).unwrap();
         for (state, sender) in [(ASK_ANSWERED, "human"), (ASK_DISMISSED, "human"), (ASK_WITHDRAWN, "leader")] {
-            let again = s.ask_close(&AskClose { seq: row.seq, state, answer_key: Some("B"), said: "late", sender, to_json: "[]", body: "late" }, 300).unwrap();
+            let again = s.ask_close(&AskClose { seq: row.seq, state, answer_key: Some("B"), said: "late", sender, to_json: "[]", body: "late" }, 300, "s", |_, _| Vec::new()).unwrap();
             assert_eq!((again.applied, again.message.clone(), again.ask.clone()), (false, None, won.ask.clone()), "{state}");
         }
         let (msgs, _, _) = s.hub_page("proj:a", None, 10).unwrap();
@@ -341,8 +345,8 @@ mod tests {
         let mut a = Store::open(&path).unwrap();
         let seq = open_one(&mut a, "proj:a", "q1").seq;
         let mut b = Store::open(&path).unwrap();
-        let first = a.ask_close(&answer(seq, Some("A"), "A from client 1"), 200).unwrap();
-        let second = b.ask_close(&AskClose { seq, state: ASK_WITHDRAWN, answer_key: None, said: "withdrawn", sender: "leader", to_json: "[]", body: "withdrawn" }, 201).unwrap();
+        let first = a.ask_close(&answer(seq, Some("A"), "A from client 1"), 200, "s", |_, _| Vec::new()).unwrap();
+        let second = b.ask_close(&AskClose { seq, state: ASK_WITHDRAWN, answer_key: None, said: "withdrawn", sender: "leader", to_json: "[]", body: "withdrawn" }, 201, "s", |_, _| Vec::new()).unwrap();
         assert!(first.applied && !second.applied);
         assert_eq!(second.ask, first.ask, "the loser reads the winner's answer");
         let n: i64 = b.conn.query_row("SELECT COUNT(*) FROM hub_msgs WHERE id = 'ask:1:close'", [], |r| r.get(0)).unwrap();
@@ -359,7 +363,7 @@ mod tests {
                     s.conn.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
                     barrier.wait();
                     let body = format!("client {i}");
-                    s.ask_close(&answer(seq2, Some("A"), &body), 300 + i).unwrap().applied
+                    s.ask_close(&answer(seq2, Some("A"), &body), 300 + i, "s", |_, _| Vec::new()).unwrap().applied
                 })
             })
             .collect();
@@ -374,7 +378,7 @@ mod tests {
         let mut s = Store::open_memory().unwrap();
         let row = open_one(&mut s, "proj:a", "q1");
         s.hub_append("proj:a", &ask_close_id(row.seq), 150, "x", "[]", "msg", "squatter").unwrap();
-        let err = s.ask_close(&answer(row.seq, Some("A"), "A"), 200).unwrap_err();
+        let err = s.ask_close(&answer(row.seq, Some("A"), "A"), 200, "s", |_, _| Vec::new()).unwrap_err();
         assert!(err.contains("closing message exists"), "{err}");
         assert_eq!(s.ask_get(row.seq).unwrap().unwrap().state, ASK_OPEN);
     }
@@ -401,9 +405,9 @@ mod tests {
         let seq = open_one(&mut s, "proj:a", "a2").seq;
         open_one(&mut s, "proj:b", "b1");
         open_one(&mut s, "proj:c", "c1");
-        s.ask_close(&answer(seq, None, "x"), 200).unwrap();
+        s.ask_close(&answer(seq, None, "x"), 200, "s", |_, _| Vec::new()).unwrap();
         let c3 = s.ask_list("proj:c", false).unwrap()[0].seq;
-        s.ask_close(&answer(c3, None, "y"), 201).unwrap();
+        s.ask_close(&answer(c3, None, "y"), 201, "s", |_, _| Vec::new()).unwrap();
         let mut counts = s.ask_open_counts().unwrap();
         counts.sort();
         assert_eq!(counts, vec![("proj:a".to_string(), 1), ("proj:b".to_string(), 1)]);
@@ -413,7 +417,7 @@ mod tests {
     fn delivery_is_recorded_beside_the_state() {
         let mut s = Store::open_memory().unwrap();
         let row = open_one(&mut s, "proj:a", "q1");
-        s.ask_close(&answer(row.seq, None, "x"), 200).unwrap();
+        s.ask_close(&answer(row.seq, None, "x"), 200, "s", |_, _| Vec::new()).unwrap();
         s.ask_set_delivery(row.seq, "stopped").unwrap();
         let r = s.ask_get(row.seq).unwrap().unwrap();
         assert_eq!((r.state.as_str(), r.delivery.as_deref()), (ASK_ANSWERED, Some("stopped")));

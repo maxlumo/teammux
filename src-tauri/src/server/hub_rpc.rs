@@ -48,7 +48,7 @@ mod routed;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod posted;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-use routed::{deliver_routed_with, deliver_stored, offline_report, Routed};
+use routed::offline_report;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use brief::{board_assign_brief, board_assign_pointer};
 use brief::BRIEF_KIND;
@@ -567,7 +567,6 @@ fn dispatch_hub(req: &Request, notifications: Option<&crate::agent_notifications
             p,
             &HandOff {
                 issue: &|who, name, id| issue_brief(session, &room, who, name, id),
-                deliver: &|who, stored| deliver_issued(session, &room, who, stored, false),
                 // The door's row (board #118): no second read that could fail into "unmanaged".
                 managed: &|name| ws_of_project.as_deref().is_some_and(|ws| crate::projects::is_managed_in(Some(ws), name)),
                 read: &|session, id| crate::projects::board_get(session, id),
@@ -771,8 +770,8 @@ fn dispatch_hub(req: &Request, notifications: Option<&crate::agent_notifications
         // question to the person, closed once by an explicit act. The answer
         // or dismissal is typed after its commit through the composer's path.
         "hub_ask" => asks::ask(session, &room, p),
-        "hub_ask_answer" => asks::answer(session, &room, p, &|s, to, body, room, seq, id, home| deliver_to(s, "human", body, room, Some(seq), id, Recipient { name: to, home })),
-        "hub_ask_dismiss" => asks::dismiss(session, &room, p, &|s, to, body, room, seq, id, home| deliver_to(s, "human", body, room, Some(seq), id, Recipient { name: to, home })),
+        "hub_ask_answer" => asks::answer(session, &room, p),
+        "hub_ask_dismiss" => asks::dismiss(session, &room, p),
         "hub_ask_withdraw" => asks::withdraw(session, &room, p),
         "hub_ask_list" => asks::list(session, &room, p),
         // The dashboard read (board #108): the roster is the ONE fold
@@ -1607,12 +1606,10 @@ pub(super) use crate::projects::deliver_chat_line;
 struct HandOff<'a> {
     /// ISSUE the hand-off of issue `id` to `name` as `who` (board #120, leader note 57):
     /// the issue read back, "held before" derived from its own record, the brief composed,
-    /// stored as the room's `brief` row and the fact recorded, in ONE store transaction
-    /// (`issue_brief`). The stored row; None when the issue is gone.
+    /// stored as the room's `brief` row with the fact recorded and its recipient's held row
+    /// (#267), in ONE store transaction, then delivered outside the lock (`issue_brief`). The
+    /// stored row, with `offline` when it reached no pane; None when the issue is gone.
     issue: &'a dyn Fn(&str, &str, i64) -> Result<Option<serde_json::Value>, String>,
-    /// Then, OUTSIDE the store lock: type the stored row into the mentioned pane through the
-    /// one delivery path (`deliver_issued`); the row, with `offline` when it reached no pane.
-    deliver: &'a dyn Fn(&str, serde_json::Value) -> serde_json::Value,
     /// Is `name` a managed agent DECLARED by this project (its home carries the
     /// launch recipe)? Declaration, not liveness: a stopped agent is still this
     /// project's agent, and "not running" is reported as `offline`.
@@ -1774,8 +1771,7 @@ fn board_save(session: &str, room: &str, p: &serde_json::Value, hand: &HandOff) 
             // a pointer for a name that held this issue before, else the whole issue.
             // Then it is delivered, outside the store lock. A failed store is an answer:
             // nothing was stored and nobody holds it.
-            let stored = (hand.issue)(who, name, saved)?.ok_or_else(|| format!("#{saved} is no longer on this board"))?;
-            Ok((hand.deliver)(who, stored))
+            (hand.issue)(who, name, saved)?.ok_or_else(|| format!("#{saved} is no longer on this board"))
         });
         answer["dispatch"] = serde_json::json!(outcome.state);
         if let Some(error) = outcome.error {
@@ -1974,56 +1970,41 @@ pub(crate) const MAX_SEARCH_TERMS: usize = 32;
 const MAX_SEARCH_BYTES: usize = 4096;
 
 /// Board #120 (note 57): store a hand-off's brief and its fact together, then publish the
-/// row to the room's readers. The composer is `brief.rs`'s, run inside the store call.
+/// row to the room's readers. The composer is `brief.rs`'s, run inside the store call. Board #267:
+/// its recipient (the head's `@name`, the brief's one address: everything else in it is
+/// `unaddressed`) is resolved first, its held row is written in that same transaction, and it is
+/// delivered after; the row, with `offline` (#347) when the mention reached no pane.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn issue_brief(session: &str, room: &str, who: &str, name: &str, id: i64) -> Result<Option<serde_json::Value>, String> {
     use crate::projects::rooms;
+    let held = posted::prepare_held(session, who, addressed(session, &brief::brief_head(name, id)), false, None, false);
     let at = crate::projects::store::board::HandoffTarget { session, number: id, name, room, sender: who, kind: BRIEF_KIND };
     let stored = crate::projects::board_handoff_issue(&at, |issue, since| match since {
         Some(since) => board_assign_pointer(id, issue, who, name, since),
         None => board_assign_brief(id, issue, who, name),
-    })?;
-    Ok(stored.map(|m| { rooms::push_stored(std::slice::from_ref(&m)); rooms::message_json(&m) }))
+    }, |s, m| held.lines(s, m))?;
+    let Some(m) = stored else { return Ok(None) };
+    rooms::push_stored(std::slice::from_ref(&m));
+    let mut msg = rooms::message_json(&m);
+    routed::with_offline(&mut msg, &held.deliver(room).1);
+    Ok(Some(msg))
 }
 
-/// Board #120: deliver a STORED row through the one delivery path, after the store lock
-/// (no tmux I/O under it); the row, with `offline` (#347) when a mention reached no pane.
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn deliver_issued(session: &str, room: &str, from: &str, mut msg: serde_json::Value, detached: bool) -> serde_json::Value {
-    let body = msg.get("body").and_then(|v| v.as_str()).unwrap_or_default().to_string();
-    let seq = msg.get("seq").and_then(|v| v.as_i64());
-    let id = msg.get("id").and_then(|v| v.as_str()).unwrap_or_default().to_string();
-    let (_found, offline) = deliver_mentions(session, from, &body, room, seq, &id, detached);
-    if !offline.is_empty() {
-        let rows: Vec<serde_json::Value> = offline.iter().map(|(name, why)| serde_json::json!({ "name": name, "why": why })).collect();
-        if let Some(obj) = msg.as_object_mut() {
-            obj.insert("offline".into(), serde_json::Value::Array(rows));
-        }
-    }
-    msg
-}
-
-/// Store a line, route it to the names it `@mention`s and deliver it (`deliver_stored`), also returning the names a
-/// live managed pane was FOUND
-/// for — the line was handed to the one delivery path for each (board #507
-/// review P1-D). Kept out of `hub_post`'s answer, whose shape is a contract;
-/// `board note --notify` reports it as what it ATTEMPTED.
+/// Store a line with its held rows, route it to the names it `@mention`s and deliver it (`posted::post_found`, board
+/// #267), also returning the names a live managed pane was FOUND for — the line was handed to the one delivery path
+/// for each (board #507 review P1-D). Kept out of `hub_post`'s answer, whose shape is a contract; `board note
+/// --notify` reports it as what it ATTEMPTED.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn post_and_deliver_found(session: &str, room: &str, from: &str, body: &str, detached: bool) -> Result<(serde_json::Value, Vec<String>), String> {
     post_and_deliver_routed(session, room, from, body, detached, None)
 }
 
-/// `post_and_deliver_found` with an optional ROUTE (board #112 round 2): `None` reads the
-/// recipients from the body, as every post does; `Some(names)` is the set a person confirmed,
-/// and it is both the stored row's recipients and the delivery's `to`, through the one routed
-/// path. A name in it that no live managed pane holds is reported offline with why.
+/// `post_and_deliver_found` with an optional ROUTE (board #112 round 2): `Some(names)` is the set a person confirmed,
+/// the stored row's recipients and the delivery's, as `hub_post`'s confirmed route gives `posted::post`.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-pub(super) fn post_and_deliver_routed(session: &str, room: &str, from: &str, body: &str, detached: bool, to: Option<Vec<String>>) -> Result<(serde_json::Value, Vec<String>), String> {
-    use crate::projects::rooms;
-
-    let recipients = to.clone().unwrap_or_else(|| addressed(session, body));
-    let msg = rooms::post_routed(room, from, body, &recipients)?;
-    Ok(deliver_stored(session, room, from, body, detached, to, msg))
+pub(super) fn post_and_deliver_routed(session: &str, room: &str, from: &str, body: &str, detached: bool, route: Option<Vec<String>>) -> Result<(serde_json::Value, Vec<String>), String> {
+    let post = posted::Post { session, room, from, body, detached, route, request: None, record_only: false };
+    posted::post_found(post)?.map(|(msg, _, found)| (msg, found))
 }
 
 /// Pure half of the assignee notification (owner, 2026-08-30): given the
@@ -2633,62 +2614,6 @@ fn delivered_chat_line(from: &str, body: &str, context: Option<&str>) -> crate::
     crate::address::context_first(&format!("[tmm chat {}] {from}: {body}", stamp_now()), context)
 }
 
-/// Type an @mentioned chat line into each mentioned agent's pane. Team members
-/// also receive the room delta since their previous delivery, with reconstructed
-/// sender → recipient edges. Non-team agents keep the one-line delivery.
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn deliver_mentions(
-    session: &str,
-    from: &str,
-    body: &str,
-    room: &str,
-    before_seq: Option<i64>,
-    msg_id: &str,
-    to_sender: bool,
-) -> (Vec<String>, Vec<(String, &'static str)>) {
-    deliver_mentions_with(session, from, body, room, before_seq, msg_id, to_sender, crate::tmux::list_panes)
-}
-
-/// `deliver_mentions` with the pane lister injected — the same seam
-/// `delivery::deliver_with` takes for the input mode. It exists so the one
-/// thing no real session can stage safely is testable: tmux answering with an
-/// ERROR (board #347 review P1-A). Making a live tmux unreachable would mean
-/// moving the process-global socket or environment, which is exactly what
-/// board #349's incidents were about.
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-#[allow(clippy::too_many_arguments)]
-fn deliver_mentions_with(
-    session: &str,
-    from: &str,
-    body: &str,
-    room: &str,
-    before_seq: Option<i64>,
-    msg_id: &str,
-    to_sender: bool,
-    list_panes: impl FnOnce(&str) -> Result<Vec<crate::tmux::TmuxPane>, String>,
-) -> (Vec<String>, Vec<(String, &'static str)>) {
-    let names = crate::projects::names::names(session);
-    let mentions = names.addressed(body);
-    deliver_routed_with(Routed { session, from, body, room, before_seq, msg_id, to_sender, names, to: mentions, home: None }, list_panes)
-}
-
-/// The one recipient `deliver_to` types for (board #116 S2): its name and the
-/// LIFETIME its caller resolved (an ask's asker), checked at the write.
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-pub(super) struct Recipient<'a> {
-    pub(super) name: &'a str,
-    pub(super) home: &'a str,
-}
-
-/// The one delivery path with its recipients GIVEN rather than read from the
-/// body (board #106 F2): an ask's answer goes to its asker alone, whatever
-/// `@name` the person or an option label wrote inside it.
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-pub(super) fn deliver_to(session: &str, from: &str, body: &str, room: &str, before_seq: Option<i64>, msg_id: &str, to: Recipient<'_>) -> (Vec<String>, Vec<(String, &'static str)>) {
-    let names = crate::projects::names::names(session);
-    deliver_routed_with(Routed { session, from, body, room, before_seq, msg_id, to_sender: false, names, to: vec![to.name.to_string()], home: Some(to.home.to_string()) }, crate::tmux::list_panes)
-}
-
 /// The soonest pending wake addressed to `name` (an `@name` or `@all` in
 /// its body), for the card's hover: `{due_at, from, more}` where `more` is
 /// how many others follow; null when none (board #275).
@@ -2703,31 +2628,10 @@ fn next_wake(wakes: &[crate::projects::store::Wake], name: &str) -> serde_json::
     }
 }
 
-/// Fire one scheduled wake (board #275), called by `projects::wakes::run`
-/// on a blocking thread with the wake's id. Claim first, so a wake posts at
-/// most once, and fire with the row the claim read — its CURRENT session,
-/// whatever renames happened while the sleeper waited; then the
-/// ordinary post-and-deliver path as its scheduler, with the sender included
-/// (a self-wake reaches its own pane). The project is resolved NOW, so a
-/// rename since scheduling still finds it; recipients are read NOW.
+/// Fire one scheduled wake (board #275): `posted::fire_wake`, a road that records a message and holds its lines in
+/// the same transaction (board #267).
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-pub(super) fn fire_wake(id: i64) {
-    // Board #122: the claim, #118's project read, and the room line are ONE store
-    // transaction (claim first, then the read; a failed read rolls the claim back, so #118's
-    // guarantee holds); a failure stores neither, the wake stays due, the sleeper retries.
-    let (w, crate::projects::Resolved { session, room, .. }, msg) = match crate::projects::wakes::fire_stored(id) {
-        Ok(Some(fired)) => fired,
-        Ok(None) => return,
-        Err(e) => {
-            eprintln!("[wake] {id} not fired, kept due: {e}");
-            return;
-        }
-    };
-    crate::projects::rooms::push_stored(std::slice::from_ref(&msg));
-    // A fired wake has no caller to answer: its room line is the record. Delivery is
-    // outside the store lock.
-    let _ = deliver_mentions(&session, &w.sender, &msg.body, &room, Some(msg.seq), &msg.id, true);
-}
+pub(super) use posted::fire_wake;
 
 /// One row per live window: name, command, agent detection, derived status,
 /// and whether the window is MANAGED — spawned from the registry into an
@@ -2793,7 +2697,7 @@ pub(super) fn fold_with(
 }
 
 /// The roster fold with its project read and its pane lister injected
-/// (board #108 rounds 2 and 3), the seam `deliver_mentions_with` has. Its
+/// (board #108 rounds 2 and 3), the seam `posted::prepare_held_with` has. Its
 /// answer says whether the observation is conclusive, `panes`: `ok`, `absent`
 /// (tmux says the session is not there: a real "no live window") or
 /// `failed` (tmux could not be asked, OR the project could not be read, so no
@@ -3670,7 +3574,7 @@ mod tests {
         // A store that fails stores nothing: the answer says the hand-off failed, and no
         // fact is left behind, so the next hand-off of that issue to qa is the full brief.
         let fresh_id = issue_id(&save_issue(&session, serde_json::json!({ "title": "Lost", "body": "LOST BODY", "who": "lead" })));
-        let down = HandOff { issue: &|_, _, _| Err("database is locked".into()), deliver: &|_, m| m, managed: &|_| true, read: &stored };
+        let down = HandOff { issue: &|_, _, _| Err("database is locked".into()), managed: &|_| true, read: &stored };
         let first = serde_json::json!({ "session": session, "id": fresh_id, "assignee": "qa", "who": "lead", "dispatch": true });
         let answer = super::board_save(&session, &room_name, &first, &down).unwrap();
         assert_eq!((answer["dispatch"].as_str(), answer["dispatch_error"].as_str()), (Some("failed"), Some("database is locked")));
@@ -3878,7 +3782,7 @@ mod tests {
     fn a_failed_post_after_the_save_is_an_answer_not_an_error() {
         let session = project_with(&["builder-2"]);
         let room_name = project_room(&session).unwrap();
-        let broken = HandOff { issue: &|_, _, _| Err("the room is full".into()), deliver: &|_, m| m, managed: &|_| true, read: &stored };
+        let broken = HandOff { issue: &|_, _, _| Err("the room is full".into()), managed: &|_| true, read: &stored };
 
         // The create path: one issue exists afterwards, assigned, and the answer
         // says the telling failed.
@@ -3893,7 +3797,7 @@ mod tests {
         // The recovery: saving the same assignee again tells it, and does not
         // file a second issue.
         let seen = std::cell::Cell::new(0);
-        let working = HandOff { issue: &|_, name, _| { seen.set(seen.get() + 1); assert_eq!(name, "builder-2"); Ok(Some(serde_json::json!({}))) }, deliver: &|_, m| m, managed: &|_| true, read: &stored };
+        let working = HandOff { issue: &|_, name, _| { seen.set(seen.get() + 1); assert_eq!(name, "builder-2"); Ok(Some(serde_json::json!({}))) }, managed: &|_| true, read: &stored };
         let again = serde_json::json!({ "session": session, "id": id, "assignee": "builder-2", "who": "lead", "dispatch": true });
         let answer = super::board_save(&session, &room_name, &again, &working).unwrap();
         assert_eq!((answer["dispatch"].as_str(), seen.get()), (Some("sent"), 1));
@@ -3901,7 +3805,7 @@ mod tests {
 
         // An agent the project does not declare is never posted to.
         let ghost = serde_json::json!({ "session": session, "id": id, "assignee": "ghost", "who": "lead", "dispatch": true });
-        let nobody = HandOff { issue: &|_, _, _| panic!("no hand-off for an undeclared agent"), deliver: &|_, m| m, managed: &|_| false, read: &stored };
+        let nobody = HandOff { issue: &|_, _, _| panic!("no hand-off for an undeclared agent"), managed: &|_| false, read: &stored };
         assert_eq!(super::board_save(&session, &room_name, &ghost, &nobody).unwrap()["dispatch"], "offline");
     }
 
@@ -3915,7 +3819,7 @@ mod tests {
     fn a_read_back_that_fails_after_the_commit_still_answers_saved() {
         let session = project_with(&["builder-2"]);
         let room_name = project_room(&session).unwrap();
-        let unreadable = HandOff { issue: &|_, _, _| panic!("nothing to hand off without the issue"), deliver: &|_, m| m, managed: &|_| true, read: &|_, _| Err("database is locked".into()) };
+        let unreadable = HandOff { issue: &|_, _, _| panic!("nothing to hand off without the issue"), managed: &|_| true, read: &|_, _| Err("database is locked".into()) };
 
         // Asked to hand it over: saved once, the id comes back, and the answer says why nobody was told.
         let params = serde_json::json!({ "session": session, "title": "Ship it", "assignee": "builder-2", "who": "lead", "dispatch": true });
@@ -4979,10 +4883,8 @@ mod tests {
         crate::projects::tests::use_test_store();
         let run = |error: &str| {
             let (session, room) = unique("unchecked");
-            let (found, offline) = deliver_mentions_with(
-                &session, "lead", "@dev @ghost hi", &room, None, "m1", false,
-                |_| Err(error.to_string()),
-            );
+            let held = posted::prepare_held_with(&session, "lead", addressed(&session, "@dev @ghost hi"), false, None, false, |_| Err(error.to_string()));
+            let (found, offline) = held.deliver(&room);
             assert!(found.is_empty(), "a session tmux cannot list found nobody: {found:?}");
             let rows: Vec<String> = rooms::history_page(&room, None, 20)["messages"].as_array().unwrap().iter()
                 .map(|m| m["body"].as_str().unwrap_or_default().to_string()).collect();
@@ -8980,6 +8882,8 @@ mod held_stop_tests;
 /// Board #261: a posted message and its deliveries are recorded together; the roads that are not yet.
 #[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
 mod posted_tests;
+#[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
+mod roads_held_tests;
 #[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
 mod roads_pin_tests;
 #[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]

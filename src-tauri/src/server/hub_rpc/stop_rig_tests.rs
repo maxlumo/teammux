@@ -7,8 +7,12 @@
 //! unconfirmed once its ack window passes; that is the fake's limit, not a loss. On main the agents not reached at
 //! the kill were never typed and nothing said so (note 7: a4-a12, 60 s after the restart).
 //!
-//! It runs a gateway binary, so it is ignored in the ordinary suite. Build this tree's binaries first, then run it:
-//! `cd src-tauri && cargo build --offline --no-default-features --bin server --bin tmm`, then
+//! Board #267 (ruling 267-1 (F)): the same rig for road 5, a wake to `@all` scheduled 10 s ahead (`--in`'s least) by the real `tmm`
+//! and fired by the gateway's own sleeper. On main the wake, claimed and posted, was never fired again and the agents
+//! not reached at the kill were never typed and nothing said (#267 note 4, in-process).
+//!
+//! They run a gateway binary, so they are ignored in the ordinary suite. Build this tree's binaries first, then run
+//! them: `cd src-tauri && cargo build --offline --no-default-features --bin server --bin tmm`, then
 //! `pnpm run test:rust -- --lib -- --ignored a_real_gateway_killed_mid_fan_out`, both inside `scripts/isolated.mjs`.
 use crate::tmux::test_support::{GlobalSocket, PrivateTmux};
 
@@ -34,10 +38,22 @@ fn bin(name: &str) -> std::path::PathBuf {
 #[test]
 #[ignore = "runs this tree's gateway binary: build target/debug/server and tmm first (see the module doc)"]
 fn a_real_gateway_killed_mid_fan_out_types_each_agent_once_or_says_so() {
+    killed_mid_fan_out("r261", "KILL-261", &["send", "@all KILL-261"]);
+}
+
+#[test]
+#[ignore = "runs this tree's gateway binary: build target/debug/server and tmm first (see the module doc)"]
+fn a_real_gateway_killed_mid_fan_out_of_a_fired_wake_types_each_agent_once_or_says_so() {
+    killed_mid_fan_out("r267", "WAKE-267", &["send", "@all WAKE-267", "--in", "10s"]);
+}
+
+/// The rig: `session` adopted with 12 fake agents, `trigger` run by the real `tmm` in the background, the gateway
+/// killed when the first agent shows `marker`, then started again; each agent typed once or said once.
+fn killed_mid_fan_out(session: &str, marker: &str, trigger: &[&str]) {
     let scope = GlobalSocket::hold();
-    let server = PrivateTmux::start(&scope, "r261");
+    let server = PrivateTmux::start(&scope, session);
     let socket = server.socket().to_string();
-    let root = crate::config::test_scratch("tmm-r261");
+    let root = crate::config::test_scratch(&format!("tmm-{session}"));
     let (home, cfg, ws) = (root.join("home"), root.join("xdg-config"), root.join("ws"));
     for d in [&home, &cfg.join("teammux"), &ws] {
         std::fs::create_dir_all(d).unwrap();
@@ -46,7 +62,6 @@ fn a_real_gateway_killed_mid_fan_out_types_each_agent_once_or_says_so() {
     std::fs::write(cfg.join("teammux/config.toml"), format!("host = \"127.0.0.1\"\nport = {port}\ntoken = \"rig-token-261\"\ntmux_socket = \"{socket}\"\n")).unwrap();
     std::fs::write(ws.join("cli.py"), FAKE).unwrap();
     let cmd = format!("exec -a codex python3 {}", ws.join("cli.py").display());
-    let session = "r261";
     let names: Vec<String> = (1..=12).map(|i| format!("a{i}")).collect();
     let dir = ws.to_string_lossy().to_string();
     for (i, name) in names.iter().enumerate() {
@@ -92,7 +107,7 @@ fn a_real_gateway_killed_mid_fan_out_types_each_agent_once_or_says_so() {
             let _ = ws.next().await;
             ws.send(tokio_tungstenite::tungstenite::Message::Text(serde_json::json!({"method": "auth", "params": {"token": "rig-token-261"}}).to_string().into())).await.unwrap();
             let _ = ws.next().await;
-            ws.send(tokio_tungstenite::tungstenite::Message::Text(serde_json::json!({"id": 2, "method": "project_adopt", "params": {"session": "r261", "name": "r261"}}).to_string().into())).await.unwrap();
+            ws.send(tokio_tungstenite::tungstenite::Message::Text(serde_json::json!({"id": 2, "method": "project_adopt", "params": {"session": session, "name": session}}).to_string().into())).await.unwrap();
             format!("{:?}", ws.next().await)
         })
     };
@@ -101,12 +116,12 @@ fn a_real_gateway_killed_mid_fan_out_types_each_agent_once_or_says_so() {
     // The sender in a background process; the kill as soon as the first agent shows the line.
     let mut c = std::process::Command::new(bin("tmm"));
     envs(&mut c);
-    c.env("TMM_SERVER", format!("ws://127.0.0.1:{port}")).env("TMM_TOKEN", "rig-token-261").env("TMM_PROJECT", session).args(["send", "@all KILL-261"]);
+    c.env("TMM_SERVER", format!("ws://127.0.0.1:{port}")).env("TMM_TOKEN", "rig-token-261").env("TMM_PROJECT", session).args(trigger);
     let sender = c.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
-    crate::test_wait::until_saying("the first agent shows the line", std::time::Duration::from_secs(20), || names.iter().any(|n| submits(n, "KILL-261") > 0), || screen("a1"));
+    crate::test_wait::until_saying("the first agent shows the line", std::time::Duration::from_secs(40), || names.iter().any(|n| submits(n, marker) > 0), || screen("a1"));
     gw.kill().unwrap(); // SIGKILL, mid fan-out
     let _ = gw.wait();
-    let at_kill: Vec<usize> = names.iter().map(|n| submits(n, "KILL-261")).collect();
+    let at_kill: Vec<usize> = names.iter().map(|n| submits(n, marker)).collect();
     let sent = sender.wait_with_output().unwrap();
     assert!(at_kill.iter().any(|n| *n == 0), "the kill came mid fan-out: {at_kill:?}");
 
@@ -118,12 +133,12 @@ fn a_real_gateway_killed_mid_fan_out_types_each_agent_once_or_says_so() {
         l.matches(&format!("[tmm] unconfirmed {n} ")).count() + l.matches(&format!("[tmm] not delivered to {n} ")).count()
     };
     // Typed after the restart, or said: past the 45 s ack window and the capture tick's sweep.
-    crate::test_wait::until_saying("every agent typed or said", std::time::Duration::from_secs(120), || names.iter().all(|n| submits(n, "KILL-261") == 1 || said(n) == 1), log);
-    let after: Vec<(usize, usize)> = names.iter().map(|n| (submits(n, "KILL-261"), said(n))).collect();
+    crate::test_wait::until_saying("every agent typed or said", std::time::Duration::from_secs(120), || names.iter().all(|n| submits(n, marker) == 1 || said(n) == 1), log);
+    let after: Vec<(usize, usize)> = names.iter().map(|n| (submits(n, marker), said(n))).collect();
     let _ = gw.kill();
     let _ = gw.wait();
     eprintln!(
-        "[r261] tmm send exit {:?} ({}); typed per agent at the kill {at_kill:?}; (typed, said) per agent after the restart {after:?}",
+        "[{session}] tmm exit {:?} ({}); typed per agent at the kill {at_kill:?}; (typed, said) per agent after the restart {after:?}",
         sent.status.code(),
         String::from_utf8_lossy(&sent.stderr).trim()
     );

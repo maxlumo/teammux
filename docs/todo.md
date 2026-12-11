@@ -512,9 +512,9 @@ closed; kept as the record of what the scattering looked like.
   route's `qa`) start `cat` by `send_command` without waiting and assert that it receives NOTHING, so a slow shell
   cannot turn them red but can make their control vacuous; `projects/exited.rs` waits.
 
-- **Roads (2)-(6) still record a message before they type it** (board #267): a board note's `--notify`, the
-  hand-off brief, an ask's close, a fired wake and the final reply's return can lose a line in a stop between the
-  two, as `hub_post` could before #261. Counted by `server/hub_rpc/roads_pin_tests.rs`.
+- **The final reply's return still records before it types** (board #271, cut from #267): a stop between the
+  reply's transaction and its typing loses the return, and the replay posts the reply a second time to nobody.
+  Counted by `server/hub_rpc/roads_pin_tests.rs`.
 
 - **A line not typed after a kiro restart, UNEXPLAINED** (board #226, rulings 226-5, 226-6). In the live rig's
   run B (`live-check kiro-v3 --turns`, kiro-cli 3.10.0 self-updating to 3.10.1 during the run), a V2 agent moved

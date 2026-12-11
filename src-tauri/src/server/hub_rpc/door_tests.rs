@@ -82,15 +82,12 @@ fn a_wake_whose_project_read_fails_claims_nothing_and_fires_later_in_its_own_roo
 fn a_failed_re_read_inside_a_method_is_unchecked_or_an_error_never_a_fallback() {
     let current = project_with(&["dev"]);
     let room = crate::projects::rooms::session_room(&current).unwrap();
-    let names = crate::address::Names::default();
     let respawned = std::cell::Cell::new(false);
     let permit = crate::projects::start_permit(&current, "dev").unwrap();
     let (typed, offline, start) = {
         let _away = ProjectsUnreadable::now();
-        let (typed, offline) = deliver_routed_with(
-            Routed { session: &current, from: "lead", body: "@dev look", room: &room, before_seq: None, msg_id: "m118", to_sender: false, names, to: vec!["dev".into()], home: None },
-            |_| Ok(Vec::new()),
-        );
+        let held = super::posted::prepare_held_with(&current, "lead", vec!["dev".into()], false, None, false, |_| Ok(Vec::new()));
+        let (typed, offline) = held.deliver(&room);
         let start = start_agent_with(&current, "dev", permit, |_, _, _| None, |_: &str, _: &str| { respawned.set(true); Ok(serde_json::json!({})) });
         (typed, offline, start)
     };

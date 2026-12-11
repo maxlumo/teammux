@@ -349,9 +349,9 @@ pub fn list(room: &str, all: bool) -> Result<Vec<AskRow>, String> {
 
 /// Close it (see `Store::ask_close`); an applied close's message is pushed
 /// here, after the commit. Delivery is the caller's, after this returns.
-pub fn close(c: &super::store::asks::AskClose<'_>) -> Result<super::store::asks::AskClosed, String> {
+pub fn close(c: &super::store::asks::AskClose<'_>, session: &str, lines: impl FnOnce(&super::store::Store, &super::store::HubMsg) -> Vec<super::store::post_requests::HeldLine>) -> Result<super::store::asks::AskClosed, String> {
     let ts = super::rooms::now_ms();
-    let out = super::with_store(|s| s.ask_close(c, ts))?;
+    let out = super::with_store(|s| s.ask_close(c, ts, session, lines))?;
     if let Some(m) = &out.message {
         super::rooms::push_stored(std::slice::from_ref(m));
     }

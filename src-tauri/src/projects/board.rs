@@ -173,12 +173,15 @@ pub fn board_block(session: &str, id: i64, add: &[i64], remove: &[i64]) -> Resul
 /// Board #120: issue the hand-off of issue `id` to `name` (`Store::issue_handoff_issue`): the
 /// brief composed from the live row, stored as a `kind` row of `room`, and the fact recorded,
 /// in one store call. The stored row, for the caller to publish and deliver OUTSIDE the lock.
+///
+/// Board #267: `lines` holds its recipient's line in the same transaction.
 pub fn board_handoff_issue(
     at: &super::store::board::HandoffTarget<'_>,
     compose: impl FnOnce(&Value, Option<i64>) -> String,
+    lines: impl FnOnce(&super::store::Store, &super::store::HubMsg) -> Vec<super::store::post_requests::HeldLine>,
 ) -> Result<Option<super::store::HubMsg>, String> {
     let to = serde_json::to_string(&[at.name]).unwrap_or_else(|_| "[]".into());
-    with_store(|store| store.issue_handoff_issue(at, &to, super::rooms::now_ms(), compose))
+    with_store(|store| store.issue_handoff_issue(at, &to, super::rooms::now_ms(), compose, lines))
 }
 
 pub fn board_delete(session: &str, id: i64) -> Result<bool, String> {
