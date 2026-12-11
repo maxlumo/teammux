@@ -44,6 +44,12 @@ pub fn reply_id(row: i64) -> String {
     format!("reply-{row}")
 }
 
+/// Is `id` one `reply_id` makes (board #270)? Read by its maker, as a round trip: the text after the prefix is an
+/// `i64` and `reply_id` of it is `id` again. A client's id is never one: it would take the row a final reply needs.
+pub fn is_reply_id(id: &str) -> bool {
+    id.strip_prefix("reply-").and_then(|n| n.parse::<i64>().ok()).is_some_and(|n| reply_id(n) == id)
+}
+
 /// May `from` send the `/command` `name` to ITSELF (board #67)? Only a context command its backend
 /// declares (`Backend::context_commands`), and only with `--when-idle`: typed now it would land in the
 /// very turn that sent it. Held, it is typed at the window's idle edge after that turn has ended and its

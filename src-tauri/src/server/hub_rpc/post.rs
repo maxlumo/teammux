@@ -12,7 +12,7 @@ pub(super) fn hub_post(session: &str, p: &serde_json::Value, room: &str) -> Resu
     let requested = match p.get("id") {
         None | Some(serde_json::Value::Null) => None,
         Some(v) => {
-            let id = v.as_str().filter(|s| valid_post_id(s)).ok_or_else(|| RpcError::InvalidParams("id: 8 to 64 characters of A-Z a-z 0-9 _ -, not digits alone".into()))?;
+            let id = client_post_id(v)?;
             Some((id.to_string(), request_digest(room, p)))
         }
     };
@@ -103,12 +103,23 @@ pub(super) fn hub_post(session: &str, p: &serde_json::Value, room: &str) -> Resu
     }
 }
 
+/// The client's message id as the door takes it, or its refusal by name. An id the server derives for a row of its
+/// own is refused by a fixed sentence that does not echo it (board #270): hub-composer.md § the id rule.
+fn client_post_id(v: &serde_json::Value) -> Result<&str, RpcError> {
+    if v.as_str().is_some_and(crate::projects::delivery::is_reply_id) {
+        return Err(RpcError::InvalidParams("id: that form is one the server makes".into()));
+    }
+    v.as_str().filter(|s| valid_post_id(s)).ok_or_else(|| RpcError::InvalidParams("id: 8 to 64 characters of A-Z a-z 0-9 _ -, not digits alone".into()))
+}
+
 /// Board #257: a client-made message id: 8 to 64 characters of `[A-Za-z0-9_-]`, and not digits alone after an optional
 /// leading minus, whatever their count: `re` reads such a string as a sequence number, so that message could not be
 /// quoted by its id. Decided by the characters, never by whether an integer type can hold them (validator-2 note 29).
+/// Nor one the server derives for a row of its own (board #270, `delivery::is_reply_id`).
 fn valid_post_id(id: &str) -> bool {
     let digits = id.strip_prefix('-').unwrap_or(id);
-    (8..=64).contains(&id.len())
+    !crate::projects::delivery::is_reply_id(id)
+        && (8..=64).contains(&id.len())
         && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
         && !(!digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
 }
@@ -135,3 +146,7 @@ fn request_digest(room: &str, p: &serde_json::Value) -> String {
     let canon = serde_json::json!([room, fields]).to_string();
     hex::encode(Sha256::digest(canon.as_bytes()))
 }
+
+#[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
+#[path = "post_id_tests.rs"]
+mod id_tests;
