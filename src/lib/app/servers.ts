@@ -580,7 +580,7 @@ export function recordServer(
  * pre-#335 LEGACY inputs: read once by the fold, written by nothing. */
 export const RESIDENT_KEYS = [
   'tmux_state', 'tmux_machine_id',
-  'tmux_hub_project', 'tmux_hub_drafts', 'tmux_hub_seen', 'tmux_hub_lead',
+  'tmux_hub_project', 'tmux_hub_drafts', 'tmux_hub_pending', 'tmux_hub_seen', 'tmux_hub_lead',
   'tmux_hub_drawer', 'tmux_hub_roster_expanded', 'tmux_hub_alerts',
 ] as const;
 

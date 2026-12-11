@@ -236,7 +236,7 @@ test('Back keeps the original priority and current live guards in one dispatcher
     // #432: the search box closes first, then the reading filter peels, through the one writer.
     search: 'if (search.open) { search.close(); return true; }',
     filter: "if (filterAgent) { setFilter('', 'user'); return true; }",
-    reply: 'if (replyTo) { replyTo = null; return true; }',
+    reply: 'if (replyTo) { clearReply(); return true; }', // #257: the person's act, recorded at the gesture
     // #132: Back peels only a DRAWN drawer; one the fit rule hides keeps its intent.
     // #147: a file a drawer page link opened returns to the drawer's Dashboard, kept.
     files: "if (drawerDrawn && drawerView === 'files' && drawerFilesBack?.()) return true; if (drawerDrawn && drawerView === 'files' && drawerFilesFrom === 'board') { drawerFilesFrom = ''; drawerView = 'board'; return true; }",
@@ -696,7 +696,7 @@ test('a stage job dies with its room, and nothing sends while one is in flight (
   // The post goes to the CAPTURED room; per-room state mutates only if the
   // user is still there; and a failed post must not restore the old room's
   // draft/attachments into the new one.
-  assert.match(sendFn, /await hubPost\(room, text, 'human', re\);/u, 'the post names its room, not whatever is on screen');
+  assert.match(sendFn, /await hubPost\(room, text, 'human', re, undefined, id\);/u, 'the post names its room, not whatever is on screen');
   assert.equal([...sendFn.matchAll(/if \(selected !== room\) return;/g)].length, 2,
     'BOTH branches (command, message) stop their success path at the room boundary');
   const postIdx = sendFn.indexOf("await hubPost(room, text, 'human', re);");
@@ -756,7 +756,7 @@ test('command failures use the shared anchored feedback surface (#239 review)', 
   assert.match(source, /hubCommandFailedFor'\)\.replace\('\{command\}', commandName\)\.replace\('\{names\}', failedNames\.join\(', '\)\)/u);
   assert.match(source, /if \(selected === room\) \{\s*composerText = raw;\s*commandFeedbackLifetime\.update\(feedbackToken, \{/u);
   assert.match(source, /<div class="composer-feedback pop-layer" use:feedbackPosition=/u);
-  assert.match(source, /<OperationFeedback value=\{commandFeedback\} ondismiss=\{commandFeedbackLifetime\.clear\} \/>/u);
+  assert.match(source, /<OperationFeedback value=\{commandFeedback\} ondismiss=\{dismissFeedback\} \/>/u);
   assert.doesNotMatch(source, /class="command-error"|class="config-error composer-error"/u, 'no second error species');
 });
 
@@ -879,8 +879,8 @@ test('the phone Chat head is ONE dense tool group and the name may run up to it 
 });
 
 test('a reply sends the quoted message\u2019s id; the server builds the quote, one per send (#290)', () => {
-  assert.match(source, /const re = replyTo\?\.id;\s*const quoteBack = replyTo;\s*composerText = '';\s*stager\.pending = \[\]; \/\/ detached, not cleared[^\n]*\n\s*replyTo = null;/u, 'taken, then cleared, before the RPC');
-  assert.match(source, /await hubPost\(room, text, 'human', re\);/u);
+  assert.match(source, /const re = replyTo\?\.id;\s*const quoteBack = replyTo;\s*\/\/[^\n]*\n\s*const id = pendingPosts\.stage\(room, [^\n]*\n\s*composerText = '';\s*stager\.pending = \[\]; \/\/ detached, not cleared[^\n]*\n\s*replyTo = null;/u, 'taken, then cleared, before the RPC');
+  assert.match(source, /await hubPost\(room, text, 'human', re, undefined, id\);/u);
   assert.match(source, /if \(re && !replyTo\) replyTo = quoteBack;/u, 'a failed post keeps the quote with the draft');
   assert.doesNotMatch(source, /if \(!recipient && m\.from/u, 'a Reply no longer seats the sender only when nobody is chosen (#490)');
   const replyFn = /function replyToMessage\(m\) \{([\s\S]*?)\n  \}/u.exec(source)?.[1] ?? '';
@@ -890,7 +890,7 @@ test('a reply sends the quoted message\u2019s id; the server builds the quote, o
     'a running sender: the #483 switch under another shown agent, then the one target writer (#490)');
   assert.doesNotMatch(replyFn, /toggleFilter/u, 'never a toggle: a Reply to the shown agent keeps the view');
   assert.match(source, /replyTo = null; \/\/ a quote belongs to the room it was taken in/u);
-  assert.match(source, /backLayers\.register\('reply', \(\) => \{ if \(replyTo\) \{ replyTo = null; return true; \}/u, 'Back drops it');
+  assert.match(source, /backLayers\.register\('reply', \(\) => \{ if \(replyTo\) \{ clearReply\(\); return true; \}/u, 'Back drops it');
   assert.doesNotMatch(source, /\[re /u, 'no second formatter in the client');
 });
 

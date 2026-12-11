@@ -372,9 +372,9 @@ export function createWsApi(connection: Connection) {
    * the server puts its quote token after the body's leading addresses. `expectTo` (board #112,
    * leader note 15 F4): a project page's post, delivered ONLY if the server resolves the body to
    * that set now; otherwise `{ recipients_changed }` and nothing stored. */
-  const hubPost = (session: string, body: string, from = 'human', re?: string, expectTo?: readonly string[]) =>
-    call<{ seq?: number; offline?: { name: string; why: string }[]; recipients_changed?: string[] }>('hub_post', {
-      session, body, from, ...(re ? { re } : {}), ...(expectTo ? { expect_to: [...expectTo] } : {}),
+  const hubPost = (session: string, body: string, from = 'human', re?: string, expectTo?: readonly string[], id?: string) =>
+    call<{ seq?: number; offline?: { name: string; why: string }[]; recipients_changed?: string[]; duplicate?: boolean }>('hub_post', {
+      session, body, from, ...(re ? { re } : {}), ...(expectTo ? { expect_to: [...expectTo] } : {}), ...(id ? { id } : {}),
     });
   /** Type a slash command into an agent's pane VERBATIM — no stamp, no sender, no
    * @address. `/model`, `/clear`, `/compact` are interpreted by the agent's CLI and

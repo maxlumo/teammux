@@ -305,7 +305,7 @@ fn a_v44_database_migrates_to_the_devices_tables() {
         .unwrap();
     let s = Store::init(s.conn).unwrap();
     let v: i64 = s.conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
-    assert_eq!(v, 45);
+    assert_eq!(v, super::schema::SCHEMA_VERSION, "migrated to the current version");
     assert!(s.project("p").unwrap().is_some(), "existing rows kept");
     let n: i64 = s.conn.query_row("SELECT COUNT(*) FROM hub_msgs WHERE room = 'proj:p'", [], |r| r.get(0)).unwrap();
     assert_eq!(n, 1, "the room kept");

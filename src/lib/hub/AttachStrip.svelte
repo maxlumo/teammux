@@ -43,7 +43,7 @@
             <Icon name="x" size={11} />
           </button>
         </span>
-      {:else if a.kind === 'image'}
+      {:else if a.kind === 'image' && a.thumb}
         <span class="pend-thumb appear-pop" title={`[img:${a.n}] ${a.name}`}>
           <button class="pend-view" aria-label={a.name}
             onclick={() => onpreview(a.thumb)}>

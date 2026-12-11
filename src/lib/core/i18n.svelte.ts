@@ -4,6 +4,7 @@ import { backendsWords } from '../hub/backends-words.ts';
 import { serverLossWords } from '../app/server-loss-words.ts';
 import { installWords } from '../ui/install-words.ts';
 import { personDetailWords } from '../hub/detail-words.ts';
+import { composerWords } from '../hub/composer-words.ts';
 import { askWords } from '../hub/ask-words.ts';
 
 const i18n = $state({ lang: localStorage.getItem('tmux_locale') || (navigator.language?.startsWith('zh') ? 'zh' : 'en') });
@@ -133,9 +134,6 @@ const msgs: Record<string, Record<string, string>> = {
     hubFeedStart: 'Start of conversation',
     hubFilterExit: 'Show everything',
     hubFilterItem: 'Only its messages',
-    hubFilterLockedSend: 'Showing only {name}. To send to {names}, leave that view first.',
-    hubFilterUnreachable: 'Showing only {name}, who is stopped and cannot receive. Leave that view to write to anyone else.',
-    hubReplyStopped: '{name} is stopped and cannot receive a reply.',
     hubFilterOnNote: 'Showing only its messages (shown on the search button) · double-click it again, or use its menu, to show everything',
     back: 'Back',
     forward: 'Forward',
@@ -550,8 +548,6 @@ const msgs: Record<string, Record<string, string>> = {
     hubWinLess: 'Show agent windows only',
     hubComposerDm: 'Chat with {name}…',
     hubComposerTeam: 'Chat with team {name}…',
-    hubCommandFailed: '{command} failed',
-    hubCommandFailedFor: '{command} failed for: {names}',
     // The hover card's labels (motion.md principle 16) — terse, they sit in a
     // label → value grid.
     hubHoverState: 'state',
@@ -646,6 +642,7 @@ const msgs: Record<string, Record<string, string>> = {
     ...serverLossWords.en,
     ...installWords.en,
     ...personDetailWords.en,
+    ...composerWords.en,
     ...askWords.en,
     settingsBackendsHint: 'Whether each agent CLI is installed and set up on this server',
     skillsNew: 'New skill',
@@ -1168,9 +1165,6 @@ const msgs: Record<string, Record<string, string>> = {
     hubFeedStart: '对话开始',
     hubFilterExit: '显示全部',
     hubFilterItem: '只看它的消息',
-    hubFilterLockedSend: '正在只看 {name}。要发给 {names}，请先退出过滤。',
-    hubFilterUnreachable: '正在只看 {name}，它已停止，收不到消息。要发给别人，请先退出过滤。',
-    hubReplyStopped: '{name} 已停止，无法回复。',
     hubFilterOnNote: '正在只看它的消息（见搜索按钮）· 再次双击它，或从菜单选择“显示全部”即可恢复',
     back: '返回',
     forward: '前进',
@@ -1581,8 +1575,6 @@ const msgs: Record<string, Record<string, string>> = {
     hubWinLess: '只显示 agent 窗口',
     hubComposerDm: '与 {name} 聊天…',
     hubComposerTeam: '发给小组 {name}…',
-    hubCommandFailed: '{command} 执行失败',
-    hubCommandFailedFor: '{command} 未送达：{names}',
     hubHoverState: '状态',
     hubHoverModel: '模型',
     hubHoverMode: '输入模式',
@@ -1675,6 +1667,7 @@ const msgs: Record<string, Record<string, string>> = {
     ...serverLossWords.zh,
     ...installWords.zh,
     ...personDetailWords.zh,
+    ...composerWords.zh,
     ...askWords.zh,
     settingsBackendsHint: '各 agent CLI 在这台服务器上是否已安装、已配置',
     skillsNew: '新建 skill',

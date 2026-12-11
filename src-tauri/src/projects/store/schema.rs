@@ -9,7 +9,7 @@ use super::registry::{DEFAULT_DSH_SYSTEM, DEFAULT_KIMI_SYSTEM, DEFAULT_OMP_SYSTE
 
 /// Bumped when the schema changes; `migrate` is the only place that knows the
 /// steps. Stored in SQLite's own `user_version` pragma.
-const SCHEMA_VERSION: i64 = 45;
+pub(super) const SCHEMA_VERSION: i64 = 46;
 
 impl Store {
     /// Ensure the durable half of Board editability exists, then
@@ -840,6 +840,10 @@ impl Store {
             // only), the fingerprint of S they were paired to, and their notices. Additive; inside
             // the ladder, foreign keys off (non-negotiable 9).
             self.ensure_devices()?;
+        }
+        if version < 46 {
+            // v46 (board #257): a post's client-made id and its request's digest. Additive; inside the ladder.
+            self.ensure_hub_post_requests()?;
         }
         Ok(())
     }

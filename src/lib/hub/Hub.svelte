@@ -1,20 +1,4 @@
 <script>
-  // Hub — chat-first project workspace (owner-directed IA rework 2026-08-01):
-  //
-  // · The DEFAULT view of a project is its CONVERSATION, full width. The
-  //   terminal is a DRAWER opened by a button on the right — terminal is
-  //   terminal, project is project; they are never presented as parallel
-  //   equals (that layout implied the two panes were synced views of one
-  //   thing, which they are not).
-  // · Two kinds of windows, handled apart: MANAGED agents (spawned from the
-  //   registry, tmm-wired, isolated home — the server marks them) live in
-  //   the chat as cards and DM targets; DIRECT windows (shells, agents the
-  //   user started by hand) exist only inside the terminal drawer's window
-  //   list. Shells never get chat affordances.
-  // · Tapping a managed agent's card selects it as the DM target: the
-  //   composer auto-addresses @name, so "talk to THIS agent" is one tap.
-  // · Agent DEFINITIONS are configured on their own page (AgentsPage), not
-  //   in this sidebar. New projects pick their agents at creation time.
   import Sidebar from './Sidebar.svelte';
   import Roster from './Roster.svelte';
   import Composer from './Composer.svelte';
@@ -53,6 +37,7 @@
   import { discussFor, landingFor, stepLanding } from './agent-landing.ts';
   import { resolvePathRef } from '../core/path-links.ts';
   import { createStager } from './attachments.svelte.ts';
+  import { createPendingPosts, outcomeOf, unconfirmedKey } from './send-outcome.ts';
   import { ALL_TARGET, attachmentBody, busyTargetsFor, canAddress, lockedSend, targetMembers, targetTeam, teamRoot, teamTarget } from './hub-composer.ts';
   import { walkFeedGap } from './hub-history.ts';
   import { createHubBackRegistry } from './hub-back.ts';
@@ -169,24 +154,8 @@
   let lastActivityTs = 0;
   let registry = $state([]);        // RegAgent[]
   let teams = $state([]);           // RegTeam[] — configured agent teams (board #74)
-  // ── Board references (board #340) ──────────────────────────────────────
-  // Each project's issues as `#` names them: the composer's `#` palette and
-  // the feed's `#<id>` links read the open room's. Three things are kept
-  // apart (reviewer P1 on 0d48bdda):
-  //   - KNOWLEDGE: the last SUCCESSFUL snapshot of a project's board
-  //     (`issueBoards`). A failed read writes nothing, so it never becomes a
-  //     "this issue does not exist".
-  //   - READS: each started read of a project gets a number; an answer lands
-  //     only if it is newer than the snapshot it would replace, so two reads
-  //     finishing out of order never move the snapshot back (P2-A).
-  //   - TRIGGERS: what may start a read. A `#` starting to be typed in a
-  //     room (the composer's `onissues`), and a MESSAGE naming an id above
-  //     the snapshot's newest, once per message per visit (`issueTriggered`,
-  //     cleared when the room is entered). Ids only grow, so within a
-  //     successful snapshot a missing id at or below its newest was deleted;
-  //     one above it may be filed later, which a NEW message naming it, a
-  //     revisit or a typed `#` asks about again. Nothing retries by itself
-  //     after a failure, and nothing polls.
+  // ── Board references (board #340): what `#` names; knowledge, reads and triggers are kept apart as
+  // hub-feed.md § A `#<id>` in a bubble is a door to that issue says.
   // Keyed by session, so a late answer lands on its own project.
   let issueBoards = $state({});     // session → { list: IssueCandidate[], max, seq }
   const issueReads = {};            // session → number of the last read started
@@ -505,14 +474,7 @@
     });
   });
 
-  // A room you have visited before renders INSTANTLY from memory when you
-  // return; a room you have not shows nothing until its first load answers.
-  // Without both, every switch showed the empty-room PRESET panel for the
-  // beat between `feed = []` and hub_log's answer — an "add an agent" pitch
-  // flashing in front of rooms full of history (owner, 2026-08-25: "先看到
-  // 添加 agent 一个 agent list那个页面闪了一下，然后再出来消息"). In-memory
-  // only, per session; the pollers keep merging on top, so the cache is a
-  // starting point, never a second source of truth.
+  // The room cache: hub-feed.md, "A visited room renders from memory".
   // ── History paging (board #9, frontend half): the first load is ONE page,
   // the poll stays incremental, and scrolling near the TOP walks backwards by
   // cursor — chat by `seq`, activity by the exact (ts, id) pair the server
@@ -828,26 +790,8 @@
     void refreshUnread([selected]);
   }
 
-  // ── The shared read mark (board #334) ────────────────────────────────
-  // The server holds ONE read mark per room for the human; `hubPrefs.seen`
-  // is this client's cache of it. A mark this client set is PENDING until
-  // `hub_read` ACKs it; a failed or lost ACK is re-sent by the next
-  // `refreshUnread` (the 20 s sidebar cadence, a push, a reconnect). With
-  // nothing pending, the cache adopts the server's PERSISTED mark — another
-  // client's reading, or the server's correction of an impossible cache.
-  // A server switch remounts this page; an answer that lands after it, or
-  // for another server id, touches nothing.
-  //
-  // A pending mark clears only on THIS room's ACK at or above it: an absent
-  // room (a partial or empty answer) stays pending and is re-sent. Every
-  // ACK of a room bumps its CONFIRM generation, and a `hub_unread` answer
-  // asked before that bump never adopts — its persisted mark predates the
-  // write, and adopting it would roll the room back (equal values do not
-  // prove the answer is newer). Answers are also applied in ask order: an
-  // older answer landing after a newer one is dropped. Pending lives for
-  // this Hub's lifetime only: a mark still pending at close is re-derived
-  // from the server on the next mount (at worst one just-read message shows
-  // unread again until the next read).
+  // ── The shared read mark (board #334): its rules (reading, ordering, adopting, pending) are
+  // notifications.md § The read mark is the server's.
   const pendingRead = {};          // session -> the mark not yet ACKed
   const confirmGen = {};           // session -> ACKs seen
   const answeredAsk = {};          // session -> newest hub_unread ask applied
@@ -1326,13 +1270,21 @@
     const room = selected;
     const re = replyTo?.id;
     const quoteBack = replyTo;
+    // #257: staged BESIDE the room's draft before the frame goes; the same content again is the same message.
+    const id = pendingPosts.stage(room, { text, raw, re, quote: quoteBack, to: recipient, atts: atts.map(({ path, kind, name, n }) => ({ path, kind, name, n })) });
     composerText = '';
     stager.pending = []; // detached, not cleared: the thumbs live until the post settles
     replyTo = null;
     following = true;
     scrollFeed(true);
     try {
-      await hubPost(room, text, 'human', re);
+      const answer = await hubPost(room, text, 'human', re, undefined, id);
+      pendingPosts.answered(room, id);
+      if (answer?.duplicate && selected === room) {
+        const token = commandFeedbackLifetime.begin();
+        commandFeedbackAnchor = composer?.feedbackAnchor() ?? null;
+        commandFeedbackLifetime.update(token, { kind: 'result', message: t('hubPostDuplicate') });
+      }
       // The thumbs belong to the delivered attachments — dead either way.
       for (const a of atts) if (a.thumb) URL.revokeObjectURL(a.thumb);
       if (selected !== room) return; // the new room's feed is not ours (its numbering is its own set's, #161)
@@ -1341,12 +1293,57 @@
     } catch (e) {
       console.warn('hub post failed', e);
       // A post that fails AFTER the user switched projects must not restore
-      // the old room's draft/attachments into the new one. The refs are
-      // already uploaded; the draft is lost with the failed post — losing it
-      // beats corrupting another room.
+      // the old room's draft/attachments into the new one; its pending entry
+      // brings them back when its own room is shown (#257). The refs are
+      // already uploaded, so only the thumbnails go.
       if (selected === room) { stager.pending = atts; composerText = raw; if (re && !replyTo) replyTo = quoteBack; }
       else for (const a of atts) if (a.thumb) URL.revokeObjectURL(a.thumb);
+      // #257: a failure is kept with its room (another room's comes back when that room is shown); written and
+      // never answered, the line says so in the gateway's terms.
+      pendingPosts.failed(room, id, outcomeOf(e), selected === room);
     }
+  }
+  // #257: the room's pending posts, judged at each showing (after its feed read), followed while shown (send-outcome.ts).
+  const pendingPosts = createPendingPosts(hubPrefs);
+  let pendingLine = null; // { id, token }: the post the line speaks about
+  let pendingShown = ''; // the showing last judged
+  let pendingEdited = false; // the person acted on the draft, its quote or its attachments since (a gesture, never a state)
+  $effect(() => {
+    const shown = visible && roomReady ? selected : '';
+    const draft = { raw: composerText.trim(), atts: stager.pending, re: replyTo?.id, to: recipient };
+    const ids = new Set(feed.map((m) => m.id));
+    untrack(() => {
+      const showing = !!shown && pendingShown !== shown;
+      pendingShown = shown;
+      if (shown) applyPending(pendingPosts.judge(shown, ids, draft, showing, pendingEdited), showing);
+      pendingEdited = false;
+    });
+  });
+  /** The line's own Close: the one gesture that makes an unknown post's line quiet (257-9 (i)). */
+  function dismissFeedback() {
+    if (pendingLine && commandFeedbackLifetime.current(pendingLine.token)) pendingPosts.dismissed(selected, pendingLine.id);
+    commandFeedbackLifetime.clear();
+  }
+  /** The person drops the quote (×, Escape, Back): an edit of the draft (#257). */
+  function clearReply() {
+    replyTo = null;
+    pendingEdited = true;
+  }
+  function applyPending(r, showing) {
+    if (r.empty || r.restore) {
+      for (const a of stager.pending) if (a.thumb) URL.revokeObjectURL(a.thumb);
+      composerText = r.restore?.raw ?? '';
+      stager.pending = (r.restore?.atts ?? []).map((a) => ({ ...a, key: a.path, thumb: '' }));
+      replyTo = r.restore?.quote ?? null;
+    }
+    const same = r.line && pendingLine?.id === r.line.id;
+    if (pendingLine && !same && commandFeedbackLifetime.current(pendingLine.token)) commandFeedbackLifetime.clear();
+    if (r.line && (!same || showing)) {
+      const token = commandFeedbackLifetime.begin();
+      commandFeedbackAnchor = composer?.feedbackAnchor() ?? null;
+      commandFeedbackLifetime.update(token, { kind: 'error', message: t(unconfirmedKey(loginCaps)) });
+      pendingLine = { id: r.line.id, token };
+    } else if (!r.line) pendingLine = null;
   }
 
   // ── Attachments (board #25): the ONE pipeline lives in attachments.svelte.ts
@@ -1374,7 +1371,10 @@
   const sendBlocked = $derived(filterAgent && filterAgent !== HUMAN && !managedAgents.some((a) => a.name === filterAgent)
     ? t('hubFilterUnreachable').replace('{name}', filterAgent) : '');
   const sendable = $derived(stager.sendable(composerText) && !sendBlocked);
-  const stageFiles = (files) => stager.stage(files);
+  const stageFiles = (files) => {
+    pendingEdited = true; // #257: an attachment added is the person's edit
+    return stager.stage(files);
+  };
   const removeAttachment = (i) => stager.remove(i);
   const clearAttachments = () => stager.clear();
 
@@ -1395,6 +1395,7 @@
     session: () => selected,
     append(block, auto) {
       composerText = appendDraft(composerText, block);
+      pendingEdited = true; // the person's review comment, added to the draft from Files (#257)
       if (!auto || managedNames.includes(recipient) || shownAgent()) return; // the lock holds (#482)
       const last = [...feed].reverse().find((m) => m.from && managedNames.includes(m.from));
       if (last) recipient = last.from;
@@ -1420,6 +1421,7 @@
       return;
     }
     replyTo = { id: String(m.id), from: m.from ?? '', preview: quotePreview(m.body) };
+    pendingEdited = true; // the person chose a quote (#257)
     // A reply to a running agent of the room goes to that agent, whoever was
     // seated: another lead, @all or a team (#490, owner 2026-11-01: "我点击给哪一条
     // 消息回复的时候，agent 要给我自动切换过去，避免回复不对的情况"). The sender is the
@@ -1494,7 +1496,10 @@
     // is taken, whoever asks — a card, a menu, @all, a team, Record only, or an
     // automatic pick after a spawn or restart. Leaving the filter is its own act.
     if (!targetable(name)) return;
-    if (recipient !== name) commandFeedbackLifetime.clear();
+    if (recipient !== name) {
+      commandFeedbackLifetime.clear();
+      pendingEdited = true; // the person's choice of recipient changes what a press sends (#257)
+    }
     // Every explicit choice counts, the same value again and the empty
     // record-only one included: a late automatic pick asks whether one
     // happened, never what it was (#434, A→B→A).
@@ -2439,7 +2444,7 @@
       backLayers.register('jumpFilter', () => { if (filterBefore) { restoreFilter(); return true; } return false; }),
       backLayers.register('search', () => { if (search.open) { search.close(); return true; } return false; }),
       backLayers.register('filter', () => { if (filterAgent) { setFilter('', 'user'); return true; } return false; }),
-      backLayers.register('reply', () => { if (replyTo) { replyTo = null; return true; } return false; }),
+      backLayers.register('reply', () => { if (replyTo) { clearReply(); return true; } return false; }),
       backLayers.register('files', () => { if (drawerDrawn && drawerView === 'files' && drawerFilesBack?.()) return true; if (drawerDrawn && drawerView === 'files' && drawerFilesFrom === 'board') { drawerFilesFrom = ''; drawerView = 'board'; return true; } return false; }),
       backLayers.register('drawer', () => { if (drawerDrawn) { closeDrawer(); return true; } return false; }),
       // A chat JUMPED INTO (from the Dashboard, board #109) returns there before
@@ -2609,7 +2614,7 @@
       if (e.key !== 'Escape') return;
       feedActions?.escape(e);
       composer?.dismissEscape(e);
-      if (replyTo && !e.defaultPrevented) replyTo = null;
+      if (replyTo && !e.defaultPrevented) clearReply();
     };
     window.addEventListener('pointerdown', onDown, true);
     window.addEventListener('keydown', onKey, true);
@@ -2636,13 +2641,6 @@
   });
 
 
-  // ── Hover explains (motion.md principle 16, wave 9). ONE shared card
-  // (`use:hoverInfo`, ui/HoverCard) on a pointer device only — the action
-  // ignores touch, where the long-press menu is the "more" gesture. Every
-  // getter runs at OPEN time, so the card reads the current state; every
-  // value goes through the formatter the page already uses (stateLabel,
-  // modelLabel, fmtElapsed for the epoch-seconds `since`, agoShort for ms
-  // timestamps) — a second formatter would be a second clock.
   // A clock for the elapsed readouts. One timer for the whole page, and only
   // while the tab is on screen — a "running 2m14s" that ticks in a hidden tab
   // is pure wakeups.
@@ -2945,7 +2943,7 @@
         {roomReady} blocked={sendBlocked}
         {agents} {pending} {attaching} {failed} {sendable} {interruptible} {replyTo}
         issues={roomIssues} onissues={(s) => loadIssues(s)}
-        onclearreply={() => { replyTo = null; composer?.focus(); }}
+        onedit={() => { pendingEdited = true; }} onclearreply={() => { clearReply(); composer?.focus(); }}
         onsend={send} onstage={stageFiles} onremove={removeAttachment}
         onmodels={modelsList} oninterrupt={interrupt} onpreview={(path) => showShot(viewerOpen(path))}
         registerBack={onGoBack ? backLayers.register : null} />
@@ -2954,7 +2952,7 @@
           trigger: commandFeedbackAnchor, bounds: commandFeedbackAnchor.closest('main'),
           keepClear: commandFeedbackAnchor.closest('.composer'),
         }}>
-          <OperationFeedback value={commandFeedback} ondismiss={commandFeedbackLifetime.clear} />
+          <OperationFeedback value={commandFeedback} ondismiss={dismissFeedback} />
         </div>
       {/if}
     </main>

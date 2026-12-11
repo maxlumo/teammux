@@ -109,6 +109,33 @@ pub fn post(room: &str, from: &str, body: &str) -> Result<serde_json::Value, Str
     post_routed(room, from, body, &[])
 }
 
+/// Board #257 (validator-2 L3): what an earlier post under `id` left, by room, id and digest only: `Some(Ok(row))` the
+/// same request again (not broadcast), `Some(Err(why))` refused, `None` an id no post used.
+pub fn post_prior(room: &str, id: &str, digest: &str) -> Result<Option<Result<serde_json::Value, String>>, String> {
+    use super::store::post_requests::Requested;
+    Ok(with_store(|s| s.hub_post_prior(room, id, digest))?.map(|found| match found {
+        Requested::Again(m) | Requested::Recorded(m) => Ok(message_json(&m)),
+        Requested::Refused(why) => Err(why),
+    }))
+}
+
+/// Board #257: `post_routed_as` under the CLIENT'S id with its request's `digest` (`Store::hub_append_requested`).
+/// `Ok(Ok((json, true)))` recorded now and broadcast; `Ok(Ok((json, false)))` the row an earlier post under that id
+/// recorded (not broadcast again); `Ok(Err(why))` refused.
+pub fn post_requested(room: &str, id: &str, from: &str, body: &str, to: &[String], digest: &str) -> Result<Result<(serde_json::Value, bool), String>, String> {
+    use super::store::post_requests::Requested;
+    let to_json = serde_json::to_string(to).unwrap_or_else(|_| "[]".into());
+    Ok(match with_store(|s| s.hub_append_requested(room, id, now_ms(), from, &to_json, "msg", body, digest))? {
+        Requested::Recorded(m) => {
+            let json = message_json(&m);
+            let _ = channel().send(json.to_string());
+            Ok((json, true))
+        }
+        Requested::Again(m) => Ok((message_json(&m), false)),
+        Requested::Refused(why) => Err(why),
+    })
+}
+
 /// Push rows a store transaction already committed (a line recorded once by
 /// its id, board #422 round 4) through the same channel `post` uses.
 pub fn push_stored(msgs: &[HubMsg]) {

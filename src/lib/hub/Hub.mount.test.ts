@@ -2436,7 +2436,7 @@ test('Reply quotes a message: a chip, the id rides the send, the quoted agent is
     await app.flush();
     app.document.querySelector<HTMLButtonElement>('button[aria-label="Send"]')!.click();
     for (let i = 0; i < 10 && !posts.length; i++) await app.flush();
-    assert.deepEqual(posts, [['fixture', '@alice on it', 'human', 'm1']], 'the id rides the send; the quoted agent is the recipient');
+    assert.deepEqual(posts.map((p) => p.slice(0, 4)), [['fixture', '@alice on it', 'human', 'm1']], 'the id rides the send; the quoted agent is the recipient');
     for (let i = 0; i < 10 && app.document.querySelector('.pend-chip.reply'); i++) await app.flush();
     assert.equal(app.document.querySelector('.pend-chip.reply'), null, 'one quote per send');
   } finally { await app.close(); }

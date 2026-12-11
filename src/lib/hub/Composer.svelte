@@ -20,10 +20,12 @@
      * one agent the filter shows has stopped). Hub also withholds `sendable`. */
     blocked = '',
     onsend: send = () => {},
-    onstage: stageFiles = async () => {}, onremove: removeAttachment = () => {},
+    onstage: stageFiles = async () => {}, onremove: removeStaged = () => {},
     onmodels: modelsList = async () => ({ models: [] }), oninterrupt = async (_target) => {},
     onpreview = () => {},
-    registerBack = null, replyTo = null, onclearreply = () => {},
+    registerBack = null, replyTo = null, onclearreply: clearReplyProp = () => {},
+    /** The PERSON acted on the draft, its quote or its attachments (board #257: recorded at the gesture). */
+    onedit = () => {},
     issues = [], onissues = () => {},
   } = $props();
 
@@ -194,6 +196,16 @@
 
   let fileEl = $state(null);
 
+  // The person's removal of an attachment or of the quote is an edit of the draft (board #257: recorded at the gesture).
+  function removeAttachment(i) {
+    onedit();
+    removeStaged(i);
+  }
+  function onclearreply() {
+    onedit();
+    clearReplyProp();
+  }
+
   async function onPickFiles(e) {
     const files = [...(e.target.files || [])];
     e.target.value = ''; // same file re-pickable
@@ -260,6 +272,7 @@
   function acceptCompletion(item) {
     if (!palette) return;
     composerText = acceptedText(palette, composerText, item);
+    onedit(); // the person's accepted completion (#257)
     paletteIdx = 0;
     composerEl?.focus();
     requestAnimationFrame(() => composerEl?.setSelectionRange(composerText.length, composerText.length));
@@ -282,6 +295,7 @@
         killBuf = r.kill;
         killChain = r.killing;
         composerText = r.text;
+        onedit(); // the person's readline edit: no input event follows a preventDefault (#257)
         settled().then(() => composerEl?.setSelectionRange(r.caret, r.caret));
         return;
       }
@@ -365,6 +379,7 @@
     aria-label={composerLabel} placeholder={composerLabel}
     onkeydown={onComposerKey}
     onpaste={onComposerPaste}
+    oninput={onedit}
   ></textarea>
   <!-- On the phone the two controls are a dense group (.compact-tools, the
        Files-head pitch): 32px each instead of 44, so the field keeps 24px more

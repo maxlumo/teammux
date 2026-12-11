@@ -42,7 +42,10 @@ export type PaneClosedCb = (target: string) => void;
 // for transport-level failures.
 // A login's ERR_AUTH also carries `authKind`: what the server's answer was
 // about (rpc-codes.ts `authKindOf`, board #502).
-export type RpcClientError = Error & { code?: number | string; data?: unknown; authKind?: AuthKind };
+// A transport failure also says whether its frame was WRITTEN (board #257): `unsent`, refused before the
+// socket was written, so the server never saw it; `unknown`, written (or a timer ran out while it could
+// still be), and no answer came, so the server may have acted on it. A server's answer has a numeric code.
+export type RpcClientError = Error & { code?: number | string; data?: unknown; authKind?: AuthKind; outcome?: 'unsent' | 'unknown' };
 
 /** The server's ERR_AUTH answer to the login, as a login failure: an Error that keeps the
  * wire code and says, ONCE, here, what the answer was about (board #502). Only `token` and
@@ -56,7 +59,7 @@ const refusal = (message: unknown): RpcClientError => {
 /** A send on a socket whose login has not completed: nothing but the dial's own auth frames
  * may go before it (board #502). */
 function notYet(): RpcClientError {
-  return Object.assign(new Error('not connected yet'), { code: 'DISCONNECTED' });
+  return Object.assign(new Error('not connected yet'), { code: 'DISCONNECTED', outcome: 'unsent' as const });
 }
 
 /** A sealed call on a socket without E2E (board #207): nothing was sent. */
@@ -382,7 +385,7 @@ export function createConnection(): Connection {
   let ws: AppSocket | null = null;
   let wsUrl: string | null = null;
   let requestId = 0;
-  const pending = new Map<number, { resolve: (v: any) => void; reject: (e: RpcClientError) => void }>();
+  const pending = new Map<number, { resolve: (v: any) => void; reject: (e: RpcClientError) => void; written?: boolean }>();
   // Per-target listener registries. Each mounted Terminal registers a callback
   // keyed by its own target, so multiple terminals (split-screen) coexist —
   // pane_output / pane_closed are routed to the matching listeners instead of a
@@ -465,7 +468,7 @@ export function createConnection(): Connection {
    * is asked twice (board #502): on entry, before a cipher counter is spent, and again right
    * before the write, because the socket may have closed while the frame was encrypted. The
    * dial's own auth frames do not come here: they write the socket directly. */
-  function sendOnSocket(socket: AppSocket, message: string, sealed = false): Promise<void> {
+  function sendOnSocket(socket: AppSocket, message: string, sealed = false, onWritten?: () => void): Promise<void> {
     if (!socket._authed) return Promise.reject(notYet());
     if (sealed && !socket._cipher) return Promise.reject(notSealed());
     const send = socket._sendQueue.then(async () => {
@@ -478,9 +481,11 @@ export function createConnection(): Connection {
       if (ws !== socket || socket.readyState !== WebSocket.OPEN) {
         const error: RpcClientError = new Error('connection changed before send');
         error.code = 'DISCONNECTED';
+        error.outcome = 'unsent';
         throw error;
       }
       socket.send(out);
+      onWritten?.();
     });
     // Keep the socket queue usable after one send fails; callers still receive
     // the original rejection through the returned promise.
@@ -525,9 +530,10 @@ export function createConnection(): Connection {
   }
 
   function rejectAllPending(reason?: string) {
-    const err: RpcClientError = new Error(reason || 'disconnected');
-    err.code = 'DISCONNECTED';
-    for (const { reject: rej } of pending.values()) rej(err);
+    // A frame not yet written when its socket goes is never written: the write step checks the socket.
+    for (const { reject: rej, written } of pending.values()) {
+      rej(Object.assign(new Error(reason || 'disconnected'), { code: 'DISCONNECTED', outcome: written ? 'unknown' as const : 'unsent' as const }));
+    }
     pending.clear();
   }
 
@@ -1019,6 +1025,7 @@ export function createConnection(): Connection {
         notifyDisconnect('RPC attempted without an open socket');
         const error: RpcClientError = new Error('not connected');
         error.code = 'DISCONNECTED';
+        error.outcome = 'unsent';
         reject(error);
         return;
       }
@@ -1048,14 +1055,16 @@ export function createConnection(): Connection {
           // tripping the breaker the moment pushes pause.
           rpcTimeouts = 0;
         }
-        reject(new Error('request timeout'));
+        // Written or still queued to be: the server may act on it (board #257).
+        reject(Object.assign(new Error('request timeout'), { outcome: 'unknown' as const }));
       }, timeoutMs);
-      pending.set(id, {
+      const entry: { resolve: (v: any) => void; reject: (e: RpcClientError) => void; written?: boolean } = {
         resolve: (v) => { clearTimeout(timer); rpcTimeouts = 0; resolve(v); },
         reject: (e) => { clearTimeout(timer); reject(e); },
-      });
+      };
+      pending.set(id, entry);
       const msg = JSON.stringify({ id, method, params });
-      sendOnSocket(socket, msg, !!opts.sealed).catch((error) => {
+      sendOnSocket(socket, msg, !!opts.sealed, () => { entry.written = true; }).catch((error) => {
         pending.delete(id);
         clearTimeout(timer);
         if (error?.code !== 'NOT_SEALED') notifyDisconnect('RPC send lost its socket');

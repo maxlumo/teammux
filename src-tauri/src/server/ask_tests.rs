@@ -623,3 +623,69 @@ fn a_confirmed_post_is_delivered_to_its_list_never_to_a_second_reading_of_all() 
     let (gone, _) = super::hub_rpc::post_and_deliver_routed(&rig.session, &room, "human", "@dev @ghost gone-marker", false, Some(vec!["dev".into(), "ghost".into()])).unwrap();
     assert!(gone["offline"].as_array().is_some_and(|o| o.iter().any(|r| r["name"] == "ghost")), "{gone}");
 }
+
+/// Board #257 (rulings 257-1 to 257-3): a post the CLIENT names is recorded once and typed once. A second post
+/// under that id with the same request answers the first row (`duplicate`) and types nothing; another request
+/// under it, or an id outside the door's rule, is refused by name.
+#[test]
+fn a_post_the_client_named_is_recorded_once_and_typed_once() {
+    let scope = GlobalSocket::hold();
+    let server = PrivateTmux::start(&scope, "post-id");
+    let rig = Rig::start(&server, "post-id").expect("the rig: a private tmux server and its fake agent (a witness that cannot observe fails by name)");
+    let post = json!({ "body": "@dev cid-marker", "id": "cid-257-aaaa" });
+    let first = rig.call("hub_post", post.clone()).unwrap();
+    assert_eq!(first["id"], "cid-257-aaaa", "the client's id is the row's: {first}");
+    assert!(first.get("duplicate").is_none(), "{first}");
+    crate::test_wait::until_saying("typed once", std::time::Duration::from_millis(10000), || rig.submits("cid-marker") == 1, || format!("{:?}", rig.screen()));
+    let prompts = || crate::projects::telemetry::recent_events(&rig.session, 0).into_iter().filter(|e| e.kind == "prompt" && e.text.contains("cid-marker")).count();
+    let typed = prompts();
+    let again = rig.call("hub_post", post).unwrap();
+    assert_eq!((again["duplicate"].as_bool(), &again["seq"], &again["id"]), (Some(true), &first["seq"], &first["id"]), "{again}");
+    assert_eq!(rig.room_bodies().iter().filter(|b| b.contains("cid-marker")).count(), 1, "recorded once");
+    assert_eq!(prompts(), typed, "the repeat hands nothing to the delivery path");
+    let other = rig.call("hub_post", json!({ "body": "@dev cid-marker, edited", "id": "cid-257-aaaa" })).unwrap_err();
+    assert!(other.contains("another request"), "{other}");
+    for bad in [json!("short"), json!("has space in it"), json!(12345678), json!("x".repeat(65)), json!("12345678"), json!("-12345678"), json!("1".repeat(30)), json!(format!("-{}", "9".repeat(40)))] {
+        let e = rig.call("hub_post", json!({ "body": "never stored", "id": bad })).unwrap_err();
+        assert!(e.contains("id: 8 to 64"), "{bad}: {e}");
+    }
+    assert!(!rig.room_bodies().iter().any(|b| b == "never stored"), "a refused id stores nothing");
+    let lettered = rig.call("hub_post", json!({ "body": "a lettered id", "id": "1234567a" })).unwrap();
+    assert_eq!(lettered["id"], "1234567a", "digits with one letter are an id");
+}
+
+/// Board #257 (validator-2 L3, the reviewer's (2)): a repeat is recognised by its id and digest BEFORE anything that
+/// reads today's state: the quoted message gone since the first post, the repeat still answers the first row.
+#[test]
+fn a_repeat_is_recognised_before_the_quote_is_built_again() {
+    let scope = GlobalSocket::hold();
+    let server = PrivateTmux::start(&scope, "post-id-re");
+    let rig = Rig::start(&server, "post-id-re").expect("the rig: a private tmux server and its fake agent (a witness that cannot observe fails by name)");
+    let quoted = rig.call("hub_post", json!({ "body": "a line to quote", "from": "dev", "record_only": true })).unwrap();
+    let post = json!({ "body": "on it", "re": quoted["id"], "id": "cid-257-rrrr" });
+    let first = rig.call("hub_post", post.clone()).unwrap();
+    let room = crate::projects::project_for_session(&rig.session).unwrap().unwrap().room;
+    crate::projects::rooms::delete_messages(&room, &[quoted["id"].as_str().unwrap().to_string()]).unwrap();
+    let again = rig.call("hub_post", post).unwrap();
+    assert_eq!((again["duplicate"].as_bool(), &again["id"]), (Some(true), &first["id"]), "{again}");
+}
+
+/// Board #257 (validator-2 L3): a confirmed post's repeat after the roster moved answers the first row, never
+/// `recipients_changed`: the lookup by id and digest comes before `expect_to` is compared.
+#[test]
+fn a_repeat_with_expect_to_after_the_roster_moved_answers_the_first_row() {
+    let scope = GlobalSocket::hold();
+    let server = PrivateTmux::start(&scope, "post-id-to");
+    let rig = Rig::start(&server, "post-id-to").expect("the rig: a private tmux server and its fake agent (a witness that cannot observe fails by name)");
+    let post = json!({ "body": "@all roster-marker", "expect_to": ["dev"], "id": "cid-257-tttt" });
+    let first = rig.call("hub_post", post.clone()).unwrap();
+    assert!(first.get("recipients_changed").is_none(), "{first}");
+    let qa = rig.ws.join(".tmm/agents/qa");
+    std::fs::create_dir_all(&qa).unwrap();
+    crate::projects::spawn::LaunchRecipe { backend: "codex", env: &[], cmd: "cat", spawned_by: "", team: None, agent_def: "", member: "", from_member: "", input_mode: "" }.write(&qa).unwrap();
+    crate::tmux::new_named_window(&rig.session, "qa", &rig.ws.to_string_lossy()).unwrap();
+    let fresh = rig.call("hub_post", json!({ "body": "@all roster-marker", "expect_to": ["dev"] })).unwrap();
+    assert!(fresh.get("recipients_changed").is_some(), "the roster did move: a new request is told so: {fresh}");
+    let again = rig.call("hub_post", post).unwrap();
+    assert_eq!((again["duplicate"].as_bool(), &again["id"]), (Some(true), &first["id"]), "{again}");
+}

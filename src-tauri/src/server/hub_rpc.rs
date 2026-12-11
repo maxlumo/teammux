@@ -38,6 +38,9 @@ mod release;
 /// One agent's own settings, each through one RPC: queue/steer (board #271), kiro's engine (board #226).
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod agent_settings;
+/// `hub_post`, the one door a message takes into a room (moved here as it was, board #257).
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod post;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use brief::{board_assign_brief, board_assign_pointer};
 use brief::BRIEF_KIND;
@@ -329,87 +332,7 @@ fn dispatch_hub(req: &Request, notifications: Option<&crate::agent_notifications
             crate::projects::delivery::cancel_command(session, id, from).map_err(RpcError::InvalidParams)
         }
 
-        "hub_post" => {
-            let raw_body = param(p, "body")?;
-            let from = p.get("from").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).unwrap_or("human");
-            let is_status = p.get("status").and_then(|v| v.as_bool()).unwrap_or(false);
-            // A reply (board #290): `re` names a message of THIS room by id or
-            // seq, and the quote token is built here, from the stored row —
-            // one formatter for the composer and `tmm send --re`, the sender
-            // and time from the record, never the client.
-            let quote = match p.get("re").and_then(|v| v.as_str().map(str::to_string).or_else(|| v.as_i64().map(|n| n.to_string()))) {
-                Some(re) if !re.trim().is_empty() => {
-                    let m = rooms::message_by_ref(&room, re.trim())
-                        .ok_or_else(|| RpcError::InvalidParams(format!("no message '{re}' in this room")))?;
-                    let when = quote_when(m["ts"].as_i64().unwrap_or(0), chrono::Local::now());
-                    crate::address::quote_token(m["from"].as_str().unwrap_or("?"), &when, m["body"].as_str().unwrap_or(""))
-                }
-                _ => String::new(),
-            };
-            let raw_body = if quote.is_empty() { raw_body.to_string() } else { quote_into(&quote, raw_body) };
-            let raw_body = raw_body.as_str();
-            let body = if is_status {
-                format!("[tmm status working] {raw_body}")
-            } else {
-                raw_body.to_string()
-            };
-            // record_only = true means the message is stored but NEVER typed
-            // into any agent's pane. Required for hook-sourced auto-replies:
-            // if an automatic post addresses a peer, delivery would type into
-            // that peer's pane, triggering their own stop hook, which then
-            // auto-posts back — a ping-pong loop. The caller is responsible
-            // for setting this when the origin is a hook.
-            let record_only =
-                is_status || p.get("record_only").and_then(|v| v.as_bool()).unwrap_or(false);
-            // Board #112 (leader note 15, F4): a project page's action is CONFIRMED with the set of
-            // agents it reaches. `expect_to` carries that set; the post goes only if the server's
-            // own resolution of the body, now, is the same set, and otherwise nothing is stored or
-            // typed and the answer names the set it would reach, for the person to confirm again.
-            //
-            // Round 2 (validator's HOLD at 7124e1f0, leader note 22): the comparison alone was not
-            // atomic, because the delivery resolved `@all` AGAIN later and an agent that appeared
-            // between the two received the line. THE CONFIRMED LIST IS THE ROUTE: the post is
-            // stored with those recipients and delivered to exactly those names through the one
-            // delivery path, never by a second resolution of the text; one that went away is
-            // reported not reached, with why. The comparison stays as the door's refusal.
-            #[cfg(not(any(target_os = "android", target_os = "ios")))]
-            let mut confirmed: Option<Vec<String>> = None;
-            #[cfg(not(any(target_os = "android", target_os = "ios")))]
-            if let Some(expect) = p.get("expect_to") {
-                let mut want: Vec<String> = expect.as_array().ok_or_else(|| RpcError::InvalidParams("expect_to: a list of names".into()))?
-                    .iter().map(|v| v.as_str().map(str::to_string)).collect::<Option<_>>().ok_or_else(|| RpcError::InvalidParams("expect_to: a list of names".into()))?;
-                want.sort();
-                want.dedup();
-                let now = reached(session, &body).map_err(RpcError::Internal)?;
-                if now != want {
-                    return Ok(serde_json::json!({ "recipients_changed": now }));
-                }
-                confirmed = Some(want);
-            }
-            let msg = if record_only {
-                let recipients = addressed(session, &body);
-                rooms::post_routed(&room, from, &body, &recipients).map_err(RpcError::Internal)?
-            } else {
-                // DELIVERY: an idle agent sits at its prompt and reads
-                // nothing — @mentions are typed into the mentioned agents'
-                // panes so the chat actually reaches them. (An agent that
-                // is mid-task sees the line queued in its input box.)
-                // Hook-sourced posts skip delivery entirely to prevent
-                // reply loops (see record_only comment above).
-                //
-                // `detached` (board #285): the CLI found the call is not the
-                // sender agent's own turn (a watcher it left behind, cron),
-                // so its copy is typed like a wake's. A courtesy flag, as
-                // `from` is: the skip only stops a turn looping into itself.
-                let detached = p.get("detached").and_then(|v| v.as_bool()).unwrap_or(false);
-                #[cfg(not(any(target_os = "android", target_os = "ios")))]
-                if let Some(to) = confirmed {
-                    return post_and_deliver_routed(session, &room, from, &body, detached, Some(to)).map(|(msg, _)| msg).map_err(RpcError::Internal);
-                }
-                post_and_deliver(session, &room, from, &body, detached).map_err(RpcError::Internal)?
-            };
-            Ok(msg)
-        }
+        "hub_post" => post::hub_post(session, p, &room),
 
         // Read the project chat, optionally incremental (`since_ts`, exclusive)
         // — the multica-style cursor so an agent polls without re-reading — or
@@ -2101,28 +2024,8 @@ pub(super) fn post_and_deliver_routed(session: &str, room: &str, from: &str, bod
     use crate::projects::rooms;
 
     let recipients = to.clone().unwrap_or_else(|| addressed(session, body));
-    let mut msg = rooms::post_routed(room, from, body, &recipients)?;
-    let seq = msg.get("seq").and_then(|v| v.as_i64());
-    let id = msg.get("id").and_then(|v| v.as_str()).unwrap_or_default().to_string();
-    let (found, offline) = match to {
-        None => deliver_mentions(session, from, body, room, seq, &id, detached),
-        Some(to) => {
-            let names = crate::projects::names::names(session);
-            deliver_routed_with(Routed { session, from, body, room, before_seq: seq, msg_id: &id, to_sender: detached, names, to, home: None }, crate::tmux::list_panes)
-        }
-    };
-    if !offline.is_empty() {
-        // The answer carries it so the CALLER can say it where its user is
-        // looking — `tmm send` on stderr (#347).
-        let rows: Vec<serde_json::Value> = offline
-            .iter()
-            .map(|(name, why)| serde_json::json!({ "name": name, "why": why }))
-            .collect();
-        if let Some(obj) = msg.as_object_mut() {
-            obj.insert("offline".into(), serde_json::Value::Array(rows));
-        }
-    }
-    Ok((msg, found))
+    let msg = rooms::post_routed(room, from, body, &recipients)?;
+    Ok(post::deliver_stored(session, room, from, body, detached, to, msg))
 }
 
 /// Pure half of the assignee notification (owner, 2026-08-30): given the

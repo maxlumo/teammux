@@ -20,6 +20,23 @@ completion).
 - Requires a server new enough to answer the hub RPCs (method-not-found
   elsewhere; a probed-unavailable server falls back to the terminal).
 
+## The page's shape (owner-directed IA rework, 2026-08-01)
+Moved as it was from `Hub.svelte`'s header (board #257: that file is over 2000 lines and does not grow).
+- The DEFAULT view of a project is its CONVERSATION, full width. The
+  terminal is a DRAWER opened by a button on the right — terminal is
+  terminal, project is project; they are never presented as parallel
+  equals (that layout implied the two panes were synced views of one
+  thing, which they are not).
+- Two kinds of windows, handled apart: MANAGED agents (spawned from the
+  registry, tmm-wired, isolated home — the server marks them) live in
+  the chat as cards and DM targets; DIRECT windows (shells, agents the
+  user started by hand) exist only inside the terminal drawer's window
+  list. Shells never get chat affordances.
+- Tapping a managed agent's card selects it as the DM target: the
+  composer auto-addresses @name, so "talk to THIS agent" is one tap.
+- Agent DEFINITIONS are configured on their own page (AgentsPage), not
+  in this sidebar. New projects pick their agents at creation time.
+
 ## The model (business summary)
 - **A project is a directory + a tmux session**; every session is a project
   (auto-adopted). The chat **room is recorded on the project** and survives

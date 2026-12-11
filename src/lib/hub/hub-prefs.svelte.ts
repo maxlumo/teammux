@@ -46,6 +46,10 @@ const PROJECT_KEY = 'tmux_hub_project';
 // somebody else's conversation, and a reload threw it away (owner, 2026-08-19:
 // "前端消息框的消息应该和项目绑定 … 正在输入的内容刷新也还在").
 const DRAFT_KEY = 'tmux_hub_drafts';
+// The posts of a project whose answer has not come, staged BEFORE their frame is dispatched, so a reload, a room
+// switch or another send keeps each one's id and its unknown outcome is said (board #257, send-outcome.ts). Beside
+// the drafts; the draft record itself is unchanged, so an older app reads its drafts as before.
+const PENDING_KEY = 'tmux_hub_pending';
 // How many tool rows a folded group shows before its body scrolls. A number,
 // not a level: the right cap depends on the screen and the reader (owner,
 // 2026-08-24: "工具调用最大显示的行数应该也变成一个可配置的参数").
@@ -72,7 +76,7 @@ const valid = (v: string | null): v is FeedLevel => v === 'chat' || v === 'statu
 
 /** The per-PROJECT keys, i.e. per server (board 315): servers.ts parks them
  * under the leaving server's id on a switch. A test pins the two lists. */
-export const HUB_SERVER_KEYS = [PROJECT_KEY, DRAFT_KEY, SEEN_KEY, LEAD_KEY, DRAWER_KEY, ROSTER_EXPANDED_KEY];
+export const HUB_SERVER_KEYS = [PROJECT_KEY, DRAFT_KEY, PENDING_KEY, SEEN_KEY, LEAD_KEY, DRAWER_KEY, ROSTER_EXPANDED_KEY];
 
 /**
  * The PERSON's and the WINDOW's Hub preferences, which have exactly ONE owner
@@ -175,6 +179,8 @@ export function createHubPrefs(storage: Store, prefs: AppPrefs = appPrefs) {
     project: storage.getItem(PROJECT_KEY) ?? '',
     // Per project: the message being written but not yet sent.
     drafts: readMap<string>(DRAFT_KEY),
+    // Per project: its posts whose answer has not come (board #257).
+    pending: readMap<unknown[]>(PENDING_KEY),
     // Per project: the drawer partition that was open ('' / absent = closed).
     drawers: readMap<string>(DRAWER_KEY),
     rosterExpanded: readMap<boolean>(ROSTER_EXPANDED_KEY),
@@ -209,7 +215,7 @@ export function createHubPrefs(storage: Store, prefs: AppPrefs = appPrefs) {
      * lead and its read marker. */
     renameSession(from: string, to: string) {
       if (!from || !to || from === to) return;
-      for (const map of [state.leads, state.seen, state.drafts, state.drawers, state.rosterExpanded] as Record<string, unknown>[]) {
+      for (const map of [state.leads, state.seen, state.drafts, state.pending, state.drawers, state.rosterExpanded] as Record<string, unknown>[]) {
         if (from in map) {
           map[to] = map[from];
           delete map[from];
@@ -218,6 +224,7 @@ export function createHubPrefs(storage: Store, prefs: AppPrefs = appPrefs) {
       storage.setItem(LEAD_KEY, JSON.stringify(state.leads));
       storage.setItem(SEEN_KEY, JSON.stringify(state.seen));
       storage.setItem(DRAFT_KEY, JSON.stringify(state.drafts));
+      storage.setItem(PENDING_KEY, JSON.stringify(state.pending));
       storage.setItem(DRAWER_KEY, JSON.stringify(state.drawers));
       storage.setItem(ROSTER_EXPANDED_KEY, JSON.stringify(state.rosterExpanded));
       if (state.project === from) this.setProject(to);
@@ -283,6 +290,14 @@ export function createHubPrefs(storage: Store, prefs: AppPrefs = appPrefs) {
       if (next === state.drafts) return;   // nothing changed, nothing to write
       state.drafts = next;
       storage.setItem(DRAFT_KEY, JSON.stringify(next));
+    },
+    /** A project's posts whose answer has not come (board #257), as stored; send-outcome.ts validates each entry. */
+    pendingPosts(session: string): unknown[] { const v = state.pending[session]; return Array.isArray(v) ? v : []; },
+    setPendingPosts(session: string, list: unknown[]) {
+      if (!session) return;
+      if (list.length) state.pending[session] = list;
+      else delete state.pending[session];   // none leaves no row behind
+      storage.setItem(PENDING_KEY, JSON.stringify(state.pending));
     },
   };
 }

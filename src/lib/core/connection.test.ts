@@ -237,6 +237,23 @@ test('an RPC timeout on one connection leaves the other pending call alone', (t)
   assert.deepEqual((await slowB).map((s: any) => s.name), ['still-here']);
 }));
 
+test('a failed call says whether its frame was written: after the write it is unknown, before it unsent, a server answer a code (#257)', (t) => withWebCrypto(async () => {
+  const w = await pair(t);
+  const timedOut = w.a.call('hub_post', { body: 'x' }, 20);
+  await w.serverA.next(w.socketA);
+  await assert.rejects(timedOut, { message: 'request timeout', outcome: 'unknown' });
+  const refused = w.b.call('hub_post', { body: 'x' });
+  const req = await w.serverB.next(w.socketB);
+  w.socketB.binary(await w.serverB.seal(JSON.stringify({ id: req.id, error: { code: -32602, message: 'no' } })));
+  await assert.rejects(refused, (e: any) => e.code === -32602 && e.outcome === undefined);
+  const stranded = w.a.call('hub_post', { body: 'y' });
+  await w.serverA.next(w.socketA);
+  w.socketA.readyState = MockWebSocket.CLOSED;
+  w.socketA.onclose!({ code: 1006, reason: '', wasClean: false });
+  await assert.rejects(stranded, { code: 'DISCONNECTED', outcome: 'unknown' });
+  await assert.rejects(w.a.call('hub_post', { body: 'z' }), { code: 'DISCONNECTED', outcome: 'unsent' });
+}));
+
 test('a lost socket notifies only its own recovery callback, and the survivor still calls', (t) => withWebCrypto(async () => {
   const w = await pair(t);
   let recoverA = 0, recoverB = 0;
