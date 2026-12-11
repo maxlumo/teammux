@@ -172,7 +172,7 @@ test('the build step refuses outside the runner before any write, and takes no p
   assert.ok(!existsSync(join(run, 'aimed')), 'nothing was built where the caller pointed');
   const source = readFileSync(script, 'utf8');
   assert.match(source, /if \(argv\[0\] === 'build'\) return buildStep\(argv\[1\] === 'round2', argv\[2\]\);/u, 'the arguments are the control and which page (board #238), never a path');
-  assert.match(source, /async function buildStep\(control, which\) \{\s*if \(!insideRunner\(\)\) \{[\s\S]*?\}\n\s*const step = which === 'csp' \? buildCsp\(pagesDir\(\)\) : which === 'noise' \? buildNoise\(pagesDir\(\)\) : which === 'cross' \? buildCross\(pagesDir\(\)\) : which === 'sub' \? buildSub\(pagesDir\(\)\) : buildPage\(pagesDir\(\), control\);/u, 'the refusal comes first, before Vite is imported; every page goes to pagesDir() (the device-road page too, board #236, the cross-origin page, board #249, and the pages under page/, board #250)');
+  assert.match(source, /async function buildStep\(control, which\) \{\s*if \(!insideRunner\(\)\) \{[\s\S]*?\}\n\s*const step = which === 'csp' \? buildCsp\(pagesDir\(\)\) : which === 'noise' \? buildNoise\(pagesDir\(\)\) : which === 'cross' \? buildCross\(pagesDir\(\)\) : which === 'sub' \? buildSub\(pagesDir\(\)\) : which === 'black' \? buildBlack\(pagesDir\(\)\) : buildPage\(pagesDir\(\), control\);/u, 'the refusal comes first, before Vite is imported; every page goes to pagesDir() (the device-road page too, board #236, the cross-origin page, board #249, the pages under page/, board #250, and the pure black Hub, board #260)');
 });
 
 test('the CSP cases: enforced at 1280, enforced with a changed inline script at 390, and a control with no policy (board #238)', async () => {
@@ -182,6 +182,35 @@ test('the CSP cases: enforced at 1280, enforced with a changed inline script at 
   assert.equal(servedPolicy('<head><script>window.__a = 1;</script><script type="module" src="./a.js"></script>'),
     appsPolicy().replace("script-src 'self' 'wasm-unsafe-eval';", `script-src 'self' 'wasm-unsafe-eval' ${sha('window.__a = 1;')};`));
   assert.equal(servedPolicy('<head></head>'), appsPolicy());
+});
+
+test('the pure black cases: black at 1280 and 390, and the other three styles at 1280 (board #260)', async () => {
+  const { PURE_BLACK_CASES, judge } = await import('./browser/pure-black.mjs');
+  assert.deepEqual(PURE_BLACK_CASES.map((c: { id: string }) => c.id), ['desktop-1280/black', 'phone-390/black', 'desktop-1280/brand', 'desktop-1280/light', 'desktop-1280/paper']);
+  // The judge, on main's measured black (ac33cb19: sidebar 6,6,12; feed 2,2,5) and on the fixed one.
+  const black = [0, 0, 0, 255], raised = [28, 28, 28, 255];
+  const fixed = { sidebar: black, feed: black, composer: raised, open: raised, hovered: [255, 255, 255, 19], '--bg': black, '--bg2': black, '--bg3': black, '--nav-bg': black };
+  const desk = { style: 'black', touch: false };
+  assert.deepEqual(judge(desk, fixed), []);
+  assert.deepEqual(judge(desk, { ...fixed, sidebar: [6, 6, 12, 255], feed: [2, 2, 5, 255] }), ['sidebar is [6,6,12,255], not black', 'feed is [2,2,5,255], not black']);
+  // What is raised is held at its measured value, not at "not black": a lighter composer fails as a black one does.
+  assert.deepEqual(judge(desk, { ...fixed, composer: black, hovered: [0, 0, 0, 0] }), ['the raised composer is [0,0,0,255], measured [28,28,28,255]', 'the raised hovered is [0,0,0,0], measured [255,255,255,19]']);
+  assert.deepEqual(judge(desk, { ...fixed, open: [40, 40, 40, 255] }), ['the raised open is [40,40,40,255], measured [28,28,28,255]']);
+  // A phone has no pointer: no hovered row is asked of it; its open drawer must wear 1px of --border.
+  const edge = { width: '1px', color: [255, 255, 255, 19] };
+  const phone = { style: 'black', touch: true };
+  assert.deepEqual(judge(phone, { ...fixed, hovered: null, edge }), []);
+  assert.deepEqual(judge(phone, { ...fixed, hovered: null, edge: null }), ["the open drawer's edge is null, not 1px of [255,255,255,19]"]);
+  assert.equal(judge(phone, { ...fixed, hovered: null, edge: { ...edge, color: [0, 0, 0, 255] } }).length, 1);
+  // The other styles: a literal token is held exactly, so a one-channel palette change fails; the feed (a
+  // color-mix) and --nav-bg (translucent) keep one channel for the canvas's rounding.
+  const { OTHER_STYLES } = await import('./browser/pure-black.mjs');
+  const brand = { style: 'brand', touch: false };
+  assert.deepEqual(judge(brand, { ...OTHER_STYLES.brand }), []);
+  assert.deepEqual(judge(brand, { ...OTHER_STYLES.brand, '--bg': [11, 10, 15, 255] }), ['--bg is [11,10,15,255], main has [10,10,15,255]']);
+  assert.deepEqual(judge(brand, { ...OTHER_STYLES.brand, '--hub-tab-frame': [6, 6, 11, 255] }), ['--hub-tab-frame is [6,6,11,255], main has [6,6,10,255]']);
+  assert.deepEqual(judge(brand, { ...OTHER_STYLES.brand, feed: [13, 12, 18, 255], '--nav-bg': [12, 13, 20, 242] }), []);
+  assert.equal(judge(brand, { ...OTHER_STYLES.brand, feed: [14, 12, 18, 255] }).length, 1);
 });
 
 test('the device-road cases: the road on a non-secure origin at 390, and a control without wasm-unsafe-eval at 1280 (board #236)', async () => {

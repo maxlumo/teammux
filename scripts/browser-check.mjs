@@ -95,13 +95,22 @@ async function buildPage(out, control) {
 }
 
 /** The pages under page/ (the reading filter at /reading/, the project page at /project/, the shell's notice
- * at /notice/), side by side, by a child started once page/ is built: they build while the editor's cases
+ * at /notice/, the pure black Hub at /black/, board #260), side by side, by a child started once page/ is built: they build while the editor's cases
  * run, which need only page/ (board #250: measured, the editor's page builds in 2.7 s and the three in about
  * 5.7 s more, which the 8 editor cases, 5.3 s, now cover). */
 async function buildSub(out) {
   const { svelte } = await import('@sveltejs/vite-plugin-svelte');
   await Promise.all([['reading', 'reading-filter-entry.js'], ['project', 'project-page-entry.js'], ['notice', 'shell-notice-entry.js']]
     .map(([dir, entry]) => buildOne(out, join(out, 'page', dir), entry, [svelte({ configFile: false })])));
+}
+
+/** The pure black Hub at page/black/ (board #260), by its own child beside buildSub's once page/ is built: the
+ * whole Hub is the largest of the pages under page/, and in buildSub's process it took that child from about
+ * 9 s to 23 s (measured). Its own Vite cache, as two builds at once must not share one. */
+async function buildBlack(out) {
+  const { svelte } = await import('@sveltejs/vite-plugin-svelte');
+  const { transportStandIn } = await import('./browser/pure-black.mjs');
+  await buildOne(join(out, 'black-cache'), join(out, 'page', 'black'), 'pure-black-entry.js', [transportStandIn(), svelte({ configFile: false })]);
 }
 
 /** Where the run's pages are built: its own private run directory, never a path it is handed (board #198:
@@ -137,7 +146,7 @@ async function buildStep(control, which) {
     say('REFUSED: the build step runs only inside scripts/isolated.mjs, as the check step\'s child; run `pnpm run test:browser`');
     return 96;
   }
-  const step = which === 'csp' ? buildCsp(pagesDir()) : which === 'noise' ? buildNoise(pagesDir()) : which === 'cross' ? buildCross(pagesDir()) : which === 'sub' ? buildSub(pagesDir()) : buildPage(pagesDir(), control);
+  const step = which === 'csp' ? buildCsp(pagesDir()) : which === 'noise' ? buildNoise(pagesDir()) : which === 'cross' ? buildCross(pagesDir()) : which === 'sub' ? buildSub(pagesDir()) : which === 'black' ? buildBlack(pagesDir()) : buildPage(pagesDir(), control);
   return step.then(() => 0, (e) => { say(`FAIL build: ${e.message}`); return 1; });
 }
 
@@ -182,20 +191,24 @@ async function inside(setDir, control) {
   say(`cross-origin cases: ${CROSS_CASES.map((c) => c.id).join(', ')}`);
   const { NOTICE_CASES, runNoticeCases } = await import('./browser/shell-notice.mjs');
   say(`notice cases: ${NOTICE_CASES.map((c) => c.id).join(', ')}`);
+  const { PURE_BLACK_CASES, runPureBlackCases } = await import('./browser/pure-black.mjs');
+  say(`pure black cases: ${PURE_BLACK_CASES.map((c) => c.id).join(', ')}`);
   const subBuilt = child('build', '', 'sub').then((code) => { say(`the pages under page/ built in ${Date.now() - started} ms (exit ${code})`); return code; });
+  const blackBuilt = child('build', '', 'black').then((code) => { say(`the pure black page built in ${Date.now() - started} ms (exit ${code})`); return code; });
   const sub = async (run, cases) => (await subBuilt === 0 ? run() : (say('FAIL build: the pages under page/ did not build'), cases.map((c) => `sub ${c.id}`)));
   const reading = async ({ browser, base, release }) => [
     ...await sub(() => runReadingCases({ browser, url: `${base}/reading/`, log: (l) => say(l) }), READING_CASES),
     ...await sub(() => runProjectPageCases({ browser, base, release, log: (l) => say(l) }), PAGE_CASES),
     ...await sub(() => runNoticeCases({ browser, base, frames: join(out, 'frames'), log: (l) => say(l) }), NOTICE_CASES),
+    ...(await blackBuilt === 0 ? await runPureBlackCases({ browser, base, frames: join(out, 'frames'), log: (l) => say(l) }) : (say('FAIL build: the pure black page did not build'), PURE_BLACK_CASES.map((c) => `black ${c.id}`))),
     ...(await cspBuilt === 0 ? await runCspCases({ browser, base, log: (l) => say(l) }) : (say('FAIL build: the CSP page build failed'), CSP_CASES.map((c) => `csp ${c.id}`))),
     ...(await noiseBuilt === 0 ? await runNoiseCases({ browser, dir: join(out, 'noise'), log: (l) => say(l) }) : (say('FAIL build: the noise page build failed'), NOISE_CASES.map((c) => `noise ${c.id}`))),
     ...(await crossBuilt === 0 ? await runCrossCases({ browser, dir: join(out, 'cross'), log: (l) => say(l) }) : (say('FAIL build: the cross-origin page build failed'), CROSS_CASES.map((c) => `cross ${c.id}`))),
   ];
   const failed = await runCases({ binary, uiDir: page, pinned: PINNED, log: (l) => say(l), shots: join(out, 'failed'), more: reading, doors: [(req, res) => serveCsp(req, res, join(out, 'csp'))] }).catch((e) => { say(`FAIL run: ${e.message}`); return ['run']; });
-  await subBuilt; // a run that ended before its sub-pages were read still waits for their child
+  await subBuilt; await blackBuilt; // a run that ended before its sub-pages were read still waits for their children
   say('the browser and the page server are closed');
-  say(failed.length ? `FAILED: ${failed.join(', ')}` : `all ${CASES.length + READING_CASES.length + PAGE_CASES.length + CSP_CASES.length + NOISE_CASES.length + CROSS_CASES.length + NOTICE_CASES.length} cases passed in ${Date.now() - started} ms`);
+  say(failed.length ? `FAILED: ${failed.join(', ')}` : `all ${CASES.length + READING_CASES.length + PAGE_CASES.length + CSP_CASES.length + NOISE_CASES.length + CROSS_CASES.length + NOTICE_CASES.length + PURE_BLACK_CASES.length} cases passed in ${Date.now() - started} ms`);
   return failed.length ? 1 : 0;
 }
 

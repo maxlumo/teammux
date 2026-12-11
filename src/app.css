@@ -296,18 +296,29 @@ html[data-theme="light"], .theme-look[data-theme="light"] {
    less distinct than on the brand canvas of the same mode (design-language.md
    § Colour has the measured table). */
 html[data-theme="dark"][data-style="black"], .theme-look[data-theme="dark"][data-style="black"] {
-  /* OLED: a true #000 canvas. bg2/bg3 keep the brand's step against the canvas
-     (1.039/1.065 vs 1.036/1.060); nothing can be darker than black, so the tab
-     frame IS the canvas and the band (--bubble-in) lifts a little more instead. */
-  --bg: #000000; --bg2: #06060c; --bg3: #0a0a12;
+  /* OLED: a true #000 canvas, and every panel on it (board #260, owner
+     2026-12-10: the chat page and the sidebars were not black). bg2/bg3 are
+     black too: they paint only canvases, panels and banners, so the chat
+     canvas (a mix of bg and bg2) is black and a sidebar is set off by its
+     --border alone. Nothing can be darker than black, so the tab frame IS the
+     canvas and the band (--bubble-in) lifts a little more instead. */
+  --bg: #000000; --bg2: #000000; --bg3: #000000;
   --hub-tab-frame: #000000;
   --bubble-in: color-mix(in srgb, var(--bg) 89%, white 11%);
   /* Washes over #000 composite to less than over the brand canvas: each alpha is
      the smallest that keeps today's step (--border and --surface2: 1.124 on brand). */
   --border: rgba(255,255,255,0.075); --border2: rgba(255,255,255,0.05);
   --surface: rgba(255,255,255,0.035); --surface2: rgba(255,255,255,0.075);
-  --nav-bg: rgba(0,0,0,0.95);
+  --nav-bg: #000000;
 }
+/* A drawer over the page is the most raised thing on the screen (board #260,
+   reviewer P1, ruling on the issue): elsewhere its --bg2 fill, its shadow and
+   the scrim set it off, and on black all three are black, so under this style
+   ALONE the open sheet and the phone's tool strip beneath it wear the edge the
+   desktop sidebar wears. The shared rule below is 0,3,0 (tripled on purpose)
+   and the strip's own is scoped in App.svelte: this outranks both. */
+html[data-theme="dark"][data-style="black"] .side-sheet.side-sheet.side-sheet,
+html[data-theme="dark"][data-style="black"] .touch-layout .sys-sidebar { border-right: 1px solid var(--border); }
 html[data-theme="light"][data-style="paper"], .theme-look[data-theme="light"][data-style="paper"] {
   /* A warm paper off-white; ink and controls warm with it. */
   --bg: #f8f6f1; --bg2: #f1eee7; --bg3: #ebe7df;

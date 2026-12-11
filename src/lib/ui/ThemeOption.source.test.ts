@@ -62,7 +62,10 @@ test('each card paints with the tokens of its OWN look (acceptance 5)', () => {
 });
 
 test('every theme block of app.css also matches a card, so a new style or accent is one block', () => {
-  const heads = [...css.matchAll(/^(html\[data-theme[^{]*)\{/gmu)].map((m) => m[1]!.trim());
+  // A theme block's head is the attributes alone; a rule for something INSIDE the page under one style
+  // (board #260: the drawer's edge under pure black, `html[…] .side-sheet…`) is not a block a card wears.
+  const heads = [...css.matchAll(/^(html\[data-theme[^{]*)\{/gmu)].map((m) => m[1]!.trim())
+    .filter((head) => /^html(\[[^\]]+\])+$/u.test(head.split(/,\s*/u)[0]!));
   assert.ok(heads.length >= 14, `found ${heads.length} theme blocks`);
   for (const head of heads) {
     const [page, card, ...rest] = head.split(/,\s*/u);

@@ -342,7 +342,7 @@ danger semantics.
   | style | `--bg` | `--bg2` | `--bg3` | `--hub-tab-frame` | ink / other |
   |---|---|---|---|---|---|
   | dark brand (default) | #0a0a0f | #0f0f18 | #12121a | #06060a | — |
-  | dark pure black | #000000 | #06060c | #0a0a12 | #000000 (nothing is darker) | `--bubble-in` 11% white; `--border` .075, `--border2` .05, `--surface` .035, `--surface2` .075 (each the least that keeps today's step); `--nav-bg` black .95; brand `--text3` |
+  | dark pure black | #000000 | #000000 | #000000 | #000000 (nothing is darker) | `--bubble-in` 11% white; `--border` .075, `--border2` .05, `--surface` .035, `--surface2` .075 (each the least that keeps today's step); `--nav-bg` #000000; brand `--text3` |
   | light brand (default) | #f5f5f7 | #eeeef0 | #e8e8ec | #e2e2e8 | — |
   | light paper | #f8f6f1 | #f1eee7 | #ebe7df | #e7e3d9 | `--text` #26211b, `--text2` #5f5850, `--text3` #aaa7a2; warm controls; `--surface` white .8 |
 
@@ -380,9 +380,51 @@ danger semantics.
 
   Every accent glyph (≥ 3), accent ink (≥ 4.5), white on accent fill (≥ 4.5) and
   accent line (≥ 3) passes at its floor in every style; the agent inks pass 4.5 on
-  every surface of every style; on pure black every step (`--bg2`, `--bg3`,
-  `--border*`, `--surface*`, `--control-surface`, band vs frame) is at least today's.
+  every surface of every style; on pure black every step (`--border*`, `--surface*`,
+  `--control-surface`, band vs frame) is at least today's.
   The full 512-row table is #176's evidence (`temp/176/a2-table.tsv`).
+
+  **Pure black is black everywhere, panels included** (board #260, owner 2026-12-10:
+  "pure black的聊天页面背景还有侧边栏好像并没有纯黑呀"). #176 kept `--bg2` #06060c and
+  `--bg3` #0a0a12 to keep the brand's panel step, and every side panel, drawer, the
+  desktop Files page and the whole phone Settings list paint `--bg2`, and the chat feed
+  paints `--chat-canvas` (a mix of `--bg` and `--bg2`, ≈ #020205): measured on the real
+  app at 390 and 1280, the largest areas on screen were lit. Now the style sets `--bg`,
+  `--bg2`, `--bg3`, `--hub-tab-frame` and `--nav-bg` all #000000, so every canvas, panel
+  and bar computes 0, 0, 0. **Where the edge comes from**, measured on the real app under
+  pure black (computed border, and the pixel across each boundary: 19, 19, 19 between
+  0, 0, 0 on both sides): on the desktop, each sidebar's own `--border` right edge, the
+  rail's, the Hub's right drawer's left edge, the scratch panel's top edge, the dialog's
+  four. On the phone the shared drawer rule (`.side-sheet`) drops its border, and its
+  fill, shadow and scrim are all black on black, so an open drawer had no edge (reviewer,
+  #260 note 10); under this style ALONE the open sheet and the tool strip beneath it wear
+  1px of `--border` on the right (one rule beside the black block, app.css), the whole
+  844 px of its height. The phone's dialog rises as a bottom sheet with its top edge; the
+  composer's command menu, every `menu-surface` popover (the search results, menus, the
+  hover card) and the notice bar wear a border on every side (the notice bar measured on
+  test:browser's real ShellNotice page, as the rig's plain login is not offered device
+  notices). The open search bar takes the head row's place and keeps the head's bottom
+  edge. What is
+  raised keeps a step by the washes above, measured against #000 (WCAG ratio; the
+  default dark, on its own sidebar, in brackets): a hovered row (`--surface2`) 1.130
+  (1.140), `--border` 1.130, `--surface` 1.055 (1.061), an open row, the composer and a
+  roster tab (`--bubble-in`) 1.232, the selected project row (`--accent-bg`) 1.168
+  (1.232), the step the rail's active button already had on black: left as it is
+  (ruling 260-1; a per-accent wash is another change). **Named limits:** three things
+  that are not panels paint these tokens. Settings' address grip (`.addr-grip:hover`)
+  fills with `--bg3`, so under pure black its hover has no fill; its ink still steps
+  (`--text3` → `--text2`). The scan dialog's camera box (`.scan-view`, `--bg3`) is an
+  unmarked black area until the camera's picture arrives, inside the dialog's own edge.
+  The Hub's title field (`.h1-edit`, `--bg2`) is black and keeps its accent border.
+  Pointing any of them at another token would change every style, so they stay.
+  `src/lib/ui/canvas-panels.source.test.ts` holds the measured table: each of its 21
+  rules paints its canvas token and no literal (the first rule of that exact selector
+  that paints a background; a later override or a new panel is not seen). test:browser's
+  pure black cases (`scripts/browser/pure-black.mjs`) read the real Hub as parsed
+  channels: under black its sidebar, feed and the tokens exactly 0, 0, 0; the composer,
+  an open row, a hovered row and the phone drawer's edge at their measured values; and
+  the other three styles' opaque tokens exactly main's (the feed's mix and `--nav-bg`'s
+  alpha within one channel of rounding).
 
   **A theme option is shown, not named** (board #189, owner 2026-11-30, with another
   product's theme settings as the reference: "我看人家这种主题设置这里就很好，你学习学习").
