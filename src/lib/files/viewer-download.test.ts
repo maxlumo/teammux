@@ -42,7 +42,7 @@ function rig() {
     state: { files: { memory, downloads } },
     runtime: {
       api: {
-        fsDownload: async () => ({ data: '' }),
+        filePieces: async () => ({ data: '' }),
         fsDownloadHttp: async (path: string) => {
           signed.push(path);
           await gates.get(path)?.promise;

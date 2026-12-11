@@ -47,7 +47,7 @@ export function viewerOpen(src: string, ref: string | null = null, label = ''): 
  * server of its own (only a page, under its provider, hands the scope it was bound to). */
 export interface ViewerScope {
   state: { files: { memory: FilesMemory; downloads: DownloadStore } };
-  runtime: { api: Pick<WsApi, 'fsDownload' | 'fsDownloadHttp'>; connection: { getMachineId(): string | null | undefined } };
+  runtime: { api: Pick<WsApi, 'filePieces' | 'fsDownloadHttp'>; connection: { getMachineId(): string | null | undefined } };
 }
 
 /** `isCurrent(record)`: is this open the host's CURRENT open, and is the host still active? The
@@ -55,8 +55,8 @@ export interface ViewerScope {
  * a handler kept from a closed, replaced or hidden viewer asks again at the door. */
 export function createViewerDownload(scope: ViewerScope, isCurrent: (record: ViewerOpen) => boolean = () => true) {
   const { memory, downloads: store } = scope.state.files;
-  const { fsDownload, fsDownloadHttp } = scope.runtime.api;
-  const deps: SaveDeps = { memory, store, fsDownload, fsDownloadHttp, getMachineId: scope.runtime.connection.getMachineId };
+  const { filePieces, fsDownloadHttp } = scope.runtime.api;
+  const deps: SaveDeps = { memory, store, filePieces, fsDownloadHttp, getMachineId: scope.runtime.connection.getMachineId };
 
   let alive = true;
   let outcome = $state<FeedbackValue | null>(null);

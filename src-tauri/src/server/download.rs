@@ -115,14 +115,15 @@ fn find_header_end(buf: &[u8]) -> Option<usize> {
 /// element sends (board #182): WebKit probes with `bytes=0-1` and refuses to
 /// play unless the answer is a 206 of exactly two bytes; Chromium seeks with
 /// bounded ranges too. Suffix (`-N`) and multi-range forms stay unsupported.
-/// A strong validator for one version of a file (board #305): its size and
-/// modification time, both in hex. Derived from metadata, never from the
-/// content: hashing an 89 MB file to answer one header is not worth it, and a
-/// rewrite that keeps both size and mtime to the nanosecond is not a case a
-/// download needs to catch. Strong (no `W/`) because If-Range compares
-/// strongly (RFC 7233 §3.2).
-fn etag_for(size: u64, mtime_ns: u128) -> String {
-    format!("\"{size:x}-{mtime_ns:x}\"")
+/// A strong validator for one version of a file (board #305): the file's
+/// version (`fs::version_tag`, board #265: a hash of device, inode, size,
+/// mtime and ctime), quoted. Derived from metadata, never from the content:
+/// hashing an 89 MB file to answer one header is not worth it. A same-size
+/// rewrite that kept the mtime IS caught (its ctime moved, or a rename gave it
+/// a new inode). Strong (no `W/`) because If-Range compares strongly
+/// (RFC 7233 §3.2).
+fn etag_for(metadata: &std::fs::Metadata) -> String {
+    format!("\"{}\"", crate::fs::version_tag(metadata))
 }
 
 /// `Last-Modified` in IMF-fixdate, the only date form a client may echo back.
@@ -393,8 +394,8 @@ where
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .unwrap_or_default();
     let etag = match window {
-        None => etag_for(size, modified.as_nanos()),
-        Some((off, len)) => format!("\"{:x}-{:x}-w{off:x}-{len:x}\"", metadata.len(), modified.as_nanos()),
+        None => etag_for(metadata),
+        Some((off, len)) => format!("\"{}-w{off:x}-{len:x}\"", crate::fs::version_tag(metadata)),
     };
     let last_modified = http_date(modified.as_secs() as i64);
     let validators = format!("ETag: {etag}\r\nLast-Modified: {last_modified}\r\n");
@@ -789,11 +790,19 @@ mod tests {
     }
 
     #[test]
-    fn etag_is_strong_and_follows_size_and_mtime() {
-        assert_eq!(etag_for(255, 4096), "\"ff-1000\"");
-        assert_ne!(etag_for(255, 4096), etag_for(255, 4097), "a touch is a new version");
-        assert_ne!(etag_for(255, 4096), etag_for(256, 4096));
-        assert!(!etag_for(1, 1).starts_with("W/"), "If-Range needs a strong validator");
+    fn etag_is_strong_and_follows_the_files_version() {
+        // The version itself (device, inode, size, mtime, ctime) is pinned in frame_bound_tests (#265); here: the
+        // door quotes it, strong, and a touch is a new version.
+        let dir = crate::config::test_scratch("etag-version");
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("f");
+        std::fs::write(&p, b"abc").unwrap();
+        let a = etag_for(&std::fs::metadata(&p).unwrap());
+        assert_eq!(a, format!("\"{}\"", crate::fs::version_tag(&std::fs::metadata(&p).unwrap())));
+        assert!(!a.starts_with("W/"), "If-Range needs a strong validator");
+        std::fs::File::options().write(true).open(&p).unwrap().set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(9)).unwrap();
+        assert_ne!(etag_for(&std::fs::metadata(&p).unwrap()), a, "a touch is a new version");
+        let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(http_date(0), "Thu, 01 Jan 1970 00:00:00 GMT");
         assert_eq!(http_date(784_111_777), "Sun, 06 Nov 1994 08:49:37 GMT", "RFC 9110's own example");
         assert_eq!(http_date(951_782_400), "Tue, 29 Feb 2000 00:00:00 GMT", "a leap day in a century leap year");

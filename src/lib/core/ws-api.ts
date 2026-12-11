@@ -15,6 +15,7 @@ import type { ProjectRow } from '../projects/projects.ts';
 import type { BackendInfo } from './agents.ts';
 import type { SystemStatus as SystemStatusReading } from '../system/system.ts';
 import type { Connection, TeamMessage } from './connection.ts';
+import { createLane, fileBytesFor, previewBytes, readPieces } from './file-bytes.ts';
 import { AGENT_TEAM, BACKEND_SETTINGS, BOARD_AGREEMENT, BOARD_BLOCKS, BOARD_DISPATCH, CapError, HUB_FILES, MCP_MASKED, OMP_TOOLS, SPAWN_JOIN, holdForLogin, requireCap } from './login-caps.ts';
 
 // ─── Protocol types ──────────────────────────────────────────────────────
@@ -317,11 +318,13 @@ export function createWsApi(connection: Connection) {
   const fsMkdir = (path: string) => call('fs_mkdir', { path });
   const fsDelete = (path: string) => call('fs_delete', { path });
   const fsRename = (from: string, to: string) => call('fs_rename', { from, to });
-  // Large transfers have a long explicit timeout — they're allowed to sit in
-  // flight longer than the default RPC timeout. Liveness detection during the
-  // transfer is handled at the WS protocol layer (server PING / browser PONG),
-  // so even a 50 MB frame in the air won't make us give up on the socket.
-  const fsDownload = (path: string) => call('fs_download', { path }, 60000);
+  // A file's bytes take ONE road function (board #265, core/file-bytes.ts): the door or pieces of 96,000 B,
+  // never the whole file in one frame (the gateway keeps fs_download for apps older than #265; this app has no caller).
+  // One lane per connection: its pieces take turns with each other, never with another gateway's (reviewer note 57).
+  const pieceLane = createLane();
+  const fileRoads = () => fileBytesFor(connection, (path) => fsDownloadHttp(path), pieceLane);
+  const filePreview = (path: string, wanted: () => boolean) => previewBytes(fileRoads(), path, wanted);
+  const filePieces = (path: string, wanted: () => boolean) => readPieces(fileRoads(), path, wanted);
 
   /** `motion: true` asks for a Motion Photo's video window (board #133): the server finds it
    * and signs it with the stream lifetime; the client never names offsets.
@@ -812,7 +815,7 @@ export function createWsApi(connection: Connection) {
     listSessions, listPanes, listSessionsWithPanes, capturePane, sendKeys, pasteText,
     scratchSession, scratchKill, scratchRelease, newSession, killSession, newWindow, killWindow, paneCommand,
     resizePane, setSocket, getBookmarks, saveBookmarks, getPrefs, setPref, fsCwd, fsList,
-    fsStat, fsFindTail, fsRead, fsWrite, fsMkdir, fsDelete, fsRename, fsDownload, fsDownloadUrl,
+    fsStat, fsFindTail, fsRead, fsWrite, fsMkdir, fsDelete, fsRename, filePreview, filePieces, fsDownloadUrl,
     fsUploadBegin, fsUploadResume, fsUploadAbort, fsConvert, gitCmd, projectList, projectCreate, projectAdopt, projectUp,
     projectDown, projectRename, projectArchive, projectDelete, projectAutostart, projectRestore, restoreLoss, devicesList, devicesDismiss, hubPost,
     hubCommand, hubLog, hubLogAround, hubSearch, hubFiles, hubMsgArchive, hubMsgRestore, hubMsgPurge, hubRooms,
@@ -880,7 +883,7 @@ export const RPC_KIND = {
   getBookmarks: 'read', saveBookmarks: 'write', getPrefs: 'read', setPref: 'write',
   fsCwd: 'read', fsList: 'read', fsStat: 'read', fsFindTail: 'read', fsRead: 'read',
   fsWrite: 'write', fsMkdir: 'write', fsDelete: 'write', fsRename: 'write',
-  fsDownload: 'read', fsDownloadUrl: 'read', fsDownloadHttp: 'read', fsPreviewBase: 'read', pageLoad: 'read',
+  filePreview: 'read', filePieces: 'read', fsDownloadUrl: 'read', fsDownloadHttp: 'read', fsPreviewBase: 'read', pageLoad: 'read',
   fsUploadBegin: 'write', fsUploadResume: 'write', fsUploadAbort: 'write', fsConvert: 'read', gitCmd: 'write',
   projectList: 'read', projectCreate: 'write', projectAdopt: 'write', projectUp: 'write',
   projectDown: 'write', projectRename: 'write', projectArchive: 'write', projectDelete: 'write',

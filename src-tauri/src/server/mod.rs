@@ -6,6 +6,7 @@ use std::sync::Arc;
 use tokio::net::TcpListener;
 use tokio::sync::Mutex;
 mod wire;
+mod frame_bound;
 pub mod noise;
 pub mod devices;
 #[cfg(test)]
@@ -745,6 +746,8 @@ mod board_save_tests;
 
 #[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
 mod find_tests;
+#[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
+mod frame_bound_tests;
 
 #[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
 mod picker_hold_tests;

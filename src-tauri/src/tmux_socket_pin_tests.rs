@@ -45,6 +45,7 @@ const TABLE: &[(&str, &str, usize, &str)] = &[
     ("src-tauri/src/projects/scratch.rs", "door", 6, "1 product (scratch's own teardown), 5 global #231 (its tests' kill_session)"),
     ("src-tauri/src/projects/scratch.rs", "verb", 1, "a comment"),
     ("src-tauri/src/projects/telemetry.rs", "verb", 1, "private: run_tmux_on(Some(server.socket()))"),
+    ("src-tauri/src/server/frame_bound_tests.rs", "door", 2, "data: the frame bound's classification names the two destroy-door RPC methods (#265); nothing is called"),
     ("src-tauri/src/server/hub_rpc.rs", "door", 2, "1 product (the stop path's kill_window), 1 global #231 (a test's kill_window)"),
     ("src-tauri/src/server/hub_rpc.rs", "verb", 5, "3 private (Booting::window and its restart thread: run_tmux_on(Some(socket)); the failed-start case: server.run), 2 comments"),
     ("src-tauri/src/server/hub_rpc/held_stop_tests.rs", "verb", 2, "global #231: run_tmux kill-window"),

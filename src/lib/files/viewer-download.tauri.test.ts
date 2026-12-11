@@ -37,7 +37,7 @@ function rig() {
   const signed: string[] = [];
   let hold: Promise<void> | null = null;
   const api = {
-    fsDownload: async () => ({ data: '' }),
+    filePieces: async () => ({ data: '' }),
     fsDownloadHttp: async (path: string) => { signed.push(path); await hold; return { url: `http://h/dl?p=${encodeURIComponent(path)}` }; },
   };
   const scope = { state: { files: { memory, downloads } }, runtime: { api, connection: { getMachineId: () => 'machine-1' } } };
@@ -50,7 +50,7 @@ function rig() {
   return {
     memory, downloads, signed, said, files, scope,
     dl: createViewerDownload(scope as never),
-    deps: { memory, store: downloads, fsDownload: api.fsDownload, fsDownloadHttp: api.fsDownloadHttp, getMachineId: () => 'machine-1' },
+    deps: { memory, store: downloads, filePieces: api.filePieces, fsDownloadHttp: api.fsDownloadHttp, getMachineId: () => 'machine-1' },
     holdSignatures: () => { let release!: () => void; hold = new Promise<void>((ok) => { release = ok; }); return () => { hold = null; release(); }; },
   };
 }

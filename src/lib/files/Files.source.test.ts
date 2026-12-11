@@ -487,7 +487,7 @@ test('Show in folder: the owner token is bound to Files\' owner, and every own-p
   assert.match(source, /function backToList\(\) \{\n {4}reveals\.retire\(\);/u, 'Back from the preview retires it');
   assert.match(source, /if \(purpose === 'navigate'\) \{ fileNav\.nextFile\(\); fileNav\.resetFiles\(\); pathFind\.retire\(\); reveals\.retire\(\); \}/u, 'a navigation retires it');
   assert.match(source, /const findToken = pathFind\.begin\(untrack\(ownerNow\)\); reveals\.retire\(\);/u, 'a newer open retires it');
-  assert.match(source, /\$effect\(\(\) => \(\) => \{ pathFind\.retire\(\); reveals\.retire\(\); clearTimeout\(markTimer\); \}\);/u, 'unmount retires it');
+  assert.match(source, /\$effect\(\(\) => \(\) => \{ pathFind\.retire\(\); reveals\.retire\(\); clearTimeout\(markTimer\); fileNav\.nextFile\(\); \}\);/u, 'unmount retires it');
   // Round 2 (validator-2 note 25, ruled 26): the person's newer intent in the preview, and the belt.
   assert.match(source, /function startEdit\(\) \{\n {4}reveals\.retire\(\);/u, 'Edit retires it');
   assert.match(source, /onclick=\{\(\) => \{ reveals\.retire\(\); view = 'info'; navPush\(\); \}\}/u, 'Info retires it');

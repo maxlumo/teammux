@@ -457,6 +457,81 @@ pub fn download_file(path: &str) -> Result<(String, String), String> {
     Ok((name, b64))
 }
 
+/// The raw length of one piece of a file read on the socket (board #265, ruling 265-4): base64 makes it 128,000 bytes,
+/// what the lowest supported link (25 KiB/s) moves in 5 s, so a small answer behind it waits within the client's 6 s;
+/// far inside the 1 MiB bound on any one outbound frame (`server::frame_bound::FRAME_BOUND`). The app's PIECE.
+pub const PIECE_MAX: u64 = 96_000;
+
+/// One version of a file, from its metadata: a hash (sha256, the first 16 bytes in hex) of its device and inode, its
+/// size, its modification time and its status-change time, both in nanoseconds (rulings 265-3, 265-4: a hash, so the
+/// door's ETag does not publish the inode). Size and mtime alone are NOT an identity (validator, #265
+/// note 30: a same-size replacement that kept the mtime was stitched into a file matching neither): a replace by rename
+/// is a new inode, and any write moves the ctime, which no caller can set back. The download door's ETag is this,
+/// quoted (board #305's validator, the same hole closed for its range requests).
+pub fn version_tag(meta: &fs::Metadata) -> String {
+    let mtime = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).unwrap_or_default();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let ctime = (meta.ctime() as i128) * 1_000_000_000 + meta.ctime_nsec() as i128;
+        digest16(&format!("{:x}-{:x}-{:x}-{:x}-{:x}", meta.dev(), meta.ino(), meta.len(), mtime.as_nanos(), ctime))
+    }
+    #[cfg(not(unix))]
+    {
+        digest16(&format!("{:x}-{:x}", meta.len(), mtime.as_nanos()))
+    }
+}
+
+fn digest16(s: &str) -> String {
+    use sha2::{Digest, Sha256};
+    hex::encode(&Sha256::digest(s.as_bytes())[..16])
+}
+
+fn version_of(meta: &fs::Metadata) -> String {
+    version_tag(meta)
+}
+
+/// One piece of a file for the socket (board #265): at most `PIECE_MAX` bytes from `offset`, as base64, with the
+/// file's size and version. `revision` (the version the first piece answered) must still be the file's, before AND
+/// after the bytes are read: a file that changed between pieces, or while one was read, is refused by name, never
+/// stitched. A longer request is refused by name.
+pub struct Piece { pub name: String, pub data: String, pub offset: u64, pub size: u64, pub revision: String }
+pub fn read_piece(path: &str, offset: u64, length: u64, revision: Option<&str>) -> Result<Piece, String> {
+    use std::io::{Read, Seek, SeekFrom};
+    if length == 0 || length > PIECE_MAX {
+        return Err(format!("a piece is 1 to {PIECE_MAX} bytes, not {length}"));
+    }
+    let p = resolve_path(path);
+    let mut file = fs::File::open(&p).map_err(|e| format!("download error: {}", e))?;
+    let before = file.metadata().map_err(|e| format!("download error: {}", e))?;
+    if !before.is_file() {
+        return Err("download error: not a file".into());
+    }
+    let now = version_of(&before);
+    if revision.is_some_and(|r| r != now) {
+        return Err("the file changed while it was read".into());
+    }
+    let size = before.len();
+    // The ceiling the whole-file read had (MAX_READ_SIZE): a preview or a fallback never holds a larger file whole.
+    if size > MAX_READ_SIZE {
+        return Err(format!("File too large: {size} bytes (max {MAX_READ_SIZE})"));
+    }
+    if offset > size {
+        return Err(format!("offset {offset} is past the file's end ({size} bytes)"));
+    }
+    let want = length.min(size - offset) as usize;
+    let mut bytes = vec![0u8; want];
+    file.seek(SeekFrom::Start(offset)).map_err(|e| format!("download error: {}", e))?;
+    file.read_exact(&mut bytes).map_err(|e| format!("download error: {}", e))?;
+    let after = fs::metadata(&p).map_err(|e| format!("download error: {}", e))?;
+    if version_of(&after) != now {
+        return Err("the file changed while it was read".into());
+    }
+    use base64::Engine;
+    let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    Ok(Piece { name, data: base64::engine::general_purpose::STANDARD.encode(&bytes), offset, size, revision: now })
+}
+
 /// Where an upload to `path` lands: THE one validator for the one upload
 /// door, the HTTP channel's `fs_upload_begin` (board #23; the base64
 /// `fs_upload` RPC was removed by board #25). It is

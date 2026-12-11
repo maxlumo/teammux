@@ -551,7 +551,7 @@ test('a video previews as a stream: one stream-signed /dl URL, no bytes through 
     fsList: async () => ({ path: '/fixture', entries: videoEntries }),
     fsStat: async (path: string) => ({ path, is_text: false, writable: true, readable: true, size: 2 * 1024 ** 3, mime_hint: 'video/mp4' }),
     fsDownloadHttp: async (...args: unknown[]) => { signed.push(args); return { url: 'https://h/dl?path=%2Ffixture%2Fdemo.mp4&exp=9&sig=s&stream=1', name: 'demo.mp4' }; },
-    fsDownload: async (path: string) => { bytes.push(path); return { data: '' }; },
+    filePreview: async (path: string) => { bytes.push(path); return { data: '' }; },
     fsRead: async (path: string) => { bytes.push(path); return { content: '' }; },
   })] });
   try {
@@ -584,7 +584,7 @@ test('a sound previews as a stream too: one stream-signed /dl URL into an <audio
     fsList: async () => ({ path: '/fixture', entries: [{ name: 'demo.mp3', path: '/fixture/demo.mp3', type: 'file', size }] }),
     fsStat: async (path: string) => ({ path, is_text: false, writable: true, readable: true, size, mime_hint: 'audio/mpeg' }),
     fsDownloadHttp: async (...args: unknown[]) => { signed.push(args); return { url: 'https://h/dl?path=%2Ffixture%2Fdemo.mp3&exp=9&sig=s&stream=1', name: 'demo.mp3' }; },
-    fsDownload: async (path: string) => { bytes.push(path); return { data: '' }; },
+    filePreview: async (path: string) => { bytes.push(path); return { data: '' }; },
     fsRead: async (path: string) => { bytes.push(path); return { content: '' }; },
   })] });
   try {
@@ -628,7 +628,7 @@ test('an image preview opens the one Lightbox; Back closes it; a trackpad pinch 
   const app = await (await compiled).mount(context, { props: { visible: true, session: 'fixture', onGoBack: (fn: () => boolean) => { chain.back = fn; } }, modules: [rpc({
     fsList: async () => ({ path: '/fixture', entries: [{ name: 'shot.png', path: '/fixture/shot.png', type: 'file', size: 10 }] }),
     fsStat: async (path: string) => ({ path, is_text: false, writable: true, readable: true, size: 10, mime_hint: 'image/png' }),
-    fsDownload: async () => ({ data: 'eA==' }),
+    filePreview: async () => ({ data: 'eA==' }),
   })] });
   try {
     await settle(app);
@@ -1093,7 +1093,7 @@ test('reading mode is not offered for an image (the Lightbox is its fullscreen) 
   const image = await (await compiled).mount(context, { props: { visible: true, session: 'fixture' }, modules: [rpc({
     fsList: async () => ({ path: '/fixture', entries: [{ name: 'shot.png', path: '/fixture/shot.png', type: 'file', size: 10 }] }),
     fsStat: async (path: string) => ({ path, is_text: false, writable: true, readable: true, size: 10, mime_hint: 'image/png' }),
-    fsDownload: async () => ({ data: 'eA==' }),
+    filePreview: async () => ({ data: 'eA==' }),
   })], setup(window) { window.localStorage.setItem('tmux_layout_mode', 'mobile'); } });
   try {
     await settle(image);
@@ -1541,7 +1541,7 @@ test('a download on a released server s record sends nothing (board #335 ②b-2-
   const app = await (await compiled).mount(context, {
     props: { visible: true, session: 'fixture' },
     modules: [rpc({ fsDownloadHttp: async () => { asked.push('fs_download_http'); return { base64: 'eA==' }; },
-      fsDownload: async () => { asked.push('fs_download'); return { data: 'eA==' }; } })],
+      filePieces: async () => { asked.push('fs_download_range'); return { data: 'eA==' }; } })],
   });
   try {
     await settle(app);
@@ -1833,7 +1833,7 @@ function imageRpc(signed: string[], extra: Record<string, (...args: any[]) => un
       { name: 'two.png', path: '/fixture/two.png', type: 'file', size: 10 },
     ] }),
     fsStat: async (path: string) => ({ path, is_text: false, writable: true, readable: true, size: 10, mime_hint: 'image/png' }),
-    fsDownload: async () => ({ data: 'eA==' }),
+    filePreview: async () => ({ data: 'eA==' }),
     fsDownloadHttp: async (path: string) => { signed.push(path); return { url: `https://h/dl?path=${encodeURIComponent(path)}` }; },
     ...extra,
   });

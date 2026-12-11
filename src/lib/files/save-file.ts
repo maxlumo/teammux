@@ -27,7 +27,9 @@ import type { FilesMemory } from './files-memory.ts';
 export interface SaveDeps {
   memory: FilesMemory;
   store: DownloadStore;
-  fsDownload(path: string): Promise<{ data: string }>;
+  /** The pieced read on the socket (core/file-bytes.ts), each answer within the frame bound (#265). `wanted`: the
+   * save's own lifetime (not cancelled: its Cancel, a server switch's suspend, a release). */
+  filePieces(path: string, wanted: () => boolean): Promise<{ data: string }>;
   fsDownloadHttp(path: string): Promise<{ url?: string; base64?: string }>;
   getMachineId(): string | null | undefined;
   /** The once-per-process preparation every attempt awaits (default `realmReady`). A seam for
@@ -149,8 +151,10 @@ export async function saveServerFile(deps: SaveDeps, path: string, owner: unknow
         // The WS connection demonstrably works (we just got the signed
         // URL over it) but plain HTTP to the same host doesn't — typical
         // when a reverse proxy only forwards WebSocket upgrades. Fall
-        // back to the WS RPC download (base64, 50 MB server-side cap).
-        await writeWhole(sink, (await deps.fsDownload(path)).data);
+        // back to the socket: the file in pieces (board #265), each answer within the frame bound, read only while
+        // the save is not cancelled (a cancelled read ends as the Cancel, reviewer note 73).
+        const whole = await deps.filePieces(path, () => !control.signal.aborted).catch((e) => { throwIfCancelled(control.signal); throw e; });
+        await writeWhole(sink, whole.data);
       }
     } else {
       // wss:// fallback path: we got base64 over WS RPC. No progress to

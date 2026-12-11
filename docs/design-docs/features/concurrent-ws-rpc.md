@@ -135,6 +135,33 @@ auth branch — do not rely on the send task's silent fallback.
   receiver loop notices on its next ws read (it will get an error)
   and tears down. Could be tighter but adequate.
 
+## One outbound frame is at most 1 MiB (board #265, 2026-12-11)
+
+Concurrency inside the gateway does not help an answer that is READY: the send task writes one connection's frames
+in order, so a small answer waits behind the frame being written for its bytes over the link's rate (#264, measured:
+an 11.2 MB `fs_download` frame held a post's answer to 10.86 s at 1 MiB/s; the gateway had read the post at +82.6 ms,
+so reading the next request during a long write already works and is not the cure; nor is a longer client timer).
+The rule: **no one outbound frame over 1 MiB** (`server/frame_bound.rs` `FRAME_BOUND`), counted on the encoded JSON
+as handed to the writer, before the sealed road's deflate. A file's bytes come under it by the door or by pieces
+(file-handling.md § Which road a file's bytes take). Two guards hold it, each for what it can see:
+
+- **The source row** (`frame_bound_tests.rs` `every_rpc_method_is_classified_by_whether_its_answer_can_pass_the_bound`):
+  every method the dispatchers name is in exactly one of two lists. It READS the method names as source text, by line
+  shape (string literals in a match-arm position, `req.method == "…"`), from four dispatch regions (rpc.rs `dispatch`,
+  hub_rpc.rs `dispatch_hub`, connection.rs's post-auth match, devices.rs's dispatch) and backend_settings' METHODS: a
+  dispatcher added in another file is not seen until it is added to the row. Each method is in OVER (its cap, or why it is allowed) or WITHIN; a new method
+  fails until it is listed, so a new large answer is a diff someone reads. It cannot know that a listed cap is true.
+- **The log line** at the place an answer is handed to the socket's writer (connection.rs): an answer over the bound
+  writes `⚠ outbound frame over the bound: <method> <bytes> B (bound 1048576 B)` to the gateway's log, the method and
+  the byte count only (no path, no content), at most once a minute per method. Nothing is refused (refusing a
+  capture would break the terminal). It is what shows which answers are large in real use (#269 reads it).
+
+The OVER rows on main 8e76600e, sizes measured in the isolated runner (#265 note 17): `capture_pane` (500 lines of
+TUI colour 0.74 MB, 2,000 lines 2.76 MB), `git` (a large diff 4.4 MB), `fs_list` (20,000 entries 4.16 MB),
+`fs_read` (512 KiB of control bytes 3.1 MB), `hub_board_list` (this host's 268 issues about 0.64 MB, growing),
+`fs_download` (kept for old apps), and the rest with no cap counted. They are #269's, not changed by #265. Pushes
+(`pane_output` snapshots) are another writer and are not counted by the log line (measured 22-25 KB, #264).
+
 ## Lessons Learned
 - AES-GCM nonce reuse is immediate data loss. Every variant of "share a
   cipher across tasks" needs a mutex; once you have the mutex you've

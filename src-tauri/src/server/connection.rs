@@ -941,7 +941,9 @@ where
                             .await
                             .unwrap_or_else(|e| Response::err(None, ERR_INTERNAL, format!("task panic: {}", e))),
                     };
-                    let _ = out_tx_c.send(Outbound::Encrypted(serde_json::to_string(&response).unwrap()));
+                    let body = serde_json::to_string(&response).unwrap();
+                    super::frame_bound::note(&method, body.len());
+                    let _ = out_tx_c.send(Outbound::Encrypted(body));
                 });
             continue; // data frame handled
         }

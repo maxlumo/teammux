@@ -72,10 +72,10 @@
   const { files } = scope.state;
   const memory = files.memory;
   const store = files.downloads;
-  const { fsCwd, fsList, fsStat, fsFindTail, fsRead, fsWrite, fsMkdir, fsDelete, fsRename, fsDownload, fsDownloadHttp, fsPreviewBase, fsUploadBegin, fsUploadResume, fsUploadAbort, getBookmarks, saveBookmarks, gitCmd, getPrefs, setPref, fsConvert } = scope.runtime.api;
+  const { fsCwd, fsList, fsStat, fsFindTail, fsRead, fsWrite, fsMkdir, fsDelete, fsRename, filePreview, filePieces, fsDownloadHttp, fsPreviewBase, fsUploadBegin, fsUploadResume, fsUploadAbort, getBookmarks, saveBookmarks, gitCmd, getPrefs, setPref, fsConvert } = scope.runtime.api;
   const { getMachineId } = scope.runtime.connection;
   // What one download attempt needs from this server (`save-file.ts`).
-  const saveDeps = { memory, store, fsDownload, fsDownloadHttp, getMachineId };
+  const saveDeps = { memory, store, filePieces, fsDownloadHttp, getMachineId };
 
   // Tauri plugin imports (tree-shaken in browser builds). The platform flags
   // come from the ONE module (rule 3); `tauriPlugins` is this file's own
@@ -102,7 +102,7 @@
     get currentFile() { return currentFile; },
     get pdfContainer() { return pdfContainer; },
     get htmlPreviewEl() { return htmlPreviewEl; },
-    download: fsDownload,
+    download: filePreview,
     onHighlight: (value) => { hljs = value; },
     openPath: openPreviewRef,
   });
@@ -1153,12 +1153,12 @@
     try {
       const { path, name, stat } = file;
       if (stat.mime_hint === 'application/pdf') {
-        const r = await fsDownload(path);
+        const r = await filePreview(path, () => fileNav.isCurrentFile(my));
         if (!fileNav.isCurrentFile(my)) return false;
         currentFile = { ...file, pdfData: r.data };
         enterView('preview');
       } else if (stat.mime_hint.startsWith('image/')) {
-        const r = await fsDownload(path);
+        const r = await filePreview(path, () => fileNav.isCurrentFile(my));
         if (!fileNav.isCurrentFile(my)) return false;
         currentFile = { ...file, dataUrl: `data:${stat.mime_hint};base64,${r.data}` };
         enterView('preview');
@@ -1206,10 +1206,10 @@
   }
   const pathFind = new PathFind((s, r) => fsFindTail(s, r), () => scope.runtime.connection.getCaps?.());
   // Files' owner (a session, the server, its scope either way): a find is minted FOR the owner it
-  // was raised under and retires when Files' owner becomes anything else, or Files goes (#144).
+  // was raised under and retires when Files' owner becomes anything else, or Files goes (#144), as the file token does (#265).
   const ownerNow = () => `${session}|${scope.runtime.id}|${scope.eligible?.() ?? true}`;
   $effect(() => { const now = ownerNow(); untrack(() => { pathFind.own(now); reveals.own(now); }); });
-  $effect(() => () => { pathFind.retire(); reveals.retire(); clearTimeout(markTimer); });
+  $effect(() => () => { pathFind.retire(); reveals.retire(); clearTimeout(markTimer); fileNav.nextFile(); });
 
   function openPreviewRef(ref) {
     const docDir = currentFile?.path ? currentFile.path.slice(0, currentFile.path.lastIndexOf('/')) : cwd;
@@ -1345,7 +1345,7 @@
         // reads currentFile, and a new object would re-run it for ever.
         if (renew && mimeCategory(file.stat.mime_hint) === 'html') { error = ''; previewRenew++; }
       } else if (file.stat?.mime_hint?.startsWith('image/')) {
-        const r = await fsDownload(file.path);
+        const r = await filePreview(file.path, () => alive && currentFile === file);
         if (currentFile !== file) return;
         currentFile.dataUrl = `data:${file.stat.mime_hint};base64,${r.data}`;
         currentFile = currentFile;

@@ -44,7 +44,7 @@ let nativeOpenResult = 'ok';
 const opened: string[] = [];
 if (feedback) {
   rpc.fsDownloadHttp = (...args) => gate('sign', args);
-  rpc.fsDownload = (...args) => gate('fallback', args);
+  rpc.filePieces = (...args) => gate('fallback', args);
   Object.defineProperty(navigator, 'clipboard', { value: { writeText: (...args: unknown[]) => gate('copy', args) } });
   document.execCommand = () => false;
   Object.assign(window, { AndroidFileOpener: {

@@ -524,6 +524,24 @@ fn dispatch(req: &Request, doors: &super::keys::DoorKeys) -> Result<serde_json::
             Ok(serde_json::json!({ "name": name, "data": data }))
         }
 
+        // A file's bytes in pieces on the socket (board #265): each answer within the bound on one outbound frame,
+        // so a small answer passes between pieces. `revision` from the first piece pins the version.
+        "fs_download_range" => {
+            let path = param(p, "path")?;
+            let offset = p.get("offset").and_then(|v| v.as_u64()).ok_or_else(|| RpcError::InvalidParams("offset: a byte offset".into()))?;
+            let length = p.get("length").and_then(|v| v.as_u64()).ok_or_else(|| RpcError::InvalidParams("length: a byte count".into()))?;
+            let revision = match p.get("revision") {
+                None | Some(serde_json::Value::Null) => None,
+                Some(serde_json::Value::String(s)) => Some(s.as_str()),
+                Some(_) => return Err(RpcError::InvalidParams("revision: the version the first piece answered".into())),
+            };
+            if length > rfs::PIECE_MAX {
+                return Err(RpcError::InvalidParams(format!("length: a piece is at most {} bytes", rfs::PIECE_MAX)));
+            }
+            let piece = rfs::read_piece(path, offset, length, revision).map_err(RpcError::Internal)?;
+            Ok(serde_json::json!({ "name": piece.name, "data": piece.data, "offset": piece.offset, "size": piece.size, "revision": piece.revision }))
+        }
+
         "fs_download_url" => {
             let path = param(p, "path")?;
             // `stream: true` = a media element will keep coming back to this

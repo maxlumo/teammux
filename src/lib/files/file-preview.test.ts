@@ -535,3 +535,48 @@ test('the project page drops an author\u2019s color-scheme meta; a Files preview
   const files = preparePreview(html, SCOPE, new new JSDOM('').window.DOMParser()).html;
   assert.match(files, /name="color-scheme"/u, 'a Files preview is the author\u2019s own document');
 });
+
+// Board #265: Markdown's relative pictures are a caller of a file's bytes (note 19): they take the ONE road function,
+// so with the socket sealed and a plaintext door none is fetched from the door, and otherwise each comes by the door.
+test('a Markdown preview\u2019s three relative pictures take the one road: sealed + plaintext door by pieces, else the door', async () => {
+  const { createLane, previewBytes } = await import('../core/file-bytes.ts');
+  for (const sealed of [true, false]) {
+    const fetched: string[] = [], pieces: string[] = [];
+    const deps = {
+      isSealed: () => sealed, lane: createLane(),
+      doorUrl: async (p: string) => ({ url: `http://gw/dl?path=${encodeURIComponent(p)}` }),
+      range: async (p: string, offset: number) => { pieces.push(p); return { data: 'eA==', offset, size: 1, revision: 'v', name: p }; },
+      fetch: (async (u: string) => { fetched.push(u); return new Response(new Uint8Array([120]), { status: 200 }); }) as typeof fetch,
+    };
+    const image = (src: string) => ({ src, alt: '', getAttribute(name: string) { return name === 'src' ? this.src : null; } });
+    const images = [image('a.png'), image('img/b.jpg'), image('/shared/c.svg')];
+    const renderers = createPreviewRenderers(context({ currentFile: { path: '/docs/readme.md' }, download: (p, wanted) => previewBytes(deps, p, wanted) }));
+    await renderers.resolveImages({ querySelectorAll: () => images } as unknown as HTMLElement);
+    assert.deepEqual(images.map((i) => i.src), ['data:image/png;base64,eA==', 'data:image/jpeg;base64,eA==', 'data:image/svg+xml;base64,eA==']);
+    if (sealed) { assert.deepEqual(fetched, [], 'sealed: no request to the plaintext door'); assert.equal(pieces.length, 3); }
+    else { assert.equal(fetched.length, 3, 'unsealed: the door'); assert.deepEqual(pieces, []); }
+  }
+});
+
+test('a Markdown preview left after its first picture asks for no other (validator note 45)', async () => {
+  const asked: string[] = [];
+  const ctx = context({ currentFile: { path: '/docs/readme.md' } });
+  ctx.download = async (p, wanted) => { asked.push(p); (ctx as { currentFile: unknown }).currentFile = { path: '/docs/other.md' }; assert.equal(wanted?.(), false, 'the read is told'); return { data: 'eA==', name: p }; };
+  const image = (src: string) => ({ src, alt: '', getAttribute(name: string) { return name === 'src' ? this.src : null; } });
+  const images = [image('one.png'), image('two.png'), image('three.png')];
+  await createPreviewRenderers(ctx).resolveImages({ querySelectorAll: () => images } as unknown as HTMLElement);
+  assert.deepEqual(asked, ['/docs/one.png'], 'two.png and three.png are never asked for');
+  assert.deepEqual(images.map((i) => i.src), ['one.png', 'two.png', 'three.png'], 'nothing written into the page that was left');
+});
+
+test('a Markdown preview whose page is destroyed asks for no other picture (validator note 70)', async () => {
+  const asked: string[] = [];
+  const ctx = context({ currentFile: { path: '/docs/readme.md' } });
+  const renderers = createPreviewRenderers(ctx);
+  ctx.download = async (p, wanted) => { asked.push(p); renderers.dispose(); assert.equal(wanted?.(), false, 'the read is told'); return { data: 'eA==', name: p }; };
+  const image = (src: string) => ({ src, alt: '', getAttribute(name: string) { return name === 'src' ? this.src : null; } });
+  const images = [image('one.png'), image('two.png')];
+  await renderers.resolveImages({ querySelectorAll: () => images } as unknown as HTMLElement);
+  assert.deepEqual(asked, ['/docs/one.png'], 'two.png is never asked for');
+  assert.deepEqual(images.map((i) => i.src), ['one.png', 'two.png'], 'nothing written into the page that went');
+});

@@ -22,7 +22,7 @@ function rig(over: Partial<SaveDeps> = {}) {
   };
   const deps: SaveDeps = {
     memory, store,
-    fsDownload: async () => ({ data: '' }),
+    filePieces: async () => ({ data: '' }),
     fsDownloadHttp: async () => ({ url: 'http://h/dl?x' }),
     getMachineId: () => 'machine-1',
     ...over,
@@ -76,7 +76,7 @@ function counted() {
     seen,
     over: {
       fsDownloadHttp: async () => { seen.http++; return { url: 'http://h/dl?x' }; },
-      fsDownload: async () => { seen.rpc++; return { data: '' }; },
+      filePieces: async () => { seen.rpc++; return { data: '' }; },
     } as Partial<SaveDeps>,
   };
 }
@@ -125,4 +125,45 @@ test('the control: the same held preparation with nobody stopping it goes on to 
   assert.equal(c.seen.http, 1);
   assert.equal(c.seen.fetch, 1);
   assert.deepEqual(r.said, ['requested a.png']);
+});
+
+/** A save whose door is unreachable, so it takes the pieces; `stop` runs while the first piece is out. */
+async function piecedSave(stop: (r: ReturnType<typeof rig>) => Promise<void> | void) {
+  const { readPieces, createLane, PIECE } = await import('../core/file-bytes.ts');
+  const { createTransferSlots } = await import('./transfer-slots.ts');
+  (globalThis as any).fetch = async () => { throw new TypeError('Failed to fetch'); }; // the door unreachable: the pieces
+  (globalThis as any).document ??= { createElement: () => ({ click() {} }), body: { appendChild() {}, removeChild() {} } };
+  const asked: number[] = [];
+  const slots = createTransferSlots(1);
+  let stopped: Promise<void> | void = undefined;
+  const r: ReturnType<typeof rig> = rig({
+    slots,
+    filePieces: (p, wanted) => readPieces({
+      isSealed: () => false, doorUrl: async () => ({ url: '' }), lane: createLane(),
+      range: async (_p, offset) => {
+        asked.push(offset);
+        if (offset === 0) stopped = stop(r);
+        return { data: Buffer.alloc(PIECE).toString('base64'), offset, size: 3 * PIECE, revision: 'v', name: 'a.bin' };
+      },
+    }, p, wanted, false),
+  });
+  await saveServerFile(r.deps, '/srv/a.bin', {}, r.say);
+  await stopped;
+  return { r, asked, slots };
+}
+
+test('a save by pieces CANCELLED after its first piece asks no other, frees its slot and ends as a Cancel (#265, notes 73, 80)', async () => {
+  const { r, asked, slots } = await piecedSave((r) => { r.memory.abort(r.store.rows[0]!.id); });
+  assert.deepEqual(asked, [0], 'no piece after the Cancel');
+  assert.deepEqual(r.said, [], 'a Cancel says nothing: no error');
+  assert.deepEqual(r.store.rows, [], 'the row goes, as a Cancel on the streamed road: never a failed row');
+  assert.ok(slots.tryAcquire(), 'the slot is free');
+});
+
+test('a save by pieces SUSPENDED after its first piece asks no other and ends as a suspend (#265, note 80)', async () => {
+  const { r, asked, slots } = await piecedSave((r) => r.memory.suspend(SUSPEND));
+  assert.deepEqual(asked, [0], 'no piece after the suspend');
+  assert.deepEqual(r.said, [], 'a suspend says nothing');
+  assert.deepEqual(r.store.rows, [], 'the row goes with the server\'s memory: never a failed row');
+  assert.ok(slots.tryAcquire(), 'the slot is free');
 });

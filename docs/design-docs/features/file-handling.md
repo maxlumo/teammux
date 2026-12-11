@@ -473,12 +473,106 @@ rules and its limits are in [files-review.md](../pages/files-review.md).
 ### Two Download Paths
 | Path | Used for | Size limit | Transport |
 |------|----------|-----------|-----------|
-| `fs_download` (WS RPC) | Inline PDF/image preview, Markdown-embedded images | 50 MB (`MAX_READ_SIZE`) | JSON-RPC over WebSocket, base64 |
-| `/dl?path=…&exp=…&sig=…[&stream=1]` | User-initiated file download; video and audio preview (`<video src>`, board #182; `<audio src>`, board #416) | None — streams chunks; Range | Plain HTTP on same port |
+| `fs_download_range` (WS RPC, board #265) | Inline PDF/image preview and Markdown-embedded images when the rule below says so or the door does not answer; save's fallback when HTTP is unreachable | 96,000 B raw a piece (128,000 B of base64: 5 s at 25 KiB/s); the file's version pinned | JSON-RPC over WebSocket, base64, one piece in flight |
+| `/dl?path=…&exp=…&sig=…[&stream=1]` | User-initiated file download; video and audio preview (`<video src>`, board #182; `<audio src>`, board #416); since #265 the inline previews too, when the rule allows | None — streams chunks; Range | Plain HTTP on same port |
+| `fs_download` (WS RPC) | NO caller in this app since #265 (`core/file-bytes.source.test.ts` counts zero); kept on the gateway for apps older than #265, whose Files preview calls it; removed at the login switch-over (#245) | 50 MB (`MAX_READ_SIZE`), ONE frame of up to about 66.7 MB | JSON-RPC over WebSocket, base64 |
+
+### Which road a file's bytes take (board #265, 2026-12-11)
+
+The cause (#264, measured): one socket carries every answer IN ORDER, so an answer waits behind the frame being
+written for that frame's bytes over the link's rate. An 8 MiB picture's preview (an 11.2 MB `fs_download` frame)
+held a post's answer to 10.86 s on a 1 MiB/s link, past the client's 6 s timer: the post was recorded and its draft
+came back. The gateway read the post at once (+82.6 ms); only the outbound order delays it. The rule is a bound on
+ANY ONE outbound frame: **1 MiB on the encoded JSON as written**, before the sealed road's deflate (which does
+nothing for a picture or a PDF). Its cost: about 1 s of the client's 6 at #264's profile, about 4 s at 250 KiB/s;
+nobody has measured the owner's link. The bound and its two guards are in concurrent-ws-rpc.md § One outbound frame.
+
+ONE function decides (`core/file-bytes.ts`, `previewBytes` and `readPieces`), for the PDF preview, the image preview
+and its refresh, Markdown's embedded pictures (`file-preview.ts` `resolveImages`, through `download`) and save's
+fallback:
+
+| Bytes | Gateway reached by | Road | Inside the seal? |
+|---|---|---|---|
+| a preview (PDF, picture, Markdown's pictures) | a sealed socket, the door's resolved URL not https | pieces on the socket; NO request for the body to the door | yes |
+| a preview | a sealed socket, an https door | the door (TLS); the pieces if it does not answer | the door: no, TLS; the pieces: yes |
+| a preview | a socket without the seal | the door; the pieces if it does not answer | no seal on either |
+| a save, a video or a sound, a chat picture | any | the door, as before #265; save's fallback (HTTP unreachable) is the pieces | the door: no (TLS on https only) |
+
+The rule is read at the time of the fetch: "sealed" is the connection's own state (`isSealed()`, the cipher on the
+socket in use), read when the door's address is in hand, right before the road is chosen; the door's scheme is the
+signed URL as the gateway returned it, parsed. **The ceiling**: a preview or the fallback holds a file whole, so the
+whole-file read's 50 MB (`MAX_READ_SIZE`, the gateway's one figure; `file-bytes.source.test.ts` holds the client's
+`CEILING` equal to it) still stands on both roads: the pieced read refuses past it at the first piece ("File too
+large: N bytes (max 52428800)"), the door's preview refuses from the door's `Content-Length` before reading the body
+and again if the body runs past it; neither falls back. The door's BODY is read under a 20 s stall watchdog (the
+downloads' figure): a door that stops sending is a failure, said ("the download door stopped sending"), not a reason
+for the other road. **A left preview stops its read**: the preview passes whether it is still wanted (the Files
+page's current file), checked before each piece and at each chunk of the door's body. The fetch refuses every
+redirect (`redirect: 'error'`; the door never answers one), so an https door that something in front of it redirects
+to http is never followed: its failure takes the pieces. **The door does not answer** means a network failure (CORS,
+the app's CSP, mixed content and an unreachable host are one failure to a page) or no response within 10 s
+(`FIRST_BYTE_MS`; time to the first byte, never the last); the door's request is aborted before the pieces start.
+A refusing status is the door's word: a 403 gets one fresh signature, then it is shown as it is; it never falls back
+to the other road. **The pieces**: `fs_download_range` with an offset and a length of at most 96,000 B (a longer request
+is refused by name). **The piece is ONE constant from one lowest supported rate** (ruling 265-4; an adaptive piece
+was withdrawn: sized from one sample it over-read a compressible start, validator note 41 measured a post waiting
+7.0 s, and no sample foresees a rate that drops): 25 KiB/s × 5 s = 128,000 B on the wire, 96,000 raw (a multiple of 3,
+so the pieces' base64 strings concatenate). The property: a small answer behind a piece waits at most piece / rate:
+5 s at 25 KiB/s, inside the client's 6 s timer; about 0.5 s at 250 KiB/s; 0.12 s at 1 MiB/s. It bounds the wait BEHIND a file's
+bytes; the answer's own time adds to it (a post answers only after its recipients are typed: about 0.25 s for one and
+1.5 s for six by #263's figures, arithmetic, not measured), so at the lowest rate a post to many agents behind one
+piece can still pass 6 s until #263 lands (a named limit). The cost: more round
+trips (an 8 MiB file is 88 pieces, about 4.4 s more than one stream at a 50 ms round trip; nothing on a LAN).
+**The version**: the first answer gives the file's version, every later piece names it, and a file that changed
+between pieces or while one was read is refused by name ("the file changed while it was read"), never stitched; so is
+an empty piece before the end. The version is a hash (sha256, the first 16 bytes in hex; `fs::version_tag`) of what a
+change cannot keep: the device and inode, the size, the mtime and the ctime; size and mtime alone were stitched across
+a same-size replacement that kept the mtime (validator note 30). The door's ETag is the same version, quoted, so its
+range requests (a resumed download) close the same hole, and it does not publish the inode; parts begun before this
+build restart once. **ONE piece on the wire** across every transfer on one connection (one lane per gateway, made where
+its api binds the roads, so a slow gateway never holds another's preview: reviewer note 57): each piece waits for the
+one before it, and the lane follows the piece call's own promise: its answer, its 30 s timer, or the socket's loss. A failed piece
+fails the read by a name of its own ("a piece of the file was not read: …", the cause carried, never parsed). The 30 s
+is also how long a dead link goes unnoticed during a read: the connection's dead-link probes stand down while a call
+is pending (reviewer note 42). A read that is
+no longer wanted sends nothing more and returns as left, never as bytes: "still wanted" is read after every await on
+the read's way (the signing, the door's headers, each chunk and the end of body, the lane, each piece and the last
+one's answer), so a preview left while its URL is signed makes no door request (validator note 56). **Every caller
+passes its own lifetime** (the parameter is required; `core/file-bytes.source.test.ts` names each call and the fact
+that ends it): a preview's open, the file token, moved by another open, the list, a directory change and Files'
+teardown; the Refresh, the same file still shown while Files is alive; Markdown's pictures, the render's file still
+shown while the renderers are not disposed (Files' teardown), stopping at the first that finds it left; the save's
+fallback by pieces (Files' save and the viewer's download), not cancelled: its Cancel, a server switch's suspend, a
+release (reviewer note 73, validator note 74); a cancelled or suspended pieced save ends as a Cancel or a suspend, as
+the streamed road does (the row goes, nothing is said), never as a failed save (leader note 80). A Files page that is hidden but still mounted has NOT been left: its
+read goes on. **Named limits**: a call's timer is not a receipt from the gateway: whenever a
+piece's timer fires while its handler still runs or its answer is still being written (a stalled disk, a link under
+about 4.3 KB/s, 128,000 B in 30 s), the next piece can overlap it on the wire (validator note 48 observed the overlap on the wire at
+1 MiB/s; why that first piece timed out is not confirmed by its log); an appending log is refused on the pieced road
+every time; a same-size write in place inside the clock tick of the file's previous change is not seen (the mtime and
+the ctime both stay in that tick); a change of metadata alone (a chmod, a touch) refuses a read whose bytes did not
+change; a filesystem without stable inode numbers refuses every pieced read (inferred, not tested). **The consumers** get
+what they got before: the PDF viewer a base64 string (`pdfData`, fetched whole on either road, so no signature has to
+outlive a lazy range read), the picture a `data:` URL whose type is the stat's hint on both roads (`dataUrl`: the
+viewer, the zoom, Motion Photo's still), Markdown's pictures a `data:` URL typed by name (`mimeFromName`, as before).
+Markdown's pictures have their own resolver (`resolveImages`), not #249's rebasing of the HTML preview.
+**What #265 does not change, written here for #245**: save, media and chat pictures go by the door outside the seal,
+as before; on a plain-ws gateway their bytes are readable on the network. The owner is told before the switch-over.
+NOT READABLE HERE and not tested: mixed content (an https page with an http door) and the two WebViews (Android,
+macOS). Pinned by `core/file-bytes.test.ts` (the rule; zero door requests when sealed with a plaintext door; a
+redirect refused; no answer and a first-byte timeout take the pieces after an abort; 403, 404, 416 never do; a change
+between pieces refused; one piece in flight across two reads; two connections never wait for each other; a preview
+left during its signing, at the door's headers (failed or answered), at a 403's fresh signature, during its last piece
+or before the door's end of body asks nothing more and returns as left), `files/Files.leave.mount.test.ts` (the
+mounted page unmounted during an open's and a Refresh's piece: no piece after), `file-preview.test.ts` (Markdown's
+three pictures on each road; none after a leave or a dispose), `save-file.test.ts` (a pieced save cancelled or suspended
+after its first piece asks no other, frees its slot and ends as a Cancel or a suspend), `core/file-bytes.source.test.ts` (zero callers of `fs_download`; the
+ceiling and the piece equal to the gateway's; every caller's lifetime) and the Rust rows in
+`server/frame_bound_tests.rs`.
 
 Frontend `fsDownloadHttp` always uses the streaming HTTP path now (both `ws://` and `wss://`). The server peeks the first bytes of every accepted connection (plain TCP via `TcpStream::peek`; TLS via `BufStream::fill_buf` after the TLS handshake) and branches HTTP vs WebSocket-upgrade. This is what keeps a 56 MB .pptx download working over `wss://` — before, `wss://` fell back to the WS RPC path and tripped `MAX_READ_SIZE`.
 
-`fs_download` stays — it's still the right choice for inline preview (the browser wants the bytes as `data:` URL anyway, so the base64 it gets from the server is already the final shape).
+Until #265 `fs_download` was the inline preview's road, for the reason that the browser wants the bytes as a `data:` URL anyway; one whole file in one frame is what #264 measured blocking the socket, so it has no caller now (§ Which road a file's bytes take).
 
 ### Uploads go over the signed HTTP door, in resumable chunks (board #23, 2026-11-05)
 
@@ -521,11 +615,11 @@ Every download now runs through `src/lib/files/download.ts`. The bytes stream fr
 - **Resume rule.** `sink.open()` reports what an earlier attempt left. The request carries `Range: bytes=<received>-` and `If-Range: <etag>`. A 206 continues the part. A 200 means the file changed (or a proxy dropped Range): the part is reset for the new ETag and the download starts at byte 0. When that throws away a part from an EARLIER attempt, the progress line reads "File changed on the server, downloading again" for the rest of the attempt (told once, no second notice). A 416 for a part that already holds every byte (the save dialog was cancelled) completes without refetching. The server side is in websocket-rpc.md § `fs_download_url`.
 - **Part id** = fnv1a64(server machine id + "\n" + remote path), 16 hex digits. The machine id rather than the URL, so the same server reached over LAN or Tailscale finds the same part. Since board #308 the sidecar beside each part records the server path and machine id (see Downloads view below for where that file lives); `list_downloads` hides `.tmm-` files and returns names only, so the plain Downloads list never shows them. Rust accepts only `[0-9a-f]{16}` ids, so an id cannot name a path outside the part folder.
 - **What a failure leaves.** `download.ts` decides and marks the error (`keepPart`). A failure of the link (fetch error, stall, connection closed early, and HTTP 5xx/408/429, which is how a public proxy cuts a long transfer) flushes what arrived and KEEPS the part for the next download of that file. A status about the file (403, 404) or a sink failure (a write, a save) calls `download_abort`, so no half-file is left. Parts that nobody downloads again stay until removed by hand; there is no expiry in this version.
-- **Within one attempt** the earlier rules hold: up to 4 retries that refill on progress, 1.5 s apart, a fresh 60 s signature each time, a 20 s stall watchdog, and the WS `fs_download` fallback when plain HTTP is unreachable (`DownloadUnreachable`).
+- **Within one attempt** the earlier rules hold: up to 4 retries that refill on progress, 1.5 s apart, a fresh 60 s signature each time, a 20 s stall watchdog, and the socket fallback when plain HTTP is unreachable (`DownloadUnreachable`): the file in pieces (`fs_download_range`, #265; it was one `fs_download` frame).
 - **The progress glyph** (board #307, owner 2026-10-04: "downloading 状态左边的圆圈都不动了"): with real byte progress the percent is known from the first piece, and the refresh glyph, which turns only while indeterminate, stopped at once. Files' download progress passes `glyph: 'download'`, so OperationFeedback shows a dashed ring that keeps turning until the download ends, around a still arrow into a tray; the saving phase keeps it. Other progress users keep refresh. Measured at 3x (390) and 2x (1280): the ring's centre is the same point at 0/90/180/270° and the arrow does not move.
 - **A server switch suspends, it does not cancel** (board 315). Switching servers in place aborts every running attempt with the `SUSPEND` reason and waits for each to settle before the socket moves. A suspend keeps the part (`DownloadCancelled.keepPart`), Cancel in the Downloads view deletes it: the bytes are the leaving server's file and resume when the user is back on it, from its Resumable row. The row itself goes with the rest of that server's memory. The abort is also re-checked after the retry sleep, before `freshUrl`, so an attempt never asks the NEXT server to sign the old one's path.
 - **Downloads view: one store** (board #308, owner 2026-10-04: "我要的下载状态查看在哪…应该有一个页面能看下载进度之类的"). `files/downloads.svelte.ts` is the module-level record of this session's downloads: every attempt registers a row (`begin`, reused by id, so a resume or a retry stays one row) and moves it `downloading → saving → done`, or `paused` (its part kept: a network failure or a cancelled save dialog) or `failed`; Cancel and a refused claim `forget` it. The feedback slot SHOWS the row (`feedbackOf`), it keeps no progress of its own. The Files toolbar's existing Downloads entry, now on every platform, opens four groups from that store plus the shell's disk: In progress (the same OperationFeedback card the feedback stack shows, with percent, speed and Cancel while downloading), Resumable (`download_list_parts` merged with paused rows, one row per id), Failed (Retry) and Finished (Android `list_downloads`; desktop and browser this session's rows). Group labels are the shared `.side-h` atom; rows are the file list's. No count badge: the toolbar has no badge atom, and a new one would be a new species. For Resumable a part's sidecar now records `name`, server `path` and machine id `server`: Download again needs the path, and a part resumes only against the server that sent it (another server's part shows "from another server" and can only be deleted). Where the sidecar lives decides who else can read it. On the desktop it is in the app cache (`<app cache>/downloads`). On Android the part folder IS the public `Download/TmuxMobile`, so `.tmm-<id>.json` is hidden only by its dot prefix: another app with storage access, or a file manager showing hidden files, can read the server path and machine id in it. That is the cost of resuming from this view, and it is accepted here; not storing the path on Android would make Resumable delete-only there. `list_downloads` still returns names only. Speed counts what the current attempt moved since its first progress report, so a resume does not count the part it started from.
-- **Closing the preview loses nothing.** A remote file's preview is read into memory (`fs_read` / `fs_download`) and never written to disk; a download is a separate write to the place above.
+- **Closing the preview loses nothing.** A remote file's preview is read into memory (`fs_read`, the door or `fs_download_range`) and never written to disk; a download is a separate write to the place above.
 - **Downloads run in parallel**, each with its own sink; each keeps its own card in the feedback stack (§ Running downloads and their outcomes). **One file, one writer** (validator #305 P1): the part id is stable per server + file, so two concurrent attempts on it would append to the same part (measured: 7340032 bytes for a 4 MiB file, reported Saved). The table of native downloads in flight is the runtime's `FilesMemory` (it was MODULE-level in Files.svelte before #335), so it spans both Files instances and, since #447, every viewer the app mounts (the Files page and the Hub drawer; validator #305 found the first, per-instance table let them write one part twice: 8388608 bytes for 4 MiB). A second Download of a file already downloading starts nothing: in the Files that started it, it does nothing more (its card is already in the stack, #420); in the other Files it shows "Already downloading", since the outcome is told where the download began. The entry is released when the attempt ends. Second line, in Rust: `download_open` claims the id for this process and refuses a second claim ("this file is already downloading") until `download_finish`, `download_abort` or `download_release` (a kept part: network failure, cancelled save dialog) lets go. A refused claim marks the error `partBusy`, and Files then neither aborts nor releases (and shows the same "Already downloading" notice as the JS guard, localized, never Rust's English text), so the guard never deletes the other writer's part (validator #305 P2, board #306: it did, and the first writer's next append failed). Claims live in the process, the JS table in the page: a webview reload would leave dead claims that refuse every resume of those files until the app restarts, so `realmReady()` (`save-file.ts`; the Files module begins it at load, and every attempt awaits it) calls `download_release_all` once when a page starts. Without a machine id (not expected after auth) the id is a one-off, so two servers never share a part; that download simply cannot resume later.
 - **The desktop saves only where the user chose.** `download_finish` accepts a destination only if the fs scope allows it, and the save dialog grants exactly the file it returned. The webview, which talks to a possibly remote server, cannot pick a local file to overwrite.
 

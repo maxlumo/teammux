@@ -26,7 +26,8 @@ export interface PreviewRenderContext {
   readonly currentFile: { path?: string } | null;
   readonly pdfContainer: HTMLElement | null;
   readonly htmlPreviewEl: HTMLIFrameElement | null;
-  download: (path: string) => Promise<{ data: string; name?: string }>;
+  /** A file's bytes (core/file-bytes.ts `filePreview`); `wanted` false stops the read (board #265). */
+  download: (path: string, wanted: () => boolean) => Promise<{ data: string; name?: string }>;
   onHighlight: (hljs: HLJSApi) => void;
   openPath: (path: string) => void;
 }
@@ -403,6 +404,7 @@ export function watchPreviewLinks(frame: HTMLIFrameElement, links: PreviewLinks,
 /** Preserve Files' loader lifetime and live DOM/file reads during extraction.
  * The host supplies getters; opening/closing a preview does not recreate caches. */
 export function createPreviewRenderers(context: PreviewRenderContext) {
+  let disposed = false;
   let hljsLoading: Promise<HLJSApi | null> | null = null;
   function loadHljs() {
     if (hljsLoading) return hljsLoading;
@@ -532,12 +534,18 @@ export function createPreviewRenderers(context: PreviewRenderContext) {
     if (!container) return;
     const dir = context.currentFile?.path?.replace(/\/[^/]+$/, '') || '';
     const imgs = container.querySelectorAll<HTMLImageElement>('img[src]');
+    // The Markdown file this render is for: once the person has left it, or its page is destroyed (`dispose`), no
+    // further picture is asked for (#265).
+    const file = context.currentFile;
+    const wanted = () => !disposed && context.currentFile === file;
     for (const img of imgs) {
+      if (!wanted()) return;
       const src = img.getAttribute('src');
       if (!src || src.startsWith('data:') || src.startsWith('http')) continue;
       const fullPath = src.startsWith('/') ? src : dir + '/' + src;
       try {
-        const r = await context.download(fullPath);
+        const r = await context.download(fullPath, wanted);
+        if (!wanted()) return;
         const mime = mimeFromName(r.name || src);
         img.src = `data:${mime};base64,${r.data}`;
       } catch { img.alt = `[${src}]`; }
@@ -546,6 +554,6 @@ export function createPreviewRenderers(context: PreviewRenderContext) {
 
   return {
     loadHljs, renderPdf, renderMermaidBlocks, resolveImages, attachHtmlPreviewLinks,
-    dispose() { removeHtmlPreviewLinks(); },
+    dispose() { disposed = true; removeHtmlPreviewLinks(); },
   };
 }

@@ -191,7 +191,7 @@ fn the_published_ik_and_ikpsk2_vectors_pass() {
 
 /// A finished IK session's two ends as the gateway holds them (stateless transport, a counter per
 /// half): (initiator's send, responder's receive).
-fn halves() -> (SendHalf, RecvHalf) {
+pub(super) fn halves() -> (SendHalf, RecvHalf) {
     let p: snow::params::NoiseParams = IK.parse().unwrap();
     let s = Builder::new(p.clone()).generate_keypair().unwrap();
     let d = Builder::new(p.clone()).generate_keypair().unwrap();
