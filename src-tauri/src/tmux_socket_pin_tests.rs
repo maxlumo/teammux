@@ -19,6 +19,7 @@ use std::path::Path;
 /// (file from the repository root, class, count, what they are). One number per file and class;
 /// where kinds are mixed, the words give the split.
 const TABLE: &[(&str, &str, usize, &str)] = &[
+    ("src-tauri/src/server/hub_rpc/posted_tests.rs", "verb", 1, "private: Rig::replace's server.run kill-window on the PrivateTmux the test created (board #276)"),
     ("scripts/restore-acceptance.sh", "verb", 2, "private: both are tmux -S \"$SOCK\" on the rig's own socket"),
     ("scripts/test-rust.mjs", "verb", 2, "1 private (spawn tmux -S <its socket> kill-server), 1 a comment"),
     ("scripts/test-rust.test.ts", "verb", 1, "data: the recorded argv its row asserts"),
@@ -59,7 +60,7 @@ const TABLE: &[(&str, &str, usize, &str)] = &[
     ("src-tauri/src/tmux/test_support.rs", "verb", 3, "1 private (destroy_private_server: kill-server with -S), 1 a doc comment, 1 its refusal message"),
     ("src-tauri/src/tmux_socket_pin_tests.rs", "door", 23, "data: this row's own header, table words and controls"),
     ("src-tauri/src/tmux_socket_pin_tests.rs", "launch", 6, "data: this row's own controls"),
-    ("src-tauri/src/tmux_socket_pin_tests.rs", "verb", 22, "data: this row's own header, table words and controls"),
+    ("src-tauri/src/tmux_socket_pin_tests.rs", "verb", 23, "data: this row's own header, table words and controls"),
     ("src-tauri/tests/codex_models_path.rs", "launch", 1, "private: its tmux(socket, …) helper spells -S"),
     ("src-tauri/tests/codex_models_path.rs", "verb", 3, "1 private (through that helper), 1 a doc comment, 1 a message"),
 ];

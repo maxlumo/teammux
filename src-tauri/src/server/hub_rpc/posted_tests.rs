@@ -108,6 +108,21 @@ impl Rig {
         rig
     }
 
+    /// Board #276: `agent`'s pane and home replaced by a new agent of the same name (a new home, so a new lifetime),
+    /// its window taking the old one's place; waits for the new one's ready line.
+    pub(super) fn replace(&self, server: &PrivateTmux, agent: &str) {
+        let home = self.ws.join(".tmm/agents").join(agent);
+        let index = server.run(&["display-message", "-p", "-t", &self.target(agent), "#{window_index}"]).expect("its index").trim().to_string();
+        server.run(&["kill-window", "-t", &self.target(agent)]).expect("the old window goes");
+        std::fs::remove_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        let cmd = format!("exec -a codex python3 {}", self.ws.join("cli.py").display());
+        crate::projects::spawn::LaunchRecipe { backend: "codex", env: &[], cmd: &cmd, spawned_by: "", team: None, agent_def: "", member: "", from_member: "", input_mode: "queue" }.write(&home).unwrap();
+        let dir = self.ws.to_string_lossy().to_string();
+        server.run(&["new-window", "-d", "-t", &format!("={}:{index}", self.session), "-n", agent, "-c", &dir, &format!("bash -c '{cmd}'")]).expect("the new window");
+        crate::test_wait::until_saying(&format!("{agent} ready again"), std::time::Duration::from_secs(20), || self.screen(agent).contains("Ask Codex"), || self.screen(agent));
+    }
+
     pub(super) fn target(&self, agent: &str) -> String {
         format!("{}:{agent}", self.session)
     }

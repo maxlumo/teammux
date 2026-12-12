@@ -3814,20 +3814,20 @@ fn note_notify_outcome(r: &Value) -> NoteNotify {
     }
 }
 
-/// The success line: what is RECORDED and what was ATTEMPTED, in those words
-/// (review P1-D). Never "announced to", "typed" or "notified" for the whole
-/// request: `human` is recorded only, an offline name was not attempted (its
-/// own note follows from `say_offline`), and an attempt may still be held for
-/// a busy turn or refused by the pane — the receipts and the feed say which.
+/// The success line: what is RECORDED and what was QUEUED (review P1-D; #276:
+/// `attempted` is a live pane found and the line queued, typed after the
+/// answer). Never "announced to", "typed" or "notified": `human` is recorded
+/// only, an offline name was not queued (`say_offline` notes it), and a queued
+/// line may be held for a busy turn or refused by the pane.
 fn say_note_notify(id: i64, outcome: &NoteNotify) {
     let NoteNotify::Recorded { recipients, seq, attempted, notice } = outcome else { return };
     let at = |v: &[String]| v.iter().map(|n| format!("@{n}")).collect::<Vec<_>>().join(", ");
-    // Nothing attempted is not "nobody is there": tmux may not have answered,
+    // Nothing queued is not "nobody is there": tmux may not have answered,
     // and the offline notes below say which (review P2).
     let tried = if attempted.is_empty() { "none (see the offline notes)".to_string() } else { at(attempted) };
-    println!("✓ #{id} noted; room line recorded for {} (seq {seq}); delivery attempted: {tried}", at(recipients));
+    println!("✓ #{id} noted; room line recorded for {} (seq {seq}); queued for: {tried}", at(recipients));
     if !notice.is_empty() {
-        println!("  the issue's own notice: attempted for {}", at(notice));
+        println!("  the issue's own notice: queued for {}", at(notice));
     }
 }
 
@@ -3854,7 +3854,7 @@ fn note_notify_failure(id: i64, outcome: &NoteNotify) -> Option<String> {
                     notice_targets.iter().map(|n| format!("@{n}")).collect::<Vec<_>>().join(", ")
                 ),
                 (false, false) => format!(
-                    "the issue's own notice was attempted for {} and is not confirmed",
+                    "the issue's own notice was queued for {} and is not confirmed",
                     notice.iter().map(|n| format!("@{n}")).collect::<Vec<_>>().join(", ")
                 ),
             };
@@ -4149,7 +4149,7 @@ Availability is not known yet: this server has not checked its CLIs. A check has
         };
         let msg = note_notify_failure(7, &failed).unwrap();
         assert!(msg.contains("the note IS stored on #7") && msg.contains("disk full"), "{msg}");
-        assert!(msg.contains("attempted for @lead and is not confirmed"), "{msg}");
+        assert!(msg.contains("queued for @lead and is not confirmed"), "{msg}");
         assert!(msg.lines().any(|l| l == line), "the server's exact line, on its own line: {msg}");
         assert!(msg.contains("do not re-run") && msg.contains("once you are sure of the original gateway, project and credentials"), "{msg}");
         assert!(!msg.contains("nothing was typed") && !msg.contains("nobody"), "no global not-delivered claim: {msg}");

@@ -825,10 +825,28 @@ pub fn deliver_chat_line_found(session: &str, target_name: &str, line: &str) -> 
     // The line names agents as the project shows them now (the one display):
     // its addresses, e.g. a team notice's `@dev moved …`, by current label.
     let names = super::names::names(session);
-    let target_name = names.resolve(target_name);
+    let (target_name, target) = chat_line_target(session, target_name)?;
     let line = &names.show_body(line);
-    let target = crate::projects::delivery::agent_target(session, target_name)?;
-    Some(crate::projects::delivery::deliver(session, target_name, &target, line, 0, ""))
+    Some(crate::projects::delivery::deliver(session, &target_name, &target, line, 0, ""))
+}
+
+/// The lookup `deliver_chat_line_found` makes before it delivers: the physical window any of the agent's names
+/// resolves to and its live managed pane, or `None` (board #276: a notice is bound at the answer to what this finds).
+pub fn chat_line_target(session: &str, target_name: &str) -> Option<(String, String)> {
+    let window = super::names::names(session).resolve(target_name).to_string();
+    let target = crate::projects::delivery::agent_target(session, &window)?;
+    Some((window, target))
+}
+
+/// A notice bound at its answer (board #276, ruling 276-2 amended): the physical `window` and the lifetime `home`
+/// read then. Typed through the BOUND door (`deliver_for`, #116), which types only into a pane of that lifetime and
+/// refuses another at the write with its feed row (`undelivered: the agent it was meant for was removed or
+/// replaced`); a window with no live managed pane gets nothing, as `deliver_chat_line`. The names the line shows
+/// are made here, at the typing, as `deliver_chat_line` makes them.
+pub fn deliver_chat_line_bound(session: &str, window: &str, home: Option<&str>, line: &str) -> bool {
+    let Some(target) = crate::projects::delivery::agent_target(session, window) else { return false };
+    let line = super::names::names(session).show_body(line);
+    crate::projects::delivery::deliver_for(session, window, &target, &line, 0, "", home)
 }
 
 /// Every agent this workspace DECLARES as managed, live or stopped, sorted

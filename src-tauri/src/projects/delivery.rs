@@ -30,7 +30,7 @@ mod lifetime;
 pub(crate) mod undelivered;
 mod notices;
 pub(crate) mod context_field;
-pub use notices::{join_notice, left_notice, moved_in_notice, moved_notice};
+pub use notices::{join_notice, left_notice, may_be_lost_notice, moved_in_notice, moved_notice, unconfirmed_notice};
 pub(crate) use undelivered::{retire as retire_undelivered, WINDOW_CLOSED};
 pub use lifetime::{bind_lifetime, forget_removed, Unbound, UNCHECKED};
 #[cfg(test)]
@@ -804,6 +804,16 @@ pub const NOTICE_SENDER: &str = "tmm";
 /// names a message whose sender the room still holds. Nothing is typed back
 /// into the target pane, nothing is retyped, no key is sent.
 pub fn report_unconfirmed(session: &str) -> Vec<telemetry::Report> {
+    let (reports, told) = sweep_unconfirmed(session);
+    for (sender, line) in told {
+        let _ = super::deliver_chat_line(session, &sender, &line);
+    }
+    reports
+}
+
+/// `report_unconfirmed`'s sweep and its decision of who is told, with the notices RETURNED as (sender, line) pairs
+/// and not typed (board #276): the capture tick types them (above), the live read owes them to its request's list.
+pub fn sweep_unconfirmed(session: &str) -> (Vec<telemetry::Report>, Vec<(String, String)>) {
     // The room, read so that a failed read is told from "no project" (review
     // P1 on b92c3d88): unknown is never treated as the legacy fallback, and
     // a session whose room cannot be read is not swept at all this time.
@@ -811,22 +821,17 @@ pub fn report_unconfirmed(session: &str) -> Vec<telemetry::Report> {
         Ok(room) => room,
         Err(e) => {
             eprintln!("⚠️  could not read the room of {session} ({e}); its unconfirmed lines wait for the next sweep");
-            return Vec::new();
+            return (Vec::new(), Vec::new());
         }
     };
     let reports = telemetry::sweep_deliveries(session, &|row| unconfirmed_report(session, &room, row));
-    // The sending AGENT is told once per sweep, best effort, after every
-    // lock is released (review P1-B: its pane cannot commit with the store;
-    // the room line and its unread are the guarantee). Not a self-wake
-    // (its pane is the stuck one), not a human or UI sender (no pane: the
-    // room is where they read), and only a live managed agent's pane
-    // (`deliver_chat_line` is quiet otherwise). One attempt, no retry, so
-    // it is never typed twice.
+    // The sending AGENT is told once per sweep, best effort, after every lock is released (review P1-B: its pane
+    // cannot commit with the store; the room line and its unread are the guarantee). Not a self-wake, not a human or
+    // UI sender, and only a live managed agent's pane (`deliver_chat_line` is quiet otherwise). One attempt.
     let stamp = chrono::Local::now().format("%Y-%m-%d %H:%M").to_string();
-    for (sender, items) in senders_to_tell(&reports) {
-        let _ = super::deliver_chat_line(session, sender, &unconfirmed_notice(&items, &stamp));
-    }
-    reports
+    let told = senders_to_tell(&reports).into_iter();
+    let told = told.map(|(sender, items)| (sender.to_string(), unconfirmed_notice(&items, &stamp))).collect();
+    (reports, told)
 }
 
 /// Who is told, and of what (board #437, #442): every message a report NAMES — the row's own and
@@ -843,20 +848,6 @@ pub fn senders_to_tell(reports: &[telemetry::Report]) -> std::collections::BTree
         }
     }
     by_sender
-}
-
-/// The ONE line a sending agent's pane gets for its unconfirmed messages
-/// (board #437), in the stamped RESULT shape that asks nothing of the reply
-/// edge (`address::requesters`, as #347's offline notice). The same facts as
-/// the room line, and no remedy that could do harm: no resend on its own,
-/// and a person is the one who looks at the pane.
-pub fn unconfirmed_notice(items: &[(&str, &str)], stamp: &str) -> String {
-    let what: Vec<String> = items.iter().map(|(to, when)| format!("{when} to @{to}")).collect();
-    let (msgs, they, it) = if items.len() == 1 { ("message", "it may be waiting in its composer", "it") } else { ("messages", "they may be waiting in their composers", "them") };
-    format!(
-        "[tmm chat {stamp}] {NOTICE_SENDER}: [reply] unconfirmed — no confirmation was seen for your {msgs} of {}; {they}, or the confirmation is late. Do not resend {it} because of this alone; if it matters, ask @human to look.",
-        what.join(", "),
-    )
 }
 
 /// What a kill of `window`'s CLI does with the lines typed to it and not confirmed (board #41,
@@ -926,16 +917,6 @@ pub fn may_be_lost_line(recipient: &str, why: &str, items: &[(String, String)]) 
         items.iter().map(|(sender, when)| format!("{sender}'s message of {when}")).collect::<Vec<_>>().join(", ")
     };
     format!("[tmm] unconfirmed {recipient} — {why} mid-turn: {what} may be lost. Nothing can confirm it reached the old CLI, so nothing was typed again; resend if it still matters.")
-}
-
-/// The one line an agent sender's pane gets for it (board #41), in the stamped RESULT shape
-/// that asks nothing of the reply edge (#347, #437).
-pub fn may_be_lost_notice(recipient: &str, why: &str, whens: &[String], stamp: &str) -> String {
-    let (msgs, it) = if whens.len() == 1 { ("message", "it") } else { ("messages", "them") };
-    format!(
-        "[tmm chat {stamp}] {NOTICE_SENDER}: [reply] unconfirmed — your {msgs} of {} to @{recipient} may be lost: @{recipient} was {why} mid-turn, and nothing can confirm {it} reached it, so {it} was not typed again. Resend {it} if it still matters.",
-        whens.join(", "),
-    )
 }
 
 /// The capture tick's half (board #437): every session holding a typed chat
@@ -1274,11 +1255,11 @@ fn deliver_recorded_with(session: &str, window: &str, target: &str, mode: impl F
     let lock = window_lock(session, window);
     let _guard = lock.lock().unwrap();
     let held = telemetry::held_rows(session, window);
-    let mode = mode();
-    let order = telemetry::delivery_decision();
     if held.is_empty() {
         return;
     }
+    let mode = mode();
+    let order = telemetry::delivery_decision();
     let d = decide(session, window, mode);
     release_or_keep(session, window, target, &d, &held, &order);
 }

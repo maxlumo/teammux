@@ -34,6 +34,9 @@ mod answer_rig_tests;
 #[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
 #[path = "answer_tests.rs"]
 mod answer_tests;
+#[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
+#[path = "owed_tests.rs"]
+mod owed_tests;
 
 // Board #261's boundary: a gateway that stops right after the post's transaction, taken once.
 #[cfg(test)]
@@ -312,20 +315,26 @@ pub(in crate::server) struct Typing {
 enum Step {
     /// A recipient's held rows, typed in row order under its window lock, or kept held.
     Rows { session: String, window: String, target: String },
-    /// The poster's offline notice (`routed::offline_report`), typed into an agent sender's pane.
-    Notice { session: String, to: String, line: String },
+    /// A notice the product types into an agent's pane: the poster's offline notice (`routed::offline_report`), the
+    /// board's own notices, the sweep's to a sender (board #276). Bound to what the lookup found at the answer, the
+    /// physical window and its home (ruling 276-2: a notice is owed to the pane found, never to a name).
+    Notice { session: String, window: String, home: Option<String>, line: String },
+    /// The live page's flush of every held window (`delivery::flush_idle`, board #276): the net for a row whose
+    /// typing never ran.
+    Flush { session: String },
 }
 
 impl Step {
     fn session(&self) -> &str {
         match self {
-            Step::Rows { session, .. } | Step::Notice { session, .. } => session,
+            Step::Rows { session, .. } | Step::Notice { session, .. } | Step::Flush { session } => session,
         }
     }
     fn window(&self) -> &str {
         match self {
             Step::Rows { window, .. } => window,
-            Step::Notice { to, .. } => to,
+            Step::Notice { window, .. } => window,
+            Step::Flush { .. } => "(the held windows)",
         }
     }
 }
@@ -347,10 +356,13 @@ impl Typing {
         self.steps.is_empty()
     }
 
-    /// The poster's offline notice, typed after the rows (board #263: on a road that answers first, nothing is typed
-    /// before the answer).
-    pub(super) fn notice(&mut self, session: &str, to: &str, line: String) {
-        self.steps.push(Step::Notice { session: session.to_string(), to: to.to_string(), line });
+    /// A notice for `to`, typed after the rows (board #263): owed only when `to` has a live managed pane now, bound
+    /// to that window and its home (ruling 276-2); true when it is owed.
+    pub(super) fn notice(&mut self, session: &str, to: &str, line: String) -> bool {
+        let Some((window, _)) = crate::projects::chat_line_target(session, to) else { return false };
+        let Ok(home) = crate::projects::delivery::bind_lifetime(session, &window, None) else { return false };
+        self.steps.push(Step::Notice { session: session.to_string(), window, home, line });
+        true
     }
 
     /// Type every step now, in order. A test row that reads the panes after a post calls this, the function the
@@ -409,9 +421,10 @@ fn type_steps(steps: &[Step], done: &std::cell::Cell<usize>) {
         }
         match step {
             Step::Rows { session, window, target } => crate::projects::delivery::deliver_recorded(session, window, target),
-            Step::Notice { session, to, line } => {
-                crate::projects::deliver_chat_line(session, to, line);
+            Step::Notice { session, window, home, line } => {
+                crate::projects::deliver_chat_line_bound(session, window, home.as_deref(), line);
             }
+            Step::Flush { session } => crate::projects::delivery::flush_idle(session),
         }
         done.set(done.get() + 1);
     }
@@ -464,4 +477,29 @@ fn owe(mut typing: Typing) {
     if let Some(steps) = left {
         Typing::of(steps).run();
     }
+}
+
+/// Board #276 (ruling 276-1): no answer waits for a delivery. A notice the product decides to type into `to`'s pane
+/// is owed to the request's list, typed after the answer (outside a request, at once), bound to the pane found now
+/// (`Typing::notice`); true when it is owed, which `--notify`'s `attempted` reports. A notice is not a row: a stop or a
+/// panic between the answer and its step loses it unreported (named limit (a)).
+pub(super) fn owe_notice(session: &str, to: &str, line: &str) -> bool {
+    let mut typing = Typing::default();
+    let owed = typing.notice(session, to, line.to_string());
+    owe(typing);
+    owed
+}
+
+/// The live page's read (board #276): the sweep runs in the read (its room lines and warns are on the page), and its
+/// notices to the senders are owed; the flush of the held windows is owed when the session holds any at the read
+/// (ruling 276-1 (2)): a read with nothing held owes nothing.
+pub(super) fn owe_live_read(session: &str) {
+    let mut typing = Typing::default();
+    for (to, line) in crate::projects::delivery::sweep_unconfirmed(session).1 {
+        let _ = typing.notice(session, &to, line);
+    }
+    if !crate::projects::telemetry::held_windows(session).is_empty() {
+        typing.steps.push(Step::Flush { session: session.to_string() });
+    }
+    owe(typing);
 }

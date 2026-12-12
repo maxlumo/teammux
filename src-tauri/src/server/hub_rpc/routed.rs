@@ -172,7 +172,7 @@ pub(super) fn offline_report(
         );
     }
     let notice = crate::projects::delivery::offline_notice(&offline, &stamp_now());
-    typing.notice(session, from, notice);
+    let _ = typing.notice(session, from, notice);
     offline.into_iter().map(|(name, why)| (name.to_string(), why)).collect()
 }
 

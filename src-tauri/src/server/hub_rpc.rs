@@ -599,7 +599,7 @@ fn dispatch_hub(req: &Request, notifications: Option<&crate::agent_notifications
                     managed: &|name| crate::projects::is_managed_in(ws.as_deref(), name),
                     store: &|session, id, author, body| crate::projects::board_note_as(session, id, author, body, agreement),
                     post: &|from, line| post_and_deliver_found(session, &room, from, line, false),
-                    notice: &|target, line| crate::projects::deliver_chat_line_found(session, target, line).is_some(),
+                    notice: &|target, line| posted::owe_notice(session, target, line),
                 });
             }
             let n = crate::projects::board_note_as(session, issue_id, author, body, agreement).map_err(RpcError::InvalidParams)?;
@@ -615,7 +615,7 @@ fn dispatch_hub(req: &Request, notifications: Option<&crate::agent_notifications
                 if let Some((targets, notice)) = board_note_notice(&issue, author, body, n) {
                     let line = format!("[tmm chat {}] {author}: {notice}", stamp_now());
                     for target in &targets {
-                        deliver_chat_line(session, target, &line);
+                        posted::owe_notice(session, target, &line);
                     }
                 }
             }
@@ -666,12 +666,11 @@ fn dispatch_hub(req: &Request, notifications: Option<&crate::agent_notifications
             // Only on the LIVE page: a walk back through history must not make
             // the app warn about deliveries again.
             if before.is_none() {
-                // Board #437: the same report step the capture tick runs.
-                crate::projects::delivery::report_unconfirmed(session);
-                // The third flush trigger (board #257): held lines for an
-                // agent that is idle now — a stop that raced the hold, or
-                // lines a restart left held — are typed here.
-                crate::projects::delivery::flush_idle(session);
+                // Board #437: the capture tick's sweep, its notices to the
+                // senders owed; and the third flush trigger (board #257),
+                // held lines for an agent idle now, owed when the session
+                // holds any: typed after the answer (board #276).
+                posted::owe_live_read(session);
             }
             let (events, has_more) = telemetry::events_page(session, since_ts, before, limit);
             // The oldest row of this page IS the cursor for the next one, handed
@@ -1592,12 +1591,6 @@ pub(super) fn stamp_now() -> String {
     chrono::Local::now().format("%Y-%m-%d %H:%M").to_string()
 }
 
-/// Typing one stamped line into one managed agent's pane lives in
-/// `projects::managed` since board #224 (the spawn path types a kimi brief
-/// through the same door); this is the same function under its old name.
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-pub(super) use crate::projects::deliver_chat_line;
-
 /// How a board save reaches the world beyond the board (board #377): the two
 /// things the hand-off needs from outside, injected so the whole handler can be
 /// driven with a post that fails or a roster that says no — which is the only
@@ -1799,7 +1792,7 @@ fn board_save(session: &str, room: &str, p: &serde_json::Value, hand: &HandOff) 
             );
             let _ = rooms::post(&room, who, &format!("[tmm] board #{saved} {old_status} → {new_status} — {title}"));
             if let Some((reporter, notice)) = board_review_notice(prev, who, new_status, saved, &title) {
-                deliver_chat_line(session, reporter, &format!("[tmm chat {}] {who}: {notice}", stamp_now()));
+                posted::owe_notice(session, reporter, &format!("[tmm chat {}] {who}: {notice}", stamp_now()));
             }
         }
     }
@@ -1835,7 +1828,7 @@ fn board_save(session: &str, room: &str, p: &serde_json::Value, hand: &HandOff) 
                 "[tmm chat {}] {who}: [board #{saved}] {title}: {what}",
                 stamp_now()
             );
-            deliver_chat_line(session, assignee, &line);
+            posted::owe_notice(session, assignee, &line);
         }
     }
     Ok(answer)
@@ -2164,13 +2157,14 @@ fn notify_param(v: &serde_json::Value) -> Result<Vec<String>, String> {
 /// error (the #377 model). The answer carries only what there is evidence for
 /// (review P1-C/P1-D): the frozen `recipients` and the exact `line`, so a
 /// recovery never rebuilds either; the room row's seq/id or why it failed;
-/// `announce.attempted`, the names the delivery path FOUND a live pane for —
-/// never `human`, never an offline name, and never a claim that a line was
-/// typed, since a found pane may still hold it (#257) or refuse it (#250);
-/// the existing `offline` rows; and the reply notice's own targets and
-/// attempts. The announcement replaces that notice for the names it carries;
-/// when the room write FAILED it reached nobody, so the notice runs on its
-/// full unsuppressed set — suppression never swallows a notification.
+/// `announce.attempted`, the names a live pane was FOUND for at the answer and
+/// the line queued (#263, #276: typed after the answer) — never `human`, never
+/// an offline name, never a claim that a line was typed (a busy turn holds it,
+/// #257; a pane may refuse it, #250); the existing `offline` rows; and the
+/// reply notice's own targets and the found ones, its notice queued too. The
+/// announcement replaces that notice for the names it carries; when the room
+/// write FAILED it reached nobody, so the notice runs on its full unsuppressed
+/// set — suppression never swallows a notification.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn board_note_notify(
     session: &str,

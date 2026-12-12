@@ -1,5 +1,6 @@
 //! The notices a team's members are typed when its roster changes at runtime (boards #382, #384), moved verbatim
-//! out of delivery.rs (board #261: a move-only commit, so that file does not grow).
+//! out of delivery.rs (board #261: a move-only commit, so that file does not grow); and the texts of the notices a
+//! sender is typed about an unconfirmed line (boards #437, #41), moved verbatim the same way (board #276).
 use super::NOTICE_SENDER;
 
 /// What a team's CURRENT members are told when an agent JOINS their team at
@@ -105,4 +106,28 @@ pub(crate) fn named(room: &str, ids: &[String], when: impl Fn(&crate::projects::
         }
     }
     Ok(out)
+}
+
+/// The ONE line a sending agent's pane gets for its unconfirmed messages
+/// (board #437), in the stamped RESULT shape that asks nothing of the reply
+/// edge (`address::requesters`, as #347's offline notice). The same facts as
+/// the room line, and no remedy that could do harm: no resend on its own,
+/// and a person is the one who looks at the pane.
+pub fn unconfirmed_notice(items: &[(&str, &str)], stamp: &str) -> String {
+    let what: Vec<String> = items.iter().map(|(to, when)| format!("{when} to @{to}")).collect();
+    let (msgs, they, it) = if items.len() == 1 { ("message", "it may be waiting in its composer", "it") } else { ("messages", "they may be waiting in their composers", "them") };
+    format!(
+        "[tmm chat {stamp}] {NOTICE_SENDER}: [reply] unconfirmed — no confirmation was seen for your {msgs} of {}; {they}, or the confirmation is late. Do not resend {it} because of this alone; if it matters, ask @human to look.",
+        what.join(", "),
+    )
+}
+
+/// The one line an agent sender's pane gets for it (board #41), in the stamped RESULT shape
+/// that asks nothing of the reply edge (#347, #437).
+pub fn may_be_lost_notice(recipient: &str, why: &str, whens: &[String], stamp: &str) -> String {
+    let (msgs, it) = if whens.len() == 1 { ("message", "it") } else { ("messages", "them") };
+    format!(
+        "[tmm chat {stamp}] {NOTICE_SENDER}: [reply] unconfirmed — your {msgs} of {} to @{recipient} may be lost: @{recipient} was {why} mid-turn, and nothing can confirm {it} reached it, so {it} was not typed again. Resend {it} if it still matters.",
+        whens.join(", "),
+    )
 }

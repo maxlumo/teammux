@@ -139,8 +139,8 @@ fn a_recorded_answer_says_recorded_and_attempted_and_exits_zero_in_both_formats(
     let text = f.run(NOTE);
     assert_eq!(text.code, 0, "{} {}", text.out, text.err);
     assert!(text.out.contains("room line recorded for @dev, @human, @qa (seq 41)"), "{}", text.out);
-    assert!(text.out.contains("delivery attempted: @dev"), "{}", text.out);
-    assert!(text.out.contains("the issue's own notice: attempted for @lead"), "{}", text.out);
+    assert!(text.out.contains("queued for: @dev"), "{}", text.out);
+    assert!(text.out.contains("the issue's own notice: queued for @lead"), "{}", text.out);
     assert!(text.err.contains("@qa is not online (stopped)"), "{}", text.err);
     for word in ["notified", "delivered", "announced to"] {
         assert!(!text.out.contains(word), "{word}: {}", text.out);
@@ -154,7 +154,7 @@ fn a_recorded_answer_says_recorded_and_attempted_and_exits_zero_in_both_formats(
     none["offline"] = serde_json::json!([{ "name": "dev", "why": "unchecked" }]);
     let quiet = fake(Act::Answer(none), CAPS).run(NOTE);
     assert_eq!(quiet.code, 0, "{}", quiet.err);
-    assert!(quiet.out.contains("delivery attempted: none (see the offline notes)"), "{}", quiet.out);
+    assert!(quiet.out.contains("queued for: none (see the offline notes)"), "{}", quiet.out);
     assert!(!quiet.out.contains("no live pane"), "{}", quiet.out);
 
     let args = with_json(NOTE);
@@ -175,7 +175,7 @@ fn a_room_failure_exits_nonzero_in_both_formats_and_hands_over_the_servers_line(
     assert!(!text.out.contains('✓'), "no success line: {}", text.out);
     assert!(text.err.contains("the note IS stored on #12"), "{}", text.err);
     assert!(text.err.contains("database is locked"), "{}", text.err);
-    assert!(text.err.contains("attempted for @dev and is not confirmed"), "{}", text.err);
+    assert!(text.err.contains("queued for @dev and is not confirmed"), "{}", text.err);
     // The server's exact line, as text on its own line, and no command to
     // paste (the restraint cut): the shell that would run one may hold
     // another gateway, root or token.

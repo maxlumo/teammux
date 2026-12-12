@@ -97,7 +97,9 @@ fn the_count_reads_calls_and_not_longer_names() {
 /// Board #271, ruling 271-3 (1): WHO IS TOLD is decided once, by `delivery/notices.rs`'s `told`. The three readers
 /// that type a notice into a message's sender (the sweep, #219's retire, a kill's in-flight take) live in these
 /// files; each read of a message's `.sender` and each call of `told` is counted per file and named in the table, so
-/// a reader that builds a notice from a sender without `told` is a diff.
+/// a reader that builds a notice from a sender without `told` is a diff. The sweep's notices are decided in delivery.rs
+/// (`sweep_unconfirmed`'s pairs) and typed from two places since board #276: at once by `report_unconfirmed` (the
+/// capture tick) and owed by `posted::owe_live_read` (the live read), which reads no sender itself.
 const NOTICE_TABLE: &[(&str, &str, usize, &str)] = &[
     ("projects/delivery.rs", ".sender", 6, "senders_to_tell's ReportItem (4: items already decided by told); unconfirmed_report's room line: the steered-behind names and the anchor's name (2)"),
     ("projects/delivery.rs", "told(", 1, "unconfirmed_report: the anchor's and the steered-behind messages' notice items"),

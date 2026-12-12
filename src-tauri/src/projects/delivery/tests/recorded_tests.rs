@@ -209,3 +209,20 @@ fn a_posts_row_for_a_strict_cli_is_decided_as_main_decides_a_new_line() {
     }
     assert_eq!(cases, 4, "every strict case ran");
 }
+
+/// Board #276 (the item carried from #263): `deliver_recorded` on a window with nothing held returns before it reads
+/// the mode (two tmux calls) or takes the turn-fact lock; with a row held it reads the mode once. Counted at the
+/// injected reader, not timed.
+#[test]
+fn a_window_with_nothing_held_reads_no_mode() {
+    let mut scratch = crate::tmux::Scratch::new("rec-empty");
+    let s = scratch.session("empty");
+    fake();
+    agent_with_recipe(&scratch, &s, "dev", "claude", "");
+    let reads = std::cell::Cell::new(0);
+    deliver_recorded_with(&s, "dev", "t", || { reads.set(reads.get() + 1); None });
+    assert_eq!(reads.get(), 0, "nothing held: no mode read");
+    telemetry::record_held(&s, "dev", NEW, 0, "m-new").unwrap();
+    deliver_recorded_with(&s, "dev", "t", || { reads.set(reads.get() + 1); None });
+    assert_eq!(reads.get(), 1, "a row held: the mode read once");
+}

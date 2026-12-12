@@ -125,6 +125,10 @@ for the deliveries queue:
   answer's typing by the function the tail runs (`Response::typed`, `Typing::run`); a list dropped with steps unrun
   fails by name (`board #263: a request's typing was dropped unrun`) unless its row said `leave_held` (`Response::left_held`),
   and never while the thread is already panicking. So no row passes on a line typed late by a later trigger.
+- **No answer waits for a delivery** (board #276, ruling 276-1): the live page's read owes its flush and its sweep's
+  notices to the same list, and the board's own notices (a note's, the review's, a change's, `--notify`'s) are owed
+  likewise; a request whose own act is a write (a `/command`, an interrupt, keys) still answers with it. The rule,
+  its figures and its limits: concurrent-ws-rpc.md § No answer waits for a delivery.
 
 ### Lines sent faster than the typing arrive as one prompt per batch the delivery releases (board #278, 2026-12-12)
 

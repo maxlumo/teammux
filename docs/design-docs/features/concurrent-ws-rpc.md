@@ -195,7 +195,7 @@ only after the typing: its row comes from the transaction, `offline` from the re
   A list whose typing never ran (a panic, a gateway stopped in between) waits for the next flush: the recipient's
   turn end, a later line to it, an open Hub's 5 s `hub_activity` read, a restart; there is no clock. A held row is
   typed by whichever typist reaches its window first, in row order (the window lock). The live page's own read
-  (`hub_activity`'s `flush_idle`) and the board's notices still type inside their request: not this rule's.
+  and the board's notices typed inside their request until #276 (below).
 - **Pinned by** `server/hub_rpc/answer_tests.rs` (in-process, private tmux: post A, post B, B's list run first then
   A's: A then B on every pane, once; a duplicate owes nothing; a plain command after an unrun post follows its line;
   the answer serialises as one without a list, two runs type once; the tail types with the socket's receiver gone; a
@@ -203,6 +203,68 @@ only after the typing: its row comes from the transaction, `offline` from the re
   the tail's order, counted over production source) and `answer_rig_tests.rs` (ignored, a real gateway: fewer than n
   typed at the answer for n = 12 and 24, each typed once after, a socket closed at once, `tmm send` to 24; times and
   load printed, never asserted). Red on main: the rig read 12 of 12 typed at the answer.
+
+## No answer waits for a delivery (board #276, 2026-12-12)
+
+THE RULE (ruling 276-1): NO RPC ANSWER WAITS FOR A DELIVERY, a line the product decides to type into someone's pane
+on behalf of a message, a notice or a held row. A request whose own act IS a write into the pane it names (a
+`/command`, an interrupt, terminal keys, a spawn's launch line) answers with that write, as before.
+
+MEASURED on main 09dc9110 (#276 note 3; in-process and on a real gateway of the tree, isolated runner, 24 fake
+agents): the live page's read (`hub_activity`) typed every held window before it answered, about 247 ms a window
+(24 windows: 5.9 s idle, 7.8 s under load, against the app's 6 s timer; on a real gateway straight after a post to
+24: 3.7 s); a board note's notice to assignee and reporter about 510 ms, the review and the change notice about
+250 ms each, `--notify`'s notice 519 ms, the read's notice to an unconfirmed line's sender 281 ms.
+
+- **One carrier, #263's list; six call sites join it.** `hub_activity`: its flush (a `Step::Flush`, the same
+  `delivery::flush_idle`, after the answer) and its sweep's notices to senders (`posted::owe_live_read`); the board:
+  a note's notice, the review notice, the change notice, and `--notify`'s notice (`posted::owe_notice`), each
+  a `Step::Notice`. Outside a request (a row calling a road itself) they type at once.
+- **The net stays.** Every live read with something held owes the flush; a read with nothing held owes nothing and
+  starts no typing (`telemetry::held_windows`, the query `flush_idle` starts with). A lost flush (a panic, a stop)
+  is owed again by the next read.
+- **Who is told stays decided in delivery** (ruling 271-3): `delivery::sweep_unconfirmed` sweeps and RETURNS the
+  (sender, notice) pairs; the capture tick's `report_unconfirmed` types them at once, the read owes them.
+- **The other way a notice is typed after its request already exists** and is not this list: the stop's "may be
+  lost" notice (`delivery.rs`) and the retire's notice (`delivery/undelivered.rs`) each run on a detached thread of
+  their own, because their caller holds a window lock; a spawn's typed brief runs from the ready watcher.
+- **A notice is owed to the AGENT found at its answer, never to a name** (ruling 276-2; validator-2 measured on
+  8244dfb6 a same-name replacement, even on the same window and pane index, receiving the old notice). The step
+  carries the physical window and the managed home's id read at the answer (its lifetime, #116) and types through
+  the bound door (`managed::deliver_chat_line_bound` -> `delivery::deliver_for`), which types only into a pane of
+  that lifetime and refuses another at the write with the feed's usual `undelivered (the agent it was meant for was
+  removed or replaced)` row. A pane gone gets nothing. No notice is owed when the lookup finds no live managed pane
+  or the home's id cannot be read. #263's offline notice to the poster takes the same step. The names the line
+  shows are made at the typing, as before.
+- **`--notify`'s answer** says what was DONE at the answer: `attempted` names the targets whose live managed pane was
+  found and the line queued for (tmm-cli.md § The answer reports stages).
+- **Measured after** (the same probes on this ticket's code): the read answered in 0 to 1 ms in-process with 1 to 24
+  held windows, each typed once after; the board's notices 0 to 1 ms; `--notify` 35 ms; the read with a sender's
+  notice 16 ms; on the real gateway the read sent straight after a post to 24 answered in 1 ms with 0 of 24 typed
+  (`[r276]`), every pane typed once. `deliver_recorded` with nothing held: 51 us a call (6,003 us on main: it read
+  the mode, two tmux calls, before testing for rows).
+- **Named limits.** (a) A notice step is not a row: a gateway stop or a panic between the answer and the step loses
+  that notice with no report (the board's thread, the room line and the feed still hold the fact); a notice refused
+  because its agent was replaced is in the feed (above). (b) Order across
+  requests: a notice is typed after its answer, so a line sent right after a board note can be typed before the
+  note's notice; the room's order is untouched, and the notices arrive as before in content and recipients, not in
+  their place among other lines. (c) The read still waits for the turn-fact lock while another typist holds it over
+  its keys (`telemetry::delivery_decision`, held across a delivery's write since #45): measured on the real gateway
+  with the read sent during a post's 24-window tail, `owe_live_read` took about 165 ms, one window's typing, in 4 of 4
+  rounds (measured). By source the sweep takes that lock ONCE per read, outside its loop
+  (`telemetry::sweep_deliveries`), and only when a row is pending; the lock is a plain mutex with no promised order
+  and the tail takes it again for each next window, so a longer wait is not excluded by the code.
+- **Pinned by** `server/hub_rpc/owed_tests.rs` (private tmux, posted_tests' fake agents: each site answers with
+  nothing typed and types once after; a read with nothing held, or a page back in history, owes nothing; the tick
+  types the sweep's notice at once and the read owes it; `--notify` names what it found; a panic in a notice step
+  names the flush it did not reach, and the next read types the row once; a board notice and the sweep's notice
+  owed to an agent replaced on the same target before the step: the successor's own line first, then nothing of the
+  old notice and the feed's refused row, the unchanged recipient once), `delivery/tests/recorded_tests.rs` (`a
+  window with nothing held reads no mode`: the mode reader counted, not timed) and `answer_rig_tests.rs` (ignored, a
+  real gateway: the read after a post to 24 answers with fewer than 24 typed, and every pane shows the line exactly
+  once, the two typists sharing each window's lock). Red on 4ba43194 (main before this ticket's change, with these
+  rows): 6 of the 7 new rows fail (the nothing-held row holds on main, where a read owes nothing); the two
+  replacement rows fail on 8244dfb6 (the successor got the old notice), with their same-target precondition holding.
 
 ## Lessons Learned
 - AES-GCM nonce reuse is immediate data loss. Every variant of "share a

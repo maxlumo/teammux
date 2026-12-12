@@ -4,7 +4,8 @@
 //! queue-mode codex agents, the project adopted over the gateway's own socket. ORDER is asserted, never a time: at the
 //! answer fewer than n recipients are typed (n = 12 and 24; on main it was n of n, note 4); each recipient typed once
 //! after; the same with the socket closed right after the request, and through the real `tmm send` to 24. The times and
-//! the load are PRINTED (1, 6, 12 and 24 recipients; with `RIG_263_BURN=<n>` again under n busy processes).
+//! the load are PRINTED (1, 6, 12 and 24 recipients; with `RIG_263_BURN=<n>` again under n busy processes). Board
+//! #276 adds the live read sent straight after a post to 24: answered before the typing, every pane typed once.
 //!
 //! It runs a gateway binary, so it is ignored in the ordinary suite. Build this tree's binaries first, then run it:
 //! `cd src-tauri && cargo build --offline --no-default-features --bin server --bin tmm`, then
@@ -211,6 +212,22 @@ fn a_real_gateway_answers_a_post_before_its_typing() {
     assert!(at_exit < 24, "tmm send returned before the typing: {at_exit} of 24 typed at its exit");
     typed_once(24, &m);
 
+    // Board #276: the live read sent at once after a post to 24, on a second socket: its answer no longer waits for
+    // the typing, and the two typists (the post's tail and the read's owed flush) take each window's lock in turn, so
+    // every pane shows the line exactly once; that all 24 are typed at all is the positive control (`typed_once`).
+    let reading = |client: &mut Client, other: &mut Client, label: &str| {
+        let m = fresh();
+        let (r, post) = client.call("hub_post", serde_json::json!({"session": session, "from": "human", "body": format!("{}{m}", to(24))}));
+        assert!(r.get("error").is_none(), "{r}");
+        let (a, read) = other.call("hub_activity", serde_json::json!({"session": session}));
+        assert!(a.get("error").is_none(), "{a}");
+        let at_read = names.iter().filter(|a| submits(a, &m) > 0).count();
+        eprintln!("[r276] {label} post n=24 answer_ms={} then hub_activity answer_ms={} typed_at_read_answer={at_read}/24 load={}", post.as_millis(), read.as_millis(), load());
+        assert!(at_read < 24, "{label}: the read answered before the typing: {at_read} of 24 typed at it");
+        typed_once(24, &m);
+    };
+    reading(&mut client, &mut Client::connect(port), "idle");
+
     // The same rounds under load, printed only (`RIG_263_BURN=<n>` busy processes; a `TMM_` name would not cross `test-rust.mjs`).
     let burn: usize = std::env::var("RIG_263_BURN").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
     if burn > 0 {
@@ -219,6 +236,7 @@ fn a_real_gateway_answers_a_post_before_its_typing() {
         crate::test_wait::until_saying("the load rises", Duration::from_secs(120), busy, load);
         // A fresh socket: the first one went unread while the load rose, and the gateway's keepalive closed it.
         round(&mut Client::connect(port), "loaded");
+        reading(&mut Client::connect(port), &mut Client::connect(port), "loaded");
     }
     let _ = gw.kill();
     let _ = gw.wait();
