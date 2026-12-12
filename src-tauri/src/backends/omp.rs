@@ -239,6 +239,10 @@ use super::shared;
 /// types every `@` as `＠` (`delivery::typed_form`), as for kiro (#436).
 pub(crate) const AT_OPENS_FILE_PICKER: bool = true;
 
+/// The context field typed in a line came back from omp's prompt hook byte for byte (board #258, live check
+/// `ctx-echo` on omp 18.15.0, 2026-12-11 21:44: mid-line and at the start of a second line). True of that version.
+pub(crate) const ECHOES_CONTEXT_FIELD: bool = true;
+
 /// omp (oh-my-pi) 18.x. The whole agent state — auth store (`agent.db`),
 /// `config.yml`, `mcp.json`, sessions, extensions — lives in ONE directory
 /// that `PI_CODING_AGENT_DIR` relocates (its settings docs: "the global

@@ -244,7 +244,7 @@ export function liveRunArgs({ image, env, need = [], check, stage = [], turns = 
 }
 
 /** What each check needs to run its turns (the in-container script skips a turn without them). */
-const NEED = { 'kiro-v3': ['KIRO_API_KEY'], 'kiro-help': [], smoke: [], 'codex-models': [], 'codex-provider': [], 'codex-start': [], 'write-guard': [], pi: [], 'pi-tools': [], asks: [], 'pi-paste': [], 'pi-start': [], 'dsh-tools': [], 'omp-tools': [], 'omp-resume': ['UST_API_KEY'], 'restore-evidence': ['UST_API_KEY'], 'restore-pi': ['UST_API_KEY'], 'codex-limit': [], 'codex-picker': [], page: [] };
+const NEED = { 'kiro-v3': ['KIRO_API_KEY'], 'kiro-help': [], smoke: [], 'codex-models': [], 'codex-provider': [], 'codex-start': [], 'write-guard': [], 'ctx-echo': [], pi: [], 'pi-tools': [], asks: [], 'pi-paste': [], 'pi-start': [], 'dsh-tools': [], 'omp-tools': [], 'omp-resume': ['UST_API_KEY'], 'restore-evidence': ['UST_API_KEY'], 'restore-pi': ['UST_API_KEY'], 'codex-limit': [], 'codex-picker': [], page: [] };
 
 async function main(args) {
   const { spawnSync } = await import('node:child_process');

@@ -281,6 +281,8 @@ pub(in crate::server) fn fire_wake(id: i64) {
 /// when the answer waited for it; a row the decision keeps (a busy queue-mode CLI) stays held behind the command.
 pub(super) fn command_after_rows(session: &str, window: &str, target: &str, text: &str) -> Result<(), String> {
     crate::projects::delivery::deliver_recorded(session, window, target);
+    // A typed `/command` may compact, clear or change the model (board #258): the window's context figure is forgotten.
+    crate::projects::vitals::forget_context(session, window);
     crate::projects::delivery::send_into(session, window, target, text)
 }
 

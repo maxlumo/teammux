@@ -223,7 +223,9 @@ pub fn rerender_all() -> Vec<Unapplied> {
             match outcome {
                 Outcome::Failed(error) => unapplied.push(Unapplied { project: project.path.clone(), window, kind: "failed", lineage, error }),
                 Outcome::Unknown(error) => unapplied.push(Unapplied { project: project.path.clone(), window, kind: "unknown", lineage, error }),
-                Outcome::Applied | Outcome::AlreadyCurrent | Outcome::NotApplicable => {}
+                // A model written into a running home (board #258): the same tokens are another share of another window.
+                Outcome::Applied => super::vitals::forget_context(&project.session, &window),
+                Outcome::AlreadyCurrent | Outcome::NotApplicable => {}
             }
         }
     }
@@ -487,6 +489,24 @@ mod tests {
         command(&ws, "solo", "/model", "deepseek-v4-pro").unwrap();
         assert_eq!(model_of(&ws.patch("solo")), "deepseek-v4-pro");
         assert!(command(&ws, "fork", "/model", "x").err().unwrap().contains("belongs to team 'team/path'"));
+        super::super::registry_delete(a).ok();
+    }
+
+    /// Board #258 (ruling 258-2 (5)): a model written into a running home forgets that window's context figure, so
+    /// the next delivery carries none until its footer is read again (the same tokens are another share of another
+    /// window). Its control: the figure is there before.
+    #[test]
+    fn a_model_written_into_a_running_home_forgets_its_context_figure() {
+        let ws = Ws::new("ctx258");
+        let a = "dl-ctx258";
+        ws.def(a, "deepseek-flash", "");
+        ws.window("w", "dsh", a, "");
+        let session = super::super::with_store(|s| s.list_projects(true)).unwrap().into_iter().find(|p| p.path == ws.path).unwrap().session;
+        let footer = "[dsh] \u{b7} deepseek-flash \u{b7} ctx 23500/100000\n";
+        assert_eq!(crate::projects::vitals::sniff_remembered(&session, "w", footer, "w", "dsh").context_pct, Some(24));
+        assert_eq!(crate::projects::vitals::context_reading(&session, "w"), Some(24), "the control");
+        command(&ws, "w", "/model", "deepseek-v4-pro").unwrap();
+        assert_eq!(crate::projects::vitals::context_reading(&session, "w"), None);
         super::super::registry_delete(a).ok();
     }
 

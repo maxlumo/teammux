@@ -750,6 +750,10 @@ pub(crate) fn codex_hooks(notify: &str) -> Value {
 /// submitted unchanged. So a delivery types every `@` as `＠`, as for kiro.
 pub(crate) const AT_OPENS_FILE_PICKER: bool = true;
 
+/// The context field typed in a line came back from codex-cli's prompt hook byte for byte (board #258, live check
+/// `ctx-echo` on codex-cli 0.166.0, 2026-12-11 21:39: mid-line and at the start of a second line). True of that version.
+pub(crate) const ECHOES_CONTEXT_FIELD: bool = true;
+
 /// A managed codex compacts its conversation once a request's input reaches
 /// this many tokens (board #66 item 2): `model_auto_compact_token_limit` in
 /// the managed profile (`shared::codex_profile`), so a long chat compacts

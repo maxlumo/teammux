@@ -575,6 +575,16 @@ mod tests {
         assert_eq!(pane_targets(&edge).collect::<Vec<_>>(), vec!["lead"], "recorded to the human, typed only to lead");
     }
 
+    /// Board #258 (R1): a line carrying the context field after its stamp reads the same requesters as without it,
+    /// on the first line and on a later line of a combined prompt; a `[reply]` with the field is still a result.
+    #[test]
+    fn the_context_field_after_a_stamp_changes_no_requester() {
+        let v = |s: &[&str]| s.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert_eq!(requesters("[tmm chat 2026-12-11 21:12 ctx 47%] lead: @dev go"), v(&["lead"]));
+        assert_eq!(requesters("[tmm chat 12:00 ctx 9%] human: @dev a\n\n[tmm chat 12:01] lead: @dev b"), v(&["human", "lead"]));
+        assert!(requesters("[tmm chat 2026-12-11 21:12 ctx 47%] lead: [reply] done").is_empty());
+    }
+
     /// Board #279 (orchestrator 13:24): the producer's parts in, the typed
     /// text and its display out. Typed: context first, the line last; shown:
     /// the line first, then its context — the same bytes, split where the

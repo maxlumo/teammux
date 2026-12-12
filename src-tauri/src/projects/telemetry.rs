@@ -1137,6 +1137,9 @@ mod gone;
 mod hold;
 #[path = "telemetry/in_flight.rs"]
 mod in_flight;
+#[path = "telemetry/canon.rs"]
+mod canon;
+use canon::{canon_with_origin, strip_ws};
 pub use hold::*;
 pub use gone::retain_windows;
 pub(crate) use gone::forget_kept_dead;
@@ -1991,7 +1994,12 @@ pub fn record_prompt_outcome(session: &str, window: &str, prompt: &str, cli_own:
     // the order typed, so this prompt is that one's echo or none of theirs.
     let (chat, commands): (Vec<_>, Vec<_>) = rows.into_iter().partition(|r| r.command.is_none());
     let next_command = commands.iter().find(|r| r.command == Some(super::store::CommandLife::Idle));
-    let mut settled = settled_by(&chat, prompt);
+    // The door's field is looked for only in a window whose backend is typed it (board #258, ruling 258-3 (v)).
+    // Read under the turn-fact lock, as the rows it serves are: only when a pending row has a stamp at its ask_at
+    // (258-4 (5)); an unreadable recipe answers no, the loud side (that row is reported if its echo had the field).
+    let stamped = chat.iter().any(|r| super::delivery::context_field::stamp_close(&r.line, r.ask_at).is_some());
+    let fielded = stamped && super::delivery::recipe_backend(session, window).is_some_and(|b| b.echoes_context_field());
+    let mut settled = settled_by(&chat, prompt, fielded);
     // One prompt is ONE submission: a chat line of ours OR a command, never
     // both. A delivered line whose text merely contains a command's short
     // echo ("please do goal a") is that line's receipt, and the command is
@@ -2239,7 +2247,7 @@ struct Settled<'a> {
 /// successive occurrences and spans never overlap. It is mapped from the
 /// whitespace-free form back to the echo's own bytes, whitespace included.
 /// The receipt itself is unchanged: occurrences are counted as before.
-fn settled_by<'a>(rows: &'a [super::store::DeliveryRow], prompt: &str) -> Vec<Settled<'a>> {
+fn settled_by<'a>(rows: &'a [super::store::DeliveryRow], prompt: &str, fielded: bool) -> Vec<Settled<'a>> {
     let (canon_prompt, origin) = canon_with_origin(prompt);
     let to_echo = |c: std::ops::Range<usize>| origin[c.start].0..origin[c.end - 1].1;
     let mut spent: HashMap<String, usize> = HashMap::new();
@@ -2247,18 +2255,19 @@ fn settled_by<'a>(rows: &'a [super::store::DeliveryRow], prompt: &str) -> Vec<Se
     let mut reverse_spent = false;
     let mut out = Vec::new();
     for row in rows {
-        let canon_line = strip_ws(&row.line);
+        let form = canon::row_form(&row.line, row.ask_at, fielded);
+        let canon_line = &form.line;
         if canon_line.is_empty() {
             // An all-whitespace line has no shape to match; settle it as
             // containment always did rather than pin it forever.
             out.push(Settled { row, span: None });
             continue;
         }
-        let hits: Vec<std::ops::Range<usize>> = canon_prompt.match_indices(canon_line.as_str()).map(|(i, m)| i..i + m.len()).collect();
+        let (hits, candidates) = form.hits(&canon_prompt);
         let used = spent.entry(canon_line.clone()).or_insert(0);
         if *used < hits.len() {
             *used += 1;
-            let free = hits.into_iter().find(|h| claimed.iter().all(|c| h.end <= c.start || c.end <= h.start));
+            let free = candidates.into_iter().find(|h| claimed.iter().all(|c| h.end <= c.start || c.end <= h.start));
             claimed.extend(free.clone());
             out.push(Settled { row, span: free.map(to_echo) });
             continue;
@@ -2267,7 +2276,7 @@ fn settled_by<'a>(rows: &'a [super::store::DeliveryRow], prompt: &str) -> Vec<Se
         // line is longer (canon_line strictly longer, containing the whole
         // prompt). One such settle per echo — it is one submission, and the
         // whole echo is its span.
-        if !reverse_spent && canon_line.len() > canon_prompt.len() && canon_line.contains(&canon_prompt) {
+        if !reverse_spent && form.holds_cut(&canon_prompt) {
             reverse_spent = true;
             let whole = (!canon_prompt.is_empty() && claimed.is_empty()).then(|| 0..canon_prompt.len());
             claimed.extend(whole.clone());
@@ -2275,36 +2284,6 @@ fn settled_by<'a>(rows: &'a [super::store::DeliveryRow], prompt: &str) -> Vec<Se
         }
     }
     out
-}
-
-/// `strip_ws(s)`, and for each of its bytes the byte range in `s` of the
-/// character it came from — how a match in the whitespace-free form is
-/// found again in the echo itself.
-fn canon_with_origin(s: &str) -> (String, Vec<(usize, usize)>) {
-    let mut canon = String::with_capacity(s.len());
-    let mut origin = Vec::with_capacity(s.len());
-    for (i, c) in s.char_indices().filter(|(_, c)| !c.is_whitespace()) {
-        let k = canon_char(c);
-        canon.push(k);
-        origin.extend(std::iter::repeat_n((i, i + c.len_utf8()), k.len_utf8()));
-    }
-    (canon, origin)
-}
-
-/// ALL whitespace removed (space, tab, CR, LF). The delivery-receipt
-/// containment match runs on THIS form — see `record_prompt` for why anything
-/// gentler lost multi-line messages: byte-exact lost them to newline→space,
-/// squash-to-one-space lost them to newline→NOTHING (tmux dropped the byte).
-fn strip_ws(s: &str) -> String {
-    s.chars().filter(|c| !c.is_whitespace()).map(canon_char).collect()
-}
-
-/// `＠` reads as `@` in the receipt's form (board #436): a kiro delivery is
-/// TYPED with every `@` as `＠` (`delivery::typed_form`, so the CLI's file
-/// picker never opens) while its row keeps the line as sent, and the echo
-/// must still settle that row. The one place the two spellings meet.
-fn canon_char(c: char) -> char {
-    if c == '＠' { '@' } else { c }
 }
 
 /// Is a typed line overdue for its echo? Pure, so the rule is testable.
@@ -3044,6 +3023,9 @@ pub(crate) fn fix_activity_clock_at_next_second() -> FixedActivityClock {
 #[cfg(test)]
 #[path = "telemetry/turn_fact_tests.rs"]
 mod turn_fact_tests;
+#[cfg(test)]
+#[path = "telemetry/context_field_tests.rs"]
+pub(crate) mod context_field_tests;
 
 #[cfg(test)]
 mod tests {
@@ -3145,7 +3127,7 @@ mod tests {
             record_typed(&s, "w", &typed.text, typed.ask_at, "m1");
             let echo = format!("{before}{echo_of_ours}{after}");
             assert!(record_prompt(&s, "w", &echo), "acked: {i}");
-            let full = stored_prompt(&settled_by(&[row_at(1, &typed.text, typed.ask_at)], &echo), &echo);
+            let full = stored_prompt(&settled_by(&[row_at(1, &typed.text, typed.ask_at)], &echo, false), &echo);
             assert_eq!(full, format!("{before}{shown}{after}"), "in place: {i}");
             assert_eq!(sorted(&full), sorted(&echo), "nothing dropped or duplicated: {i}");
             let cut = stored(&s);
@@ -3156,7 +3138,7 @@ mod tests {
         let two = crate::address::context_first("[tmm chat 10:43] lead: @w two", Some("[ctx two]"));
         let rows = [row_at(1, &typed.text, typed.ask_at), row_at(2, &two.text, two.ask_at), row_at(3, &typed.text, typed.ask_at)];
         let echo = format!("{}\n\n{}\n\n{} tail", typed.text, two.text, typed.text);
-        let hits = settled_by(&rows, &echo);
+        let hits = settled_by(&rows, &echo, false);
         assert_eq!(hits.len(), 3);
         let two_shown = "[tmm chat 10:43] lead: @w two\n\n[ctx two]";
         assert_eq!(stored_prompt(&hits, &echo), format!("{shown}\n\n{two_shown}\n\n{shown} tail"));
@@ -5160,7 +5142,7 @@ mod tests {
     #[test]
     fn settled_by_spends_one_receipt_per_occurrence() {
         let rows = [row(1, "a b", 0), row(2, "a b", 0), row(3, "other", 0), row(4, "a very long line cut short", 0)];
-        let ids = |p: &str| settled_by(&rows, p).into_iter().map(|hit| hit.row.id).collect::<Vec<_>>();
+        let ids = |p: &str| settled_by(&rows, p, false).into_iter().map(|hit| hit.row.id).collect::<Vec<_>>();
         assert_eq!(ids("a\nb"), vec![1], "one occurrence settles the oldest duplicate");
         assert_eq!(ids("a b\na b"), vec![1, 2]);
         assert_eq!(ids("a very long line cut"), vec![4], "a truncated echo settles the longer line");

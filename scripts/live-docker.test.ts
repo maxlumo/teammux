@@ -516,3 +516,25 @@ test('kiro-v3 export: no data field of the grammar can hold 12 characters (rulin
   }
   assert.ok(stepNames(readFileSync(KV3, 'utf8')).every((n) => /^[a-z0-9-]+$/u.test(n)), 'step names are the rig\'s own words');
 });
+
+// Board #258, ruling 258-3 (P2): the ctx-echo report is CLOSED. What it says about a pane is one word of a fixed set,
+// chosen by `pane_class`, and no byte of a pane reaches its output: the classifier is run here on inert text (a
+// credential-shaped fragment among it), and the check's only pane captures either feed `pane_class` or compare two
+// captures with each other.
+test('ctx-echo reports a pane as a word of a closed set and never prints its text (#258)', () => {
+  const sh = readFileSync(new URL('../docker/live/live-check.sh', import.meta.url), 'utf8');
+  const block = sh.slice(sh.indexOf('if [ "$check" = ctx-echo ]; then'), sh.indexOf('if [ "$check" = codex-start ]; then'));
+  const def = block.split('\n').find((l) => /^\s*pane_class\(\) \{/u.test(l));
+  assert.ok(def, 'one classifier');
+  const words = new Set(['no-credential', 'no-echo']);
+  const inert = ['Error: No API key found for ust. INERT-258-A sk-INERTFRAGMENT', 'the model said INERT-258-B', '', 'apiKeyHelper failed INERT-258-C'];
+  for (const text of inert) {
+    const out = spawnSync('bash', ['-c', `${def}\nprintf '%s' "$T" | pane_class`], { env: { PATH: process.env.PATH, T: text }, encoding: 'utf8' });
+    assert.equal(out.status, 0);
+    assert.ok(words.has(out.stdout.trim()), JSON.stringify(out.stdout));
+    assert.ok(!/INERT|sk-/u.test(out.stdout), 'no byte of the pane');
+  }
+  const captures = block.split('\n').filter((l) => l.includes('capture-pane'));
+  assert.ok(captures.length >= 2);
+  for (const l of captures) assert.ok(/\| pane_class/u.test(l) || /settled_screen\(\)/u.test(l), l);
+});

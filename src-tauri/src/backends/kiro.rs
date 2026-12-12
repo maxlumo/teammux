@@ -988,7 +988,7 @@ fn exclude_from_git(workspace: &Path, name: &str) {
 /// So a delivery never types `@` into kiro: `delivery::type_text` types
 /// `address::unaddressed(text)` (every `@` as `＠`), which nothing in the CLI
 /// treats as a trigger. The room, the feed and the delivery rows keep `@`;
-/// the receipt reads `＠` as `@` (`telemetry::canon_char`). A `/command` is
+/// the receipt reads `＠` as `@` (`telemetry::canon::canon_char`). A `/command` is
 /// typed verbatim (`hub_command`), so it does not pass through here.
 pub(crate) const AT_OPENS_FILE_PICKER: bool = true;
 

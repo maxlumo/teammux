@@ -629,6 +629,10 @@ pub(crate) fn command_echo(name: &str, args: &str) -> Option<String> {
 /// completion without a person, measured with #45 on Claude Code 2.1.319 (below).
 pub(crate) const CONTEXT_COMMANDS: &[&str] = &["/compact", "/clear"];
 
+/// The context field typed in a line came back from claude's prompt hook byte for byte (board #258, live check
+/// `ctx-echo` on claude 2.1.319, 2026-12-11 21:41: mid-line and at the start of a second line). True of that version.
+pub(crate) const ECHOES_CONTEXT_FIELD: bool = true;
+
 /// The fact that shows the reset command `name` took effect (board #45),
 /// measured 2026-11-06 on Claude Code 2.1.319 (scratch gateway, a hook spy):
 /// `/clear` fires `SessionStart {source: clear}` ~0.3 s after its Enter, and

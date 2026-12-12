@@ -29,6 +29,7 @@ pub(crate) mod when_idle;
 mod lifetime;
 pub(crate) mod undelivered;
 mod notices;
+pub(crate) mod context_field;
 pub use notices::{join_notice, left_notice, moved_in_notice, moved_notice};
 pub(crate) use undelivered::{retire as retire_undelivered, WINDOW_CLOSED};
 pub use lifetime::{bind_lifetime, forget_removed, Unbound, UNCHECKED};
@@ -103,11 +104,19 @@ fn window_lock(session: &str, window: &str) -> Arc<Mutex<()>> {
 /// session began in; a recipe from before the field reads `queue`, the v25
 /// default. `None` for a window this app did not start.
 fn recipe_mode(session: &str, window: &str) -> Option<(crate::backends::Backend, &'static str)> {
+    #[cfg(test)]
+    RECIPE_READS.with(|n| n.set(n.get() + 1));
     let ws = super::project_for_session(session).ok().flatten()?.path;
     let home = super::agents::home_dir(&ws, window)?;
     let recipe: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(home.join("launch.json")).ok()?).ok()?;
     let backend = crate::backends::Backend::parse(recipe["backend"].as_str()?)?;
     Some((backend, if recipe["input_mode"].as_str() == Some("steer") { "steer" } else { "queue" }))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many launch recipes this thread read (board #258, ruling 258-4 (5): the receipt reads none for a hook with no stamped row).
+    pub(crate) static RECIPE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// The windows being restarted (board #38 round 1, orchestrator's rule): set
@@ -174,6 +183,7 @@ fn read_mark(path: &std::path::Path) -> Option<StartMark> {
 /// with no ready screen retires a mark the window still carries, since no
 /// screen of it will ever clear one (codex→omp left one holding every line).
 pub(crate) fn begin_start(session: &str, window: &str, backend: Option<crate::backends::Backend>) -> Result<Option<String>, String> {
+    super::vitals::forget_context(session, window);
     if backend.and_then(|b| b.startup_confirmation()).is_none() {
         if let Some(path) = mark_path(session, window) {
             let _g = marks_lock().lock().unwrap();
@@ -1283,7 +1293,7 @@ fn deliver_recorded_with(session: &str, window: &str, target: &str, mode: impl F
 /// turn. The event records it, so the report of that row can name the lines that followed it.
 fn type_steered(session: &str, window: &str, target: &str, l: Pending<'_>, behind: i64) -> bool {
     let Pending { line, ask_at, msg_id, home } = l;
-    match type_text(session, window, target, line, home) {
+    match type_text(session, window, target, line, ask_at, home) {
         Err(e) if kept_at_write(&e) => hold_bound(session, window, l),
         Ok(()) => {
             telemetry::record_steered(session, window, &crate::address::shown(line, ask_at), &[msg_id], behind);
@@ -1306,7 +1316,7 @@ fn overdue(held: &[super::store::DeliveryRow]) -> bool {
 /// settle; a refusal is said at once and records nothing (#250).
 fn type_now(session: &str, window: &str, target: &str, l: Pending<'_>) -> bool {
     let Pending { line, ask_at, msg_id, home } = l;
-    match type_text(session, window, target, line, home) {
+    match type_text(session, window, target, line, ask_at, home) {
         Err(e) if kept_at_write(&e) => hold_bound(session, window, l),
         Ok(()) => {
             telemetry::record_typed(session, window, line, ask_at, msg_id);
@@ -1456,7 +1466,7 @@ fn flush_locked(session: &str, window: &str, target: &str, steered: Option<i64>,
     if stop_at_flip() {
         return;
     }
-    match type_text_checked(session, window, target, &text, expect) {
+    match type_text_checked(session, window, target, &text, batch[0].ask_at, expect) {
         Ok(()) => {
             if let Some(behind) = steered {
                 steered_into(session, window, batch, behind);
@@ -1526,13 +1536,13 @@ fn first_prompt(lines: &[&str], max: usize) -> usize {
 }
 
 #[cfg(not(test))]
-fn type_text(session: &str, window: &str, target: &str, text: &str, expect: Option<&str>) -> Result<(), String> {
-    send_into_locked(session, window, target, &typed_form(session, window, text), expect)
+fn type_text(session: &str, window: &str, target: &str, text: &str, ask_at: usize, expect: Option<&str>) -> Result<(), String> {
+    send_into_locked(session, window, target, &typed_form(session, window, text, ask_at), expect)
 }
 /// `type_text`, saying where it failed (board #261: `tmux::WriteFailed`).
 #[cfg(not(test))]
-fn type_text_checked(session: &str, window: &str, target: &str, text: &str, expect: Option<&str>) -> Result<(), WriteFailed> {
-    send_into_checked(session, window, target, &typed_form(session, window, text), expect)
+fn type_text_checked(session: &str, window: &str, target: &str, text: &str, ask_at: usize, expect: Option<&str>) -> Result<(), WriteFailed> {
+    send_into_checked(session, window, target, &typed_form(session, window, text, ask_at), expect)
 }
 
 /// A held `/command`'s keys (board #45): verbatim, as `hub_command` types
@@ -1542,17 +1552,20 @@ fn type_verbatim(session: &str, window: &str, target: &str, text: &str, expect: 
     send_into_locked(session, window, target, text, expect)
 }
 
-/// The text a DELIVERY types into `window`: the line itself, or, for a CLI
-/// whose typed `@` opens a file picker (`Backend::at_opens_picker`, kiro,
-/// board #436), the line with every `@` as `＠` (`address::unaddressed`, the
-/// one neutralizer). Every delivery, held flush and steered line passes
-/// through `type_text`; a verbatim `/command` (`hub_command`) does not. The
-/// stored row keeps `@`; the receipt reads `＠` as `@` (`telemetry`'s canon).
-fn typed_form<'a>(session: &str, window: &str, text: &'a str) -> std::borrow::Cow<'a, str> {
-    if text.contains('@') && recipe_mode(session, window).is_some_and(|(backend, _)| backend.at_opens_picker()) {
-        return std::borrow::Cow::Owned(crate::address::unaddressed(text));
+/// The text a DELIVERY types into `window`: the line with its agent's context field after the stamp at `ask_at`
+/// (board #258: a reading in the vitals cache, for a backend whose echo of it was measured,
+/// `Backend::echoes_context_field`; never a capture here), and, for a CLI whose typed `@` opens a file picker
+/// (`Backend::at_opens_picker`, kiro, board #436), every `@` as `＠` (`address::unaddressed`, the one neutralizer).
+/// Every delivery, held flush and steered line passes through `type_text`; a verbatim `/command` (`hub_command`)
+/// does not. The stored row keeps `@` and no field; the receipt's canon reads both back (`telemetry::canon`).
+fn typed_form<'a>(session: &str, window: &str, text: &'a str, ask_at: usize) -> std::borrow::Cow<'a, str> {
+    let reading = super::vitals::context_reading(session, window);
+    let backend = (reading.is_some() || text.contains('@')).then(|| recipe_mode(session, window).map(|(b, _)| b)).flatten();
+    let text = context_field::with_field(text, ask_at, reading.filter(|_| backend.is_some_and(|b| b.echoes_context_field())));
+    if text.contains('@') && backend.is_some_and(|b| b.at_opens_picker()) {
+        return std::borrow::Cow::Owned(crate::address::unaddressed(&text));
     }
-    std::borrow::Cow::Borrowed(text)
+    text
 }
 
 /// THE send door (board #422 round 3, H2 review P1-D): every input typed
@@ -1731,13 +1744,13 @@ fn type_verbatim(session: &str, window: &str, target: &str, text: &str, expect: 
 }
 
 #[cfg(test)]
-fn type_text(session: &str, window: &str, target: &str, text: &str, expect: Option<&str>) -> Result<(), String> {
-    type_text_checked(session, window, target, text, expect).map_err(WriteFailed::text)
+fn type_text(session: &str, window: &str, target: &str, text: &str, ask_at: usize, expect: Option<&str>) -> Result<(), String> {
+    type_text_checked(session, window, target, text, ask_at, expect).map_err(WriteFailed::text)
 }
 /// The tests' typing seam: `REFUSE` is a refusal before any key, `REFUSE_INVOKED` a write that began and failed.
 #[cfg(test)]
-fn type_text_checked(session: &str, window: &str, target: &str, text: &str, expect: Option<&str>) -> Result<(), WriteFailed> {
-    let text = &typed_form(session, window, text);
+fn type_text_checked(session: &str, window: &str, target: &str, text: &str, ask_at: usize, expect: Option<&str>) -> Result<(), WriteFailed> {
+    let text = &typed_form(session, window, text, ask_at);
     let faked = TYPED.with(|t| t.borrow().is_some());
     if !faked {
         return send_into_checked(session, window, target, text, expect);
@@ -2962,40 +2975,8 @@ mod tests {
     mod recorded_tests;
     #[path = "held_warning_tests.rs"]
     mod held_warning_tests;
-
-    /// Board #57 (token-porta's reviewer, 2026-11-07 01:57: "'reviewer' was not
-    /// restarted: … activity 41764 does not decode: EOF while parsing a value"):
-    /// a steered row with no delivery refs is stored with deliveries '' (the
-    /// writer's "no refs"), and the in-flight read on a kill (#41) parsed it as
-    /// JSON and refused the restart. Empty means no refs: the restart proceeds.
-    /// Malformed non-empty JSON still refuses.
-    #[test]
-    fn a_turn_with_a_steered_row_of_no_refs_is_restarted_and_a_malformed_one_still_refuses() {
-        let s = setup("empty-refs");
-        telemetry::PERSIST_IN_TEST.with(|p| p.set(true));
-        record_prompt(&s, "dev", "[tmm chat 2026-11-07 01:50] lead: @dev a task");
-        telemetry::record_steered(&s, "dev", "a line with no message of ours", &[""], 0);
-        let stored: String = crate::projects::with_store(|st| st.conn_for_test().query_row(
-            "SELECT deliveries FROM activity WHERE session = ?1 AND kind = 'steered'", rusqlite::params![s], |r| r.get(0)).map_err(|e| e.to_string())).unwrap();
-        assert_eq!(stored, "", "the writer stores no refs as ''");
-        replace_cli(&s, "dev", None, || Ok(())).expect("a turn holding a steered row with no refs is restarted");
-        // A row whose refs are not JSON at all is still a refusal (#41's fail-safe).
-        record_prompt(&s, "dev", "[tmm chat 2026-11-07 01:55] lead: @dev again");
-        telemetry::record_steered(&s, "dev", "another line", &["m9"], 0);
-        crate::projects::with_store(|st| st.conn_for_test().execute(
-            "UPDATE activity SET deliveries = '{not json' WHERE id = (SELECT MAX(id) FROM activity WHERE session = ?1 AND kind = 'steered')",
-            rusqlite::params![s]).map(|_| ()).map_err(|e| e.to_string())).unwrap();
-        let err = replace_cli(&s, "dev", None, || Ok(())).expect_err("malformed refs refuse");
-        assert!(err.contains("does not decode"), "{err}");
-        // validator's 03:47 probe: only the writer's exact '' is "no refs". A blank
-        // that is NOT empty (spaces, a newline and a tab, an NBSP) is malformed and
-        // still refuses; no writer stores one (0 such rows in this host's store).
-        for blank in ["   ", "\n\t", "\u{a0}"] {
-            crate::projects::with_store(|st| st.conn_for_test().execute(
-                "UPDATE activity SET deliveries = ?2 WHERE id = (SELECT MAX(id) FROM activity WHERE session = ?1 AND kind = 'steered')",
-                rusqlite::params![s, blank]).map(|_| ()).map_err(|e| e.to_string())).unwrap();
-            let err = replace_cli(&s, "dev", None, || Ok(())).expect_err(&format!("a non-empty blank {blank:?} refuses"));
-            assert!(err.contains("does not decode"), "{blank:?}: {err}");
-        }
-    }
+    #[path = "steered_refs_tests.rs"]
+    mod steered_refs_tests;
+    #[path = "context_field_tests.rs"]
+    mod context_field_tests;
 }

@@ -212,6 +212,7 @@ pub(super) fn release_command(session: &str, window: &str, target: &str, row: &s
         return;
     }
     let receipt = backend.and_then(|b| b.command_echo(name, args)).and_then(|echo| telemetry::record_command_delivery_held(order, session, window, &echo, &row.msg_id));
+    super::super::vitals::forget_context(session, window);
     match type_verbatim(session, window, target, &row.line, expect) {
         Ok(()) => {
             match effect {
@@ -300,6 +301,8 @@ fn command_took_effect(session: &str, window: &str, seen: impl Fn(crate::backend
 /// unknown time on either side (an old-format name, a gateway restarted since
 /// the typing) never counts.
 pub fn command_session_started(session: &str, window: &str, source: Option<&str>, produced: Option<u128>) {
+    // Every SessionStart hook passes here (board #258): a conversation that started again has another context.
+    super::super::vitals::forget_context(session, window);
     let ours = |effect, row: &super::super::store::DeliveryRow| {
         let after = produced.zip(typed_at().lock().unwrap().get(&row.id).copied()).is_some_and(|(p, t)| p > t);
         matches!(effect, crate::backends::CommandEffect::SessionStart(want) if source == Some(want)) && after

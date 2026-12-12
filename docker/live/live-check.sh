@@ -36,6 +36,11 @@
 #                      command to dsh (its /model, /effort, /new are run by the app; codex-picker,
 #                      pi-paste and omp-tools type them for codex, pi and omp); a busy queue line to
 #                      claude, omp or dsh (no queue mode offered; codex-start and pi-paste cover it).
+#   live-check ctx-echo   board #258: codex, claude, pi, omp and dsh are each sent a control line, then the
+#                      context field '[tmm chat <stamp> ctx 47%]' inside a line's body, mid-line and at the start
+#                      of a second line; each CLI's prompt hook must give the typed line back byte for byte. The
+#                      report prints what was typed and what the hook held, JSON-quoted, and each CLI's version.
+#                      Not run here (said, not omitted): kiro (its real CLI needs the owner's key), kimi and grok.
 #   live-check pi      board #71: a managed pi 1.5.0 agent end to end. The rig writes ~/.pi/agent
 #                      in the owner's provider shape (ust anthropic-messages + ust-openai
 #                      openai-responses, apiKey $UST_API_KEY; orchestrator, #71 note 6); nothing of
@@ -108,7 +113,7 @@ set -euo pipefail
 # act on that host's real server. It runs only inside its image, which carries the marker.
 [ -e /etc/teammux-live-rig ] || { echo "live-check: refused: it runs only inside the Docker live rig (no /etc/teammux-live-rig here); run it with pnpm run test:live:docker" >&2; exit 2; }
 check="${1:-smoke}"
-case "$check" in smoke|codex-models|codex-provider|codex-start|write-guard|pi|pi-tools|asks|pi-paste|pi-start|dsh-tools|omp-tools|omp-resume|restore-evidence|restore-pi|codex-limit|codex-picker|page|kiro-v3|kiro-help) ;; *) echo "live-check: unknown check '$check' (known: smoke, codex-models, codex-provider, codex-start, write-guard, pi, pi-tools, asks, pi-paste, pi-start, dsh-tools, omp-tools, omp-resume, restore-evidence, restore-pi, codex-limit, codex-picker, page, kiro-v3, kiro-help)" >&2; exit 2 ;; esac
+case "$check" in smoke|codex-models|codex-provider|codex-start|write-guard|ctx-echo|pi|pi-tools|asks|pi-paste|pi-start|dsh-tools|omp-tools|omp-resume|restore-evidence|restore-pi|codex-limit|codex-picker|page|kiro-v3|kiro-help) ;; *) echo "live-check: unknown check '$check' (known: smoke, codex-models, codex-provider, codex-start, write-guard, ctx-echo, pi, pi-tools, asks, pi-paste, pi-start, dsh-tools, omp-tools, omp-resume, restore-evidence, restore-pi, codex-limit, codex-picker, page, kiro-v3, kiro-help)" >&2; exit 2 ;; esac
 
 cfg="$HOME/.config/teammux"
 mkdir -p "$cfg" /work/live
@@ -229,7 +234,7 @@ fi
 # Each CLI answers for itself at its pinned version (round 1: omp needs its Bun runtime).
 [ "$check" = kiro-v3 ] || for c in claude codex omp bun pi dsh; do printf 'live-check: %s --version: %s\n' "$c" "$($c --version 2>&1 | head -1)"; done
 
-if [ "$check" = dsh-tools ] || [ "$check" = write-guard ]; then
+if [ "$check" = dsh-tools ] || [ "$check" = write-guard ] || [ "$check" = ctx-echo ]; then
   # The stand-in answers the n-th Messages request with step n of the script: a tool_use block per
   # call (two blocks in one message = two calls in one step), then the text done-87. It starts
   # before the gateway, so every pane the gateway's tmux opens inherits the fake key and its URL.
@@ -263,7 +268,7 @@ const srv = createServer((req, res) => {
 srv.listen(0, '127.0.0.1', () => writeFileSync('/work/stand-in.port', String(srv.address().port)));
 JS
   # write-guard (#117) needs only text answers for dsh: no tool steps.
-  steps=""; [ "$check" = write-guard ] && steps=none
+  steps=""; [ "$check" = write-guard ] || [ "$check" = ctx-echo ] && steps=none
   STAND_IN_STEPS=$steps node /work/stand-in.mjs & for _ in $(seq 1 50); do [ -s /work/stand-in.port ] && break; sleep 0.1; done
   export DEEPSEEK_API_KEY=not-a-key DEEPSEEK_BASE_URL="http://127.0.0.1:$(cat /work/stand-in.port)"
   login_export DEEPSEEK_API_KEY DEEPSEEK_BASE_URL
@@ -1198,6 +1203,88 @@ if [ "$check" = write-guard ]; then
   if tmm log --project live --limit 80 | grep -q "\[tmm\] unconfirmed $w"; then bad "codex steer: unconfirmed"; fi
   echo "live-check: write-guard: --- $w's last lines:"; tmux capture-pane -p -t "$(tmux list-panes -a -F '#{pane_id} #{window_name}' | awk -v w=$w '$2==w{print $1; exit}')" | grep -v '^\s*$' | tail -12 | sed 's/^/    |/'
   [ $rc = 0 ] && echo "live-check: write-guard: PASS"
+  exit $rc
+fi
+
+if [ "$check" = ctx-echo ]; then
+  # Board #258 (ruling 258-2 (3)): what each installed real CLI's prompt hook gives back for a typed
+  # line holding the context field '[tmm chat <stamp> ctx 47%]', BEFORE the product types one. The
+  # field rides in the body of an ordinary delivery, once mid-line and once at the start of the
+  # line after a newline (where a combined prompt puts a stamp). A control line without the field
+  # proves the hook was reached; without it the backend is 'not measured'. The report is closed: the
+  # typed lines and the hook's text for THEM (found by their marker), JSON-quoted, and per backend its
+  # version and ONE word of a closed set (measured-unchanged, measured-changed, not-measured:did-not-start,
+  # not-measured:no-credential, not-measured:no-echo); no byte of a pane is printed (ruling 258-3 (P2)).
+  [ -f "$HOME/.codex/config.toml" ] || { echo "live-check: ctx-echo: skipped: ~/.codex/config.toml not staged"; exit 2; }
+  pi_user
+  rc=0
+  ok() { echo "live-check: ctx-echo: $1"; }; bad() { echo "live-check: ctx-echo: FAIL ($1)"; rc=1; }
+  until_ok() { local t=$1 what=$2; shift 2; local end=$((SECONDS + t)); until "$@"; do [ $SECONDS -ge $end ] && { ok "timed out after ${t}s: $what"; return 1; }; sleep 0.5; done; }
+  pending() { node --no-warnings -e 'const {DatabaseSync}=require("node:sqlite");const d=new DatabaseSync(process.argv[1],{readOnly:true});console.log(d.prepare("SELECT count(*) AS n FROM deliveries WHERE win = ?").get(process.argv[2]).n)' "$cfg/state.db" "$1"; }
+  settled() { [ "$(pending "$1")" = 0 ]; }
+  idle() { tmm agent list --project live | grep -q "$1 \[[a-z]*\] idle"; }
+  gpane() { tmux list-panes -a -F '#{pane_id} #{window_name}' | awk -v w="$1" '$2==w{print $1; exit}'; }
+  settled_screen() { local a b; a=$(tmux capture-pane -p -t "$(gpane "$1")" 2>/dev/null); sleep 1; b=$(tmux capture-pane -p -t "$(gpane "$1")" 2>/dev/null); [ -n "$a" ] && [ "$a" = "$b" ]; }
+  ready() { idle "$1" && [ ! -e "/work/live/.tmm/agents/$1/starting" ] && settled_screen "$1"; }
+  pace() { local end=$((SECONDS + 120)); until idle "$1" || [ $SECONDS -ge $end ]; do sleep 0.5; done; }
+  # The hook's prompt rows for window $1 holding marker $2, each JSON-quoted on its own line. A prompt
+  # row whose line has ask_at 0 is stored as the hook gave it (telemetry::stored_prompt), cut at 1024.
+  echoes() { node --no-warnings -e 'const {DatabaseSync}=require("node:sqlite");const d=new DatabaseSync(process.argv[1],{readOnly:true});for (const r of d.prepare("SELECT text FROM activity WHERE win = ? AND kind = ? AND instr(text, ?) > 0 ORDER BY id").all(process.argv[2],"prompt",process.argv[3])) console.log(JSON.stringify(r.text))' "$cfg/state.db" "$1" "$2"; }
+  # Byte for byte: everything after the stamp's sender is the body AS TYPED ($2), and it holds the
+  # field segment ($3) exactly. As typed: into a CLI whose '@' opens a file picker (codex, omp, pi:
+  # Backend::at_opens_picker) the product types every '@' as U+FF20 ($4 = picker), so that is the
+  # text the hook must return; the field holds no '@'. The stamp the product types before the body may carry
+  # the product's OWN field (a backend that answers echoes_context_field, with a reading): that is allowed, and
+  # lead_field says which, as a word: the field at the very start of a prompt, measured when it is there.
+  exact() { node --no-warnings -e 'const [e, sent, seg, picker] = process.argv.slice(1); const t = JSON.parse(e); const body = picker === "picker" ? sent.replaceAll("@", "\uff20") : sent; const head = t.slice(0, t.length - body.length); process.exit(t.endsWith(body) && t.includes(seg) && /^\[tmm chat \d{4}-\d\d-\d\d \d\d:\d\d( ctx \d{1,3}%)?\] [^:\n]+: $/u.test(head) ? 0 : 1)' "$1" "$2" "$3" "$4"; }
+  lead_field() { node --no-warnings -e 'process.stdout.write(/^\[tmm chat [^\]\n]* ctx \d{1,3}%\] /u.test(JSON.parse(process.argv[1])) ? "present" : "absent")' "$1"; }
+  # Why a window took no line, as ONE word of a closed set the check chooses (ruling 258-3 (P2)): the pane's text
+  # on stdin is classified and never printed. 'no-credential' only for a CLI's own words about a missing key or
+  # variable; 'no-echo' for any other pane. Pinned by scripts/live-docker.test.ts with inert text.
+  pane_class() { if grep -qiE 'api key|apikeyhelper|missing environment variable|not set in the login'; then echo no-credential; else echo no-echo; fi; }
+  case "$(printf 'Error: No API key found for ust. CTX-SELFTEST-PANE\n' | pane_class)/$(printf 'the model said CTX-SELFTEST-PANE\n' | pane_class)" in
+    no-credential/no-echo) ok "self-test: a pane is reported as a word of the closed set, never its text" ;;
+    *) bad "the pane classes' self-test"; exit 1 ;;
+  esac
+  verdict_line() { ok "$1 ($($1 --version 2>&1 | head -1)): $2"; }
+  stamp=$(date '+%Y-%m-%d %H:%M')
+  for b in codex claude pi omp dsh; do
+    w=x$b; extra=""; [ $b = pi ] && extra="--model ust/claude-haiku-5-5 --effort low"
+    tmm registry save --name "$w" --backend "$b" $extra --system "Live check agent. Answer in one short line." >/dev/null
+    if ! tmm spawn "$w" --project live >/dev/null 2>&1; then verdict_line "$b" not-measured:did-not-start; continue; fi
+    until_ok 120 "$w ready" ready "$w" || true
+    ctl="CTX-CTRL-258-$b reply with the single word ok"
+    tmm send --project live "@$w $ctl" >/dev/null
+    if ! until_ok 120 "$w's control line settled" settled "$w"; then
+      verdict_line "$b" "not-measured:$(tmux capture-pane -p -t "$(gpane "$w")" 2>/dev/null | pane_class)"
+      tmm agent remove "$w" --project live >/dev/null || true; continue
+    fi
+    pace "$w"
+    seg1="[tmm chat $stamp ctx 47%] human: CTX-ECHO-258-$b-mid"
+    body1="@$w $seg1 reply with the single word ok"
+    seg2="[tmm chat $stamp ctx 47%] human: CTX-ECHO-258-$b-start reply with the single word ok"
+    printf -v body2 '@%s CTX-ECHO-258-%s-two first line\n%s' "$w" "$b" "$seg2"
+    verdict=yes
+    for n in 1 2; do
+      body=body$n; seg=seg$n; marker="CTX-ECHO-258-$b-$([ $n = 1 ] && echo mid || echo two)"
+      tmm send --project live "${!body}" >/dev/null
+      until_ok 120 "$w's field line $n settled" settled "$w" || verdict=changed
+      pace "$w"
+      ok "$b typed $n: $(node -e 'console.log(JSON.stringify(process.argv[1]))' "${!body}")"
+      got=$(echoes "$w" "$marker")
+      if [ -z "$got" ]; then ok "$b hook $n: (no prompt row holds $marker)"; verdict=changed; continue; fi
+      printf '%s\n' "$got" | while IFS= read -r e; do ok "$b hook $n: $e"; done
+      picker=plain; case $b in codex|omp|pi) picker=picker ;; esac
+      ok "$b hook $n: the product's own field at the prompt's start: $(lead_field "$(printf '%s\n' "$got" | head -1)")"
+      exact "$(printf '%s\n' "$got" | head -1)" "${!body}" "${!seg}" "$picker" || { ok "$b $n: the hook's text is NOT the typed line byte for byte"; verdict=changed; }
+    done
+    if tmm log --project live --limit 80 | grep -q "\[tmm\] unconfirmed $w"; then ok "$b: an unconfirmed report"; verdict=changed; fi
+    verdict_line "$b" "$([ $verdict = yes ] && echo measured-unchanged || echo measured-changed)"
+    [ $verdict = yes ] || rc=1
+    tmm agent remove "$w" --project live >/dev/null || true
+  done
+  ok "not run here (listed): kiro (its real CLI needs the owner's key, not used), kimi and grok (not installed)"
+  [ $rc = 0 ] && echo "live-check: ctx-echo: PASS"
   exit $rc
 fi
 

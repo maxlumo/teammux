@@ -70,11 +70,13 @@ const VITALS_TTL_SECS: u64 = 3600;
 /// tool's output may have pushed the status line up, a panel may be open. Treating
 /// each miss as "no information" is what made the card flicker (owner, 2026-08-19:
 /// "context window 和模型状态信息，有时候会闪没了 … 可以多维持缓存一会儿").
+/// The value: the reading, when anything of it was last read, and when its CONTEXT figure was last read itself
+/// (board #258, ruling 258-2 (5)): a figure filled from an older reading keeps its own time.
 fn cache() -> &'static std::sync::Mutex<
-    std::collections::HashMap<(String, String), (Vitals, u64)>,
+    std::collections::HashMap<(String, String), (Vitals, u64, Option<u64>)>,
 > {
     static C: std::sync::OnceLock<
-        std::sync::Mutex<std::collections::HashMap<(String, String), (Vitals, u64)>>,
+        std::sync::Mutex<std::collections::HashMap<(String, String), (Vitals, u64, Option<u64>)>>,
     > = std::sync::OnceLock::new();
     C.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
 }
@@ -135,8 +137,10 @@ pub fn sniff_remembered(
     let now = now_secs();
     let key = (session.to_string(), window.to_string());
     let mut map = cache().lock().unwrap();
-    if let Some((prev, at)) = map.get(&key) {
+    let mut context_at = v.context_pct.map(|_| now);
+    if let Some((prev, at, prev_context_at)) = map.get(&key) {
         if now.saturating_sub(*at) <= VITALS_TTL_SECS {
+            context_at = context_at.or(prev.context_pct.and(*prev_context_at));
             v.backfill(prev);
         }
     }
@@ -145,8 +149,28 @@ pub fn sniff_remembered(
         map.remove(&key);
         return v;
     }
-    map.insert(key, (v.clone(), now));
+    map.insert(key, (v.clone(), now, context_at));
     v
+}
+
+/// The context figure a delivery types beside its stamp (board #258, ruling 258-2 (5)): the cache ONLY, no capture
+/// (typing runs under the window's lock). Only a figure read itself within `VITALS_TTL_SECS`, and since the window's
+/// last start, SessionStart hook, typed `/command` or live model write (`forget_context`); else none, never a guess.
+pub(crate) fn context_reading(session: &str, window: &str) -> Option<u8> {
+    let map = cache().lock().unwrap();
+    let (v, _, at) = map.get(&(session.to_string(), window.to_string()))?;
+    at.filter(|at| now_secs().saturating_sub(*at) <= VITALS_TTL_SECS).and(v.context_pct)
+}
+
+/// Forget a window's context figure, and only it (board #258): its CLI started (`delivery::begin_start`, the door of a
+/// spawn, a restart and the hub's start, so a new agent under an old name never gets the old one's figure), its
+/// conversation started again (a SessionStart hook of any source), a `/command` was typed into it, or a model was
+/// written into its running home. The next sniff reads it again.
+pub(crate) fn forget_context(session: &str, window: &str) {
+    if let Some((v, _, at)) = cache().lock().unwrap().get_mut(&(session.to_string(), window.to_string())) {
+        v.context_pct = None;
+        *at = None;
+    }
 }
 
 /// Forget readings for windows that no longer exist — the same housekeeping
@@ -311,6 +335,10 @@ pub(crate) fn looks_like_model(s: &str) -> bool {
         && s.contains('-')
         && s.starts_with(|c: char| c.is_ascii_lowercase())
 }
+
+#[cfg(test)]
+#[path = "vitals/context_field_tests.rs"]
+pub(crate) mod context_field_tests;
 
 #[cfg(test)]
 mod tests {

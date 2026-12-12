@@ -621,6 +621,22 @@ impl Backend {
         }
     }
 
+    /// Does this CLI's prompt hook give back the context field (`[tmm chat <stamp> ctx 47%]`, board #258) exactly as
+    /// typed, so the delivery door may type it (`delivery::typed_form`)? Decided POSITIVELY (ruling 258-2 (3)): only
+    /// a backend whose real echo of it was measured, in its own file; every other answers no and gets no field,
+    /// because a CLI that changed it would leave every line to it `unconfirmed`.
+    pub fn echoes_context_field(self) -> bool {
+        match self {
+            Backend::Codex => codex::ECHOES_CONTEXT_FIELD,
+            Backend::Claude => claude::ECHOES_CONTEXT_FIELD,
+            Backend::Omp => omp::ECHOES_CONTEXT_FIELD,
+            // Not measured (agent-status.md § A delivered line carries its agent's own context figure): pi and dsh
+            // did not reach the prompt hook in the live rig (#224), kiro's real CLI needs the owner's key, kimi and
+            // grok are not installed.
+            Backend::Pi | Backend::Dsh | Backend::Kiro | Backend::Kimi | Backend::Grok => false,
+        }
+    }
+
     /// Is one of this backend's pickers open on `screen` (board #436)? Read
     /// once before the Enter of a verbatim `/command` that still carries `@`
     /// (`delivery::send_into`), and, where `picker_holds_delivery`, before
