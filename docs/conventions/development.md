@@ -1328,8 +1328,9 @@ pnpm run test:live:docker codex-picker     # board #66: a delivery waits while c
   67108864 bytes (`hi=$((64 * 1024 * 1024))`); a version, a time, a pid or a
   count holds fewer, and digits printed in groups (`1234-5678-9012-3456`)
   count as one token's. The vocabulary is the whole text of the script the
-  container runs, read at the run: live-check.sh, and for kiro-v3 also
-  kiro-v3.sh and kiro-export.mjs. WHAT THE TWO KIRO CONTAINERS WRITE, by
+  container runs, read at the run: live-check.sh with the check bodies it
+  sources (long-echo.sh, #285; restore-evidence.sh, #281), and for kiro-v3
+  also kiro-v3.sh and kiro-export.mjs. WHAT THE TWO KIRO CONTAINERS WRITE, by
   source: kiro-v3's steps run in a child whose output goes to its own
   `log.txt` (kiro-v3.sh `exec </dev/null >"$out/log.txt" 2>&1`), so its
   stdout holds the entrypoint's lines (the credentials line with no names:

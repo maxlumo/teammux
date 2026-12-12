@@ -368,12 +368,12 @@ export function lineFilter({ prefix, vocab, emit, state = sharedState() }) {
 }
 
 /** The script text(s) a check's container runs, the vocabulary its output is judged by: live-check.sh and the
- * long-echo body it sources, and for kiro-v3 its step script and its export program too (the export's closed report is
+ * long-echo and restore-evidence bodies it sources, and for kiro-v3 its step script and its export program too (the export's closed report is
  * written in their words). */
 export function scriptsOf(check) {
   // Board #285: long-echo's body moved out of live-check.sh into its own sourced file, which every check's vocabulary
-  // still reads, so the move changes no check's filter.
-  const base = ['docker/live/live-check.sh', 'docker/live/long-echo.sh'];
+  // still reads, so the move changes no check's filter. Board #281: restore-evidence's body likewise.
+  const base = ['docker/live/live-check.sh', 'docker/live/long-echo.sh', 'docker/live/restore-evidence.sh'];
   return check === 'kiro-v3' ? [...base, 'docker/live/kiro-v3.sh', 'docker/live/kiro-export.mjs'] : base;
 }
 

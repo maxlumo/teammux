@@ -273,7 +273,9 @@ test('live-check refuses to run outside its container, before any tmux call or w
 // Probes in the #220 checks go through ONE wrapper `T` naming the same -S; no bare tmux there at all.
 test('live-check never destroys tmux without its own -S socket on the line, and the #220 checks run tmux only on it (#220)', () => {
   const sh = readFileSync(new URL('../docker/live/live-check.sh', import.meta.url), 'utf8');
-  const code = sh.split('\n').map((l, i) => [i + 1, l.replace(/(^|\s)#.*$/u, '')] as const);
+  // Board #281: restore-evidence's body is its own file, sourced by its branch; its lines are judged with the script's.
+  const moved = readFileSync(new URL('../docker/live/restore-evidence.sh', import.meta.url), 'utf8');
+  const code = `${sh}\n${moved}`.split('\n').map((l, i) => [i + 1, l.replace(/(^|\s)#.*$/u, '')] as const);
   const destroys = code.filter(([, l]) => /\bkill-(server|session|window|pane)\b/u.test(l));
   const unsocketed = destroys.filter(([, l]) => !/(^\s*|[;&|(]\s*)tmux -S "\$\{S:\?\}" kill-(server|session|window|pane)\b/u.test(l));
   assert.deepEqual(unsocketed, [], 'every destroy is tmux -S "${S:?}" kill-… on its own line');
@@ -286,7 +288,8 @@ test('live-check never destroys tmux without its own -S socket on the line, and 
   const end = sh.indexOf('\n', sh.indexOf('\nif [ "$check" = restore-pi ]; then') + 1);
   const close = sh.indexOf('\nfi\n', end);
   assert.ok(start > 0 && close > start, 'the #220 blocks are found');
-  const block = sh.slice(start, close).split('\n').map((l) => l.replace(/(^|\s)#.*$/u, ''));
+  assert.ok(sh.slice(start, close).includes('if [ "$check" = restore-evidence ]; then\n  . /usr/local/lib/teammux-live/restore-evidence.sh\nfi\n'), 'the branch sources the moved body');
+  const block = `${sh.slice(start, close)}\n${moved}`.split('\n').map((l) => l.replace(/(^|\s)#.*$/u, ''));
   const bare = block.filter((l) => /(^|[;&|({]\s*|\$\(\s*|\b(then|do|else)\s+)tmux\s/u.test(l) && !/command tmux -S "\$S"|tmux -S "\$\{S:\?\}" kill-/u.test(l));
   assert.deepEqual(bare, [], 'no bare tmux in the #220 checks');
 });
@@ -522,7 +525,8 @@ test('kiro-v3 export: no data field of the grammar can hold 12 characters (rulin
 
 // ---- Board #283 (rulings 283-1, 283-2): the one filter at the one sink. Inert text only: INERT stands for a key. ----
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
-// The text a general check's container runs (board #285: live-check.sh and the long-echo body it sources).
+// The text a general check's container runs (board #285: live-check.sh and the long-echo body it sources; board #281:
+// the restore-evidence body too).
 const checkText = scriptsOf('smoke').map((f) => readFileSync(join(repoRoot, f), 'utf8')).join('\n');
 const realVocab = vocabulary([checkText]);
 // An inert stand-in for a key, made at run time (no long literal in a test): never a word of the script.
@@ -611,8 +615,9 @@ test('283 (5) + 283-2 (g) NUMBERS: at most 8 digits in a TOKEN, derived; a versi
 });
 
 test('283 (6) VOCABULARY: the whole text of the script the check runs; kiro-v3 adds its step script and export program', () => {
-  assert.deepEqual(scriptsOf('smoke'), ['docker/live/live-check.sh', 'docker/live/long-echo.sh']);
-  assert.deepEqual(scriptsOf('kiro-v3'), ['docker/live/live-check.sh', 'docker/live/long-echo.sh', 'docker/live/kiro-v3.sh', 'docker/live/kiro-export.mjs']);
+  const base = ['docker/live/live-check.sh', 'docker/live/long-echo.sh', 'docker/live/restore-evidence.sh'];
+  assert.deepEqual(scriptsOf('smoke'), base);
+  assert.deepEqual(scriptsOf('kiro-v3'), [...base, 'docker/live/kiro-v3.sh', 'docker/live/kiro-export.mjs']);
   const kiro = vocabulary(scriptsOf('kiro-v3').map((f) => readFileSync(join(repoRoot, f), 'utf8')));
   assert.equal(run(['step 3 tool-lk3 ok\n', 'tripwire 0\n', `step 4 x ${INERT}\n`], null, kiro).text, 'step 3 tool-lk3 ok\ntripwire 0\nstep 4 x …\n', 'its report lines pass, a foreign word does not');
   // kiro-help holds no key: no name and no network (liveRunArgs), so its words are not judged, only its characters.
@@ -1396,7 +1401,10 @@ test('long-echo prints one closed verdict per line, each figure its own token, a
 // per backend, the two sources, the per-backend program test), checks that the block calls both self-tests before it
 // measures, and each mutant must fail the self-test.
 test('restore-evidence\'s resume judge passes its generated self-test, the block runs it first, and each mutant fails it (#280)', () => {
-  const text = readFileSync(join(repoRoot, 'docker/live/live-check.sh'), 'utf8');
+  // Board #281: the block's body is its own file, sourced by live-check.sh's restore-evidence branch and copied into
+  // the image.
+  const text = readFileSync(join(repoRoot, 'docker/live/restore-evidence.sh'), 'utf8');
+  assert.ok(/^COPY [^\n]*docker\/live\/restore-evidence\.sh [^\n]*\/usr\/local\/lib\/teammux-live\/$/mu.test(readFileSync(join(repoRoot, 'docker/validator/Dockerfile'), 'utf8')), 'the image holds it');
   const fn = (name: string) => {
     const at = text.indexOf(`  ${name}() {`);
     assert.ok(at >= 0, name);
@@ -1406,7 +1414,7 @@ test('restore-evidence\'s resume judge passes its generated self-test, the block
   const run = (src: string) => spawnSync('bash', ['-c', `say() { echo "$*"; }\n${src}\nform_selftest; echo "rc $?"`], { encoding: 'utf8' });
   const sound = run(judge);
   assert.equal(sound.stdout.trim().split('\n').at(-1), 'rc 0', sound.stdout);
-  const block = text.slice(text.indexOf('if [ "$check" = restore-evidence ]; then'));
+  const block = text;
   const first = block.indexOf('  form_selftest || { say FAIL; exit 1; }\n  shell_selftest || { say FAIL; exit 1; }');
   assert.ok(first > 0 && first < block.indexOf('  measure r '), 'both self-tests run before the first cell');
   const MUTANTS: [string, string, string][] = [
