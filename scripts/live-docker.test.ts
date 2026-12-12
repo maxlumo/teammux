@@ -522,7 +522,8 @@ test('kiro-v3 export: no data field of the grammar can hold 12 characters (rulin
 
 // ---- Board #283 (rulings 283-1, 283-2): the one filter at the one sink. Inert text only: INERT stands for a key. ----
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
-const checkText = readFileSync(join(repoRoot, 'docker/live/live-check.sh'), 'utf8');
+// The text a general check's container runs (board #285: live-check.sh and the long-echo body it sources).
+const checkText = scriptsOf('smoke').map((f) => readFileSync(join(repoRoot, f), 'utf8')).join('\n');
 const realVocab = vocabulary([checkText]);
 // An inert stand-in for a key, made at run time (no long literal in a test): never a word of the script.
 const INERT = `TMMINERT${randomBytes(12).toString('hex')}`;
@@ -610,8 +611,8 @@ test('283 (5) + 283-2 (g) NUMBERS: at most 8 digits in a TOKEN, derived; a versi
 });
 
 test('283 (6) VOCABULARY: the whole text of the script the check runs; kiro-v3 adds its step script and export program', () => {
-  assert.deepEqual(scriptsOf('smoke'), ['docker/live/live-check.sh']);
-  assert.deepEqual(scriptsOf('kiro-v3'), ['docker/live/live-check.sh', 'docker/live/kiro-v3.sh', 'docker/live/kiro-export.mjs']);
+  assert.deepEqual(scriptsOf('smoke'), ['docker/live/live-check.sh', 'docker/live/long-echo.sh']);
+  assert.deepEqual(scriptsOf('kiro-v3'), ['docker/live/live-check.sh', 'docker/live/long-echo.sh', 'docker/live/kiro-v3.sh', 'docker/live/kiro-export.mjs']);
   const kiro = vocabulary(scriptsOf('kiro-v3').map((f) => readFileSync(join(repoRoot, f), 'utf8')));
   assert.equal(run(['step 3 tool-lk3 ok\n', 'tripwire 0\n', `step 4 x ${INERT}\n`], null, kiro).text, 'step 3 tool-lk3 ok\ntripwire 0\nstep 4 x …\n', 'its report lines pass, a foreign word does not');
   // kiro-help holds no key: no name and no network (liveRunArgs), so its words are not judged, only its characters.
@@ -1318,7 +1319,11 @@ test('ctx-echo reports a pane as a word of a closed set and never prints its tex
 // verdict it gives over generated echoes of a generated 65536-character line (cuts at many positions, pieces, inert
 // text with a stand-in for a key) comes through the filter unchanged, with no token withheld and none of the echo.
 test('long-echo prints one closed verdict per line, each figure its own token, and none of a hook\'s text (#279)', async () => {
-  const block = checkText.slice(checkText.indexOf('if [ "$check" = long-echo ]; then'), checkText.indexOf('if [ "$check" = codex-limit ]; then'));
+  // Board #285: the block's body is its own file, sourced by live-check.sh's long-echo branch and copied into the image.
+  const block = readFileSync(join(repoRoot, 'docker/live/long-echo.sh'), 'utf8');
+  const live = readFileSync(join(repoRoot, 'docker/live/live-check.sh'), 'utf8');
+  assert.ok(live.includes('if [ "$check" = long-echo ]; then\n  . /usr/local/lib/teammux-live/long-echo.sh\nfi\n'), 'the branch sources the body');
+  assert.ok(/^COPY [^\n]*docker\/live\/long-echo\.sh [^\n]*\/usr\/local\/lib\/teammux-live\/$/mu.test(readFileSync(join(repoRoot, 'docker/validator/Dockerfile'), 'utf8')), 'the image holds it');
   const src = block.slice(block.indexOf("<<'JS'\n") + "<<'JS'\n".length, block.indexOf('\nJS\n'));
   const dir = mkdtempSync(join(tmpdir(), 'le279-'));
   try {
