@@ -98,8 +98,22 @@
 #                      to the recorded one or not) and launch; the screen; the session files.
 #                      PASS/FAIL on what the release evidence rests on (ruling 220-2): claude's
 #                      and pi's SessionStart name the recorded id; pi on an unknown id names
-#                      another; codex shows its ready proof resumed; claude, codex and omp
-#                      REFUSE an unknown id (no envelope, the shell). Not run here: kiro and kimi.
+#                      another; codex shows its ready proof resumed; codex and omp REFUSE an
+#                      unknown id (no envelope, the shell; omp in its own words); omp resumes the
+#                      recorded one. Board #280: the id is frozen before the restart, after which
+#                      the restarted CLI's own arguments (its process's) must resume THAT id by the
+#                      product's own rule (else FAIL, no
+#                      relaunch); 'back at the shell' is the pane's shell by its executable owning
+#                      the foreground; the pi and omp versions are read from the panes in both cells,
+#                      and cell 2 fails unless they are the ones it names. NAMED LIMIT, shared with
+#                      the product's codex::argv_resumes: codex's bare word resume as another option's
+#                      operand reads as its subcommand. pi is not judged from its arguments (its
+#                      process hides them): its evidence is the PAIR of its SessionStart verdicts
+#                      (the recorded id on the resume, another on the unknown id); NAMED LIMIT:
+#                      nothing shows the restarted pi has reported before its slot is read again,
+#                      and no verdict rests on it. The relaunch
+#                      replaces the frozen id's ONE whole-word occurrence; zero or two is a FAIL.
+#                      Not run here: kiro and kimi.
 #   live-check restore-pi  board #220 acceptance 6: two managed pi agents (at the image's pin, then
 #                      at the owner host's pi 1.7.0) lose their tmux server in the same boot; the
 #                      person's one action (`tmm project restore --run`) brings them back; each is
@@ -864,7 +878,269 @@ if [ "$check" = restore-evidence ]; then
   wait_idle() { local end=$((SECONDS + ${2:-180})); until idle "$1" || [ $SECONDS -ge $end ]; do sleep 2; done; idle "$1"; }
   answered() { local end=$((SECONDS + 240)); until tmm log --project live --limit 60 | grep -q "] $1: $2" || [ $SECONDS -ge $end ]; do sleep 2; done; tmm log --project live --limit 60 | grep -q "] $1: $2"; }
   slot() { node --no-warnings -e 'const {DatabaseSync}=require("node:sqlite");const d=new DatabaseSync(process.argv[1],{readOnly:true});console.log(d.prepare("SELECT agent_session_id AS id FROM slots WHERE window_name=?").get(process.argv[2])?.id ?? "")' "$cfg/state.db" "$1"; }
-  slot_settled() { local end=$((SECONDS + 60)) s; until s=$(slot "$1"); [ -n "$s" ] || [ $SECONDS -ge $end ]; do sleep 2; done; sleep 25; slot "$1"; }
+  # Board #280 (ruling 280-1 (1)): the slot's id is read on FACTS, never after a fixed pause. Before a restart: the slot
+  # holds an id at all (omp records its id after its first turn's answer reaches the room, measured: without this wait
+  # its restart wrote '--continue'). After it: the slot holds the very id the launch line resumes.
+  slot_holds() { local end=$((SECONDS + 180)); until [ -n "$(slot "$1")" ] || [ $SECONDS -ge $end ]; do sleep 2; done; [ -n "$(slot "$1")" ]; }
+  # THE RESUME JUDGE (rulings 280-1 (2), 280-3 (1), note 26): one function over ONE argument list, the CLI's own. A
+  # resume means what the PRODUCT means, per backend: the flag its file writes (omp and claude --resume, pi --session-id,
+  # each exact_line) followed by the id; for codex the product's codex::argv_resumes: the pair 'resume', id, adjacent,
+  # anywhere. A continue flag is the file's own (--continue; codex resume --last). Closed words: 'continue' (with or
+  # without a resume), 'resume of the recorded id' (the operand equal WHOLE to $2), 'resume of another id', and, for
+  # the flag forms, 'two resume flags' and 'a resume flag with no id'; 'none'. NAMED LIMIT shared with the product:
+  # codex's bare word resume as another option's operand is read as codex's subcommand, as argv_resumes reads it.
+  args_form() {
+    local b=$1 id=$2 i flags=0 cont=0 op="" t f; shift 2
+    local -a a=("$@")
+    case "$b" in omp|claude) f=--resume ;; pi) f=--session-id ;; codex) f=resume ;; esac
+    for t in "${a[@]}"; do [ "$t" = --continue ] || { [ "$b" = codex ] && [ "$t" = --last ]; } && cont=1; done
+    [ "$cont" = 1 ] && { echo "continue"; return; }
+    if [ "$b" = codex ]; then
+      local other=0
+      for ((i = 0; i + 1 < ${#a[@]}; i++)); do
+        [ "${a[i]}" = resume ] || continue
+        [ "${a[i + 1]}" = "$id" ] && { echo "resume of the recorded id"; return; }
+        other=1
+      done
+      [ "$other" = 1 ] || { [ ${#a[@]} -gt 0 ] && [ "${a[${#a[@]} - 1]}" = resume ]; } && { echo "resume of another id"; return; }
+      echo "none"; return
+    fi
+    for ((i = 0; i < ${#a[@]}; i++)); do
+      [ "${a[i]}" = "$f" ] || continue
+      flags=$((flags + 1)); op=""
+      if ((i + 1 < ${#a[@]})) && [[ ${a[i + 1]} != -* ]]; then op=${a[i + 1]}; fi
+    done
+    if [ "$flags" -ge 2 ]; then echo "two resume flags"
+    elif [ "$flags" = 0 ]; then echo "none"
+    elif [ -z "$op" ]; then echo "a resume flag with no id"
+    elif [ "$op" = "$id" ]; then echo "resume of the recorded id"
+    else echo "resume of another id"; fi
+  }
+  # The CLI's own ARGUMENT LIST, NUL-separated (280-3 (1); the reviewer's note 25 (2), (3); notes 26, 31). From a PROCESS,
+  # its argv as the kernel split it, WHICH PROCESS COUNTS said per backend: codex by the product's own program test
+  # (codex.rs argv_resumes: the program named codex, or node with codex.js second); omp by the version read's test (the
+  # script it runs lies under the @oh-my-pi/pi-coding-agent package); claude, its program named claude (READ inertly on
+  # #280: a real claude in the image, no network, no credential, SHOWS its arguments, 'claude --append-system-prompt
+  # zz-probe'). Not the CLI: exit 1. pi's process title overwrites its argv, so pi is not judged from its arguments
+  # (ruling 280-4 (1) as replaced).
+  args_after() { # $1 backend, $2 'process' (argv on stdin, NUL-separated)
+    python3 -c '
+import os, sys
+b, src = sys.argv[1], sys.argv[2]
+names = {b, b + ".js"}
+if src == "process":
+    a = sys.stdin.buffer.read().decode("utf-8", "surrogateescape").split("\0")
+    base = [os.path.basename(t) for t in a[:2]] + ["", ""]
+    def under(path, pkg):
+        d = os.path.dirname(os.path.realpath(path))
+        while d not in ("/", ""):
+            try:
+                import json
+                if json.load(open(os.path.join(d, "package.json"))).get("name") == pkg: return True
+            except (OSError, ValueError): pass
+            d = os.path.dirname(d)
+        return False
+    if b == "codex" and base[0] == "codex": out = a[1:]
+    elif b == "codex" and base[0] == "node" and base[1] == "codex.js": out = a[2:]
+    elif b == "claude" and base[0] == "claude": out = a[1:]
+    elif b == "omp" and len(a) > 1 and under(a[1], "@oh-my-pi/pi-coding-agent"): out = a[2:]
+    else: sys.exit(1)
+else:
+    sys.exit(1)
+sys.stdout.buffer.write("\0".join(out).encode("utf-8", "surrogateescape"))' "$@"
+  }
+  # args_after's list into the array ARGS (bash variables cannot hold a NUL, so the list goes through a file); its exit.
+  args_into() {
+    local f rc; f=$(mktemp); args_after "$@" > "$f"; rc=$?
+    ARGS=(); [ $rc = 0 ] && mapfile -d '' ARGS < "$f"; rm -f "$f"; return $rc
+  }
+  # pi is NOT judged from its arguments (ruling 280-4 (1) as replaced, note 57): its process title hides them, and a
+  # judge of its launch LINE read shell text in a decoded form three ways wrong. pi's resume is established by its
+  # own two SessionStart verdicts below, TOGETHER (note 61): relaunched on the recorded id its SessionStart names that
+  # id; relaunched on an id its home does not hold it names ANOTHER. Neither alone: a pi with a continue flag also
+  # names the recorded id when that conversation is its newest, and the unknown-id relaunch is what excludes it.
+  # THE CHECK'S OWN SUBSTITUTION (280-4 (1b), notes 59, 61), for every backend: the frozen id's WHOLE-WORD occurrences
+  # in the launch script (bounded by the text's start or end or a character that cannot be part of an id, one rule for
+  # the count and the replacement) must number EXACTLY ONE (measured on #280: every backend's real launch script, in
+  # both cells, held it once), and that one occurrence, and only it, is replaced by the new id; zero or more: exit 1.
+  # Prints the count.
+  subst_id() { # $1 script, $2 the frozen id, $3 the new id, $4 the output file
+    python3 -c '
+import re, sys
+src, rid, new, out = sys.argv[1:5]
+text = open(src).read()
+word = re.compile(r"(?<![A-Za-z0-9._-])" + re.escape(rid) + r"(?![A-Za-z0-9._-])")
+n = len(word.findall(text)) if rid else 0
+print(n)
+if n != 1: sys.exit(1)
+open(out, "w").write(word.sub(lambda m: new, text))' "$@"
+  }
+
+  # The judge's word for backend $2 in window $1 against the frozen id $3, with its source: from the launch line (pi), or
+  # from EVERY process of the pane's foreground group that is the CLI, each judged alone; they must agree (codex runs a
+  # node wrapper and its native program, each with the same arguments), and none found is its own word.
+  judge() {
+    local n=$1 b=$2 id=$3 p ppid tp q rc words="" w
+    if [ "$b" = pi ]; then echo "not judged from its arguments: the process hides them"; return; fi
+    p=$(pane "$n"); ppid=$(T display-message -p -t "$p" '#{pane_pid}' 2>/dev/null); tp=$(ps -o tpgid= -p "$ppid" | tr -d ' ')
+    for q in $(ps -axo pid=,pgid= | awk -v g="$tp" '$2==g{print $1}'); do
+      args_into "$b" process < <(head -c -1 "/proc/$q/cmdline" 2>/dev/null) || continue
+      w=$(args_form "$b" "$id" "${ARGS[@]}")
+      [ -z "$words" ] && words=$w || { [ "$words" = "$w" ] || words="its processes disagree"; }
+    done
+    echo "from the process: ${words:-the arguments could not be read}"
+  }
+  # Its self-test, first, GENERATED over argument lists (280-3 (1)): every backend's resume forms x the operand (the id,
+  # another, one that begins like it, one it begins like, none) x continue (without, each of its forms) x the number of
+  # resume flags (0, 1, 2) x an unrelated word 'resume' as another option's operand (absent, present); the expected word
+  # made by construction from the cell's own parts. Each class is counted and none is zero; then lines through the
+  # text source's own generated table, and argv lists through the per-backend program test. LIMIT, named and shared
+  # with the product's codex::argv_resumes: codex's bare word resume as another option's operand reads as its
+  # subcommand, so a stray one followed by the real pair is a resume of the recorded id, as the product reads it.
+  form_selftest() {
+    local bad=0 total=0 b rf cf op k u got want id=ab-1 w; local -A seen=()
+    local -A RF=([omp]=--resume [claude]=--resume [codex]=resume [pi]=--session-id)
+    local -A CF=([omp]=--continue [claude]=--continue [codex]=--last [pi]=--continue)
+    for b in omp claude codex pi; do rf=${RF[$b]}; for op in ab-1 ab-2 ab-12 ab- NONE; do
+      for cf in NONE "${CF[$b]}"; do for k in 0 1 2; do for u in 0 1; do
+        local -a a=(-x)
+        [ "$u" = 1 ] && a+=(--append resume)
+        [ "$k" -ge 1 ] && { a+=("$rf"); [ "$op" != NONE ] && a+=("$op"); }
+        [ "$k" = 2 ] && a+=("$rf" "$id")
+        [ "$cf" != NONE ] && a+=("$cf")
+        a+=(--tail)
+        # The expected word, from the cell's parts.
+        if [ "$cf" != NONE ]; then want="continue"
+        elif [ "$b" = codex ]; then
+          if { [ "$k" -ge 1 ] && [ "$op" = "$id" ]; } || [ "$k" = 2 ]; then want="resume of the recorded id"
+          elif [ "$k" -ge 1 ] || [ "$u" = 1 ]; then want="resume of another id"
+          else want="none"; fi
+        elif [ "$k" = 2 ]; then want="two resume flags"
+        elif [ "$k" = 0 ]; then want="none"
+        elif [ "$op" = NONE ]; then want="a resume flag with no id"
+        elif [ "$op" = "$id" ]; then want="resume of the recorded id"
+        else want="resume of another id"; fi
+        got=$(args_form "$b" "$id" "${a[@]}")
+        total=$((total + 1)); seen[$want]=$(( ${seen[$want]:-0} + 1 ))
+        [ "$got" = "$want" ] || { say "FAIL: judge self-test: $b ${a[*]} judged '$got', not '$want'"; bad=1; }
+      done; done; done
+    done; done
+    for w in "continue" "two resume flags" "none" "a resume flag with no id" "resume of the recorded id" "resume of another id"; do
+      [ "${seen[$w]:-0}" -gt 0 ] || { say "FAIL: judge self-test: no cell for '$w'"; bad=1; }
+    done
+    [ "$total" = 240 ] || { say "FAIL: judge self-test: $total cells, not 240"; bad=1; }
+    # The check's own substitution (280-4 (1b)): inert cells, each over a made script.
+    local sf sd2 c line2 cnt
+    sf=$(mktemp); sd2=$(mktemp)
+    while IFS='|' read -r line2 want; do
+      printf '# x\n%s\n' "$line2" > "$sf"
+      if cnt=$(subst_id "$sf" "$id" new-9 "$sd2"); then got="$cnt: $(sed -n 2p "$sd2")"; else got="${cnt:-0}: none"; fi
+      [ "$got" = "$want" ] || { say "FAIL: substitution self-test: '$line2' gave '$got', not '$want'"; bad=1; }
+    done <<'SUBST'
+command pi --session-id ab-1 --x ab-12|1: command pi --session-id new-9 --x ab-12
+command pi --x ab-12|0: none
+command pi --session-id xab-1|0: none
+command pi --session-id ab-1.x|0: none
+command pi --session-id ab-1 --log ab-1|2: none
+command codex resume 'ab-1' -c a=b|1: command codex resume 'new-9' -c a=b
+SUBST
+    rm -f "$sf" "$sd2"
+    # And the PROCESS source, its per-backend program test (note 31), over argv lists split at '|'; OMPCLI is a script
+    # under an inert package of omp's name, made here, so the cases need no installed omp.
+    local pkg; pkg=$(mktemp -d); mkdir -p "$pkg/dist"; echo '{"name": "@oh-my-pi/pi-coding-agent"}' > "$pkg/package.json"; : > "$pkg/dist/cli.js"
+    while IFS='|' read -r b want rest; do
+      rest=${rest//OMPCLI/$pkg/dist/cli.js}
+      if args_into "$b" process < <(printf '%s' "$rest" | tr '|' '\0'); then got=$(args_form "$b" "$id" "${ARGS[@]}"); else got="not the CLI"; fi
+      [ "$got" = "$want" ] || { say "FAIL: judge self-test: $b argv '$rest' judged '$got', not '$want'"; bad=1; }
+    done <<'ARGV'
+codex|resume of the recorded id|/x/vendor/bin/codex|resume|ab-1|--no-daemon
+codex|resume of the recorded id|node|/x/bin/codex.js|resume|ab-1
+codex|not the CLI|node|/x/bin/other.js|resume|ab-1
+codex|continue|/x/codex|resume|--last
+claude|resume of the recorded id|claude|--append-system-prompt|x|--resume|ab-1
+claude|not the CLI|/usr/bin/env|claude|--resume|ab-1
+omp|resume of the recorded id|bun|OMPCLI|--resume|ab-1
+omp|not the CLI|bun|/nonexistent/omp|--resume|ab-1
+ARGV
+    rm -rf "$pkg"
+    return $bad
+  }
+  # The version of the CLI the PANE's own foreground process runs (280-1 (4)): the script it runs, up to its package's
+  # package.json. Read from its argv (omp: bun runs the script) and from the shell's '_' in its environment, the path the
+  # shell ran (pi sets its process title, which overwrites its argv); never the script's PATH.
+  pane_ver() {
+    local p ppid tp q arg dir v="" pkg
+    case "$2" in omp) pkg=@oh-my-pi/pi-coding-agent ;; pi) pkg=@earendil-works/pi-coding-agent ;; esac
+    p=$(pane "$1"); [ -n "$p" ] || { echo "none"; return; }
+    ppid=$(T display-message -p -t "$p" '#{pane_pid}'); tp=$(ps -o tpgid= -p "$ppid" | tr -d ' ')
+    for q in $(ps -axo pid=,pgid= | awk -v g="$tp" '$2==g{print $1}'); do
+      for arg in $(tr '\0' '\n' < "/proc/$q/cmdline" 2>/dev/null | head -3) $(tr '\0' '\n' < "/proc/$q/environ" 2>/dev/null | sed -n 's/^_=//p'); do
+        dir=$(dirname "$(readlink -f "$arg" 2>/dev/null || echo /)")
+        while [ "$dir" != / ] && [ -n "$dir" ] && [ "$dir" != . ]; do
+          if [ -f "$dir/package.json" ] && grep -q "\"name\": *\"$pkg\"" "$dir/package.json"; then v=$(node -p 'require(process.argv[1]).version' "$dir/package.json"); break 3; fi
+          dir=$(dirname "$dir")
+        done
+      done
+    done
+    echo "${v:-none}"
+  }
+  # Cell 2 names a version for pi and omp; the pane must run it, or the cell fails by name. Cell 1 names none (the
+  # image's pins) and prints what the pane runs. In both a version must be read.
+  # The pane is back at its shell (280-3 (5)): the pane's own shell IS the foreground process group of its terminal,
+  # the fact the product reads for 'takes typed text'; 'no omp found' is not that fact.
+  # TWO facts (ruling 280-3 (R5) as amended, note 30): (i) the pane's own process is STILL the pane's shell, by its
+  # executable (the image's one shell, tmux's default-shell resolved; never a name a program can set), and (ii) its
+  # terminal's foreground group is that process's own group.
+  # A pane that no longer exists is its own word, 'the pane is gone', never a pass (note 33).
+  shell_state() {
+    local p ppid; p=$(pane "$1"); [ -n "$p" ] || { echo "the pane is gone"; return; }
+    ppid=$(T display-message -p -t "$p" '#{pane_pid}' 2>/dev/null); [ -n "$ppid" ] && [ -e "/proc/$ppid" ] || { echo "the pane is gone"; return; }
+    # Both paths READ, non-empty and absolute, before they are compared (280-4 (2); the reviewer's note 52 (b)).
+    local exe sh; exe=$(readlink "/proc/$ppid/exe" 2>/dev/null); sh=$(readlink -f "$(T show -gv default-shell 2>/dev/null)" 2>/dev/null)
+    [[ $exe == /* ]] && [[ $sh == /* ]] || { echo "the shell could not be read"; return; }
+    [ "$exe" = "$sh" ] || { echo "the pane's process is not its shell"; return; }
+    # Nothing is compared that was not read (280-4 (2)): both numbers, non-empty and numeric, first.
+    local fg own; fg=$(ps -o tpgid= -p "$ppid" 2>/dev/null | tr -d ' '); own=$(ps -o pgid= -p "$ppid" 2>/dev/null | tr -d ' ')
+    [[ $fg =~ ^[0-9]+$ ]] && [[ $own =~ ^[0-9]+$ ]] || { echo "the foreground could not be read"; return; }
+    [ "$fg" = "$own" ] || { echo "another program holds the foreground"; return; }
+    echo "the shell"
+  }
+  # Its inert controls, on REAL private panes of this check's own server: the shell at its prompt passes; another
+  # program in the foreground fails by (ii); the shell replaced by 'exec' of another program fails by (i); a pane closed
+  # before the verdict is gone.
+  shell_selftest() {
+    local bad=0 w got want
+    for w in st-prompt st-fg st-exec st-gone; do T new-window -d -t live -n "$w"; done
+    T send-keys -t "$(pane st-fg)" 'sleep 300' Enter; T send-keys -t "$(pane st-exec)" 'exec sleep 300' Enter
+    tmux -S "${S:?}" kill-window -t "live:st-gone"
+    local end=$((SECONDS + 20))
+    until [ "$(shell_state st-fg)" != "the shell" ] && [ "$(shell_state st-exec)" != "the shell" ] || [ $SECONDS -ge $end ]; do sleep 0.5; done
+    while IFS='|' read -r w want; do
+      got=$(shell_state "$w"); [ "$got" = "$want" ] || { say "FAIL: shell self-test: $w is '$got', not '$want'"; bad=1; }
+    done <<'CTL'
+st-prompt|the shell
+st-fg|another program holds the foreground
+st-exec|the pane's process is not its shell
+st-gone|the pane is gone
+CTL
+    # And a read that returns nothing: ps answering nothing for the prompt pane's process.
+    got=$(ps() { :; }; shell_state st-prompt); [ "$got" = "the foreground could not be read" ] || { say "FAIL: shell self-test: an unread foreground is '$got'"; bad=1; }
+    for w in st-prompt st-fg st-exec; do
+      tmux -S "${S:?}" kill-window -t "live:$w" 2>/dev/null || true
+    done
+    return $bad
+  }
+
+  want_pi=""; want_omp=""
+  pane_proves() {
+    local n=$1 b=$2 when=$3 got want
+    case "$b" in pi) want=$want_pi ;; omp) want=$want_omp ;; *) return ;; esac
+    got=$(pane_ver "$n" "$b")
+    say "$b $when: the pane runs $b $got"
+    # A version not READ fails in either cell (280-3 (3)); the exact version is cell 2's.
+    [ "$got" != none ] || { fail "$b $when: no $b version read from the pane's process"; return; }
+    [ -z "$want" ] || [ "$got" = "$want" ] || fail "$b $when: the pane runs $b $got, not the $want the cell names"
+  }
   gw_stop() { pkill -x server || true; for _ in $(seq 1 50); do pgrep -x server >/dev/null || break; sleep 0.2; done; ! pgrep -x server >/dev/null; }
   gw_start() { server >>"$HOME/server.log" 2>&1 & for _ in $(seq 1 100); do tmm project list >/dev/null 2>&1 && return 0; sleep 0.2; done; return 1; }
   screen() { T capture-pane -p -t "$(pane "$1")" 2>/dev/null | grep -v '^\s*$' | tail -"${2:-4}" | tr '\n' '|'; }
@@ -882,7 +1158,8 @@ if [ "$check" = restore-evidence ]; then
   relaunch() {
     local n=$1 id=$2 label=$3 H="/work/live/.tmm/agents/$1" L mark p end
     L=$(cat /proc/sys/kernel/random/uuid); mark=$(mktemp); sleep 1
-    sed "s/$rec/$id/g" "$H/launch-$n.sh" > "$H/relaunch-$n.sh"
+    local cnt; cnt=$(subst_id "$H/launch-$n.sh" "$rec" "$id" "$H/relaunch-$n.sh") || { fail "$B $label: the launch line does not hold the recorded id exactly once ($cnt)"; return; }
+    say "$B $label: the launch line holds the recorded id once; it is replaced"
     tmux -S "${S:?}" kill-window -t "live:$n" 2>/dev/null || true
     rm -f "$inbox"/*.json
     T new-window -d -t live -n "$n" -c /work/live
@@ -902,8 +1179,8 @@ if [ "$check" = restore-evidence ]; then
       fi
       sleep 0.5
     done
-    say "$B $label: version $($B --version 2>&1 | head -1); launch=$L pane=$p screen: $(screen "$n" 6)"
-    local env shot; env=$(envelopes "$p" "$rec" "$L"); shot=$(T capture-pane -p -t "$p" 2>/dev/null || true)
+    say "$B $label: PATH version $($B --version 2>&1 | head -1); launch=$L pane=$p screen: $(screen "$n" 6)"
+    local env shot; env=$(envelopes "$p" "$rec" "$L"); shot=$(T capture-pane -p -J -t "$p" 2>/dev/null || true)
     say "$B $label: envelopes (gateway stopped, raw):"; [ -n "$env" ] && printf '%s\n' "$env"
     say "$B $label: files written since the relaunch: $(files "$n" "$mark")"
     rm -f "$mark"
@@ -921,10 +1198,36 @@ if [ "$check" = restore-evidence ]; then
         foot=$(printf '%s\n' "$shot" | grep -v '^\s*$' | tail -2 | head -1)
         [[ $shot == *"Ask Codex to do anything"* ]] && [[ $foot == *"Live Titled 220"* ]] && printf '%s\n' "$fgargs" | grep -qE "(^|/)codex(\.js)? .*resume $rec( |$)" && pass "codex resumed on a titled thread: its foreground codex runs resume $rec, ready screen ($foot)" || fail "codex resumed: no foreground codex resuming $rec, no ready screen, or not titled: $foot" ;;
       codex:unknown) [ "$mine" = 0 ] && [[ $shot == *"No saved session found"* ]] && [[ $shot != *"Ask Codex to do anything"* ]] && pass "codex refuses an unknown id: the shell, never ready" || fail "codex did not refuse an unknown id" ;;
-      omp:unknown) [ "$mine" = 0 ] && [[ $shot == *"not found"* ]] && pass "omp refuses an unknown id" || fail "omp did not refuse an unknown id" ;;
+      # Board #280 (280-1 (3)): omp's OWN sentence naming the id passed (the shell's 'command not found' is not it), the
+      # pane back at the shell (no omp in its foreground) and no envelope.
+      omp:unknown) [ "$mine" = 0 ] && [[ $shot == *"Session \"$id\" not found"* ]] && [ "$(shell_state "$n")" = "the shell" ] && pass "omp refuses an unknown id: its own 'Session not found' naming it, the shell, no envelope" || fail "omp did not refuse an unknown id with its own sentence (the pane: $(shell_state "$n"))" ;;
+      omp:rec) local j; j=$(judge "$n" omp "$rec")
+        omp_resumed "$j" "$shot" && pass "omp resumed: its foreground omp's arguments resume the recorded id, no refusal" || fail "omp resumed: $j" ;;
     esac
   }
+  # The id frozen before the restart: the slot read once more, and only a non-empty answer is an id (280-4 (2)).
+  frozen() { local r; r=$(slot "$1"); [ -n "$r" ] || return 1; printf '%s\n' "$r"; }
+  # omp resumed: its foreground omp's arguments resume the recorded id, on a screen that was read and holds no
+  # refusal (280-4 (2) (d)).
+  omp_resumed() { [ "$1" = "from the process: resume of the recorded id" ] && [ -n "$2" ] && [[ $2 != *"not found"* ]]; }
+  # Inert controls for the three reads that must have been made (leader, after the round-2 run): the executable read
+  # answering nothing, a frozen id that cannot be read, omp's 'no refusal' on a screen that was not read.
+  reads_selftest() {
+    local bad=0 got
+    T new-window -d -t live -n st-read
+    got=$(readlink() { :; }; shell_state st-read); [ "$got" = "the shell could not be read" ] || { say "FAIL: reads self-test: an unread executable is '$got'"; bad=1; }
+    tmux -S "${S:?}" kill-window -t "live:st-read" 2>/dev/null || true
+    (slot() { :; }; frozen any) && { say "FAIL: reads self-test: an empty slot read was taken for an id"; bad=1; }
+    (slot() { echo ab-1; }; [ "$(frozen any)" = ab-1 ]) || { say "FAIL: reads self-test: a read id was not frozen"; bad=1; }
+    omp_resumed "from the process: resume of the recorded id" "" && { say "FAIL: reads self-test: an unread screen was taken for no refusal"; bad=1; }
+    omp_resumed "from the process: resume of the recorded id" 'Session "ab-1" not found' && { say "FAIL: reads self-test: a refusal was taken for a resume"; bad=1; }
+    omp_resumed "from the process: resume of the recorded id" "> omp ready" || { say "FAIL: reads self-test: a read screen with no refusal was not a resume"; bad=1; }
+    return $bad
+  }
   verdict=0; pass() { say "PASS: $*"; }; fail() { say "FAIL: $*"; verdict=1; }
+  form_selftest || { say FAIL; exit 1; }
+  shell_selftest || { say FAIL; exit 1; }
+  reads_selftest || { say FAIL; exit 1; }
   say "gateway: $(tmm gateway status 2>&1 | grep -m1 build)"
   measure() { local cell=$1; shift; for B in "$@"; do
     n="${cell}${B:0:2}"
@@ -934,7 +1237,9 @@ if [ "$check" = restore-evidence ]; then
     tmm spawn "$n" --project live >/dev/null
     wait_idle "$n" 180 || say "$B: not idle after its spawn: $(screen "$n" 5)"
     tmm send --project live "@$n reply with the single word one-220" >/dev/null
-    answered "$n" one-220 && say "$B: turn answered" || say "$B: no answer to the turn: $(screen "$n" 5)"
+    # The answer FENCES the restart (280-4 (3)): a fact of its own, read before the id; without it nothing is restarted.
+    answered "$n" one-220 || { fail "$B: no answer before the restart"; continue; }
+    say "$B: turn answered"
     if [ "$B" = codex ]; then
       # A TITLED thread (ruling 220-6, validator-2's /rename): its footer's title item then shows the title.
       T resize-window -t "$(pane "$n")" -x 220 -y 50
@@ -942,11 +1247,19 @@ if [ "$check" = restore-evidence ]; then
       t_end=$((SECONDS + 60)); until T capture-pane -p -t "$(pane "$n")" | grep -q 'Live Titled 220' || [ $SECONDS -ge $t_end ]; do sleep 1; done
       say "codex: titled: $(T capture-pane -p -t "$(pane "$n")" | grep -v '^\s*$' | tail -2 | head -1)"
     fi
+    pane_proves "$n" "$B" "at its first launch"
+    slot_holds "$n" || { fail "$B: the slot holds no id before the restart, nothing to resume"; continue; }
+    # The id is FROZEN before the restart (280-3 (2)): after it the CLI must resume THAT id, and a slot whose id changed
+    # across the restart is a FAIL by name whatever the CLI resumed.
+    rec=$(frozen "$n") || { fail "$B: the frozen id could not be read"; continue; }
     tmm agent restart "$n" --project live >/dev/null
     wait_idle "$n" 180 || say "$B: not idle after the restart: $(screen "$n" 5)"
-    rec=$(slot_settled "$n"); say "$B: recorded conversation id: ${rec:-none}"
-    say "$B: launch script: $(sed -n 2p "/work/live/.tmm/agents/$n/launch-$n.sh" | grep -o -e 'resume[^;&|]*' -e '--session[^;&|]*' -e '--continue[^;&|]*' -e '-S [^ ]*' -e '-r [^ ]*' | head -3 | tr '\n' ' ')"
-    [ -n "$rec" ] || { say "$B: no recorded id, nothing to relaunch"; continue; }
+    pane_proves "$n" "$B" "after the restart"
+    verdict_of=""; t_end=$((SECONDS + 60))
+    until verdict_of=$(judge "$n" "$B" "$rec"); [ "$B" = pi ] || [[ $verdict_of == *": resume of the recorded id" ]] || [ $SECONDS -ge $t_end ]; do sleep 2; done
+    say "$B: the restarted CLI's arguments, $verdict_of"
+    now=$(slot "$n"); [ "$now" = "$rec" ] || { fail "$B: the slot's id changed across the restart"; continue; }
+    [ "$B" = pi ] || [[ $verdict_of == *": resume of the recorded id" ]] || { fail "$B: not a resume of the recorded id ($verdict_of)"; continue; }
     gw_stop || say "the gateway did not stop"
     relaunch "$n" "$rec" "resume on the recorded id" rec
     relaunch "$n" "$(cat /proc/sys/kernel/random/uuid)" "resume on an id its home does not hold" unknown
@@ -958,8 +1271,14 @@ if [ "$check" = restore-evidence ]; then
   # image's pins; the same checks again on those, installed into this container only.
   if npm install -g --prefix /work/cell2 @earendil-works/pi-coding-agent@1.7.0 @oh-my-pi/pi-coding-agent@18.22.2 >/work/cell2.log 2>&1; then
     export PATH="/work/cell2/bin:$PATH"; T set-environment -g PATH "$PATH"; login_export PATH
+    # Board #280 (ruling 280-2 (2)), BY THE PRODUCT'S OWN RULE: a managed pane's PATH puts tmm's own directory (the
+    # gateway's) ahead of the PATH it inherited (agents-overview.md, section "Which PATH a managed agent runs with"), and the image's
+    # tmm sits in /usr/local/bin beside the image's pi and omp (measured, #280 M3). So this cell runs its gateway from a
+    # copy of server and tmm in its own bin, which holds the cell's pi and omp; cell 1 is untouched.
+    cp /usr/local/bin/server /usr/local/bin/tmm /work/cell2/bin/
     gw_stop; gw_start || say "the gateway did not start"
-    say "cell 2: pi --version: $(pi --version 2>&1 | head -1); omp --version: $(omp --version 2>&1 | head -1)"
+    want_pi=1.7.0; want_omp=18.22.2
+    say "cell 2: the gateway runs from $(dirname "$(readlink -f "/proc/$(pgrep -x server | head -1)/exe")"); PATH version: pi $(pi --version 2>&1 | head -1), omp $(omp --version 2>&1 | head -1)"
     measure s pi omp
   else
     fail "cell 2: pi 1.7.0 / omp 18.22.2 could not be installed: $(tail -3 /work/cell2.log | tr '\n' ' ')"

@@ -957,8 +957,18 @@ was broken out to another window has not ended that pane), retires it in the sam
   | every backend | `tmm agent release <name>` / `--team <team>` and the card's Release (`restore_hold::release_by_person`): a person's word, through the same release path | — |
 
   None measured (board #220, rulings 220-1/220-2): omp 18.15.0 sends no
-  envelope before a prompt and refuses an unknown id, but the product has
-  no ready proof for omp, so none is invented; kiro is not measured (not in
+  envelope before a prompt, and the product has no ready proof for omp, so
+  none is invented. #220's "omp refuses an unknown id" was measured with no
+  credentials, where omp had no conversation at all; with a working omp the
+  check's restart ran before omp's id reached the slot and wrote
+  `--continue`, so its "unknown id" relaunch was the same line and omp
+  continued its own conversation (board #280, 2026-12-12, measured). The
+  refusal is now measured on a real `--resume <an id the home does not
+  hold>` (`live-check restore-evidence`, omp's own `Session "<id>" not
+  found`, the versions read from the pane's process: on 2026-12-12,
+  validator-2's sealed run through the filter at 0e408fdc, cell 1's panes
+  ran pi 1.5.0 and omp 18.15.0, cell 2's pi 1.7.0 and omp 18.22.2, and omp
+  resumed its recorded id and refused an unknown one in both); kiro is not measured (not in
   the rig, and it has no start hook). They stay held, safe, until a
   person's prompt or `tmm agent release`. A pi that opened ANOTHER
   conversation stays held and the room is told once, in facts (`[tmm]

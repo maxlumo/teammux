@@ -1390,3 +1390,48 @@ test('long-echo prints one closed verdict per line, each figure its own token, a
   const quiet = spawnSync('bash', ['-c', `idle() { true; }; ${pace}\npace w; echo "rc $?"`], { encoding: 'utf8' });
   assert.equal(quiet.stdout.trim(), 'rc 0');
 });
+
+// Board #280 (rulings 280-1 (2), 280-3): restore-evidence's resume judge is one function over one argument list, with a
+// GENERATED self-test the check runs first. The row runs that self-test as the script holds it (the product's own forms
+// per backend, the two sources, the per-backend program test), checks that the block calls both self-tests before it
+// measures, and each mutant must fail the self-test.
+test('restore-evidence\'s resume judge passes its generated self-test, the block runs it first, and each mutant fails it (#280)', () => {
+  const text = readFileSync(join(repoRoot, 'docker/live/live-check.sh'), 'utf8');
+  const fn = (name: string) => {
+    const at = text.indexOf(`  ${name}() {`);
+    assert.ok(at >= 0, name);
+    return text.slice(at, text.indexOf('\n  }\n', at) + 4);
+  };
+  const judge = ['args_form', 'args_after', 'args_into', 'subst_id', 'form_selftest'].map(fn).join('\n');
+  const run = (src: string) => spawnSync('bash', ['-c', `say() { echo "$*"; }\n${src}\nform_selftest; echo "rc $?"`], { encoding: 'utf8' });
+  const sound = run(judge);
+  assert.equal(sound.stdout.trim().split('\n').at(-1), 'rc 0', sound.stdout);
+  const block = text.slice(text.indexOf('if [ "$check" = restore-evidence ]; then'));
+  const first = block.indexOf('  form_selftest || { say FAIL; exit 1; }\n  shell_selftest || { say FAIL; exit 1; }');
+  assert.ok(first > 0 && first < block.indexOf('  measure r '), 'both self-tests run before the first cell');
+  const MUTANTS: [string, string, string][] = [
+    ['a prefix taken for the id', 'elif [ "$op" = "$id" ]; then echo "resume of the recorded id"', 'elif [[ $id == "$op"* ]]; then echo "resume of the recorded id"'],
+    ['no continue word', '[ "$cont" = 1 ] && { echo "continue"; return; }', ''],
+    ['codex: any resume word a resume', '[ "${a[i + 1]}" = "$id" ] && { echo "resume of the recorded id"; return; }', '{ echo "resume of the recorded id"; return; }'],
+    ['the substitution: a substring replaced', 'word = re.compile(r"(?<![A-Za-z0-9._-])" + re.escape(rid) + r"(?![A-Za-z0-9._-])")', 'word = re.compile(re.escape(rid))'],
+    ['the substitution: zero occurrences allowed', 'if n != 1: sys.exit(1)', 'if n > 1: sys.exit(1)'],
+    ['the substitution: two occurrences allowed', 'if n != 1: sys.exit(1)', 'if n == 0: sys.exit(1)'],
+    ['a second resume flag not counted', 'flags=$((flags + 1)); op=""', 'flags=1; op=""'],
+  ];
+  for (const [label, from, to] of MUTANTS) {
+    assert.ok(judge.includes(from), `${label}: the mutated text is in the judge`);
+    const r = run(judge.replace(from, to));
+    assert.equal(r.stdout.trim().split('\n').at(-1), 'rc 1', `${label}: the self-test fails: ${r.stdout.slice(0, 400)}`);
+  }
+});
+
+// Board #280 (the leader's handoff check of 95f25329): the filter admits printable ASCII and the non-ASCII characters
+// the checks' own scripts hold, so a character added anywhere in them, a comment included, widens what EVERY check's
+// output may carry. The set is pinned whole: eight, as on main 5601d30b; a ninth fails here by name.
+test('the non-ASCII characters every check\'s filter admits are exactly the eight its scripts held on 5601d30b (#280)', () => {
+  const checks = [...checkText.matchAll(/^case "\$check" in ([a-z0-9|-]+)\)/gmu)][0][1].split('|');
+  const chars = new Set<string>();
+  for (const check of checks) for (const c of vocabulary(scriptsOf(check).map((f) => readFileSync(join(repoRoot, f), 'utf8'))).chars) chars.add(c);
+  const points = [...chars].map((c) => `U+${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}`).sort();
+  assert.deepEqual(points, ['U+00B7', 'U+2014', 'U+2022', 'U+2026', 'U+203A', 'U+2192', 'U+2502', 'U+276F']);
+});
