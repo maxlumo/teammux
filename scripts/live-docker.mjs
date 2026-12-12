@@ -385,9 +385,9 @@ export function prefixOf(check) {
   return [...own.map((c) => `live-check: ${c}: `), CREDENTIALS_PREFIX];
 }
 
-/** How long a helper (`docker kill`, the signal handler's kill) may take before it counts as no answer: docker's
- * own longest wait for a container to end is `docker stop`'s default grace, 10 s, after which it kills; neither helper
- * waits for anything at all, so an answer later than that is a daemon that is not answering. */
+/** How long `docker kill` may take before it counts as no answer: docker's
+ * own longest wait for a container to end is `docker stop`'s default grace, 10 s, after which it kills; a kill
+ * waits for nothing at all, so an answer later than that is a daemon that is not answering. */
 export const KILL_DEADLINE_MS = 10_000;
 /** The image's own entry for the live target (docker/validator/Dockerfile: COPY … /usr/local/bin/live-check,
  * ENTRYPOINT ["live-check"]), named again here because timeout runs it (a source row holds the two equal). */
@@ -401,50 +401,154 @@ export const KILL_GRACE_S = 30;
 /** The docker CLIENT is a helper too (283-4 (S2)): past the lifetime, the grace and a margin it is ended. */
 export const CLIENT_DEADLINE_MS = (LIFETIME_S + KILL_GRACE_S + 60) * 1000;
 
-/** The exits that are not the check's own verdict (docker run's and coreutils timeout's references; the two share
- * 125, 126 and 127): said by the HOST in its own words, since the container's and docker's text are withheld. */
+/** The exits that are not the check's own verdict and that the runner's clock does not judge (docker run's and
+ * coreutils timeout's references; the two share 125, 126 and 127): said by the HOST in its own words, since the
+ * container's and docker's text are withheld. 124 and 137 are `exitLine`'s. */
 export const EXITS = {
-  124: `the check passed its time limit of ${LIFETIME_S} s and was ended (TERM)`,
   125: 'docker, or the time limit\'s runner, failed before the check (the daemon, the arguments, or timeout itself)',
   126: 'the entry could not be invoked',
   127: 'the entry was not found (docker or timeout)',
-  137: `the check passed its time limit of ${LIFETIME_S} s and was killed after ${KILL_GRACE_S} s more (KILL)`,
 };
 
-/** Run one helper docker command (`docker ps`, `docker kill`) with a lifetime the runner enforces (ruling 283-4
- * (S2)): it resolves `{ code, out }` once (`code` null when it could not be spawned, failed, or did not answer within
- * `deadlineMs`; `out` its stdout, read here and never written); at the deadline the helper is killed and no longer
- * referenced, so nothing it does can keep this process alive. */
-export function helper(spawn, args, deadlineMs) {
+/** What else gives a 124 or a 137 than the time limit: the sources FOUND, and no other (ruling 284-1 (6), as amended
+ * in notes 9 and 10). 124: codex-limit's honoured() runs `timeout 240 codex exec` in a command substitution and is
+ * called bare under `set -euo pipefail` (#284 note 2: that shell shape measured to exit 124 with no line). 137: a
+ * KILL from outside the check, a `docker kill`, or the kernel's (out of memory). */
+export const OTHER_SOURCES = {
+  124: 'an inner timeout of the check (codex-limit\'s honoured() has one where set -e holds)',
+  137: 'a docker kill, or the kernel (out of memory)',
+};
+
+/** The host's line for the client's exit `code`, `elapsedMs` after the runner started it, on its monotonic clock, or
+ * null. For 124 and 137 the clock can only EXCLUDE (284-1 (6) as amended): the client starts before the container,
+ * so a run shorter than the limit was not ended by it, and a 137 shorter than the limit plus the grace was not its
+ * KILL; at or past those it says only that the limit CAN have ended it (the client's time includes the launch, and
+ * the other sources can land after the boundary too). Both figures are printed, the elapsed one ROUNDED DOWN to the
+ * second, so a reading is never shown on the other side of a boundary (the boundaries are whole seconds). */
+export function exitLine(code, elapsedMs) {
+  if (Object.hasOwn(EXITS, code)) return `[live] exit ${code}: ${EXITS[code]}`;
+  if (code !== 124 && code !== 137) return null;
+  const figures = `exit ${code} after ${Math.floor(elapsedMs / 1000)} s; limit ${LIFETIME_S} s, kill ${KILL_GRACE_S} s after`;
+  let clock = 'at or past the time limit: the limit can have ended it';
+  if (elapsedMs < LIFETIME_S * 1000) clock = 'not the time limit';
+  else if (code === 137 && elapsedMs < (LIFETIME_S + KILL_GRACE_S) * 1000) clock = 'not the time limit\'s kill';
+  return `[live] ${figures}: ${clock}; ${code} is also given by ${OTHER_SOURCES[code]}`;
+}
+
+/** The runner's timers, an argument wherever a deadline is armed, so that a row can fire a deadline itself. */
+const TIMERS = { set: (fn, ms) => setTimeout(fn, ms), clear: (t) => clearTimeout(t) };
+
+/** Every process the runner has started and not yet seen close or given up: what the signal handler gives up. */
+const running = new Set();
+/** The run in progress or last run: its shared record, which the signal handler reads (ruling 284-2 (1)). */
+let current = null;
+
+/** The outputs whose writes did not complete within their bound: a stream waited for once is never waited for again
+ * (ruling 284-3 (1): ONE bound, the run's, carried to the exit). */
+const stalled = new WeakSet();
+
+/** Whether the writes already begun on each of `streams` complete: one empty write with a callback on each (a
+ * stream completes its writes in order), resolving true, 'error', 'timeout' past `ms` (each stream not yet complete
+ * is then recorded as stalled), or 'stopped' when `hold.stop()` is called (a signal: 284-3 (1)). A stream already
+ * stalled answers 'timeout' at once. */
+function written(streams, ms, timers = TIMERS, hold = {}) {
+  return new Promise((resolve) => {
+    if (streams.some((st) => stalled.has(st))) {
+      resolve('timeout');
+      return;
+    }
+    const pending = new Set(streams.keys());
+    let done = false;
+    let timer = null;
+    const settle = (v) => {
+      if (done) return;
+      done = true;
+      timers.clear(timer);
+      if (v === 'timeout') for (const i of pending) stalled.add(streams[i]);
+      resolve(v);
+    };
+    hold.stop = () => settle('stopped');
+    timer = timers.set(() => settle('timeout'), ms);
+    for (const [i, st] of streams.entries()) {
+      try {
+        st.write('', (e) => {
+          if (e) settle('error');
+          pending.delete(i);
+          if (!pending.size) settle(true);
+        });
+      } catch { settle('error'); }
+    }
+  });
+}
+
+/** How the runner's process ends once its code is known (main's bootstrap). An output the run already waited for in
+ * vain is not waited for again: the process leaves AT ONCE, non-zero (284-3 (1)). Otherwise, when the writes already
+ * begun on its own output complete within `ms`, it ends by itself with `code`; if not, at once with `code`, or 1 for
+ * a 0, since what was written was not delivered. This bound holds for a PIPE, whose writes Node buffers in the
+ * process while its timers run (measured on #284); a TERMINAL is written synchronously, so one that stopped reading
+ * blocks the process and no bound here can fire (validator-2, a private PTY); a file was not measured. */
+export async function exitWhenWritten(code, { streams = [process.stdout, process.stderr], ms = KILL_DEADLINE_MS, exit = (c) => process.exit(c), timers = TIMERS } = {}) {
+  if ((await written(streams, ms, timers)) === true) process.exitCode = code;
+  else exit(code === 0 ? 1 : code);
+}
+
+/** THE ONE WAY TO GIVE A PROCESS UP (ruling 284-1 (1)), on every road on which the runner stops waiting for it: kill
+ * it, DESTROY every stream the runner holds from it (a descendant that inherited the other end then holds nothing of
+ * this process: validator-2's controls, #283 notes 58 and 60), stop referencing it, and run `then` at once, never
+ * waiting for its close. */
+export function giveUp(proc, then) {
+  try { proc?.kill?.('SIGKILL'); } catch { /* already gone */ }
+  for (const st of [proc?.stdin, proc?.stdout, proc?.stderr]) {
+    try { st?.destroy?.(); } catch { /* already gone */ }
+  }
+  proc?.unref?.();
+  running.delete(proc);
+  then?.();
+}
+
+/** Run one helper docker command (`docker kill`) with NO stream at all (the runner reads nothing from it) and a
+ * lifetime the runner enforces: it resolves, once, what docker answered, in words: `exit N`, or no answer (it failed,
+ * was ended by a signal, or did not answer within `deadlineMs`, past which it is given up), or that it could not be
+ * started. */
+export function helper(spawn, args, deadlineMs, timers = TIMERS) {
   return new Promise((resolve) => {
     let settled = false;
     let proc = null;
-    let out = '';
-    const done = (code) => { if (settled) return; settled = true; clearTimeout(timer); resolve({ code, out }); };
-    const timer = setTimeout(() => {
-      try { proc?.kill('SIGKILL'); } catch { /* already gone */ }
-      proc?.unref?.();
-      done(null);
-    }, deadlineMs);
+    let timer = null;
+    const done = (answer) => {
+      if (settled) return;
+      settled = true;
+      timers.clear(timer);
+      running.delete(proc);
+      resolve(answer);
+    };
     try {
-      proc = spawn('docker', args, { stdio: ['ignore', 'pipe', 'ignore'] });
-      proc.stdout?.setEncoding?.('utf8');
-      proc.stdout?.on?.('data', (c) => { out += c; });
-      proc.on('error', () => done(null));
-      proc.on('close', (code) => done(typeof code === 'number' ? code : null));
-    } catch { done(null); }
+      proc = spawn('docker', args, { stdio: 'ignore' });
+    } catch {
+      done('nothing: the kill could not be started');
+      return;
+    }
+    running.add(proc);
+    timer = timers.set(() => giveUp(proc, () => done(`no answer within ${deadlineMs / 1000} s`)), deadlineMs);
+    proc.on('error', () => giveUp(proc, () => done('no answer: the kill failed')));
+    proc.on('close', (code) => done(typeof code === 'number' ? `exit ${code}` : 'no answer: the kill was ended by a signal'));
   });
 }
 
 /** Run docker with `args`, its stdout and stderr PIPED through the filter and nothing else: the one reader of the
- * container's output. FAIL CLOSED, one road for every way the filter can fail (an exception, a read error on either
- * pipe, a write error on this process's own output, docker's spawn error, an exception at the close): everything
- * after it is withheld and the answer is non-zero. AFTER THE CLIENT ENDS, FOR ANY REASON, the runner asks docker
- * whether the container it named still exists and acts on the answer (283-4 (S1)): gone is the only 'confirmed
- * ended'; exists: `docker kill` by its name and ask again; still exists, or no answer: one line naming it, non-zero.
- * Only a run in which docker never started asks nothing. Every helper has a deadline (S2). An unreadable vocabulary
- * runs nothing. Never a fall back to inherited output. Resolves the exit code, once. */
-export function runFiltered({ args, check, repo, spawn, read = readFileSync, out = process.stdout, err = process.stderr, log = console.error, killDeadlineMs = KILL_DEADLINE_MS, clientDeadlineMs = CLIENT_DEADLINE_MS, filterOf = lineFilter }) {
+ * container's output; every container lives under its hard lifetime (liveRunArgs, 283-4 (H)). FAIL CLOSED: every way
+ * the filter can fail (an exception in it, a read error on either pipe, a write error on this process's own output,
+ * an exception at the close) withholds everything after it. THE CLIENT IS GIVEN UP (`giveUp`, never waiting for its
+ * close) on every road on which the runner stops waiting for it: a filter failure, its error after the start, its
+ * deadline, and pipes that stay open `drainDeadlineMs` after it exited (a descendant keeps them: what is still in
+ * them is not judged, so that run is not clean). THE ONE ENDING, once: the count of what the filter withheld and the
+ * host's exit line, then, on every end that is not a clean zero exit, ONE `docker kill` of the exact name and one
+ * neutral line of what was asked and answered (283-4 (K)); a run in which docker never started asks nothing. A CLEAN
+ * VERDICT waits for the writes already begun on this process's output (284-2 (2)): one that fails, or is not complete
+ * within the bound, makes the run non-zero through the same ending. The record of the run (the count line written; the
+ * kill not asked, in flight, or answered; a latched signal) is shared with the signal handler (`onSignal`). An unreadable vocabulary runs nothing. Resolves the exit code. The drain bound REUSES the kill's 10 s,
+ * not derived: after the exit what is left is at most what the pipes' buffers held; the same bound for the writes. */
+export function runFiltered({ args, check, repo, spawn, read = readFileSync, out = process.stdout, err = process.stderr, log = console.error, killDeadlineMs = KILL_DEADLINE_MS, drainDeadlineMs = KILL_DEADLINE_MS, writeDeadlineMs = KILL_DEADLINE_MS, clientDeadlineMs = CLIENT_DEADLINE_MS, filterOf = lineFilter, timers = TIMERS, now = () => performance.now() }) {
   let vocab;
   try {
     // kiro-help's container holds no key (liveRunArgs: no name, no network), so its raw help may be exported
@@ -456,78 +560,178 @@ export function runFiltered({ args, check, repo, spawn, read = readFileSync, out
   }
   return new Promise((resolve) => {
     const name = args[args.indexOf('--name') + 1];
+    const startedAt = now();
     let broken = false;
     let ended = false;
-    let child = null;
     let started = false;
+    let child = null;
+    let streams = [];
+    let exitAt = null;
+    let exitCode = null;
+    let clientTimer = null;
+    let drainTimer = null;
+    let counted = false;
+    let kill = 'not asked';
+    let settled = null;
+    let latched = null;
+    let filtersEnded = false;
+    const hold = {};
+    let outputFailed = false;
+    const countLine = () => {
+      if (counted || !started) return;
+      counted = true;
+      const lines = streams.reduce((n, f) => n + f.counts.lines, 0);
+      const tokens = streams.reduce((n, f) => n + f.counts.tokens, 0);
+      // Only where the filters had not ended (284-3 (2)): after their end everything the client wrote was read.
+      const of = filtersEnded ? '' : ' of what the filters had read when the run failed (an unterminated last line and what stayed in the pipes are not counted)';
+      log(`[live] the filter withheld ${lines} non-empty line(s) and ${tokens} token(s) of the container's output${of}`);
+    };
+    const killLine = (answer) => log(`[live] not a clean end: asked 'docker kill ${name}', docker answered ${answer}; the container cannot outlive its time limit of ${LIFETIME_S} s`);
+    const signalLine = () => log(`[live] interrupted by ${latched.sig}: the runner exits ${latched.code} when its ending completes`);
+    // The signal road (ruling 284-2 (1), note 33): ONE record, three states of the kill, one behaviour each. A signal
+    // never starts a second kill and never cuts the first; the first signal's code is LATCHED and a further one
+    // changes nothing. NOT ASKED (the client running, or the ending waiting for its writes): the run is given up and
+    // the one ending asks the kill; IN FLIGHT: the ending's helper keeps its own deadline; ANSWERED: at once. `then`
+    // runs when the ending has completed.
+    current = {
+      interrupt(sig, code, then) {
+        if (latched !== null) return;
+        latched = { sig, code, then };
+        if (settled !== null) {
+          signalLine();
+          then();
+        } else if (!ended) {
+          broken = true;
+          giveUp(child, () => finish(1));
+        } else if (kill === 'not asked') {
+          // The ending is waiting for its writes: it stops waiting now, so the kill's deadline is the one bound.
+          broken = true;
+          hold.stop?.();
+        } else signalLine();
+      },
+    };
     const fail = (why) => {
       if (broken || ended) return;
       broken = true;
       log(`[live] FAIL: the run failed (${why}): everything after it is withheld`);
-      try { child?.kill('SIGKILL'); } catch { /* already gone */ }
+      giveUp(child, () => finish(1));
     };
-    // The one ending, once (ruling 283-4 (K)): a clean zero exit with no failure is the only end that asks nothing.
-    // Every other end of a client that started withholds from then on, sends ONE best-effort 'docker kill' of the
-    // exact name, answers non-zero, and says what it DID and the bound; it infers nothing about the container,
-    // which cannot outlive its lifetime (H) whatever happens here.
-    const end = async (code) => {
+    const finish = async (code) => {
       if (ended) return;
+      if (!broken) {
+        try { for (const f of streams) f.end(); } catch { fail('an exception at the close'); return; }
+        filtersEnded = true;
+      }
       ended = true;
+      timers.clear(clientTimer);
+      timers.clear(drainTimer);
+      if (!broken && code === 0) {
+        // A clean verdict never rests on a write that failed or did not complete (284-2 (2)).
+        const done = await written([out, err], writeDeadlineMs, timers, hold);
+        if (!broken && (done !== true || outputFailed)) {
+          broken = true;
+          const why = done === 'timeout' ? `a write to this process's output did not complete within ${writeDeadlineMs / 1000} s` : 'a write to this process\'s output failed';
+          log(`[live] FAIL: the run failed (${why}): everything after it is withheld`);
+        }
+      }
       const clean = !broken && code === 0;
-      if (started && !clean) {
+      countLine();
+      if (latched) signalLine();
+      if (started) {
+        const words = exitAt === null ? null : exitLine(exitCode, exitAt - startedAt);
+        if (words) log(words);
+        if (exitAt !== null && exitCode === null) log('[live] the docker client was ended by a signal');
+      }
+      if (started && !clean && kill === 'not asked') {
         // Also after a plain failed check, whose container has normally ended already: the answer is then non-zero
         // and means nothing about a fault (the reviewer's (K1)), so the line only says what was asked and answered.
-        const { code: k } = await helper(spawn, ['kill', name], killDeadlineMs);
-        const answer = k === null ? `no answer within ${killDeadlineMs / 1000} s` : `exit ${k}`;
-        log(`[live] not a clean end: asked 'docker kill ${name}', docker answered ${answer}; the container cannot outlive its time limit of ${LIFETIME_S} s`);
+        kill = 'in flight';
+        const answer = await helper(spawn, ['kill', name], killDeadlineMs, timers);
+        kill = 'answered';
+        killLine(answer);
       }
-      resolve(clean ? 0 : 1);
+      settled = clean ? 0 : 1;
+      resolve(latched ? latched.code : settled);
+      latched?.then();
     };
     try {
       child = spawn('docker', args, { stdio: ['ignore', 'pipe', 'pipe'] });
     } catch {
       log('[live] FAIL: docker could not be spawned; no container was started');
-      end(1);
+      finish(1);
       return;
     }
+    running.add(child);
     const prefix = prefixOf(check);
     const state = sharedState();
-    for (const to of [out, err]) to.on?.('error', () => fail('a write to this process\'s output failed'));
-    const streams = [[child.stdout, out], [child.stderr, err]].map(([from, to]) => {
+    for (const to of [out, err]) {
+      to.on?.('error', () => {
+        outputFailed = true;
+        fail('a write to this process\'s output failed');
+      });
+    }
+    streams = [[child.stdout, out], [child.stderr, err]].map(([from, to]) => {
       const f = filterOf({ prefix, vocab, state, emit: (t) => to.write(t) });
       from.setEncoding('utf8');
-      from.on('data', (chunk) => { if (broken) return; try { f.push(chunk); } catch { fail('an exception in the filter'); } });
+      from.on('data', (chunk) => {
+        if (broken || ended) return;
+        try { f.push(chunk); } catch { fail('an exception in the filter'); }
+      });
       from.on('error', () => fail('a read error on a pipe'));
       return f;
     });
     child.on('spawn', () => { started = true; });
-    // The client's own lifetime (S2): past it, the same road, without waiting for a close that may never come.
-    const clientTimer = setTimeout(() => {
-      fail('the docker client outlived its deadline');
-      child.unref?.();
-      for (const st of [child.stdout, child.stderr]) { try { st.destroy?.(); } catch { /* already gone */ } }
-      end(1);
-    }, clientDeadlineMs);
+    clientTimer = timers.set(() => fail('the docker client outlived its deadline'), clientDeadlineMs);
     child.on('error', () => {
-      if (!started) log('[live] FAIL: docker could not be spawned; no container was started');
-      fail('docker\'s spawn failed');
-      clearTimeout(clientTimer);
-      end(1);
+      if (ended) return;
+      if (started) {
+        fail('the docker client failed after its start');
+        return;
+      }
+      broken = true;
+      log('[live] FAIL: docker could not be spawned; no container was started');
+      giveUp(child, () => finish(1));
     });
-    let closeSeen = false;
+    const clientEnded = (code) => {
+      if (exitAt !== null) return;
+      exitAt = now();
+      exitCode = typeof code === 'number' ? code : null;
+    };
+    child.on('exit', (code) => {
+      if (ended) return;
+      clientEnded(code);
+      timers.clear(drainTimer);
+      drainTimer = timers.set(() => fail('the docker client exited and its pipes stayed open'), drainDeadlineMs);
+    });
     child.on('close', (code) => {
-      if (closeSeen) return;
-      closeSeen = true;
-      clearTimeout(clientTimer);
-      try { for (const f of streams) f.end(); } catch { fail('an exception at the close'); }
-      const lines = streams.reduce((n, f) => n + f.counts.lines, 0);
-      const tokens = streams.reduce((n, f) => n + f.counts.tokens, 0);
-      log(`[live] the filter withheld ${lines} non-empty line(s) and ${tokens} token(s) of the container's output`);
-      if (Object.hasOwn(EXITS, code)) log(`[live] exit ${code}: ${EXITS[code]}`);
-      if (code === null) log('[live] the docker client was ended by a signal');
-      end(code ?? 1);
+      if (ended) return;
+      clientEnded(code);
+      running.delete(child);
+      finish(typeof code === 'number' ? code : 1);
     });
   });
+}
+
+/** The exit code of a runner ended by each signal it handles. */
+export const SIGNAL_EXITS = { SIGINT: 130, SIGTERM: 143, SIGHUP: 129 };
+
+/** The signal handler main() registers for SIGINT, SIGTERM and SIGHUP (with `on`, so a further signal reaches it and
+ * changes nothing): an interrupted runner (Ctrl-C, a task's stop) ends the container by name, since the client's death
+ * alone would leave it running with the credentials until its lifetime. It shares the run's record (284-2 (1), note
+ * 33): the run in progress takes its one ending, which asks the one kill (or lets the one already in flight answer or
+ * reach its own deadline: the handler's BOUND is that helper's deadline); then every process still running is given up
+ * and the runner exits with the first signal's code. With no run started (the build, the snapshots) there is no
+ * container, and it exits at once. A SIGKILL cannot be caught (named). */
+export function onSignal({ exit = (c) => process.exit(c) } = {}) {
+  return (sig) => {
+    const code = SIGNAL_EXITS[sig] ?? 143;
+    const end = () => {
+      for (const p of [...running]) giveUp(p);
+      exit(code);
+    };
+    if (current) current.interrupt(sig, code, end);
+    else end();
+  };
 }
 
 /** What each check needs to run its turns (the in-container script skips a turn without them). */
@@ -565,12 +769,9 @@ async function main(args) {
       const passed = CREDENTIAL_NAMES.filter((n) => runArgs.includes(n));
       // Credentials by NAME only; TMM_LIVE_CATALOGUES carries paths, not secrets.
       console.log(`[live] credentials passed by name: ${passed.length ? passed.join(', ') : 'none'}`);
-      // An interrupted runner (Ctrl-C, a task's stop) ends the container by name first: the client's death alone
-      // would leave it running with the credentials until its check ended. A SIGKILL cannot be caught (named).
-      const stop = (sig) => { spawnSync('docker', ['kill', `tmm-live-${process.pid}`], { stdio: 'ignore', timeout: KILL_DEADLINE_MS, killSignal: 'SIGKILL' }); process.exit(sig === 'SIGINT' ? 130 : sig === 'SIGHUP' ? 129 : 143); };
-      process.once('SIGINT', stop);
-      process.once('SIGTERM', stop);
-      process.once('SIGHUP', stop);
+      // An interrupted runner ends the container by name first (onSignal).
+      const stop = onSignal();
+      for (const sig of Object.keys(SIGNAL_EXITS)) process.on(sig, stop);
       // Ruling 226-11 (B): kiro-v3's real help comes from a run of its own with no key in it, first.
       if (check === 'kiro-v3') {
         console.log('[live] kiro-help: the staged kiro-cli\'s --version and chat --help, in a container with no credential and no network');
@@ -590,5 +791,5 @@ async function main(args) {
 }
 
 if (process.argv[1] && (await import('node:url')).fileURLToPath(import.meta.url) === process.argv[1]) {
-  main(process.argv.slice(2)).then((c) => { process.exitCode = c; }, (e) => { console.error(`[live] ${e.message}`); process.exitCode = 2; });
+  main(process.argv.slice(2)).then((c) => exitWhenWritten(c), (e) => { console.error(`[live] ${e.message}`); return exitWhenWritten(2); });
 }

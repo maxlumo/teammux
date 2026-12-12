@@ -1354,34 +1354,78 @@ pnpm run test:live:docker codex-picker     # board #66: a delivery waits while c
   derived: the longest check measured on this host, restore-evidence, took
   1,287 s for the whole runner (#224, image build included); twice that,
   up to the next quarter hour. This bound holds even when the runner itself
-  is killed with a signal it cannot catch. ON EVERY END THAT IS NOT A CLEAN
-  ZERO EXIT (a non-zero exit, a plain failed check included, a signal, a
-  spawn error after the start, a filter failure, a client past its own
-  deadline) the runner withholds from then on, asks ONE `docker kill` of
-  the exact name it chose, answers non-zero, and writes one neutral line:
-  what it asked, what docker answered, and the limit; it infers nothing
-  about the container (after a plain failed check the container has
-  normally ended and the kill's non-zero answer means nothing). A run in
-  which docker never started asks nothing and says so. EVERY HELPER HAS A
-  LIFETIME (283-4 (S2)): the kill 10 s (docker stop's default grace, the
-  longest docker itself waits for a container to end; a kill has none), the
-  docker client the limit plus the grace plus 60 s, and the signal
-  handler's synchronous kill 10 s; at its deadline each is killed and no
-  longer referenced, so that a helper that ANSWERS cannot keep the runner
-  alive. NAMED LIMITS of ruling 283-6, each measured or read on #283 and
-  each the work of #284: the runner's PROCESS can fail to exit when a
-  descendant of the kill helper or of the docker client keeps a pipe the
-  runner holds (validator-2, two inert controls: the run settled, the
-  process did not exit); on a filter failure the container's kill waits
-  for the client's close, so with its pipes kept it is not asked until the
-  client's deadline; and the host says "passed its time limit" for any exit
-  124 or 137, which a docker kill, the kernel or a check's own inner
-  timeout also produce. The container itself stays bounded by its lifetime
-  above. An
-  interrupted runner (SIGINT, SIGTERM, SIGHUP) asks that kill before it
-  exits. The exits that are not the check's verdict are said by the host:
-  124 (the limit passed, TERM) and 137 (KILL after the grace) with the
-  limit's figure; 125, 126 and 127, which docker and timeout share
+  is killed with a signal it cannot catch. GIVING A PROCESS UP IS ONE
+  FUNCTION (ruling 284-1, `giveUp`): kill it, destroy every stream the
+  runner holds from it, stop referencing it, and end at once, never waiting
+  for its close. Every road on which the runner stops waiting uses it: the
+  kill's deadline or error; the docker client's deadline (the limit plus the
+  grace plus 60 s), its error after the start, any filter failure; and a
+  client that EXITED while a descendant keeps its pipes, so no close comes:
+  after 10 s (the kill's figure REUSED, not derived: what is left after the
+  exit is at most what the pipes' buffers held) it is given up and the run
+  answers non-zero, since what stayed in the pipes was not judged. What the
+  runner starts and holds (the table in `scripts/live-docker.test.ts`, held
+  to the spawn calls by a row): the client, whose stdout and stderr the
+  filter reads; `docker kill`, with no stream and a 10 s deadline (docker
+  stop's default grace, the longest docker itself waits for a container to
+  end; a kill has none); and `docker build`, with inherited output and NO
+  BOUND (it runs before any container and any credential, a hanging build
+  has not been observed, and a signal to the group ends it). THE ONE
+  ENDING, once: a clean zero exit first waits, within the same 10 s
+  (reused), for the writes already begun on the runner's own output, and a
+  write that failed or did not complete makes the run non-zero (ruling
+  284-2 (2): validator-2 measured a late EPIPE under a clean 0); then the
+  count of what the filter withheld (where the run failed before its
+  filters had ended, of what they had read: an unterminated last line and
+  what stayed in the pipes are not counted; 284-3 (2)), the host's exit line, and, on every end that is
+  not a clean zero exit (a plain failed check included), ONE `docker kill`
+  of the exact name and one neutral line of what was asked and what docker
+  answered, with the limit; it infers nothing about the container (after a
+  plain failed check the container has normally ended and the kill's
+  non-zero answer means nothing), nor that docker took the kill. A run in
+  which docker never started asks nothing and says so once. The runner's
+  process then ends through `exitWhenWritten`: an output the run already
+  waited for in vain is not waited for again, so it leaves AT ONCE and
+  non-zero, at the one bound (284-3 (1)); otherwise by itself when its own
+  output's writes complete within 10 s, or at once and non-zero. THAT BOUND
+  HOLDS FOR A PIPE (measured by builder-2 and validator-2 on #284: a Node
+  pipe's writes buffer inside the process, whose timers still run, so a
+  reader that stopped reading cannot hold it). NAMED LIMIT: when the
+  runner's output is a TERMINAL whose reader has stalled, Node writes it
+  synchronously, the write blocks the process and no bound of the runner
+  can fire: it does not exit until the terminal reads again (validator-2,
+  a private PTY: the armed timer did not run); the container is still
+  ended by its own hard lifetime. A file as the output was not measured. A
+  live run started through `tmm task` writes to a tmux pane, a terminal
+  tmux keeps reading. AN
+  INTERRUPTED RUNNER (SIGINT, SIGTERM, SIGHUP, registered with `on`;
+  `onSignal`, ruling 284-2 (1)) shares the run's one record: the first
+  signal's code is latched and a further signal changes nothing; with the
+  kill not yet asked the run is given up and the one ending asks it (if
+  the ending is waiting for its writes, the signal ends that wait at once:
+  a signalled run is not clean whatever the writes do); with it in flight
+  the helper keeps its own deadline; then, the ending complete (the count
+  line once, the signal's line after it), every process still running is
+  given up and the runner exits 130, 143 or 129. The RUNNER never starts a
+  second kill and never cuts the first; its bound in every state is the
+  kill's deadline, one figure. But a terminal's Ctrl-C and `tmm task stop`
+  signal the process GROUP, so a kill in flight is signalled too and then
+  answers "ended by a signal"; the rows signal the runner's process
+  alone. THE EXIT LINE FOLLOWS THE RUNNER'S OWN CLOCK
+  (284-1 (6), as amended): 124 and 137 always print both figures (`exit
+  124 after N s; limit 2700 s, kill 30 s after`, the elapsed time rounded
+  DOWN, so a reading is never shown on the other side of a boundary, which
+  are whole seconds), and the clock can only EXCLUDE: the client starts
+  before the container, so a run shorter than the limit was not ended by
+  it, and a 137 shorter than the limit plus the grace was not its KILL; at
+  or past those the line says only that the limit can have ended it. The
+  other sources found are named every time: for 124 an inner timeout of the
+  check (codex-limit's `honoured()` runs `timeout 240 codex exec` inside a
+  command substitution and is called bare under `set -euo pipefail`, so it
+  ends the script with 124 and no line of its own: that shell shape
+  measured on #284; noted on #281), for 137 a `docker kill` or the kernel
+  (out of memory). 125, 126 and 127, which docker and timeout share, are
+  said for both readings
   (failed before the check, could not be invoked, not found). The host's
   own `[live]` line counts the non-empty lines and the tokens it withheld. A
   source row checks that every `live-check: <name>: ` the script writes

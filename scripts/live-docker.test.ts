@@ -10,9 +10,9 @@ import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { spawnSync } from 'node:child_process';
+import { spawn as spawnChild, spawnSync } from 'node:child_process';
 import { FIELDS, TEMPLATES, grammar, stepNames } from '../docker/live/kiro-export.mjs';
-import { catalogueName, hostChanges, hostSnapshot, liveRunArgs, mountArg, stagedCatalogues, stagedCredentials, stagedKiro, unmountable, CREDENTIALS_PREFIX, ENTRY, EXITS, KILL_DEADLINE_MS, KILL_GRACE_S, LIFETIME_S, CLIENT_DEADLINE_MS, LINE_CAP, NUMBER_DIGITS, lineFilter, prefixOf, runFiltered, scriptsOf, sharedState, vocabulary } from './live-docker.mjs';
+import { catalogueName, hostChanges, hostSnapshot, liveRunArgs, mountArg, stagedCatalogues, stagedCredentials, stagedKiro, unmountable, CREDENTIALS_PREFIX, ENTRY, KILL_GRACE_S, LIFETIME_S, CLIENT_DEADLINE_MS, LINE_CAP, NUMBER_DIGITS, exitLine, lineFilter, prefixOf, runFiltered, scriptsOf, sharedState, vocabulary } from './live-docker.mjs';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 
@@ -644,7 +644,8 @@ const fakeDocker = (killExit = 0) => {
   };
   return { child, spawned, spawn, kills: () => spawned.filter(([, a]) => (a as string[])[0] === 'kill').map(([c, a]) => [c, a]) };
 };
-const sink = () => { const got: string[] = []; return Object.assign(new EventEmitter(), { got, write: (t: string) => { got.push(t); return true; } }); };
+// A write completes (its callback is called): a clean verdict waits for the writes already begun (284-2 (2)).
+const sink = () => { const got: string[] = []; return Object.assign(new EventEmitter(), { got, write: (t: string, cb?: () => void) => { if (t !== '') got.push(t); if (cb) setImmediate(cb); return true; } }); };
 const tick = () => new Promise((r) => setImmediate(r));
 // Every awaited run is bounded: an unsettled one fails BY NAME as 'unsettled' instead of hanging the suite.
 const settle = (p: Promise<number>) => Promise.race([p, new Promise<'unsettled'>((r) => setTimeout(() => r('unsettled'), 2000))]);
@@ -682,7 +683,7 @@ test('283 (8) THE RUNNER: piped stdio read only by the filter, --log-driver none
   assert.equal((main.match(/runFiltered\(\{ args:/gu) ?? []).length, 2, 'both live runs go through the filter');
   assert.equal((main.match(/stdio: 'inherit'/gu) ?? []).length, 1, 'only the image build inherits stdio');
   assert.ok(/spawnSync\('docker', \['build'[^\n]*stdio: 'inherit'/u.test(main), 'and that one is the build');
-  assert.ok(/process\.once\('SIGINT', stop\)/u.test(main) && /process\.once\('SIGTERM', stop\)/u.test(main) && /spawnSync\('docker', \['kill', `tmm-live-\$\{process\.pid\}`\]/u.test(main), 'an interrupted runner ends its container by name');
+  assert.ok(/const stop = onSignal\(\);/u.test(main) && /for \(const sig of Object\.keys\(SIGNAL_EXITS\)\) process\.on\(sig, stop\)/u.test(main), 'an interrupted runner ends its container by name, through the run\'s one ending');
   const others = readdirSync(join(repoRoot, 'scripts')).filter((f) => f.endsWith('.mjs') && f !== 'live-docker.mjs' && readFileSync(join(repoRoot, 'scripts', f), 'utf8').includes('tmm-live'));
   assert.deepEqual(others, [], 'no other script runs the live image');
 });
@@ -850,116 +851,444 @@ test('283-4 (H) EVERY CHECK runs under the hard lifetime: timeout as the entry, 
   assert.equal(CLIENT_DEADLINE_MS, (LIFETIME_S + KILL_GRACE_S + 60) * 1000, 'the client outlives the limit by the grace and a margin only');
 });
 
-// A fake docker for (K): the run's client, and `docker kill <name>` answering as told ('never': it never does).
-const fakeRun = (kill: number | 'never' | 'throws' = 0) => {
-  const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough(), killed: '' as string, kill(sig: string) { this.killed = sig; } });
-  const kills: string[][] = [];
-  const spawn = (_cmd: string, args: string[]) => {
-    if (args[0] !== 'kill') return child;
-    kills.push(args);
-    if (kill === 'throws') throw new Error('ENOENT');
-    const k = Object.assign(new EventEmitter(), { stdout: new PassThrough(), kill() {}, unref() {} });
-    if (kill !== 'never') setImmediate(() => k.emit('close', kill));
-    return k;
-  };
-  return { child, kills, spawn };
-};
-
-test('283-4 (K) EVERY END of the client x EVERY answer of the kill: settles once; a clean zero alone asks nothing; one neutral line', async () => {
-  type End = [string, (c: ReturnType<typeof fakeRun>['child'], out: EventEmitter) => void, boolean, number];
-  const ENDS: End[] = [
-    ['a clean zero exit', (c) => c.emit('close', 0), false, 0],
-    ['a plain failed check (exit 1)', (c) => c.emit('close', 1), true, 1],
-    ['a client ended by a signal', (c) => c.emit('close', null), true, 1],
-    ['the time limit passed (124)', (c) => c.emit('close', 124), true, 1],
-    ['a spawn error after it started', (c) => { c.emit('error', new Error('x')); c.emit('close', 0); }, true, 1],
-    ['a filter failure, then a clean zero', (c, out) => { out.emit('error', new Error('EPIPE')); c.emit('close', 0); }, true, 1],
-    ['a client that never closes (its deadline)', () => {}, true, 1],
+// ---- Ruling 284-1: THE SHUTDOWN ROAD. One function gives a process up; its rows are GENERATED.
+// THE TABLE, every process the runner starts and every stream it holds from it (a source row below counts the spawn
+// calls against it, so a new process is red until it has a row here):
+//   process                          | streams the runner holds             | given up how
+//   the docker client (docker run)   | stdout, stderr (read by the filter)  | giveUp(): SIGKILL, both destroyed, unref
+//   the kill helper (docker kill)    | none (stdio 'ignore')                | giveUp() at its deadline or its error
+//   docker build                     | none (spawnSync, stdio inherited)    | NO BOUND (ruling 284-1 (4)): it runs before
+//     any container and any credential, a hanging build has not been observed, and a signal to the group ends it.
+// The signal handler starts no process of its own (ruling 284-2 (1), note 33): it takes the run's one ending.
+test('284-1 (2) THE TABLE: the runner starts exactly the processes the table names, each with the streams it says', () => {
+  const src = readFileSync(join(repoRoot, 'scripts/live-docker.mjs'), 'utf8');
+  const ROWS: [string, RegExp][] = [
+    ['the docker client', /spawn\('docker', args, \{ stdio: \['ignore', 'pipe', 'pipe'\] \}\)/gu],
+    ['the kill helper', /spawn\('docker', args, \{ stdio: 'ignore' \}\)/gu],
+    ['docker build', /spawnSync\('docker', \['build'[^\n]*stdio: 'inherit' \}\)/gu],
   ];
-  const KILLS: (number | 'never' | 'throws')[] = [0, 1, 'never', 'throws'];
-  for (const [label, finish, asks, code] of ENDS) for (const kill of KILLS) {
-    const d = fakeRun(kill);
-    const out = sink();
+  for (const [label, re] of ROWS) assert.equal((src.match(re) ?? []).length, 1, label);
+  assert.equal((src.match(/\bspawn(?:Sync)?\(/gu) ?? []).length, ROWS.length, 'no process the table does not name');
+});
+
+// The exit line by the runner's clock (284-1 (6) as amended, notes 9 and 10): both figures always, the elapsed one
+// rounded down; the clock only EXCLUDES. Each boundary, for 124 and 137, as literal lines.
+test('284-1 (6) THE EXIT LINE at every boundary: the clock excludes, it never names the limit as the cause', () => {
+  const T = '124 is also given by an inner timeout of the check (codex-limit\'s honoured() has one where set -e holds)';
+  const K = '137 is also given by a docker kill, or the kernel (out of memory)';
+  const ROWS: [number, number, string][] = [
+    [124, 5_000, `[live] exit 124 after 5 s; limit 2700 s, kill 30 s after: not the time limit; ${T}`],
+    [124, 2_699_999, `[live] exit 124 after 2699 s; limit 2700 s, kill 30 s after: not the time limit; ${T}`],
+    [124, 2_700_000, `[live] exit 124 after 2700 s; limit 2700 s, kill 30 s after: at or past the time limit: the limit can have ended it; ${T}`],
+    [124, 2_715_500, `[live] exit 124 after 2715 s; limit 2700 s, kill 30 s after: at or past the time limit: the limit can have ended it; ${T}`],
+    [124, 2_730_000, `[live] exit 124 after 2730 s; limit 2700 s, kill 30 s after: at or past the time limit: the limit can have ended it; ${T}`],
+    [137, 2_699_999, `[live] exit 137 after 2699 s; limit 2700 s, kill 30 s after: not the time limit; ${K}`],
+    [137, 2_700_000, `[live] exit 137 after 2700 s; limit 2700 s, kill 30 s after: not the time limit's kill; ${K}`],
+    [137, 2_729_999, `[live] exit 137 after 2729 s; limit 2700 s, kill 30 s after: not the time limit's kill; ${K}`],
+    [137, 2_730_000, `[live] exit 137 after 2730 s; limit 2700 s, kill 30 s after: at or past the time limit: the limit can have ended it; ${K}`],
+    [137, 2_731_000, `[live] exit 137 after 2731 s; limit 2700 s, kill 30 s after: at or past the time limit: the limit can have ended it; ${K}`],
+    [125, 1_000, '[live] exit 125: docker, or the time limit\'s runner, failed before the check (the daemon, the arguments, or timeout itself)'],
+    [126, 1_000, '[live] exit 126: the entry could not be invoked'],
+    [127, 1_000, '[live] exit 127: the entry was not found (docker or timeout)'],
+  ];
+  for (const [code, ms, line] of ROWS) assert.equal(exitLine(code, ms), line, `${code} after ${ms} ms`);
+  for (const code of [0, 1, 2, 130, 143]) assert.equal(exitLine(code, 3_000_000), null, `${code}: no host line`);
+});
+
+// The FAKE family: event orders, every deadline fired by the row itself through injected timers (no row sleeps).
+const KILL_MS = 50;
+const DRAIN_MS = 60;
+const CLIENT_MS = 100;
+const fakeTimers = () => {
+  const armed: { fn: () => void; ms: number; live: boolean }[] = [];
+  const fire = (ms: number) => {
+    const t = armed.find((x) => x.live && x.ms === ms);
+    assert.ok(t, `a live timer of ${ms} ms`);
+    t.live = false;
+    t.fn();
+  };
+  const set = (fn: () => void, ms: number) => { const t = { fn, ms, live: true }; armed.push(t); return t; };
+  const clear = (t?: { live: boolean }) => { if (t) t.live = false; };
+  return { armed, fire, set, clear };
+};
+type Fake = ReturnType<typeof fakeProc>;
+const fakeProc = () => Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough(), killed: '', unrefd: false, kill(sig: string) { this.killed = sig; }, unref() { this.unrefd = true; } });
+// This process's output in the fake rows: its writes complete ('ok'), fail late ('fails': the callback's EPIPE after
+// the write was accepted, validator-2's control), or never complete ('never').
+const outSink = (mode: 'ok' | 'fails' | 'never' = 'ok') => {
+  const got: string[] = [];
+  const write = (t: string, cb?: (e?: Error) => void) => {
+    if (t !== '') got.push(t);
+    if (cb && mode !== 'never') setImmediate(() => cb(mode === 'fails' ? new Error('EPIPE') : undefined));
+    return true;
+  };
+  return Object.assign(new EventEmitter(), { got, write });
+};
+type Ctx = { child: Fake; out: ReturnType<typeof outSink>; err: ReturnType<typeof outSink>; clock: { t: number }; timers: ReturnType<typeof fakeTimers> };
+const ends = (c: Fake, code: number | null) => { c.emit('exit', code); c.emit('close', code); };
+const throwing = (what: 'push' | 'end') => (o: Parameters<typeof lineFilter>[0]) => ({ ...lineFilter(o), [what]: () => { throw new Error('inert'); } });
+const failed = (why: string) => `[live] FAIL: the run failed (${why}): everything after it is withheld`;
+const NO_START = '[live] FAIL: docker could not be spawned; no container was started';
+const COUNTED_OF = ' of what the filters had read when the run failed (an unterminated last line and what stayed in the pipes are not counted)';
+// A client road: how it ends; and its oracle, from the rulings: started, clean, given up (the kill asked with no close
+// waited for), the exit line's words or none, the signal line, its FAIL line as a literal (284-2 (4)), whether the row's
+// own admitted line before the end must be written (the positive control of the silence oracle), whether the count
+// line carries its qualifier (only where the filters had not ended: 284-3 (2)), and the lines it counts.
+type Road = { label: string; spawnThrows?: true; noSpawn?: true; filterOf?: unknown; out?: 'fails' | 'never'; act: (x: Ctx) => void | Promise<void>; started: boolean; clean: boolean; givenUp: boolean; exit: string | null; signal?: true; fail: string | null; control: boolean; qualified?: true; withheld?: number };
+const at = (ms: number) => (x: Ctx) => { x.clock.t = ms; };
+const ROADS: Road[] = [
+  { label: 'a clean zero exit', act: (x) => ends(x.child, 0), started: true, clean: true, givenUp: false, exit: null, fail: null, control: true },
+  { label: 'a plain failed check (exit 1)', act: (x) => ends(x.child, 1), started: true, clean: false, givenUp: false, exit: null, fail: null, control: true },
+  { label: 'a client ended by a signal', act: (x) => ends(x.child, null), started: true, clean: false, givenUp: false, exit: null, signal: true, fail: null, control: true },
+  { label: '124 before the limit', act: (x) => { at(2_699_999)(x); ends(x.child, 124); }, started: true, clean: false, givenUp: false, exit: 'after 2699 s; limit 2700 s, kill 30 s after: not the time limit;', fail: null, control: true },
+  { label: '124 at the limit', act: (x) => { at(2_700_000)(x); ends(x.child, 124); }, started: true, clean: false, givenUp: false, exit: 'after 2700 s; limit 2700 s, kill 30 s after: at or past the time limit: the limit can have ended it;', fail: null, control: true },
+  { label: '137 within the grace', act: (x) => { at(2_700_000)(x); ends(x.child, 137); }, started: true, clean: false, givenUp: false, exit: 'after 2700 s; limit 2700 s, kill 30 s after: not the time limit\'s kill;', fail: null, control: true },
+  { label: '137 past the grace', act: (x) => { at(2_730_000)(x); ends(x.child, 137); }, started: true, clean: false, givenUp: false, exit: 'after 2730 s; limit 2700 s, kill 30 s after: at or past the time limit: the limit can have ended it;', fail: null, control: true },
+  { label: '125', act: (x) => ends(x.child, 125), started: true, clean: false, givenUp: false, exit: 'exit 125: docker, or the time limit', fail: null, control: true },
+  { label: '126', act: (x) => ends(x.child, 126), started: true, clean: false, givenUp: false, exit: 'exit 126: the entry could not be invoked', fail: null, control: true },
+  { label: '127', act: (x) => ends(x.child, 127), started: true, clean: false, givenUp: false, exit: 'exit 127: the entry was not found', fail: null, control: true },
+  { label: 'the client\'s error after its start', act: (x) => { x.child.emit('error', new Error('inert')); }, started: true, clean: false, givenUp: true, exit: null, fail: failed('the docker client failed after its start'), control: true , qualified: true },
+  { label: 'an error before the start', noSpawn: true, act: (x) => { x.child.emit('error', new Error('ENOENT')); }, started: false, clean: false, givenUp: false, exit: null, fail: NO_START, control: true },
+  { label: 'a spawn that throws', spawnThrows: true, noSpawn: true, act: () => {}, started: false, clean: false, givenUp: false, exit: null, fail: NO_START, control: false },
+  { label: 'a write error on this process\'s stdout', act: (x) => { x.out.emit('error', new Error('EPIPE')); }, started: true, clean: false, givenUp: true, exit: null, fail: failed('a write to this process\'s output failed'), control: true , qualified: true },
+  { label: 'a write error on this process\'s stderr', act: (x) => { x.err.emit('error', new Error('EPIPE')); }, started: true, clean: false, givenUp: true, exit: null, fail: failed('a write to this process\'s output failed'), control: true , qualified: true },
+  { label: 'an exception in the filter (stdout)', filterOf: throwing('push'), act: async (x) => { x.child.stdout.write('live-check: codex: ready\n'); await tick(); }, started: true, clean: false, givenUp: true, exit: null, fail: failed('an exception in the filter'), control: false , qualified: true },
+  { label: 'an exception in the filter (stderr)', filterOf: throwing('push'), act: async (x) => { x.child.stderr.write('live-check: codex: ready\n'); await tick(); }, started: true, clean: false, givenUp: true, exit: null, fail: failed('an exception in the filter'), control: false , qualified: true },
+  { label: 'a read error on stdout', act: (x) => { x.child.stdout.emit('error', new Error('inert')); }, started: true, clean: false, givenUp: true, exit: null, fail: failed('a read error on a pipe'), control: true , qualified: true },
+  { label: 'a read error on stderr', act: (x) => { x.child.stderr.emit('error', new Error('inert')); }, started: true, clean: false, givenUp: true, exit: null, fail: failed('a read error on a pipe'), control: true , qualified: true },
+  { label: 'an exception at the close', filterOf: throwing('end'), act: (x) => ends(x.child, 0), started: true, clean: false, givenUp: true, exit: null, fail: failed('an exception at the close'), control: true , qualified: true },
+  { label: 'the client\'s deadline', act: (x) => x.timers.fire(CLIENT_MS), started: true, clean: false, givenUp: true, exit: null, fail: failed('the docker client outlived its deadline'), control: true , qualified: true },
+  { label: 'ROAD (3): an exit whose pipes stay open', act: (x) => { x.child.emit('exit', 0); x.timers.fire(DRAIN_MS); }, started: true, clean: false, givenUp: true, exit: null, fail: failed('the docker client exited and its pipes stayed open'), control: true , qualified: true },
+  { label: 'an accepted write that fails after the close', out: 'fails', act: async (x) => { ends(x.child, 0); await tick(); await tick(); }, started: true, clean: false, givenUp: false, exit: null, fail: failed('a write to this process\'s output failed'), control: true },
+  { label: 'an unterminated last line, then an accepted write that fails after the close (validator-2)', out: 'fails', act: async (x) => { x.child.stdout.write('live-check: codex: unfinished'); await tick(); ends(x.child, 0); await tick(); await tick(); }, started: true, clean: false, givenUp: false, exit: null, fail: failed('a write to this process\'s output failed'), control: true, withheld: 1 },
+  { label: 'a write that never completes', out: 'never', act: (x) => { ends(x.child, 0); x.timers.fire(DRAIN_MS); }, started: true, clean: false, givenUp: false, exit: null, fail: failed('a write to this process\'s output did not complete within 0.06 s'), control: true },
+];
+// What follows the road's end: each must change nothing, and NOTHING more is written (284-2 (3)):
+// an admitted line without the token is counted as a write as much as one carrying it.
+const FOLLOWS: [string, (x: Ctx) => void][] = [
+  ['nothing', () => {}],
+  ['a late close', (x) => ends(x.child, 0)],
+  ['a late error', (x) => { x.child.emit('error', new Error('late')); }],
+  ['late container lines, admitted and carrying the token', (x) => {
+    for (const st of [x.child.stdout, x.child.stderr]) {
+      st.write('live-check: codex: PASS (answered ready)\n');
+      st.write(`live-check: codex: PASS ${INERT}\n`);
+    }
+  }],
+  ['a second output error', (x) => { x.out.emit('error', new Error('EPIPE')); x.out.emit('error', new Error('EPIPE')); }],
+];
+// The kill's answers, by event order, with the words its line must carry (literals from the ruling).
+const KILLS: [string, ('error' | number)[] | 'never' | 'throws', string][] = [
+  ['close 0', [0], 'docker answered exit 0;'],
+  ['close 1', [1], 'docker answered exit 1;'],
+  ['error alone', ['error'], 'docker answered no answer: the kill failed;'],
+  ['error then close (the hang of a390574b)', ['error', 1], 'docker answered no answer: the kill failed;'],
+  ['close then error', [0, 'error'], 'docker answered exit 0;'],
+  ['close twice', [0, 1], 'docker answered exit 0;'],
+  ['never answers', 'never', 'docker answered no answer within 0.05 s;'],
+  ['cannot be started', 'throws', 'docker answered nothing: the kill could not be started;'],
+];
+const CONTROL = 'live-check: codex: PASS (answered ready)\n';
+
+test('284-1 (7) GENERATED, FAKE: every client road x what follows x every answer of the kill: 1000 rows, by the oracle', async () => {
+  const counted = { roads: new Map<string, number>(), follows: new Map<string, number>(), kills: new Map<string, number>() };
+  let rows = 0;
+  for (const road of ROADS) for (const [follow, after] of FOLLOWS) for (const [kname, answers, words] of KILLS) {
+    const row = `${road.label} / then ${follow} / kill ${kname}`;
+    const child = fakeProc();
+    // A spawn that throws hands the runner no child: what follows is emitted on a process nobody holds.
+    if (road.spawnThrows) child.on('error', () => {});
+    const kills: Fake[] = [];
+    const asks: string[][] = [];
+    const spawn = (_c: string, a: string[]) => {
+      if (a[0] !== 'kill') {
+        if (road.spawnThrows) throw new Error('EAGAIN');
+        return child;
+      }
+      asks.push(a);
+      if (answers === 'throws') throw new Error('ENOENT');
+      const k = fakeProc();
+      kills.push(k);
+      if (answers !== 'never') setImmediate(() => { for (const e of answers) e === 'error' ? k.emit('error', new Error('inert')) : k.emit('close', e); });
+      return k;
+    };
+    const out = outSink(road.out);
+    const err = outSink(road.out);
+    // Nor does it listen on this process's output then (it returns before): an error there is nobody's.
+    if (road.spawnThrows) out.on('error', () => {});
     const said: string[] = [];
-    let times = 0;
-    const done = runFiltered({ args: NAME, check: 'smoke', repo: repoRoot, spawn: d.spawn, out, err: sink(), log: (l: string) => said.push(l), killDeadlineMs: 50, clientDeadlineMs: 100 }).then((c) => { times++; return c; });
-    d.child.emit('spawn');
-    d.child.stdout.write('live-check: codex: PASS (answered ready)\n');
+    const x: Ctx = { child, out, err, clock: { t: 0 }, timers: fakeTimers() };
+    const filterOf = (road.filterOf ?? lineFilter) as typeof lineFilter;
+    const done = runFiltered({ args: NAME, check: 'smoke', repo: repoRoot, spawn: spawn as never, out, err, log: (l: string) => said.push(l), killDeadlineMs: KILL_MS, drainDeadlineMs: DRAIN_MS, writeDeadlineMs: DRAIN_MS, clientDeadlineMs: CLIENT_MS, filterOf, timers: x.timers, now: () => x.clock.t });
+    if (!road.noSpawn) child.emit('spawn');
+    child.stdout.write(CONTROL);
     await tick();
-    finish(d.child, out);
-    const got = await settle(done);
-    await new Promise((r) => setTimeout(r, 120));
-    const row = `${label} / kill ${kill}`;
-    assert.equal(got, code, `${row}: settles ${code}`);
-    assert.equal(times, 1, `${row}: once`);
-    assert.deepEqual(d.kills, asks ? [['kill', 'tmm-live-test']] : [], `${row}: the kill asked ${asks ? 'once, by the exact name' : 'never'}`);
-    const line = said.filter((l) => l.startsWith('[live] not a clean end:'));
-    assert.equal(line.length, asks ? 1 : 0, `${row}: the one line`);
-    if (asks) {
-      assert.ok(line[0].includes("'docker kill tmm-live-test'") && line[0].includes(`time limit of ${LIFETIME_S} s`), `${row}: says what was asked and the bound: ${line[0]}`);
-      assert.ok(!/gone|still running|failed to end|could not be ended/u.test(line[0]), `${row}: infers nothing about the container: ${line[0]}`);
+    assert.deepEqual(out.got, road.control ? [CONTROL] : [], `${row}: the positive control, written before the end`);
+    await road.act(x);
+    const asked = road.started && !road.clean;
+    if (road.givenUp) {
+      assert.equal(asks.length, 1, `${row}: the kill asked at once, with no close`);
+      assert.equal(child.killed, 'SIGKILL', `${row}: the client killed`);
+      assert.ok(child.stdout.destroyed && child.stderr.destroyed && child.unrefd, `${row}: both streams destroyed, let go`);
+    }
+    const written = [out.got.length, err.got.length];
+    // What follows comes while the ending is under way (its kill may be pending) and again after the run settled. A
+    // clean road's ending waits for this process's writes, so an output error then is not late: it comes after only.
+    if (!road.clean) after(x);
+    if (answers === 'never') for (let i = 0; i < 4 && !kills.length && asked; i++) await tick();
+    if (answers === 'never' && kills.length) x.timers.fire(KILL_MS);
+    assert.equal(await settle(done), road.clean ? 0 : 1, `${row}: the code`);
+    after(x);
+    await tick();
+    assert.deepEqual([out.got.length, err.got.length], written, `${row}: NOTHING written after the end`);
+    assert.deepEqual(asks, asked ? [['kill', 'tmm-live-test']] : [], `${row}: the kill asked ${asked ? 'once, by the exact name' : 'never'}`);
+    const clean = said.filter((l) => l.startsWith('[live] not a clean end:'));
+    assert.equal(clean.length, asked ? 1 : 0, `${row}: the one line`);
+    if (asked) {
+      assert.ok(clean[0].includes('\'docker kill tmm-live-test\'') && clean[0].includes(words) && clean[0].endsWith(`time limit of ${LIFETIME_S} s`), `${row}: ${clean[0]}`);
+      assert.ok(!/gone|still running|failed to end|could not be ended/u.test(clean[0]), `${row}: infers nothing`);
+    }
+    const counts = said.filter((l) => l.startsWith('[live] the filter withheld'));
+    assert.equal(counts.length, road.started ? 1 : 0, `${row}: the count line ${road.started ? 'once' : 'never'}`);
+    if (road.started) {
+      const plain = `[live] the filter withheld ${road.withheld ?? 0} non-empty line(s) and 0 token(s) of the container's output`;
+      assert.equal(counts[0], road.qualified ? plain + COUNTED_OF : plain, `${row}: the count line says what it counts`);
+    }
+    if (asked) assert.ok(said.indexOf(counts[0]) < said.indexOf(clean[0]), `${row}: the count before the kill's line`);
+    const exitLines = said.filter((l) => /^\[live\] exit \d+/u.test(l));
+    assert.equal(exitLines.length, road.exit ? 1 : 0, `${row}: the exit line`);
+    if (road.exit) assert.ok(exitLines[0].includes(road.exit), `${row}: ${exitLines[0]}`);
+    assert.equal(once(said, /ended by a signal/u), road.signal ? 1 : 0, `${row}: the signal line`);
+    assert.deepEqual(said.filter((l) => l.startsWith('[live] FAIL')), road.fail ? [road.fail] : [], `${row}: the FAIL line, whole`);
+    assert.ok(![...out.got, ...err.got].join('').includes(INERT), `${row}: the inert token never written`);
+    assert.ok(x.timers.armed.every((t) => !t.live), `${row}: no deadline left armed`);
+    rows++;
+    for (const [m, k] of [[counted.roads, road.label], [counted.follows, follow], [counted.kills, kname]] as const) m.set(k, (m.get(k) ?? 0) + 1);
+  }
+  assert.equal(rows, 1000, 'the table: 25 roads x 5 follows x 8 answers');
+  assert.deepEqual([counted.roads.size, counted.follows.size, counted.kills.size], [25, 5, 8]);
+  for (const [m, n] of [[counted.roads, 40], [counted.follows, 200], [counted.kills, 125]] as const) for (const [k, v] of m) assert.equal(v, n, `class ${k}`);
+});
+
+// The REAL family: inert node programs stand in for docker (no docker, no credential). Each runner is its own node
+// process; a row passes when THAT process has exited by itself (a row's own timeout is its failure, never a figure
+// of speed) and the runner's direct children are gone. The pipe-keeping descendants are this test's to end.
+// The inert program: argv how (exit0, exit1, never, late0: answers 0 after 1 s, loud: many admitted lines then exit 0),
+// keep (a child that keeps every stream it was given), the record file, then docker's own arguments.
+const INERT_PROGRAM = [
+  'const [how, keep, file, ...rest] = process.argv.slice(1);',
+  'const fs = require("fs");',
+  'process.on("SIGTERM", () => {});',
+  'fs.appendFileSync(file, `pid ${process.pid} ${rest.join(" ")}\\n`);',
+  'if (keep === "yes") {',
+  '  const c = require("child_process").spawn(process.execPath, ["-e", "process.on(\'SIGTERM\', () => {}); setInterval(() => {}, 1000)"], { stdio: "inherit" });',
+  '  fs.appendFileSync(file, `descendant ${c.pid}\\n`);',
+  '}',
+  'if (how === "loud") process.stdout.write("live-check: codex: ready\\n".repeat(20000), () => process.exit(0));',
+  'else process.stdout.write("live-check: codex: ready\\n");',
+  'if (how === "exit0") process.exit(0);',
+  'if (how === "exit1") process.exit(1);',
+  'if (how === "late0") setTimeout(() => process.exit(0), 1000);',
+  'setInterval(() => {}, 1000);',
+].join('\n');
+type Cell = {
+  client: 'exit0' | 'exit1' | 'never' | 'abort' | 'filter' | 'loud';
+  keep: 'yes' | 'no';
+  kill: 'exit0' | 'exit1' | 'never' | 'late0';
+  signals?: ('SIGINT' | 'SIGTERM' | 'SIGHUP')[];
+  when?: 'running' | 'in flight' | 'answered' | 'waiting for its writes';
+  out?: 'fails late' | 'succeeds late' | 'blocked pipe' | 'read pipe';
+};
+// The driver is a runner: runFiltered, then exitWhenWritten as main's bootstrap ends it; onSignal registered as main
+// does. Its log goes to its stdout (read by the row) and to the record file. 'ready' tells the row the state a signal
+// is to arrive in has been reached.
+const DRIVER = (cell: Cell, file: string) => `
+  import { runFiltered, onSignal, SIGNAL_EXITS, exitWhenWritten } from ${JSON.stringify(join(repoRoot, 'scripts/live-docker.mjs'))};
+  import { spawn as real } from 'node:child_process';
+  import { EventEmitter } from 'node:events';
+  import { Writable } from 'node:stream';
+  import { Socket } from 'node:net';
+  import { appendFileSync } from 'node:fs';
+  const cell = ${JSON.stringify(cell)};
+  const file = ${JSON.stringify(file)};
+  const INERT = ${JSON.stringify(INERT_PROGRAM)};
+  const late = (e) => new Writable({ write(_c, _e, cb) { setTimeout(() => cb(e), 50); } });
+  const out = cell.out === 'fails late' ? late(new Error('EPIPE')) : cell.out === 'succeeds late' ? late() : cell.out ? new Socket({ fd: 3, readable: false }) : Object.assign(new EventEmitter(), { write: (_t, cb) => { cb?.(); return true; } });
+  const ready = () => console.log('ready');
+  // The runner's output bound, its own figure in the blocked cells, so the row can see it armed and fired.
+  const W = cell.out === 'blocked pipe' ? 3000 : 300;
+  const mark = (what) => { console.log(what); appendFileSync(file, what + '\\n'); };
+  const timers = {
+    set: (fn, ms) => {
+      if (ms === W) mark('write bound armed');
+      return setTimeout(() => { if (ms === W) mark('write bound fired'); fn(); }, ms);
+    },
+    clear: (t) => clearTimeout(t),
+  };
+  const log = (l) => {
+    console.log(l);
+    appendFileSync(file, 'log ' + l + '\\n');
+    if (cell.when === 'in flight' && l.startsWith('[live] the filter withheld')) ready();
+  };
+  const ac = new AbortController();
+  const spawn = (_c, args, opts) => {
+    const kill = args[0] === 'kill';
+    const how = kill ? cell.kill : ['exit0', 'exit1', 'loud'].includes(cell.client) ? cell.client : 'never';
+    const keep = kill ? (cell.kill === 'never' ? 'yes' : 'no') : cell.keep;
+    const p = real(process.execPath, ['-e', INERT, how, keep, file, ...args], kill || cell.client !== 'abort' ? opts : { ...opts, signal: ac.signal });
+    // The road is taken once the client has written its first line, which it does after its descendant exists.
+    if (!kill) p.stdout.once('data', () => setImmediate(() => {
+      if (cell.client === 'abort') ac.abort();
+      if (cell.client === 'filter') out.emit('error', new Error('EPIPE'));
+      if (cell.when === 'running') ready();
+    }));
+    return p;
+  };
+  if (cell.signals) {
+    const stop = onSignal();
+    for (const s of Object.keys(SIGNAL_EXITS)) process.on(s, stop);
+  }
+  const done = await runFiltered({ args: ['run', '--name', 'tmm-live-test'], check: 'smoke', repo: ${JSON.stringify(repoRoot)}, spawn, out, err: out, log, killDeadlineMs: 1500, drainDeadlineMs: 250, writeDeadlineMs: W, timers, clientDeadlineMs: cell.client === 'never' && !cell.signals ? 2000 : 60000 });
+  log('settled ' + done);
+  if (cell.when === 'answered') { ready(); setInterval(() => {}, 1000); } else await exitWhenWritten(done, { streams: [out], ms: W, timers });
+`;
+// Gone: the pid absent, or a zombie (killed, not yet reaped). A /proc that cannot be read observes nothing: it FAILS
+// by name, never counts as gone (284-2 (5)).
+const gone = (pid: number) => {
+  let stat: string;
+  try { stat = readFileSync(`/proc/${pid}/stat`, 'utf8'); } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return true;
+    throw new Error(`/proc/${pid}/stat cannot be read (${(e as NodeJS.ErrnoException).code}): whether the process is gone is not observed`);
+  }
+  return /^\d+ \(.*\) Z/u.test(stat);
+};
+type Result = { status: number | null; signal: string | null; guarded: boolean; lines: string[]; rec: string[]; direct: number[]; descendants: number[] };
+const realCell = (cell: Cell, dir: string, n: number) => new Promise<Result>((resolve) => {
+  const file = join(dir, `cell-${n}`);
+  writeFileSync(file, '');
+  const p = spawnChild(process.execPath, ['--input-type=module', '-e', DRIVER(cell, file)], { stdio: ['ignore', 'pipe', 'inherit', 'pipe'] });
+  // The runner's own output for the (2) cells: a real pipe whose reader reads, or STOPS reading ('blocked pipe').
+  const fd3 = p.stdio[3] as NodeJS.ReadableStream;
+  if (cell.out === 'blocked pipe') fd3.pause();
+  else fd3.resume();
+  let text = '';
+  let guarded = false;
+  // The row's own timeout is its failure: the runner did not exit by itself.
+  const guard = setTimeout(() => { guarded = true; p.kill('SIGKILL'); }, 20_000);
+  p.stdout!.setEncoding('utf8');
+  let armed = false;
+  let second = false;
+  p.stdout!.on('data', (c: string) => {
+    const before = text.split('\n').filter((l) => l === 'ready').length;
+    text += c;
+    // The first signal at the state's fact; a second only once the first is taken (its line is written): two signals
+    // pending at once are delivered in the kernel's own order, so 'the first' would not be defined.
+    if (cell.signals && before === 0 && text.split('\n').includes('ready')) p.kill(cell.signals[0]);
+    if (cell.signals?.[1] && !second && text.includes('[live] interrupted by')) {
+      second = true;
+      p.kill(cell.signals[1]);
+    }
+    // 284-3 (1): the blocked cells' own guard, armed when the run's write bound is: between one bound and two for the
+    // plain cell (two waits fail the row), under one after a signal (the signal ends the wait at once).
+    if (cell.out === 'blocked pipe' && !armed && text.split('\n').includes('write bound armed')) {
+      armed = true;
+      if (cell.when === 'waiting for its writes') p.kill(cell.signals![0]);
+      setTimeout(() => { guarded = true; p.kill('SIGKILL'); }, cell.signals ? 1500 : 4500);
+    }
+  });
+  p.on('exit', (status, signal) => {
+    clearTimeout(guard);
+    const rec = readFileSync(file, 'utf8').split('\n');
+    const pids = (what: string) => rec.filter((l) => l.startsWith(`${what} `)).map((l) => Number(l.split(' ')[1]));
+    resolve({ status, signal, guarded, lines: text.split('\n').filter(Boolean), rec, direct: pids('pid'), descendants: pids('descendant') });
+  });
+});
+
+test('284-1 (7) + 284-2 GENERATED, REAL: client x descendant x kill, the signals by state, the runner\'s own output: 55 runner processes exit by themselves', async () => {
+  const CELLS: Cell[] = [];
+  for (const client of ['exit0', 'exit1', 'never', 'abort', 'filter'] as const) for (const keep of ['no', 'yes'] as const) for (const kill of ['exit0', 'exit1', 'never'] as const) CELLS.push({ client, keep, kill });
+  // 284-2 (1): each signal x the state it arrives in x the kill's answer; and a second signal, the same or another,
+  // while the kill is in flight. 'in flight' and 'answered' runs are plain failed checks, so a kill is asked.
+  for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) {
+    for (const when of ['running', 'in flight', 'answered'] as const) for (const kill of when === 'in flight' ? (['late0', 'never'] as const) : (['exit0', 'never'] as const)) CELLS.push({ client: when === 'running' ? 'never' : 'exit1', keep: 'no', kill, signals: [sig], when });
+  }
+  for (const second of ['SIGTERM', 'SIGINT'] as const) CELLS.push({ client: 'exit1', keep: 'no', kill: 'never', signals: ['SIGTERM', second], when: 'in flight' });
+  // 284-3 (1): a signal while the ending waits for its writes to a blocked pipe: the kill's deadline is the one bound.
+  CELLS.push({ client: 'loud', keep: 'no', kill: 'exit0', signals: ['SIGTERM'], when: 'waiting for its writes', out: 'blocked pipe' });
+  // 284-2 (2): the runner's own output: a late failing write (validator-2's control), its positive control (each write
+  // completes 50 ms late), a real pipe whose reader stops reading while 20,000 admitted lines are written to it, and
+  // the same pipe read.
+  for (const out of ['fails late', 'succeeds late', 'blocked pipe', 'read pipe'] as const) CELLS.push({ client: out.endsWith('pipe') ? 'loud' : 'exit0', keep: 'no', kill: 'exit0', out });
+  assert.equal(CELLS.length, 55);
+  const NAMED: [string, (c: Cell) => boolean][] = [
+    ['validator-2 #283 note 58', (c) => !c.signals && !c.out && c.client === 'exit1' && c.kill === 'never'],
+    ['validator-2 #283 note 60', (c) => c.client === 'abort' && c.keep === 'yes'],
+    ['the reviewer\'s R1', (c) => c.client === 'filter' && c.keep === 'yes'],
+    ['road (3)', (c) => (c.client === 'exit0' || c.client === 'exit1') && c.keep === 'yes'],
+    ['validator-2 #284 signal while running', (c) => c.when === 'running'],
+    ['validator-2 #284 signal while the kill is in flight', (c) => c.when === 'in flight'],
+    ['validator-2 #284 a late failing write', (c) => c.out === 'fails late'],
+    ['the blocked pipe of ruling 284-2 note 27', (c) => c.out === 'blocked pipe' && !c.signals],
+    ['ruling 284-3 (1): a signal while the ending waits for its writes', (c) => c.when === 'waiting for its writes'],
+  ];
+  for (const [label, is] of NAMED) assert.ok(CELLS.some(is), label);
+  const proc = readFileSync('/proc/self/stat', 'utf8');
+  assert.ok(proc.startsWith(`${process.pid} `), 'this host has a readable /proc: the gone witness can observe');
+  const dir = mkdtempSync(join(tmpdir(), 'tmm-284-'));
+  const results: Result[] = [];
+  try {
+    for (let i = 0; i < CELLS.length; i += 6) results.push(...await Promise.all(CELLS.slice(i, i + 6).map((c, j) => realCell(c, dir, i + j))));
+  } finally {
+    // The test's own leftovers: every descendant, and the direct children of a runner its guard had to kill (284-2 (6)).
+    for (const r of results) for (const pid of [...r.descendants, ...(r.guarded ? r.direct : [])]) { try { process.kill(pid, 'SIGKILL'); } catch { /* gone */ } }
+    rmSync(dir, { recursive: true, force: true });
+  }
+  for (const [i, cell] of CELLS.entries()) {
+    const r = results[i];
+    const row = JSON.stringify(cell);
+    const named = NAMED.filter(([, is]) => is(cell)).map(([l]) => l).join(', ');
+    assert.ok(!r.guarded && r.signal === null, `${row} ${named}: the runner exited by itself, not by the row's own timeout`);
+    const logs = r.rec.filter((l) => l.startsWith('log ')).map((l) => l.slice(4));
+    const asked = r.rec.filter((l) => l.startsWith('pid ') && l.endsWith(' kill tmm-live-test'));
+    const counts = logs.filter((l) => l.startsWith('[live] the filter withheld'));
+    if (cell.signals) {
+      const [sig] = cell.signals;
+      const code = { SIGINT: 130, SIGTERM: 143, SIGHUP: 129 }[sig];
+      assert.equal(r.status, code, `${row}: the first signal's code`);
+      assert.equal(asked.length, 1, `${row}: the kill asked exactly once, by the exact name`);
+      assert.equal(counts.length, 1, `${row}: the count line once`);
+      assert.deepEqual(logs.filter((l) => l.startsWith('[live] interrupted')), [`[live] interrupted by ${sig}: the runner exits ${code} when its ending completes`], `${row}: the signal's line once`);
+      assert.ok(logs.indexOf(counts[0]) < logs.findIndex((l) => l.startsWith('[live] interrupted')), `${row}: the count line before the signal's line`);
+      if (cell.when === 'in flight') assert.equal(logs.filter((l) => l.startsWith('[live] not a clean end:')).length, 1, `${row}: the kill in flight answered or reached its deadline, its line written`);
+      if (cell.when === 'waiting for its writes') assert.deepEqual(r.rec.filter((l) => l.startsWith('write bound')), ['write bound armed'], `${row}: the signal ended the wait; its bound never fired`);
+    } else {
+      const clean = cell.out ? cell.out === 'succeeds late' || cell.out === 'read pipe' : cell.client === 'exit0' && cell.keep === 'no';
+      assert.equal(r.status, clean ? 0 : 1, `${row} ${named}: the runner's code: ${r.lines.join(' | ')}`);
+      assert.ok(logs.includes(`settled ${clean ? 0 : 1}`), `${row} ${named}: settled`);
+      assert.equal(asked.length, clean ? 0 : 1, `${row}: the kill asked ${clean ? 'never' : 'once, by the exact name'}`);
+      assert.equal(counts.length, 1, `${row}: the count line once`);
+      const killAt = logs.findIndex((l) => l.startsWith('[live] not a clean end:'));
+      assert.equal(killAt >= 0, !clean, `${row}: the kill's line`);
+      if (!clean) assert.ok(logs.indexOf(counts[0]) < killAt && killAt < logs.indexOf('settled 1'), `${row}: count, kill, settle in order`);
+      if (cell.out === 'fails late') assert.ok(logs.includes('[live] FAIL: the run failed (a write to this process\'s output failed): everything after it is withheld'), row);
+      if (cell.out === 'blocked pipe') {
+        const fail = '[live] FAIL: the run failed (a write to this process\'s output did not complete within 3 s): everything after it is withheld';
+        assert.deepEqual(logs.filter((l) => l.startsWith('[live] FAIL')), [fail], `${row}: one FAIL line, the bound's`);
+        assert.deepEqual(r.rec.filter((l) => l.startsWith('write bound')), ['write bound armed', 'write bound fired'], `${row}: ONE bound, armed and fired once: the exit did not wait again`);
+        assert.ok(r.rec.indexOf('write bound fired') < r.rec.indexOf(`log ${fail}`), `${row}: the bound, then its FAIL line`);
+      }
+    }
+    // A descendant that keeps the pipes existed BEFORE the runner gave up or ended (read from the one record).
+    if (cell.keep === 'yes') {
+      const first = r.rec.findIndex((l) => l.startsWith('log '));
+      assert.ok(r.rec.findIndex((l) => l.startsWith('descendant ')) < first && first >= 0, `${row}: the descendant came first`);
+    }
+    for (const pid of r.direct) {
+      // A KILL is delivered at once but not reaped at once: read the fact again until it holds (the row's own bound).
+      for (let left = 0; !gone(pid) && left < 500; left++) await new Promise((res) => setTimeout(res, 10));
+      assert.ok(gone(pid), `${row}: the runner's direct child ${pid} is gone`);
     }
   }
-});
-
-test('283-4 (K) a run in which docker never started asks nothing and says so', async () => {
-  for (const [label, spawn] of [
-    ['a spawn that throws', () => { throw new Error('EAGAIN'); }],
-    ['a spawn error before it started', () => { const c = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough(), kill() {} }); setImmediate(() => c.emit('error', new Error('ENOENT'))); return c; }],
-  ] as const) {
-    const said: string[] = [];
-    const got = await settle(runFiltered({ args: NAME, check: 'smoke', repo: repoRoot, spawn: spawn as never, out: sink(), err: sink(), log: (l: string) => said.push(l), killDeadlineMs: 50, clientDeadlineMs: 100 }));
-    assert.equal(got, 1, label);
-    assert.equal(once(said, /no container was started/u), 1, `${label}: said once`);
-    assert.equal(once(said, /docker kill/u), 0, `${label}: no kill asked`);
-  }
-});
-
-test('283-4 (H4) the exits that are not the check\'s verdict are said by the host, timeout\'s and docker\'s alike, with the limit', async () => {
-  for (const code of [124, 125, 126, 127, 137]) {
-    const d = fakeRun(1);
-    const said: string[] = [];
-    const done = runFiltered({ args: NAME, check: 'smoke', repo: repoRoot, spawn: d.spawn, out: sink(), err: sink(), log: (l: string) => said.push(l), killDeadlineMs: 50, clientDeadlineMs: 100 });
-    d.child.emit('spawn');
-    d.child.stderr.write(`docker: Error response from daemon: ${INERT}\n`);
-    await tick();
-    d.child.emit('close', code);
-    assert.equal(await settle(done), 1);
-    assert.ok(said.includes(`[live] exit ${code}: ${EXITS[code as 124]}`), `${code}`);
-    assert.ok(!said.join('').includes(INERT));
-  }
-  assert.ok(EXITS[124].includes(`${LIFETIME_S} s`) && EXITS[137].includes(`${LIFETIME_S} s`), 'a timed-out check names the limit');
-});
-
-test('283-4 (S2) REAL PROCESSES: a client that never ends and a kill that never answers cannot keep the runner alive', () => {
-  // A child node process runs runFiltered with a REAL inert program as its docker client and another as its
-  // `docker kill`; the client's deadline is 300 ms, the kill's 300 ms. The runner must EXIT by itself, well inside
-  // the outer bound, and both inert programs must be gone. Waited for on the process's exit, never on a promise.
-  const script = `
-    import { runFiltered } from ${JSON.stringify(join(repoRoot, 'scripts/live-docker.mjs'))};
-    import { spawn as real } from 'node:child_process';
-    import { EventEmitter } from 'node:events';
-    const pids = [];
-    const inert = () => { const p = real(process.execPath, ['-e', 'process.on("SIGTERM", () => {}); setInterval(() => {}, 1000)'], { stdio: ['ignore', 'pipe', 'pipe'] }); pids.push(p.pid); return p; };
-    const spawn = () => inert();
-    const out = Object.assign(new EventEmitter(), { write: () => true });
-    runFiltered({ args: ['run', '--name', 'tmm-live-test'], check: 'smoke', repo: ${JSON.stringify(repoRoot)}, spawn, out, err: out, log: () => {}, killDeadlineMs: 300, clientDeadlineMs: 300 })
-      .then((code) => { console.log('settled', code, 'pids', pids.join(',')); });
-  `;
-  const t0 = Date.now();
-  const r = spawnSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8', timeout: 8000 });
-  assert.equal(r.signal, null, `the runner exited by itself, not by the 8 s bound: ${r.stderr}`);
-  assert.equal(r.status, 0);
-  const m = /settled 1 pids ([\d,]+)/u.exec(r.stdout);
-  assert.ok(m, `settled non-zero: ${r.stdout}`);
-  for (const pid of m![1].split(',').map(Number)) {
-    let alive = true;
-    try { process.kill(pid, 0); } catch { alive = false; }
-    assert.equal(alive, false, `inert program ${pid} was ended`);
-  }
-  assert.ok(Date.now() - t0 < 8000);
-  const main = readFileSync(join(repoRoot, 'scripts/live-docker.mjs'), 'utf8');
-  assert.ok(/spawnSync\('docker', \['kill', `tmm-live-\$\{process\.pid\}`\], \{ stdio: 'ignore', timeout: KILL_DEADLINE_MS, killSignal: 'SIGKILL' \}\)/u.test(main), 'the signal handler\'s kill has its deadline too');
 });
 
 // Board #258, ruling 258-3 (P2): the ctx-echo report is CLOSED. What it says about a pane is one word of a fixed set,
