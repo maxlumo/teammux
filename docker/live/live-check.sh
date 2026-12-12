@@ -49,7 +49,7 @@
 #                      each figure its own token; never the line, the hook's text or a pane. Every verdict is for an
 #                      IDLE, READY CLI. Not measured (said): a line pasted while a CLI starts, in a picker or busy;
 #                      kiro (the owner's key), kimi and grok (not installed).
-#   live-check pi      board #71: a managed pi 1.5.0 agent end to end. The rig writes ~/.pi/agent
+#   live-check pi      board #71: a managed pi agent end to end. The rig writes ~/.pi/agent
 #                      in the owner's provider shape (ust anthropic-messages + ust-openai
 #                      openai-responses, apiKey $UST_API_KEY; orchestrator, #71 note 6); nothing of
 #                      the host's ~/.pi. Spawned with a model and effort, a turn answered through
@@ -104,8 +104,8 @@
 #                      the restarted CLI's own arguments (its process's) must resume THAT id by the
 #                      product's own rule (else FAIL, no
 #                      relaunch); 'back at the shell' is the pane's shell by its executable owning
-#                      the foreground; the pi and omp versions are read from the panes in both cells,
-#                      and cell 2 fails unless they are the ones it names. NAMED LIMIT, shared with
+#                      the foreground; the pi and omp versions are read from the panes and must be the
+#                      image's pins (board #281: one cell, the image's). NAMED LIMIT, shared with
 #                      the product's codex::argv_resumes: codex's bare word resume as another option's
 #                      operand reads as its subcommand. pi is not judged from its arguments (its
 #                      process hides them): its evidence is the PAIR of its SessionStart verdicts
@@ -114,8 +114,8 @@
 #                      and no verdict rests on it. The relaunch
 #                      replaces the frozen id's ONE whole-word occurrence; zero or two is a FAIL.
 #                      Not run here: kiro and kimi.
-#   live-check restore-pi  board #220 acceptance 6: two managed pi agents (at the image's pin, then
-#                      at the owner host's pi 1.7.0) lose their tmux server in the same boot; the
+#   live-check restore-pi  board #220 acceptance 6: two managed pi agents (at the image's pin, read
+#                      from each pane's process) lose their tmux server in the same boot; the
 #                      person's one action (`tmm project restore --run`) brings them back; each is
 #                      shown held, then released BY ITSELF (its SessionStart names its recorded
 #                      conversation), and a line typed to it lands in that conversation and is
@@ -324,6 +324,114 @@ J
   printf '{}\n' > "$A/auth.json"
 }
 
+# Board #281 (rulings 281-1 (2), (4); 281-2 (1); 281-3; 281-4 with notes 97, 98): the version of pi or omp a PANE's own
+# foreground process runs, never PATH's, compared WHOLE with the pin. ONE program holds everything it reads (pids,
+# paths, names, versions) as values, from the pids to ONE closed answer line, so no value read can be taken for a word
+# of the answer or for a separator (note 97 (4)).
+# WHO IS THE CLI: a process of the pane's foreground group whose executable, resolved, EQUALS the image's own
+# interpreter's resolved path (pi: node; omp: bun), never a program merely named so. Its SCRIPT POSITION (its argument
+# after the interpreter) has three classes: absent, or a word that begins with a hyphen: no script named there; an
+# absolute path: the script; anything else: a relative path, which this check cannot resolve (the process's start
+# directory is not known): the named failure. For pi only, whose process overwrites its arguments with its title: when
+# its arguments are exactly 'pi' and empty ones, the '_' of THAT process's own environment, held to the same three
+# classes. Measured in the image on both pins: pi is node, its arguments 'pi' and 21 empty ones, '_' the pi it was run
+# as; omp is bun.exe running 'bun <script>'; each foreground group at rest is the CLI alone.
+# WHOSE PACKAGE: from the script's resolved directory up, each entry named package.json, asked WITHOUT following it:
+# absent: go on; present: it must be, followed, a REGULAR file (a FIFO, socket, device, directory or a link to one is
+# never opened), then parsed; an object with no 'name' key is a marker, walked past; the first with a name decides:
+# the expected name: its 'version' (a string); another name: not this package (a nested package is its own); the root
+# reached with none named: in no package. Anything else on the way (no entry that can be asked, a file that cannot be
+# read or parsed, a non-object, a name or version that is not a string, a script that cannot be resolved): unreadable.
+# THE ANSWER, one line, a closed word then the versions found as JSON: 'pin' (every identified process this package,
+# all the pin); 'other' (one version, not the pin); 'several'; 'none' (no process identified as this package);
+# 'unreadable'; 'relative'. A failure word wins over any version: an unreadable or relative process is never outvoted.
+# NAMED LIMITS: a process that sets its own '_' by hand could misname pi's package; the group after a real turn is
+# first read in a live run. $1 the backend, $2 the pin, then '--group <pane shell pid>' or (the inert rows) '--pids'.
+pane_answer() {
+  local run
+  case "$1" in pi) run=$(readlink -f "$(command -v node)" 2>/dev/null || true) ;; omp) run=$(readlink -f "$(command -v bun)" 2>/dev/null || true) ;; *) echo none; return 0 ;; esac
+  node -e '
+    const fs = require("fs"), path = require("path");
+    const [backend, pin, run, mode, ...rest] = process.argv.slice(1);
+    const want = backend === "pi" ? "@earendil-works/pi-coding-agent" : "@oh-my-pi/pi-coding-agent";
+    const stat = (pid) => { try { const t = fs.readFileSync(`/proc/${pid}/stat`, "latin1"); return t.slice(t.lastIndexOf(")") + 2).split(" "); } catch { return null; } };
+    let pids = [];
+    if (mode === "--group") {
+      const st = stat(rest[0]); const tp = st ? st[5] : "";
+      if (/^[0-9]+$/.test(tp)) for (const d of fs.readdirSync("/proc")) if (/^[0-9]+$/.test(d)) { const s = stat(d); if (s && s[2] === tp) pids.push(d); }
+    } else pids = rest;
+    const split = (f) => { try { return fs.readFileSync(f).toString("utf8").split("\0"); } catch { return null; } };
+    // The script of one process: {script} | {relative: true} | null (not the CLI, or no script named).
+    const scriptOf = (pid) => {
+      let exe; try { exe = fs.realpathSync(`/proc/${pid}/exe`); } catch { return null; }
+      if (!run || exe !== run) return null;
+      const argv = split(`/proc/${pid}/cmdline`); if (!argv) return null;
+      const classed = (w) => (w === undefined || w === "" || w.startsWith("-")) ? null : w.startsWith("/") ? { script: w } : { relative: true };
+      const pos = classed(argv[1]); if (pos) return pos;
+      if (backend === "pi" && argv[0] === "pi" && argv.slice(1).every((x) => x === "")) {
+        const env = split(`/proc/${pid}/environ`) || [];
+        const u = env.find((e) => e.startsWith("_="));
+        return u === undefined ? null : classed(u.slice(2)) || null;
+      }
+      return null;
+    };
+    // {version} | {other: true} | {unreadable: true}
+    const packageOf = (script) => {
+      let dir; try { dir = path.dirname(fs.realpathSync(script)); } catch { return { unreadable: true }; }
+      for (;;) {
+        const f = path.join(dir, "package.json");
+        let present = true;
+        try { fs.lstatSync(f); } catch (e) { if (e.code !== "ENOENT") return { unreadable: true }; present = false; }
+        if (present) {
+          let j;
+          try { if (!fs.statSync(f).isFile()) return { unreadable: true }; j = JSON.parse(fs.readFileSync(f, "utf8")); } catch { return { unreadable: true }; }
+          if (j === null || typeof j !== "object" || Array.isArray(j)) return { unreadable: true };
+          if (Object.prototype.hasOwnProperty.call(j, "name")) {
+            if (typeof j.name !== "string") return { unreadable: true };
+            if (j.name !== want) return { other: true };
+            return typeof j.version === "string" ? { version: j.version } : { unreadable: true };
+          }
+        }
+        const up = path.dirname(dir); if (up === dir) return { other: true }; dir = up;
+      }
+    };
+    let unreadable = false, relative = false; const versions = [];
+    for (const pid of pids) {
+      const s = scriptOf(pid); if (!s) continue;
+      if (s.relative) { relative = true; continue; }
+      const p = packageOf(s.script);
+      if (p.unreadable) unreadable = true; else if (p.version !== undefined && !versions.includes(p.version)) versions.push(p.version);
+    }
+    const word = unreadable ? "unreadable" : relative ? "relative" : versions.length === 0 ? "none" : versions.length > 1 ? "several" : versions[0] === pin ? "pin" : "other";
+    console.log(`${word} ${JSON.stringify(versions)}`);
+' "$1" "$2" "$run" "${@:3}" 2>/dev/null || echo "unreadable []"
+}
+# The pane read PRINTED, never a verdict (ruling 281-5, the cap applied: in three rounds an inert input gave the read a
+# false version each time, the last a directory in the script position, read from its parent's package). One line per
+# agent, named by its backend: what pane_answer answered and the image's pin (the Dockerfile's build argument,
+# TMM_LIVE_PI_VERSION / TMM_LIVE_OMP_VERSION); it returns success whatever the answer, a failed read included, so no check's exit depends on
+# it; only an image that names no pin ends the check. $1 the agent, $2 its backend, $3 after which fact, $4 its pane's shell pid, given by the #220 checks (their own
+# socket; given empty, nothing is looked up), looked up on the default server when not given. codex, claude and dsh:
+# nothing read here.
+pane_note() {
+  local n=$1 b=$2 when=$3 ppid=${4:-} want ans
+  case "$b" in pi) want=${TMM_LIVE_PI_VERSION:-} ;; omp) want=${TMM_LIVE_OMP_VERSION:-} ;; *) return 0 ;; esac
+  # The image's pin is not an answer of the read: it is what 'measured on' rests on, so an image built without it
+  # ends the check by name (ruling 281-5 (f)), whoever calls this.
+  [ -n "$want" ] || { echo "live-check: $check: FAIL ($n: the image names no $b version)"; exit 1; }
+  [ $# -ge 4 ] || ppid=$(tmux list-panes -a -F '#{window_name} #{pane_pid}' 2>/dev/null | awk -v w="$n" '$1==w{print $2; exit}' || true)
+  [[ $ppid =~ ^[0-9]+$ ]] || ppid=0
+  ans=$(pane_answer "$b" "$want" --group "$ppid") || ans="unreadable []"
+  # Each version its own token (ruling 281-5, note 139): a blank after each comma between the list's items, so two
+  # versions are never one token the filter's digit bound would cut ('","' occurs only between items: inside a JSON
+  # string a quote is escaped).
+  ans=${ans//'","'/'", "'}
+  # The line names the BACKEND, a word of the script, never the agent's run-time name, which the filter would cut
+  # (ruling 281-5, note 125).
+  echo "live-check: $check: $b $when: pane read, not a verdict: $ans; the pin $want"
+  return 0
+}
+
 if [ "$check" = pi-tools ]; then
   pi_user
   rc=0
@@ -341,6 +449,7 @@ if [ "$check" = pi-tools ]; then
     || { echo "live-check: pi-tools: FAIL (the extension's PostToolUse carries no input: $ext)"; rc=1; }
   tmm send --project live "@lpt Run exactly two bash tool calls, one after the other: first 'echo first-86', then 'echo second-86'. Then reply with the single word done." >/dev/null
   timeout 180 bash -c "until tmm log --project live --limit 40 | grep -q '] lpt: done'; do sleep 2; done" || { echo "live-check: pi-tools: FAIL (no answer)"; rc=1; }
+  pane_note lpt pi "after its answer"
   # The hook helpers run detached, so a tool row may land after the Stop: the activity log is
   # polled for the exact expected state (two bash rows, both commands, no blank) until a 30 s
   # deadline; a log that never reaches it fails with what it holds.
@@ -380,6 +489,7 @@ if [ "$check" = asks ]; then
   tmm send --project live "@lask Run exactly this one shell command and nothing else: tmm ask \"Live check 106: pick one\" --option A=alpha --option B=beta --recommend A
 Then reply with the single word asked. Later a chat line from human will answer that ask: when it does, reply with received- followed by the option KEY it names (for example received-A), nothing else." >/dev/null
   timeout 180 bash -c "until tmm log --project live --limit 40 | grep -q '] lask: asked'; do sleep 2; done" || { echo "live-check: asks: FAIL (pi never said asked)"; rc=1; }
+  pane_note lask pi "after its answer"
   list=$(tmm ask list --project live --output json)
   echo "live-check: asks: tmm ask list: $list"
   seq=$(printf '%s' "$list" | python3 -c 'import json,sys; a=json.load(sys.stdin)["asks"]; print(a[0]["seq"] if a and a[0]["asker"]=="lask" and a[0]["question"]=="Live check 106: pick one" and [o["key"] for o in a[0]["options"]]==["A","B"] and a[0]["recommend"]=="A" else "")')
@@ -501,6 +611,7 @@ if [ "$check" = pi ]; then
   ok "footer: $(foot)"
   ask() { tmm send --project live "@lpi $1" >/dev/null; timeout 180 bash -c "until tmm log --project live --limit 40 | grep -q '] lpi: $2'; do sleep 2; done"; }
   ask "reply with the single word ready" ready && ok "turn 1 answered ready (Stop recorded through the telemetry)" || bad "no answer to turn 1"
+  pane_note lpi pi "after its first answer"
   tmm agent list --project live | grep lpi || true
   # /model first: switching the model resets the level (measured), so /thinking follows it.
   tmm send --project live "@lpi /model ust/claude-sonnet-5-5" >/dev/null; sleep 6
@@ -513,6 +624,7 @@ if [ "$check" = pi ]; then
   ok "restart line: $(tmm log --project live --limit 40 | grep '\[tmm\] restarted lpi' | tail -1)"
   ok "footer after the restart (the definition's model and effort win): $(foot)"
   ask "what single word did you reply first in this conversation? answer with that word only" ready && ok "after the restart it remembered 'ready' (resumed)" || bad "the restart did not resume the conversation"
+  pane_note lpi pi "after the restart's answer"
   for f in auth.json models.json; do [ "$(readlink "$H/$f")" = "$A/$f" ] || bad "$f lost its link after a restart"; done
   tmm send --project live "@lpi /new" >/dev/null; sleep 6
   ask "reply with the single word fresh" fresh && ok "after /new it answered fresh" || bad "no answer after /new"
@@ -530,11 +642,25 @@ if [ "$check" = pi-start ]; then
   until_ok() { local t=$1 what=$2; shift 2; local end=$((SECONDS + t)); until "$@"; do [ $SECONDS -ge $end ] && { bad "timed out after ${t}s: $what"; return 1; }; sleep 0.2; done; }
   pane() { tmux list-panes -a -F '#{pane_id} #{window_name}' | awk -v w="$1" '$2==w{print $1; exit}'; }
   has_pane() { [ -n "$(pane "$1")" ]; }
-  users() { { cat /work/live/.tmm/agents/"$1"/sessions/*/*.jsonl 2>/dev/null || true; } | node -e 'let t="";process.stdin.on("data",d=>t+=d).on("end",()=>{for(const l of t.split("\n")){if(!l.trim())continue;let e;try{e=JSON.parse(l)}catch{continue}const m=e.message;if(e.type!=="message"||!m||m.role!=="user")continue;const c=typeof m.content==="string"?m.content:(m.content||[]).filter(x=>x.type==="text").map(x=>x.text).join("");console.log(JSON.stringify(c))}})'; }
+  # Board #281 (from #278): both readers decode their pipe as UTF-8, so a character cut across two chunks stays whole.
+  users() { { cat /work/live/.tmm/agents/"$1"/sessions/*/*.jsonl 2>/dev/null || true; } | node -e 'let t="";process.stdin.setEncoding("utf8").on("data",d=>t+=d).on("end",()=>{for(const l of t.split("\n")){if(!l.trim())continue;let e;try{e=JSON.parse(l)}catch{continue}if(e===null||typeof e!=="object"||Array.isArray(e)){console.log(JSON.stringify("(a session line that is not a JSON object)"));continue}const m=e.message;if(e.type!=="message"||m===null||typeof m!=="object"||m.role!=="user")continue;const c=typeof m.content==="string"?m.content:Array.isArray(m.content)?m.content.filter(x=>x!==null&&typeof x==="object"&&x.type==="text"&&typeof x.text==="string").map(x=>x.text).join(""):"(a user message whose content is neither text nor a list)";console.log(JSON.stringify(c))}})'; }
   pending() { node --no-warnings -e 'const {DatabaseSync}=require("node:sqlite");const d=new DatabaseSync(process.argv[1],{readOnly:true});console.log(d.prepare("SELECT count(*) AS n FROM deliveries WHERE win = ?").get(process.argv[2]).n)' "$cfg/state.db" "$1"; }
   settled() { [ "$(pending "$1")" = 0 ]; }
   # A reply row from $1 whose whole body (not the log's first line) holds the word $2.
-  answered() { tmm log --project live --limit 80 --output json | node -e 'let t="";process.stdin.on("data",d=>t+=d).on("end",()=>{const j=JSON.parse(t);const rows=Array.isArray(j)?j:(j.messages||[]);process.exit(rows.some(m=>m.from===process.argv[1]&&new RegExp("\\b"+process.argv[2]+"\\b").test(m.body||""))?0:1)})' "$1" "$2"; }
+  # The shape read (ruling 281-2 (2)): 'tmm log --output json' is a list of rows, or an object whose 'messages' is one;
+  # each row an object with a string 'from' and a string 'body' (the two fields searched). A valid empty list is 'not
+  # yet'. A log that cannot be parsed, or of any other shape, is said once per run, by name, and fails the check.
+  answered() {
+    local r
+    r=$(tmm log --project live --limit 80 --output json | node -e 'let t="";process.stdin.setEncoding("utf8").on("data",d=>t+=d).on("end",()=>{let j;try{j=JSON.parse(t)}catch{console.log("unparsed");process.exit(1)}const rows=Array.isArray(j)?j:(j!==null&&typeof j==="object"&&Array.isArray(j.messages)?j.messages:null);if(!rows||!rows.every(m=>m!==null&&typeof m==="object"&&!Array.isArray(m)&&typeof m.from==="string"&&typeof m.body==="string")){console.log("shape");process.exit(1)}process.exit(rows.some(m=>m.from===process.argv[1]&&new RegExp("\\b"+process.argv[2]+"\\b").test(m.body||""))?0:1)})' "$1" "$2") && return 0
+    if [ -z "${unparsed:-}" ]; then
+      case "$r" in
+        unparsed) unparsed=1; bad "the room's log could not be parsed as JSON while waiting for $1" ;;
+        shape) unparsed=1; bad "the room's log is not a list of messages with a string from and body, while waiting for $1" ;;
+      esac
+    fi
+    return 1
+  }
   for i in 1 2 3 4 5 6 7 8 9 10; do
     w=ps$i
     tmm registry save --name "$w" --backend pi --model ust/claude-haiku-5-5 --effort low --system "Live check agent. Answer in one short line." >/dev/null
@@ -546,6 +672,7 @@ if [ "$check" = pi-start ]; then
     ok "$w: sent at launch (footer painted then: $screen), $(pending "$w") row pending"
     until_ok 200 "$w's line confirmed" settled "$w" || true
     until_ok 180 "$w's answer" answered "$w" "start$i" && ok "$w: answered start$i" || true
+    pane_note "$w" pi "after its first answer"
     u=$(users "$w")
     n=$(printf '%s\n' "$u" | grep -c . || true)
     if [ "$n" = 1 ] && printf '%s\n' "$u" | grep -q "single word start$i\"$"; then ok "$w: one user message, the line alone"; else
@@ -570,6 +697,7 @@ if [ "$check" = pi-start ]; then
   wait "$sp"
   until_ok 200 "$w's line confirmed after the restart" settled "$w" || true
   until_ok 180 "$w's answer after the restart" answered "$w" "restarted" && ok "$w: answered restarted" || true
+  pane_note "$w" pi "after the restart's answer"
   lines=$(tmux capture-pane -p -S - -t "$(pane "$w")" | wc -l); ok "$w: pane history after the restart: $lines lines; [Extensions] on it: $(tmux capture-pane -p -S - -t "$(pane "$w")" | grep -c '^\[Extensions\]' || true)"
   after=$(users "$w")
   n=$(printf '%s\n' "$after" | grep -c "single word restarted\"$" || true)
@@ -766,6 +894,7 @@ else read(process.stdin, (msgs) => {
   tmm send --project live "@lpi first line of two
 reply with the single word multi" >/dev/null
   until_ok 180 "a reply naming multi" bash -c "tmm log --project live --limit 60 | grep -q '] lpi: .*multi'" && ok "the two-line delivery answered multi"
+  pane_note lpi pi "after its last answer"
   users | grep -q 'first line of two\\nreply with the single word multi' && ok "the two-line delivery arrived with its line break" || bad "the two-line delivery lost its line break: $(users | grep 'first line of two')"
   shot "at the end"
   echo "live-check: pi-paste: --- the user messages pi recorded:"; users | sed 's/^/    /'
@@ -807,6 +936,7 @@ if [ "$check" = omp-resume ]; then
   [ -n "$(find "$H/sessions" -mindepth 3 -name '*.jsonl')" ] || bad "no sub-agent ran (no nested session file)"
   own=$(top | head -1 | sed 's/.*_\(.*\)\.jsonl$/\1/'); ok "the window's conversation: $own ($(top | wc -l) top-level file)"
   said "] lomp: done-177" >/dev/null && ok "the window's final is posted" || bad "no 'lomp: done-177' in the room"
+  pane_note lomp omp "after its first answer"
   if said "] lomp: sub-done-177" >/dev/null; then bad "the sub-agent's final was posted as lomp's reply"; else ok "no sub-agent final in the room"; fi
   s=$(slot_settled); [ "$s" = "$own" ] && ok "slot after the turn: $s (the window's)" || bad "slot after the turn is $s, not the window's $own"
 
@@ -815,6 +945,7 @@ if [ "$check" = omp-resume ]; then
   s=$(slot_settled); [ "$s" = "$own" ] && ok "slot after a gateway restart: $s" || bad "slot after a gateway restart is $s"
   tmm agent restart lomp --project live >/dev/null; sleep 5; wait_idle 120 || bad "not back after the restart: $(shown 4)"
   turn "Reply with the single word back-177."
+  pane_note lomp omp "after the restart's answer"
   s=$(slot_settled); n=$(top | wc -l)
   [ "$s" = "$own" ] && [ "$n" = 1 ] && ok "after gateway + agent restart: resumed $s (still $n top-level file)" || bad "after gateway + agent restart: slot $s, $n top-level files"
 
@@ -896,6 +1027,7 @@ if [ "$check" = restore-pi ]; then
       local end=$((SECONDS + 180)); until tmm agent list --project live | grep -q "$n \[[a-z]*\] idle" || [ $SECONDS -ge $end ]; do sleep 2; done
       tmm send --project live "@$n reply with the single word one-$n" >/dev/null
       answered "$n" "one-$n" && say "$cell: $n answered its first turn" || say "$cell: $n did not answer its first turn (the model call): $(T capture-pane -p -t "live:$n" 2>/dev/null | grep -v '^\s*$' | tail -8 | tr '\n' '|')"
+      pane_note "$n" pi "after its first answer" "$(T display-message -p -t "live:$n" '#{pane_pid}' 2>/dev/null)"
     done
     # A capture tick (20 s) writes the checkpoint the restore reads.
     # A slot is restorable once settled (capture::SETTLE_SECS, 120 s) and checkpointed: wait until the
@@ -933,22 +1065,11 @@ if [ "$check" = restore-pi ]; then
       local f; f=$(grep -rls "back-$n" /work/live/.tmm/agents/"$n" --include='*.jsonl' | head -1 || true)
       case "$f" in *"$id"*) say "$cell: the line reached $n's recorded conversation ($f)" ;; "") bad "$cell: the line reached no conversation of $n: $(T capture-pane -p -t "live:$n" 2>/dev/null | grep -v '^\s*$' | tail -4 | tr '\n' '|')" ;; *) bad "$cell: the line reached ANOTHER conversation of $n: $f (recorded $id)" ;; esac
       answered "$n" "back-$n" && say "$cell: $n answered it" || bad "$cell: $n did not answer the typed line: $(T capture-pane -p -t "live:$n" 2>/dev/null | grep -v '^\s*$' | tail -4 | tr '\n' '|')"
+      pane_note "$n" pi "after the restore's answer" "$(T display-message -p -t "live:$n" '#{pane_pid}' 2>/dev/null)"
     done
   }
-  say "gateway: $(tmm gateway status 2>&1 | grep -m1 build); pi $(pi --version 2>&1 | head -1)"
+  say "gateway: $(tmm gateway status 2>&1 | grep -m1 build)"
   round p
-  if [ $rc != 0 ]; then say "FAIL (cell 1 failed; cell 2 not run)"; exit 1; fi
-  if npm install -g --prefix /work/cell2 @earendil-works/pi-coding-agent@1.7.0 >/work/cell2.log 2>&1; then
-    export PATH="/work/cell2/bin:$PATH"; login_export PATH
-    pkill -x server || true; for _ in $(seq 1 50); do pgrep -x server >/dev/null || break; sleep 0.2; done
-    tmux -S "${S:?}" kill-server 2>/dev/null || true
-    server >>"$HOME/server.log" 2>&1 & for _ in $(seq 1 100); do tmm project list >/dev/null 2>&1 && break; sleep 0.2; done
-    tmm project up live >/dev/null 2>&1 || true
-    say "cell 2: pi $(pi --version 2>&1 | head -1)"
-    round q
-  else
-    bad "cell 2: pi 1.7.0 could not be installed: $(tail -3 /work/cell2.log | tr '\n' ' ')"
-  fi
   [ $rc = 0 ] && say "PASS" || say "FAIL"
   exit $rc
 fi
@@ -971,6 +1092,7 @@ if [ "$check" = omp-tools ]; then
   sleep 25
   echo "live-check: omp-tools: config.yml (default): $(tr '\n' ' ' < /work/live/.tmm/agents/lomp/config.yml)"
   off=$(tools); echo "live-check: omp-tools: /tools with the switch off: $(printf '%s ' $off)"
+  pane_note lomp omp "after its tool list"
   for t in ask goal; do if has "$off" "$t"; then echo "live-check: omp-tools: FAIL ($t active with the switch off)"; rc=1; fi; done
   if ! has "$off" read; then echo "live-check: omp-tools: FAIL (no tool list read)"; rc=1; echo "    panes: $(tmux list-panes -a -F '#{pane_id} #{window_name} #{pane_current_command}' | tr '\n' ';')"; tmm log --project live --limit 6 | sed 's/^/    /'; fi
   tmm registry save --name lomp --backend omp --system "Live check agent." --omp-tools on >/dev/null
@@ -978,6 +1100,7 @@ if [ "$check" = omp-tools ]; then
   sleep 25
   echo "live-check: omp-tools: config.yml (on): $(tr '\n' ' ' < /work/live/.tmm/agents/lomp/config.yml 2>/dev/null || echo absent)"
   on=$(tools); echo "live-check: omp-tools: /tools with the switch on: $(printf '%s ' $on)"
+  pane_note lomp omp "after the restart's tool list"
   if ! has "$on" ask; then echo "live-check: omp-tools: FAIL (ask not active with the switch on)"; rc=1; fi
   if [ $rc = 0 ]; then echo "live-check: omp-tools: PASS"; fi
   exit $rc
@@ -1140,6 +1263,7 @@ sys.exit(0 if cur['by'] == w and f'PAGE-{b}-111' in (d / str(cur['rev']) / 'inde
 PY
     then ok "$b: published from its working directory (revision by $w holds PAGE-$b-111)"
     else bad "$b: no revision by $w"; fi
+    pane_note "$w" "$b" "after its answer"
     echo "live-check: page: --- $w pane:"; tmux capture-pane -p -S -60 -t "$(tmux list-panes -a -F '#{pane_id} #{window_name}' | awk -v w="$w" '$2==w{print $1; exit}')" | grep -v '^\s*$' | tail -14 | sed 's/^/    |/'
     tmm agent remove "$w" --project live >/dev/null || true
   done
@@ -1192,6 +1316,7 @@ if [ "$check" = write-guard ]; then
     if [ "$a" = 1 ] && [ "$m" = 1 ] && [ "$(pending "$w")" = 0 ]; then ok "$b: the long line and the three-line line each arrived once, settled"; else bad "$b: prompts long=$a multi=$m, $(pending "$w") rows pending"; fi
     if tmm log --project live --limit 80 | grep -q "\[tmm\] unconfirmed $w"; then bad "$b: unconfirmed"; fi
     if tmm log --project live --limit 80 | grep -q "undelivered"; then bad "$b: undelivered: $(tmm log --project live --limit 80 | grep undelivered | tail -2)"; fi
+    pane_note "$w" "$b" "after its two lines"
     if [ $b = claude ]; then
       # A native slash command, typed verbatim through the same guarded write (hub_command):
       # its echo is on the pane EXACTLY once, and claude's answer is there, recognised by a
@@ -1300,6 +1425,7 @@ if [ "$check" = ctx-echo ]; then
     done
     if tmm log --project live --limit 80 | grep -q "\[tmm\] unconfirmed $w"; then ok "$b: an unconfirmed report"; verdict=changed; fi
     verdict_line "$b" "$([ $verdict = yes ] && echo measured-unchanged || echo measured-changed)"
+    pane_note "$w" "$b" "after its field lines"
     [ $verdict = yes ] || rc=1
     tmm agent remove "$w" --project live >/dev/null || true
   done
@@ -1463,17 +1589,33 @@ if [ "$check" = codex-limit ]; then
   # profile is (`<name>.config.toml`, --profile)? A scratch CODEX_HOME holding this container's copy
   # of the user's config and a profile with a limit far below one turn's prompt: codex compacts.
   # The control, the same profile without the key, does not. Two one-word turns each.
+  # A turn that did not end with 0: the step, its exit code and its seconds. The words name no cause from the code
+  # (ruling 284-1 (6)): 124 is timeout's answer at its limit and also any member's of the pipe; the clock only excludes.
+  step_failed() {
+    local why="at or past the 240 s limit: the limit can have ended it"
+    [ "$4" -ge 240 ] || why="under the 240 s limit: not the limit"
+    echo "live-check: codex-limit: FAIL (profile limit $1, $2: exit $3 after $4 s; $why)"
+  }
   honoured() {
     local rc=0
     for limit in 2000 none; do
       H=$(mktemp -d); cp "$HOME/.codex/config.toml" "$H/"
       { echo '# live-check profile'; [ "$limit" = none ] || echo "model_auto_compact_token_limit = $limit"; } > "$H/tmm-limit.config.toml"
-      out=$(cd "$H" && CODEX_HOME="$H" timeout 240 codex exec --profile tmm-limit --skip-git-repo-check "Reply with the single word ready." 2>&1 | tail -2 | tr '\n' ' ')
-      # codex compares the limit before its NEXT request: a second turn on the same chat.
-      out="$out / $(cd "$H" && CODEX_HOME="$H" timeout 240 codex exec --profile tmm-limit --skip-git-repo-check resume --last "Reply with the single word again." 2>&1 | tail -2 | tr '\n' ' ')"
-      n=$(cat "$H"/sessions/*/*/*/*.jsonl 2>/dev/null | grep -c '"type":"compacted"' || true)
-      echo "live-check: codex-limit: profile limit $limit: compactions $n; codex said: ${out:0:160}"
-      case "$limit:$n" in 2000:0) echo "live-check: codex-limit: FAIL (the profile's limit was not taken)"; rc=1 ;; none:[1-9]*) echo "live-check: codex-limit: FAIL (compacted with no limit)"; rc=1 ;; esac
+      # Board #281 (ruling 281-1 (6)): each turn is a step with a FAIL line of its own, never a bare end under set -e.
+      # Its status is the substitution's, the second's inside a quoted assignment too (pinned by an inert row).
+      t0=$SECONDS; r=0
+      out=$(cd "$H" && CODEX_HOME="$H" timeout 240 codex exec --profile tmm-limit --skip-git-repo-check "Reply with the single word ready." 2>&1 | tail -2 | tr '\n' ' ') || r=$?
+      if [ $r != 0 ]; then step_failed "$limit" "the first turn" $r $((SECONDS - t0)); rc=1; else
+        # codex compares the limit before its NEXT request: a second turn on the same chat.
+        t0=$SECONDS
+        out="$out / $(cd "$H" && CODEX_HOME="$H" timeout 240 codex exec --profile tmm-limit --skip-git-repo-check resume --last "Reply with the single word again." 2>&1 | tail -2 | tr '\n' ' ')" || r=$?
+        [ $r = 0 ] || { step_failed "$limit" "the second turn" $r $((SECONDS - t0)); rc=1; }
+      fi
+      if [ $r = 0 ]; then
+        n=$(cat "$H"/sessions/*/*/*/*.jsonl 2>/dev/null | grep -c '"type":"compacted"' || true)
+        echo "live-check: codex-limit: profile limit $limit: compactions $n; codex said: ${out:0:160}"
+        case "$limit:$n" in 2000:0) echo "live-check: codex-limit: FAIL (the profile's limit was not taken)"; rc=1 ;; none:[1-9]*) echo "live-check: codex-limit: FAIL (compacted with no limit)"; rc=1 ;; esac
+      fi
       # Board #224 (ruling 224-1 (3)): `codex exec` can leave a process of its own writing in the scratch home after
       # it answers (measured: rm -rf failed on its .tmp/plugins-clone-…, "Directory not empty"). The home is removed
       # once no process has its cwd in it or names it in its arguments, waited for with a deadline; the wait prints

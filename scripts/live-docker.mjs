@@ -13,9 +13,10 @@
 // sessions and history while the rig runs, and those would be false alarms. A missing path is
 // recorded as absent; one that cannot be read throws, naming it (#48: unknown is not safe).
 import { createHash } from 'node:crypto';
-import { lstatSync, readdirSync, readFileSync, readlinkSync } from 'node:fs';
+import { lstatSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { sourceRevisionEnv } from './e2e-docker.mjs';
+import { withoutRedirects } from './git-env.mjs';
 
 /** The user's files a managed render links or reads, relative to HOME. ~/.codex's profile layers
  * (`*.config.toml`) and every link in ~/.local/bin are added from the directory itself. */
@@ -415,11 +416,13 @@ export const EXITS = {
 };
 
 /** What else gives a 124 or a 137 than the time limit: the sources FOUND, and no other (ruling 284-1 (6), as amended
- * in notes 9 and 10). 124: codex-limit's honoured() runs `timeout 240 codex exec` in a command substitution and is
- * called bare under `set -euo pipefail` (#284 note 2: that shell shape measured to exit 124 with no line). 137: a
+ * in notes 9 and 10). 124: an inner `timeout` of the check that ends the script; codex-limit's honoured() was one
+ * (#284 note 2: measured to exit 124 with no line) until #281 gave each of its turns a FAIL line of its own; by
+ * source (the reviewer's count, #281) the others are inside an if, a || or a &&, two in helpers whose callers are,
+ * and kiro-v3's under errexit off, so none is known; the words stay. 137: a
  * KILL from outside the check, a `docker kill`, or the kernel's (out of memory). */
 export const OTHER_SOURCES = {
-  124: 'an inner timeout of the check (codex-limit\'s honoured() has one where set -e holds)',
+  124: 'an inner timeout of the check, if one ends it (by source none does since #281)',
   137: 'a docker kill, or the kernel (out of memory)',
 };
 
@@ -738,12 +741,35 @@ export function onSignal({ exit = (c) => process.exit(c) } = {}) {
   };
 }
 
+/** Board #281 (ruling 281-1 (b)): the tree the build reads, as ONE closed word from `git status --porcelain
+ * --untracked-files=normal` (the untracked mode on the command: a config's status.showUntrackedFiles=no would hide an
+ * untracked file the build context still copies): 'clean' only when the process ran, ended with 0 and printed nothing;
+ * 'dirty' when it ended with 0 and printed something (never the paths it printed); anything else could not be read.
+ * NAMED LIMIT: a file git IGNORES is not seen by it (development.md names what the build context still copies). */
+export const TREE_STATUS = ['status', '--porcelain', '--untracked-files=normal'];
+export function treeWord(r) {
+  if (r?.error || r?.status !== 0 || typeof r?.stdout !== 'string') return 'the tree\'s state could not be read';
+  return r.stdout === '' ? 'clean' : 'dirty';
+}
+
+/** The commit the stamp carries (sourceRevisionEnv's rev-parse), or the closed word when it was not read. */
+export function commitWord(rev) {
+  return rev.SOURCE_COMMIT ? `commit ${rev.SOURCE_COMMIT}` : 'the commit could not be read';
+}
+
+/** Board #281 (ruling 281-1 (3)): the image a run uses is the id the build wrote (`docker build --iidfile`), never a
+ * tag (a name anyone can move). Its exact form, the algorithm, a colon, 64 hex digits, or null: an empty or malformed
+ * file is the build's failure by name, never an argument list one word short. */
+export function imageOf(text) {
+  return typeof text === 'string' && /^sha256:[0-9a-f]{64}$/u.test(text) ? text : null;
+}
+
 /** What each check needs to run its turns (the in-container script skips a turn without them). */
 const NEED = { 'kiro-v3': ['KIRO_API_KEY'], 'kiro-help': [], smoke: [], 'codex-models': [], 'codex-provider': [], 'codex-start': [], 'write-guard': [], 'ctx-echo': [], 'long-echo': ['UST_API_KEY'], pi: [], 'pi-tools': [], asks: [], 'pi-paste': [], 'pi-start': [], 'dsh-tools': [], 'omp-tools': [], 'omp-resume': ['UST_API_KEY'], 'restore-evidence': ['UST_API_KEY'], 'restore-pi': ['UST_API_KEY'], 'codex-limit': [], 'codex-picker': [], page: [] };
 
 async function main(args) {
   const { spawn, spawnSync } = await import('node:child_process');
-  const { homedir } = await import('node:os');
+  const { homedir, tmpdir } = await import('node:os');
   const { fileURLToPath } = await import('node:url');
   const check = args.find((a) => !a.startsWith('-')) ?? 'smoke';
   if (!Object.hasOwn(NEED, check)) { console.error(`[live] unknown check '${check}' (known: ${Object.keys(NEED).join(', ')})`); return 2; }
@@ -757,15 +783,29 @@ async function main(args) {
   // and no other CLI's credential file.
   const kiro = check === 'kiro-v3' || check === 'kiro-help';
   const stage = kiro ? stagedKiro(home) : [...stagedCredentials(home), ...stagedCatalogues(home)];
-  const image = 'tmm-live:local';
-  const { args: runArgs, missing } = liveRunArgs({ image, env: process.env, need: NEED[check], check, stage, turns: args.includes('--turns') });
   // The image's stamp (board #220, leader 16:33: rig evidence names its build): the checkout's
   // public revision as build args, the one rule e2e-docker uses (#368); it LABELS this checkout.
-  const rev = sourceRevisionEnv({});
+  // Board #281 (ruling 281-1 (b)): the runner's git, both reads (that rev-parse, given this function as its run, and the
+  // tree's status): synchronous, before the build, no stream held after it returns, no bound (as docker build), and
+  // the repository at repo whatever GIT_DIR and its kin say (git-env.mjs). The state is read a moment before the build
+  // reads the tree: a change in those seconds is not seen (named limit).
+  const git = (args) => spawnSync('git', args, { cwd: repo, encoding: 'utf8', env: withoutRedirects() });
+  const rev = sourceRevisionEnv({}, (_cmd, args) => git(args));
   const stamp = ['SOURCE_COMMIT', 'SOURCE_TIME'].filter((k) => rev[k]).flatMap((k) => ['--build-arg', `${k}=${rev[k]}`]);
-  const built = spawnSync('docker', ['build', '-f', 'docker/validator/Dockerfile', '--target', 'live', ...stamp, '-t', image, '.'], { cwd: repo, stdio: 'inherit' });
-  let code = built.status === 0 ? 0 : 1;
+  console.log(`[live] source: ${commitWord(rev)}; tree: ${treeWord(git(TREE_STATUS))}`);
+  // The id file lives in a directory of the runner's own and is removed as soon as it is read, on every road past
+  // the build. The image is UNTAGGED (ruling 281-2 (5)): an old one is dangling and a plain prune removes it, where a
+  // tag per commit would keep every build. NAMED LIMIT: between the build and the run the image is held by no
+  // container, so a prune in that instant can remove it.
+  const ids = mkdtempSync(join(tmpdir(), 'tmm-live-'));
+  const built = spawnSync('docker', ['build', '-f', 'docker/validator/Dockerfile', '--target', 'live', ...stamp, '--iidfile', join(ids, 'id'), '.'], { cwd: repo, stdio: 'inherit' });
+  let image = null;
+  try { image = imageOf(readFileSync(join(ids, 'id'), 'utf8')); } catch { image = null; } finally { rmSync(ids, { recursive: true, force: true }); }
+  if (built.status === 0 && !image) console.error('[live] FAIL: the build wrote no image id of the form sha256:<64 hex>: no container was started');
+  else if (image) console.log(`[live] image ${image.slice(0, 19)} (the id the build wrote; untagged)`);
+  let code = built.status === 0 && image ? 0 : 1;
   if (code === 0) {
+    const { args: runArgs, missing } = liveRunArgs({ image, env: process.env, need: NEED[check], check, stage, turns: args.includes('--turns') });
     console.log(`[live] staged read-only: ${stage.length ? stage.map((s) => s.src.replace(home, '~')).join(', ') : 'none'}`);
     const catalogues = stage.filter((s) => s.dest.startsWith('codex-catalog/'));
     console.log(`[live] staged codex catalogue: ${catalogues.length ? catalogues.map((s) => `${s.configs.map((c) => c.replace(home, '~')).join(' and ')} -> ${s.src.replace(home, '~')} (as ${s.dest})`).join('; ') : 'none named (codex lists its own)'}`);
@@ -783,7 +823,7 @@ async function main(args) {
       }
       if (code === 0) code = await runFiltered({ args: runArgs, check, repo, spawn });
     }
-  } else console.error('[live] the image did not build');
+  } else if (built.status !== 0) console.error('[live] the image did not build');
   const changes = hostChanges(before, hostSnapshot(home));
   if (changes.length) {
     console.error(`[live] FAIL: the host's config changed during the run:\n  ${changes.join('\n  ')}`);

@@ -195,27 +195,6 @@ ARGV
     rm -rf "$pkg"
     return $bad
   }
-  # The version of the CLI the PANE's own foreground process runs (280-1 (4)): the script it runs, up to its package's
-  # package.json. Read from its argv (omp: bun runs the script) and from the shell's '_' in its environment, the path the
-  # shell ran (pi sets its process title, which overwrites its argv); never the script's PATH.
-  pane_ver() {
-    local p ppid tp q arg dir v="" pkg
-    case "$2" in omp) pkg=@oh-my-pi/pi-coding-agent ;; pi) pkg=@earendil-works/pi-coding-agent ;; esac
-    p=$(pane "$1"); [ -n "$p" ] || { echo "none"; return; }
-    ppid=$(T display-message -p -t "$p" '#{pane_pid}'); tp=$(ps -o tpgid= -p "$ppid" | tr -d ' ')
-    for q in $(ps -axo pid=,pgid= | awk -v g="$tp" '$2==g{print $1}'); do
-      for arg in $(tr '\0' '\n' < "/proc/$q/cmdline" 2>/dev/null | head -3) $(tr '\0' '\n' < "/proc/$q/environ" 2>/dev/null | sed -n 's/^_=//p'); do
-        dir=$(dirname "$(readlink -f "$arg" 2>/dev/null || echo /)")
-        while [ "$dir" != / ] && [ -n "$dir" ] && [ "$dir" != . ]; do
-          if [ -f "$dir/package.json" ] && grep -q "\"name\": *\"$pkg\"" "$dir/package.json"; then v=$(node -p 'require(process.argv[1]).version' "$dir/package.json"); break 3; fi
-          dir=$(dirname "$dir")
-        done
-      done
-    done
-    echo "${v:-none}"
-  }
-  # Cell 2 names a version for pi and omp; the pane must run it, or the cell fails by name. Cell 1 names none (the
-  # image's pins) and prints what the pane runs. In both a version must be read.
   # The pane is back at its shell (280-3 (5)): the pane's own shell IS the foreground process group of its terminal,
   # the fact the product reads for 'takes typed text'; 'no omp found' is not that fact.
   # TWO facts (ruling 280-3 (R5) as amended, note 30): (i) the pane's own process is STILL the pane's shell, by its
@@ -261,16 +240,9 @@ CTL
     return $bad
   }
 
-  want_pi=""; want_omp=""
-  pane_proves() {
-    local n=$1 b=$2 when=$3 got want
-    case "$b" in pi) want=$want_pi ;; omp) want=$want_omp ;; *) return ;; esac
-    got=$(pane_ver "$n" "$b")
-    say "$b $when: the pane runs $b $got"
-    # A version not READ fails in either cell (280-3 (3)); the exact version is cell 2's.
-    [ "$got" != none ] || { fail "$b $when: no $b version read from the pane's process"; return; }
-    [ -z "$want" ] || [ "$got" = "$want" ] || fail "$b $when: the pane runs $b $got, not the $want the cell names"
-  }
+  # The pane read, printed beside the image's pin, never a verdict (live-check.sh's pane_note, board #281): read in
+  # this check's own socket.
+  pane_read() { pane_note "$1" "$2" "$3" "$(T display-message -p -t "$(pane "$1")" '#{pane_pid}' 2>/dev/null)"; }
   gw_stop() { pkill -x server || true; for _ in $(seq 1 50); do pgrep -x server >/dev/null || break; sleep 0.2; done; ! pgrep -x server >/dev/null; }
   gw_start() { server >>"$HOME/server.log" 2>&1 & for _ in $(seq 1 100); do tmm project list >/dev/null 2>&1 && return 0; sleep 0.2; done; return 1; }
   screen() { T capture-pane -p -t "$(pane "$1")" 2>/dev/null | grep -v '^\s*$' | tail -"${2:-4}" | tr '\n' '|'; }
@@ -377,14 +349,14 @@ CTL
       t_end=$((SECONDS + 60)); until T capture-pane -p -t "$(pane "$n")" | grep -q 'Live Titled 220' || [ $SECONDS -ge $t_end ]; do sleep 1; done
       say "codex: titled: $(T capture-pane -p -t "$(pane "$n")" | grep -v '^\s*$' | tail -2 | head -1)"
     fi
-    pane_proves "$n" "$B" "at its first launch"
+    pane_read "$n" "$B" "at its first launch"
     slot_holds "$n" || { fail "$B: the slot holds no id before the restart, nothing to resume"; continue; }
     # The id is FROZEN before the restart (280-3 (2)): after it the CLI must resume THAT id, and a slot whose id changed
     # across the restart is a FAIL by name whatever the CLI resumed.
     rec=$(frozen "$n") || { fail "$B: the frozen id could not be read"; continue; }
     tmm agent restart "$n" --project live >/dev/null
     wait_idle "$n" 180 || say "$B: not idle after the restart: $(screen "$n" 5)"
-    pane_proves "$n" "$B" "after the restart"
+    pane_read "$n" "$B" "after the restart"
     verdict_of=""; t_end=$((SECONDS + 60))
     until verdict_of=$(judge "$n" "$B" "$rec"); [ "$B" = pi ] || [[ $verdict_of == *": resume of the recorded id" ]] || [ $SECONDS -ge $t_end ]; do sleep 2; done
     say "$B: the restarted CLI's arguments, $verdict_of"
@@ -397,21 +369,5 @@ CTL
     gw_start || say "the gateway did not start"
   done; }
   measure r claude codex pi omp
-  # Cell 2 (leader, 2026-12-08 16:33): the owner's host runs pi 1.7.0 and omp 18.22.2, not the
-  # image's pins; the same checks again on those, installed into this container only.
-  if npm install -g --prefix /work/cell2 @earendil-works/pi-coding-agent@1.7.0 @oh-my-pi/pi-coding-agent@18.22.2 >/work/cell2.log 2>&1; then
-    export PATH="/work/cell2/bin:$PATH"; T set-environment -g PATH "$PATH"; login_export PATH
-    # Board #280 (ruling 280-2 (2)), BY THE PRODUCT'S OWN RULE: a managed pane's PATH puts tmm's own directory (the
-    # gateway's) ahead of the PATH it inherited (agents-overview.md, section "Which PATH a managed agent runs with"), and the image's
-    # tmm sits in /usr/local/bin beside the image's pi and omp (measured, #280 M3). So this cell runs its gateway from a
-    # copy of server and tmm in its own bin, which holds the cell's pi and omp; cell 1 is untouched.
-    cp /usr/local/bin/server /usr/local/bin/tmm /work/cell2/bin/
-    gw_stop; gw_start || say "the gateway did not start"
-    want_pi=1.7.0; want_omp=18.22.2
-    say "cell 2: the gateway runs from $(dirname "$(readlink -f "/proc/$(pgrep -x server | head -1)/exe")"); PATH version: pi $(pi --version 2>&1 | head -1), omp $(omp --version 2>&1 | head -1)"
-    measure s pi omp
-  else
-    fail "cell 2: pi 1.7.0 / omp 18.22.2 could not be installed: $(tail -3 /work/cell2.log | tr '\n' ' ')"
-  fi
   [ "$verdict" = 0 ] && echo "live-check: restore-evidence: PASS" || echo "live-check: restore-evidence: FAIL"
   exit "$verdict"

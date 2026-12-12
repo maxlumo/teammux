@@ -82,8 +82,8 @@ ENTRYPOINT ["node", "/smoke/e2e-docker.mjs", "--inside"]
 # --- 4. the Docker LIVE rig (board #55): real agent CLIs, no host --------------
 # The ONE place a live check with a real agent CLI runs (owner, 2026-11-06 15:07: no test on this
 # host). `docker build --target live`. The CLIs are pinned to the versions measured on the host
-# (claude 2.1.319, codex-cli 0.166.0, omp 18.15.0 with the Bun 1.4.4 its package names in
-# `engines`, `bun >=1.4.4`, pi 1.5.0 from @earendil-works/pi-coding-agent, board #71, dsh 0.2.0-rc.2 from
+# (claude 2.1.319, codex-cli 0.166.0, omp OMP_VERSION with the Bun 1.4.4 its package names in
+# `engines`, `bun >=1.4.4`, pi PI_VERSION from @earendil-works/pi-coding-agent, board #71, dsh 0.2.0-rc.2 from
 # @deepseek-ai/dsh, the version the dsh backend was measured on, board #87); kiro-cli 2.37.1 and kimi 2.5.1 have no
 # public pinned install measured yet and are NOT faked here (#55 notes). No credential is baked in:
 # they arrive by NAME at `docker run` (scripts/live-docker.mjs). The marker lets scratch-env run.
@@ -91,9 +91,14 @@ FROM node:22-trixie-slim AS live
 RUN apt-get update \
     && apt-get install -y --no-install-recommends tmux zsh ca-certificates procps git python3 \
     && rm -rf /var/lib/apt/lists/*
+# Board #281 (ruling 281-1 (2)): pi's and omp's versions, each declared ONCE: the install line uses them and the image
+# exports them, so a check compares the version a pane's own process runs with the pin (live-check.sh's ver_proves).
+# Declared after the apt layer, which a changed value then does not rebuild.
+ARG PI_VERSION=1.7.0
+ARG OMP_VERSION=18.22.2
 RUN npm install -g --no-fund --no-audit \
-      @anthropic-ai/claude-code@2.1.319 @openai/codex@0.166.0 @oh-my-pi/pi-coding-agent@18.15.0 bun@1.4.4 \
-      @earendil-works/pi-coding-agent@1.5.0 @deepseek-ai/dsh@0.2.0-rc.2 \
+      @anthropic-ai/claude-code@2.1.319 @openai/codex@0.166.0 @oh-my-pi/pi-coding-agent@${OMP_VERSION} bun@1.4.4 \
+      @earendil-works/pi-coding-agent@${PI_VERSION} @deepseek-ai/dsh@0.2.0-rc.2 \
     && npm cache clean --force
 RUN usermod -l tmm -d /home/tmm -m node && groupmod -n tmm node \
     && install -d -o tmm -g tmm /work \
@@ -107,6 +112,7 @@ USER tmm
 # Every CLI's no-update switch (scripts/test-rust.mjs UPDATE_SWITCHES), so nothing self-updates.
 ENV HOME=/home/tmm TERM=xterm-256color LANG=C.UTF-8 \
     DISABLE_AUTOUPDATER=1 DISABLE_UPDATES=1 KIMI_CODE_NO_AUTO_UPDATE=1 KIRO_NO_AUTO_UPDATE=1 \
-    PI_SKIP_VERSION_CHECK=1 PI_TELEMETRY=0
+    PI_SKIP_VERSION_CHECK=1 PI_TELEMETRY=0 \
+    TMM_LIVE_PI_VERSION=$PI_VERSION TMM_LIVE_OMP_VERSION=$OMP_VERSION
 WORKDIR /work
 ENTRYPOINT ["live-check"]

@@ -1219,8 +1219,8 @@ pnpm run test:live:docker pi-paste       # board #85: lines carrying `#81` reach
 pnpm run test:live:docker pi-start       # board #88: a line sent to ten fresh pi agents at launch waits for pi's ready edge (agents-overview.md § The pi backend)
 pnpm run test:live:docker dsh-tools      # board #87: a dsh tool call is one row, its result folded by call id (agents-overview.md § dsh)
 pnpm run test:live:docker omp-tools        # board #72: omp's own tools off by default, on by the switch (agents-overview.md)
-pnpm run test:live:docker restore-evidence   # board #220, #280: what claude, codex, pi and omp emit when relaunched on their recorded conversation and on an id their home does not hold (the restart waits for the agent's own answer and an id in its slot; the restarted CLI's own arguments, from its process, are judged against the id frozen before the restart by the product's own resume rule per backend (codex, claude, omp); NAMED LIMIT shared with codex::argv_resumes: codex's bare word resume as another option's operand reads as its subcommand; pi is NOT judged from its arguments, which its process hides: its evidence is the PAIR of its SessionStart verdicts, the recorded id on the resume and another id on an id its home does not hold, neither alone (NAMED LIMIT: nothing shows the restarted pi has reported before its slot is read again; no verdict rests on it); every relaunch replaces the frozen id's ONE whole-word occurrence in the launch script (measured once in every backend's real script, both cells, 2026-12-12), and a script holding it zero or two times FAILs with nothing relaunched); PASS/FAIL on what the restore's release evidence rests on (projects.md § Release is positive evidence); both #220 checks run tmux only on their own -S socket (testing.md § #406)
-pnpm run test:live:docker restore-pi          # board #220 acceptance 6: two pi agents (the pin, then pi 1.7.0 by the script's PATH; #280 measured that a cell built this way runs the image's pi 1.5.0 in its panes, because the recipe puts tmm's directory first, so its cell 2 is unverified until it runs its gateway from its own bin as restore-evidence's does) lose their tmux server, one `tmm project restore --run` brings them back, each releases by itself and answers a typed line
+pnpm run test:live:docker restore-evidence   # board #220, #280: what claude, codex, pi and omp emit when relaunched on their recorded conversation and on an id their home does not hold (the restart waits for the agent's own answer and an id in its slot; the restarted CLI's own arguments, from its process, are judged against the id frozen before the restart by the product's own resume rule per backend (codex, claude, omp); NAMED LIMIT shared with codex::argv_resumes: codex's bare word resume as another option's operand reads as its subcommand; pi is NOT judged from its arguments, which its process hides: its evidence is the PAIR of its SessionStart verdicts, the recorded id on the resume and another id on an id its home does not hold, neither alone (NAMED LIMIT: nothing shows the restarted pi has reported before its slot is read again; no verdict rests on it); every relaunch replaces the frozen id's ONE whole-word occurrence in the launch script (measured once in every backend's real script, both cells of the check as it then was, 2026-12-12; #281 removed its second cell), and a script holding it zero or two times FAILs with nothing relaunched); PASS/FAIL on what the restore's release evidence rests on (projects.md § Release is positive evidence); both #220 checks run tmux only on their own -S socket (testing.md § #406)
+pnpm run test:live:docker restore-pi          # board #220 acceptance 6: two pi agents (at the image's pin, read from each pane's process; its second cell, pi 1.7.0 by the script's PATH, is removed by #281: #280 measured that such a cell ran the image's pi in its panes, and with the image at 1.7.0 it would repeat the first) lose their tmux server, one `tmm project restore --run` brings them back, each releases by itself and answers a typed line
 pnpm run test:live:docker codex-limit      # board #66: the provider's body limit, and a profile's compaction limit is taken (config.md)
 pnpm run test:live:docker codex-picker     # board #66: a delivery waits while codex's /new picker is open (hub-composer.md)
 ```
@@ -1241,17 +1241,98 @@ pnpm run test:live:docker codex-picker     # board #66: a delivery waits while c
 - **The image** is `docker/validator/Dockerfile`'s `live` target: this
   checkout's `server` and `tmm` built inside, and the CLIs pinned to the
   versions measured on this host: claude 2.1.319, codex-cli 0.166.0, omp
-  18.15.0 (npm), pi 1.5.0 (npm, @earendil-works/pi-coding-agent, board #71), dsh 0.2.0-rc.2 (npm, @deepseek-ai/dsh, board #87; its checks need no key: a loopback stand-in answers it), with Bun 1.4.4 for omp (its package's `engines` names
+  and pi by the build arguments `OMP_VERSION` and `PI_VERSION` (board #281:
+  18.22.2 and 1.7.0, the versions this project's users run; npm,
+  @oh-my-pi/pi-coding-agent run by Bun, which is another distribution of the
+  same version than the standalone omp binary on the owner's host, and
+  @earendil-works/pi-coding-agent, board #71), dsh 0.2.0-rc.2 (npm, @deepseek-ai/dsh, board #87; its checks need no key: a loopback stand-in answers it), with Bun 1.4.4 for omp (its package's `engines` names
   `bun >=1.4.4`; round 1, validator-2: without it `omp --version` failed with
   `env: bun: No such file or directory`). Measured in the built image: each
   `--version` answers its pinned version. kiro-cli 2.37.1 and kimi 2.5.1 have no public pinned install
   measured, so they are not in the image and nothing fakes them. Every CLI's
-  no-update switch is set. **A rig proves its build by its stamp** (board #122,
+  no-update switch is set. **What "measured on" rests on: THE IMAGE** (board #281, rulings 281-1
+  (2) and 281-5): pi and omp are each installed ONCE, by one global install
+  line, at the version of one build argument, exported as
+  `TMM_LIVE_PI_VERSION` and `TMM_LIVE_OMP_VERSION`; a check on an image that
+  names no pin FAILS by name. Measured in the image on both pins (no network,
+  no credential; 2026-12-12, the new pins' image e0067c75edb5 and the old
+  pins' ab6331e64d7c): every package.json under node_modules parsed (1,130
+  and 1,231), exactly one of each package, at the pin; every pi and omp a
+  PATH lookup finds (all matches): one each, a link into that package, and
+  none in the directories the product's recipe PATH puts ahead of it except
+  tmm's own directory, which holds those same two entries (read on
+  e0067c75edb5 as the container user: the guard's directory absent at rest,
+  the gateway writes only `tmux` there; the five home bins absent; only the
+  kiro checks create `~/.local/bin`, with kiro-cli alone); one
+  manifest between each CLI's script and its package root; each pane's
+  foreground group at rest is the CLI alone, its executable the image's own
+  interpreter. Since cell 2 is gone the image holds ONE pi and ONE omp, so
+  the cause of #280's wrong cell (two installed versions and the product's
+  PATH order) is absent by construction. **The pane read is a PRINTED LINE
+  and is NOT ESTABLISHED:** every pi and omp check but one prints, per
+  BACKEND AND FACT (its answer, or omp's tool list), `<backend> <when>: pane
+  read, not a verdict: <answer> <versions>; the pin <pin>` (`pane_note`,
+  live-check.sh), and no check's exit depends on it. The line names the
+  backend, never the agent: an agent's name is composed at run time in six
+  checks and the filter would cut it (ruling 281-5, note 125); checks with
+  several agents of one backend (pi-start's ten, restore-pi's two) print
+  equal lines for different panes, and nothing rests on telling them apart.
+  The versions are printed with a blank after each comma between them, so
+  each is its own token (two omp versions in one token, ten digits, would be
+  cut; note 139). NAMED LIMIT of the filter: a SINGLE version of more than
+  eight digits is cut to an ellipsis (a row holds that form as cut). The reader
+  (`pane_answer`, one program from the pids to one closed answer: `pin`,
+  `other`, `several`, `none`, `unreadable`, `relative`) was held four times on
+  an inert input that it read as pi (an unrelated process with the path as an
+  argument; a nested package or a name in a nested field; an unreadable
+  manifest or a relative script; last, a directory in the script position,
+  read from its parent's package), and the cap of rulings 281-3 and 281-4 made
+  it a line. Its known holes, besides the directory entrypoint: a process
+  whose executable link, arguments or environment cannot be read is passed
+  over like one that is not the CLI. A pane-level proof is #290. NAMED LIMITS:
+  a process that sets its own `_` by hand could misname pi's package; the
+  foreground group after a real turn is first seen in a live run.
+  THE ONE WITHOUT THE READ: long-echo runs pi
+  and omp cells and reads no pane's version (it is #285's file now; whoever
+  lands second of #285's step A and #281's delivery C adds its line). There is one cell: #280's second cell (a newer pi and omp put on
+  PATH at run time) is removed, since with the pins moved it would run the
+  same versions again; an image of OTHER pins, the control for a red, is
+  built from a scratch worktree of the same commit whose only change is the
+  two `ARG` defaults (the `[live]` line then says `dirty`). **A rig proves its build by its stamp** (board #122,
   builder, 2026-11-12): the image's cargo cache mount keeps build output
   between builds, so an image built for another commit can carry the previous
   build's binary unless the cache key (`SOURCE_COMMIT`) changes; before any
   rig evidence counts, read `tmm gateway status` inside it and write the
-  `build` sha next to the pinned tip. A stamp that differs is not evidence. The image carries `/etc/teammux-live-rig`, the
+  `build` sha next to the pinned tip. A stamp that differs is not evidence.
+  **The run uses the image it built, by its id** (board #281, ruling 281-1
+  (3)): the build writes the id (`--iidfile`) into a directory of the
+  runner's own, the runner requires its exact form (`sha256:` and 64 hex
+  digits; measured on this host's docker: 71 bytes, no newline) before it
+  builds the run's arguments, removes the file as soon as it is read, and
+  passes the id to `docker run`; an empty or malformed file fails the run by
+  name and no container is started. Before #281 every run built and ran the
+  one shared tag `tmm-live:local`, so two agents' builds could swap each
+  other's image under a run. The image is UNTAGGED (ruling 281-2 (5)): an old
+  one is dangling and a plain `docker image prune` removes it, where a tag per
+  commit would keep every build and cost this machine's disk; the `[live]`
+  line names the id's short form, which finds it. NAMED LIMIT: between the
+  build and the run the image is held by no container, so a prune in that
+  instant can remove it. **The `[live]` source line** says `commit
+  <sha>` or `the commit could not be read`, and the tree as ONE closed word
+  from `git status --porcelain --untracked-files=normal` (the mode on the
+  command, since a config's `status.showUntrackedFiles=no` would hide an
+  untracked file the build still copies): `clean` only when git ran, ended
+  with 0 and printed nothing; `dirty` when it printed something (never the
+  paths); otherwise `the tree's state could not be read`. A run from a dirty
+  tree earns no gate credit as exact (#279's run 3). NAMED LIMITS: the state
+  is read a moment before the build reads the tree, and a change in those
+  seconds is not seen; a file git IGNORES is not seen by it, and the build
+  context still copies some: by source, `.dockerignore` excludes the root's
+  `temp`, `node_modules`, `target`, `src-tauri/gen` and the rest it names,
+  but `COPY public` takes the git-ignored `public/fonts/`, and the
+  git-ignored patterns that hold at any depth (`._*`, `.nfs.*`, `temp/`,
+  `*.db` and its `-wal`/`-shm`) are copied where they occur under `public/`,
+  `src/`, `src-tauri/`, `crates/noise-frame` or `assets/skills`. The image carries `/etc/teammux-live-rig`, the
   only place `scripts/scratch-env.mjs` agrees to run (with `/.dockerenv`); on
   the host it refuses and names this command.
 - **Credentials** (owner, 15:26: copy or map them from this system). Only the
@@ -1366,12 +1447,20 @@ pnpm run test:live:docker codex-picker     # board #66: a delivery waits while c
   exit is at most what the pipes' buffers held) it is given up and the run
   answers non-zero, since what stayed in the pipes was not judged. What the
   runner starts and holds (the table in `scripts/live-docker.test.ts`, held
-  to the spawn calls by a row): the client, whose stdout and stderr the
-  filter reads; `docker kill`, with no stream and a 10 s deadline (docker
-  stop's default grace, the longest docker itself waits for a container to
-  end; a kill has none); and `docker build`, with inherited output and NO
-  BOUND (it runs before any container and any credential, a hanging build
-  has not been observed, and a signal to the group ends it). THE ONE
+  to the spawn calls by a row, and, since #281, to the import list: each
+  imported function's own source says whether it starts a process, so one
+  started inside an import is counted too): the client, whose stdout and
+  stderr the filter reads; `docker kill`, with no stream and a 10 s deadline
+  (docker stop's default grace, the longest docker itself waits for a
+  container to end; a kill has none); `docker build`, with inherited output
+  and NO BOUND (it runs before any container and any credential, a hanging
+  build has not been observed, and a signal to the group ends it); and git
+  twice through one call site (`git rev-parse` for the stamp, which
+  `sourceRevisionEnv` runs through the runner's own git, and `git status`
+  for the tree's word; #284's table had missed the first), synchronous,
+  before the build, no stream held after it returns, NO BOUND as the build,
+  the repository at the checkout whatever `GIT_DIR` and its kin say
+  (`git-env.mjs`'s `withoutRedirects`). THE ONE
   ENDING, once: a clean zero exit first waits, within the same 10 s
   (reused), for the writes already begun on the runner's own output, and a
   write that failed or did not complete makes the run non-zero (ruling
@@ -1421,10 +1510,14 @@ pnpm run test:live:docker codex-picker     # board #66: a delivery waits while c
   it, and a 137 shorter than the limit plus the grace was not its KILL; at
   or past those the line says only that the limit can have ended it. The
   other sources found are named every time: for 124 an inner timeout of the
-  check (codex-limit's `honoured()` runs `timeout 240 codex exec` inside a
-  command substitution and is called bare under `set -euo pipefail`, so it
-  ends the script with 124 and no line of its own: that shell shape
-  measured on #284; noted on #281), for 137 a `docker kill` or the kernel
+  check that ends the script (codex-limit's `honoured()` was one: `timeout
+  240 codex exec` inside a command substitution, called bare under `set -euo
+  pipefail`, ended the script with 124 and no line of its own, measured on
+  #284; since #281 each of its two turns prints its own FAIL with the step,
+  the exit code and the seconds, the clock only excluding; by source the
+  others are inside an if, a || or a &&, two in helpers whose callers are,
+  and kiro-v3's under errexit off, so none is known),
+  for 137 a `docker kill` or the kernel
   (out of memory). 125, 126 and 127, which docker and timeout share, are
   said for both readings
   (failed before the check, could not be invoked, not found). The host's
