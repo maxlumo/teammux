@@ -983,3 +983,76 @@ test('ctx-echo reports a pane as a word of a closed set and never prints its tex
   assert.ok(captures.length >= 2);
   for (const l of captures) assert.ok(/\| pane_class/u.test(l) || /settled_screen\(\)/u.test(l), l);
 });
+
+// Board #279 (ruling 279-1, M1): the long-echo report is CLOSED and passes #283's filter whole. Its comparator is run
+// here as the container runs it (the heredoc of the block, written to a private file): its own self-test, then every
+// verdict it gives over generated echoes of a generated 65536-character line (cuts at many positions, pieces, inert
+// text with a stand-in for a key) comes through the filter unchanged, with no token withheld and none of the echo.
+test('long-echo prints one closed verdict per line, each figure its own token, and none of a hook\'s text (#279)', async () => {
+  const block = checkText.slice(checkText.indexOf('if [ "$check" = long-echo ]; then'), checkText.indexOf('if [ "$check" = codex-limit ]; then'));
+  const src = block.slice(block.indexOf("<<'JS'\n") + "<<'JS'\n".length, block.indexOf('\nJS\n'));
+  const dir = mkdtempSync(join(tmpdir(), 'le279-'));
+  try {
+    const file = join(dir, 'long-echo.mjs');
+    writeFileSync(file, src);
+    const self = spawnSync(process.execPath, [file, 'self-test'], { encoding: 'utf8' });
+    assert.equal(self.status, 0, self.stdout);
+    assert.equal(self.stdout, 'self-test ok\n');
+    const marker = 'LE279-codex-65536-many-t07';
+    const made = spawnSync(process.execPath, [file, 'body', marker, '07', '65536', 'many'], { encoding: 'utf8', maxBuffer: 1 << 20 });
+    const body = made.stdout;
+    assert.ok(body.length === 65536 && body.includes('\n'), 'exactly its length, many lines');
+    const { verdict, end } = await import(file);
+    const late = `[tmm chat 2026-12-12 06:29] human: LE279-codex-16384-one-t06 ${'t06n00001 '.repeat(3)}`;
+    const stamp = '[tmm chat 2026-12-12 06:30] human: ';
+    const echoes: string[][] = [[`${stamp}${body}`], [`${stamp}${body.replaceAll('\n', ' ')}`], [`${stamp}${body} ${INERT}`], [INERT], [], [`${stamp}${body}`, `${stamp}${body}`], [`<user_query>${stamp}${body}</user_query>`], [`\n${stamp}${body}`], [`${stamp}${body}`, late], [late], ['[Pasted text #1 +40 lines]'], [`${stamp}${body}`, 't07n00002 again']];
+    for (let at = 1; at < body.length; at += 997) {
+      echoes.push([`${stamp}${body.slice(0, at)}`], [`${stamp}${body.slice(0, at)}`, body.slice(at)], [`${stamp}${body.slice(at)}`], [`${stamp}${INERT}${body.slice(at)}`]);
+    }
+    const seen = new Set<string>();
+    for (const e of echoes) {
+      const v = verdict(e, body, marker, '07');
+      seen.add(v.split(';')[0].split(' ').filter((t: string) => !/^\d+$/u.test(t)).join(' '));
+      assert.ok(!v.includes('TMMINERT') && !/t\d\dn\d{5}/u.test(v), 'no byte of the echo');
+      const line = `live-check: long-echo: codex 65536 many: body 65536 characters: ${v}; settled yes; unconfirmed report no; undelivered no\n`;
+      assert.equal(run([line], ['live-check: long-echo: ']).text, line, `through the filter whole: ${v}`);
+    }
+    for (const want of ['whole', 'whole canon wrapped-newline', 'prefix of last word', 'split words to to', 'other suffix', 'other different', 'other longer', 'the tap holds no prompt', 'the tap holds prompts without the line', 'whole times', 'other prompts hold its words', 'other wrapped before after', 'whole canon leading-blank']) {
+      assert.ok(seen.has(want), `${want} among ${[...seen].join(' | ')}`);
+    }
+    // Every other line the block can print, through the filter whole (ruling 279-3 (10)): each not-measured word, the
+    // end in both outcomes, the version line's own words.
+    const said = [
+      ...['did-not-start', 'not-ready', 'no-tap', 'no-credential', 'no-echo', 'not-idle', 'not-idle after its 65536 many line', 'no-tap before its 8192 one line', 'no-tap after its 1500 one line', 'no-outcome after its 65536 many line', 'unreadable 3 payloads in its 16384 one line', 'tap-missed: the row was settled and the tap holds no prompt of its line in its 8192 one line', 'no-outcome in its 1500 many line']
+        .map((why) => `live-check: long-echo: omp (omp/18.15.0): not-measured ${why}`),
+      'live-check: long-echo: dsh (0.2.0-rc.2): measured, the control line reached the tap',
+      `live-check: long-echo: ${end('backend a\ncell a whole; x\n').line}`,
+      `live-check: long-echo: ${end('backend a\nbackend b\ncell a prefix 1 of 2 last word 0; x\nnot-measured b no-tap\n').line}`,
+      `live-check: long-echo: ${end('backend a\ncell a whole; x\nnot-measured a unreadable 2 payloads in its 1500 many line\n').line}`,
+      `live-check: long-echo: ${end('backend a\ncell a whole not settled; x\ncell a whole canon trailing-blank; x\n').line}`,
+      'live-check: long-echo: claude 65536 many: body 65536 characters: whole canon trailing-blank not settled; prompts of another line 0; prompts without a word of the check 0; settled no; unconfirmed report yes; undelivered no',
+    ];
+    for (const l of said) assert.equal(run([`${l}\n`], ['live-check: long-echo: ']).text, `${l}\n`, l);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  const captures = block.split('\n').filter((l) => l.includes('capture-pane'));
+  assert.ok(captures.length >= 2);
+  for (const l of captures) assert.ok(/\| pane_class/u.test(l) || /settled_screen\(\)/u.test(l), l);
+  assert.ok(!/cat "\$tap|cat "\/work\/le-tap/u.test(block), 'the tap is read only by the comparator');
+  // Validator on 2ae49997: a backend not measured must fail the run, and a CLI still busy at the deadline is not idle.
+  const shell = block.slice(0, block.indexOf("<<'JS'\n")) + block.slice(block.indexOf('\nJS\n'));
+  for (const l of shell.split('\n').filter((x) => /not.measured \$|not_measured/u.test(x) && !x.trim().startsWith('#'))) assert.ok(/not_measured "\$b"|not_measured\(\) \{/u.test(l), l);
+  // Ruling 279-4 (a): the wait for a cell's outcome fails into a not-measured of its own word, never on to a verdict.
+  assert.ok(/if ! until_ok 400 [^\n]* done_or_said; then not_measured "\$b" "no-outcome after its \$len \$shape line"; break; fi/u.test(shell), 'no outcome: not measured');
+  assert.ok(!/done_or_said \|\| true/u.test(shell), 'that wait is not swallowed');
+  assert.ok(/result=\$\(node \/work\/le\/long-echo\.mjs end "\$cells"\) \|\| rc=1/u.test(shell) && /\n  exit \$rc\n/u.test(shell), 'the end decides the exit');
+  const nm = shell.split('\n').find((l) => /^\s*not_measured\(\) \{/u.test(l));
+  assert.ok(nm && nm.includes('>> "$cells"'), 'every not-measured is a line of the cells file');
+  const pace = block.split('\n').find((l) => /^\s*pace\(\) \{/u.test(l));
+  assert.ok(pace, 'one pace');
+  const busy = spawnSync('bash', ['-c', `idle() { false; }; SECONDS=0; ${pace.replace('300', '1')}\npace w; echo "rc $?"`], { encoding: 'utf8' });
+  assert.equal(busy.stdout.trim(), 'rc 1', 'a CLI never idle: pace answers false at its deadline');
+  const quiet = spawnSync('bash', ['-c', `idle() { true; }; ${pace}\npace w; echo "rc $?"`], { encoding: 'utf8' });
+  assert.equal(quiet.stdout.trim(), 'rc 0');
+});

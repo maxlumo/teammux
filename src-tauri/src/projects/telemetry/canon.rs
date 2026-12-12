@@ -41,15 +41,15 @@ fn canon_char(c: char) -> char {
 /// main's.
 pub(super) struct RowForm {
     pub(super) line: String,
-    /// The canon length of the line up to the stamp's `]`, and of the stamp's own opening (`[tmm chat <date time>`).
-    field_at: Option<(usize, usize)>,
+    /// The canon length of the line up to the stamp's `]`.
+    field_at: Option<usize>,
 }
 
 pub(super) fn row_form(line: &str, ask_at: usize, fielded: bool) -> RowForm {
     let field_at = fielded
         .then(|| crate::projects::delivery::context_field::stamp_close(line, ask_at))
         .flatten()
-        .map(|close| (strip_ws(&line[..close]).len(), strip_ws(&line[ask_at..close]).len()));
+        .map(|close| strip_ws(&line[..close]).len());
     RowForm { line: strip_ws(line), field_at }
 }
 
@@ -75,7 +75,7 @@ impl RowForm {
     /// it can hold more places than typed lines only where main's can (a body that holds a pending line) and in the
     /// named limit (a body that quotes a pending line as the door types it).
     pub(super) fn hits(&self, echo: &str) -> (Vec<std::ops::Range<usize>>, Vec<std::ops::Range<usize>>) {
-        let Some((head, _)) = self.field_at else {
+        let Some(head) = self.field_at else {
             let hits: Vec<std::ops::Range<usize>> = echo.match_indices(self.line.as_str()).map(|(i, m)| i..i + m.len()).collect();
             return (hits.clone(), hits);
         };
@@ -90,7 +90,7 @@ impl RowForm {
                 hits.push(i..i + self.line.len());
             }
             if let Some(after) = at.strip_prefix(stamp) {
-                if let (len, true) = field_len(after) {
+                if let Some(len) = field_len(after) {
                     if after[len..].starts_with(tail) {
                         hits.push(i..i + head + len + tail.len());
                     }
@@ -112,37 +112,15 @@ impl RowForm {
         }
         (kept, spans)
     }
-
-    /// The truncation side: is `echo` a cut of the row's line, in either form, and shorter than that form? The
-    /// field in a cut, whole or unfinished, is recognised ONLY right after the row's own stamp whose opening is
-    /// wholly in the echo before it, and an unfinished one only at the echo's very end (258-3 (i)); anything else is
-    /// compared as written.
-    pub(super) fn holds_cut(&self, echo: &str) -> bool {
-        if self.line.len() > echo.len() && self.line.contains(echo) {
-            return true;
-        }
-        let Some((head, open)) = self.field_at else { return false };
-        let stamp = &self.line[..head];
-        (open..=head.min(echo.len())).filter(|&j| echo.is_char_boundary(j) && stamp.ends_with(&echo[..j])).any(|j| {
-            let (len, whole) = field_len(&echo[j..]);
-            let unfinished_at_end = len > 0 && !whole && j + len == echo.len();
-            let without = if whole { format!("{}{}", &echo[..j], &echo[j + len..]) } else if unfinished_at_end { echo[..j].to_string() } else { return false };
-            without.len() < self.line.len() && self.line.contains(&without)
-        })
-    }
 }
 
-/// How many leading bytes of `s` are the door's context field without its space (`ctx`, 1–3 digits, `%`) or a
-/// start of one, and whether they are the whole field. `(0, false)` when `s` does not start like one.
-fn field_len(s: &str) -> (usize, bool) {
+/// How many leading bytes of `s` are the door's whole context field without its space (`ctx`, 1–3 digits, `%`);
+/// `None` when `s` does not start with one.
+fn field_len(s: &str) -> Option<usize> {
     let b = s.as_bytes();
-    let word = b.iter().zip(b"ctx").take_while(|(a, w)| a == w).count();
-    if word < 3 {
-        return (word, false);
+    if !b.starts_with(b"ctx") {
+        return None;
     }
     let digits = b[3..].iter().take(3).take_while(|c| c.is_ascii_digit()).count();
-    if digits == 0 || b.get(3 + digits) != Some(&b'%') {
-        return (3 + digits, false);
-    }
-    (3 + digits + 1, true)
+    (digits > 0 && b.get(3 + digits) == Some(&b'%')).then_some(3 + digits + 1)
 }

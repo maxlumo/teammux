@@ -319,24 +319,22 @@ mod generated {
             assert_eq!(ids(&g_true, &quotes), ids(&right, &quotes), "G2 outside the quoted rows: {what}");
             return;
         }
-        // (G1) gate true on (before + typed WITH a reading + after) == gate false on (before + typed WITHOUT + after).
-        // Except main's cut side settling a row that was NOT typed because its line merely holds the whole echo
-        // (#279's looseness: the field typed into the echo changes that substring, so the two sides cannot agree on
-        // a row no echo carries); those rows are named and left out of the comparison, and counted.
+        // (G1) gate true on (before + typed WITH a reading + after) == gate false on (before + typed WITHOUT + after),
+        // every row compared (board #279: with no cut side the class 'loose', an untyped row settled because its line
+        // holds the whole echo, is gone; counted by the RESULT, on both gates, and asserted empty).
         let typed_ids: Vec<i64> = chosen.iter().map(|r| r.id).collect();
-        let holds = |r: &DeliveryRow| canon_of(&r.line).len() > canon_of(&without).len() && canon_of(&r.line).contains(&canon_of(&without));
-        let loose: Vec<i64> = rows.iter().filter(|r| !typed_ids.contains(&r.id) && holds(r)).map(|r| r.id).collect();
-        n.loose += usize::from(!loose.is_empty());
-        assert_eq!(ids(&left, &loose), ids(&right, &loose), "G1 ids: {what}: {with:?}");
+        let placeless = |id: i64, text: &str, gate: bool| rows.iter().any(|r| r.id == id && places(r, &canon_of(text), gate).0.is_empty());
+        let loose = |hits: &[(i64, Option<Range<usize>>)], text: &str, gate: bool| hits.iter().any(|h| !typed_ids.contains(&h.0) && placeless(h.0, text, gate));
+        n.loose += usize::from(loose(&left, &with, true) || loose(&right, &without, false));
+        assert_eq!(ids(&left, &[]), ids(&right, &[]), "G1 ids: {what}: {with:?}");
         // (G2) 'no field' by construction: the text typed with no reading.
         let g_true = receipt(rows, &without, true);
         assert_eq!(ids(&g_true, &[]), ids(&right, &[]), "G2 ids: {what}: {without:?}");
         // Exactly the typed rows, each once, each span its own typed line, where that is true of main: no duplicate,
-        // no other pending line standing inside the text, no pending line holding it all.
+        // no other pending line standing inside the text.
         let distinct = rows.iter().all(|a| rows.iter().filter(|b| b.line == a.line).count() == 1);
         let inside = rows.iter().any(|r| !typed_ids.contains(&r.id) && canon_of(&without).contains(&canon_of(&r.line)));
-        let holds_all = rows.iter().any(|r| canon_of(&r.line).len() > canon_of(&without).len() && canon_of(&r.line).contains(&canon_of(&without)));
-        if !(distinct && !inside && !holds_all) {
+        if !(distinct && !inside) {
             n.ambiguous += 1;
             return;
         }
@@ -404,24 +402,25 @@ mod generated {
             }
         }
         eprintln!(
-            "[258-gen] cases {}: exact {}, main's ambiguity {} (of which #279's loose cut side {}), the named quote limit {}; oracle rows {}",
+            "[258-gen] cases {}: exact {}, main's ambiguity {}, #279's loose class {} (must be 0), the named quote limit {}; oracle rows {}",
             n.cases, n.exact, n.ambiguous, n.loose, n.named, n.oracle
         );
-        assert!(n.cases > 50_000 && n.exact > 0 && n.ambiguous > 0 && n.named > 0 && n.loose > 0, "{} {} {} {}", n.cases, n.exact, n.ambiguous, n.named);
+        assert!(n.cases > 50_000 && n.exact > 0 && n.ambiguous > 0 && n.named > 0, "{} {} {} {}", n.cases, n.exact, n.ambiguous, n.named);
+        assert_eq!(n.loose, 0, "no untyped row settled without a place of its line in the text, on either gate (#279)");
     }
 
-    /// (G-cut) the cut table over the GENERATED lines, after each leftover: every cut of the text typed with the
-    /// field answers as the cut of the text typed without it at the mapped place with the gate false (main's
-    /// path); a cut that holds only the leftover, as main. Its named class is empty by construction (a single typed
-    /// row cannot quote its own typed line, and the fixed second row is never quoted by it); counted to show it.
+    /// (G-cut) the cut table over the GENERATED lines, after each leftover, flipped by board #279 (ruling 279-1
+    /// (4)(i)): every PROPER cut of the text typed with the field, and of the text typed without it at the mapped
+    /// place, settles exactly the pending rows that stand WHOLE in the cut, in either form, as the brute-force
+    /// oracle finds them (no code shared with the receipt): never the row it is a cut of.
     #[test]
-    fn every_cut_of_every_generated_line_answers_as_main() {
+    fn every_proper_cut_of_every_generated_line_settles_only_what_stands_whole_in_it() {
         let (scratch, s) = rig("ctx-gencut", Backend::Claude);
         agent_with_recipe(&scratch, &s, "plain", Backend::Claude.name(), "queue");
         read_footer(&s, Backend::Claude);
         let other = row(9, &("[tmm chat 2026-12-11 21:13] qa: @dev other".to_string(), 0));
         let befores: Vec<String> = surroundings().into_iter().map(|(b, _)| b).filter(|b| !b.is_empty()).chain([String::new()]).collect();
-        let (mut cuts, mut named) = (0, 0);
+        let (mut cuts, mut whole_inside) = (0, 0);
         for (k, line) in lines().into_iter().enumerate() {
             let r = row(1, &line);
             let (with, without) = (typed(&s, "dev", &[&r]), typed(&s, "plain", &[&r]));
@@ -429,22 +428,27 @@ mod generated {
             let field = with.len() - without.len();
             let rows = [r.clone(), other.clone()];
             let before = &befores[k % befores.len()];
-            for cut in (0..=with.len()).filter(|i| with.is_char_boundary(*i)) {
+            for cut in (0..with.len()).filter(|i| with.is_char_boundary(*i)) {
                 let plain = if cut <= close { cut } else if cut <= close + field { close } else { cut - field };
                 let (w, p) = (format!("{before}{}", &with[..cut]), format!("{before}{}", &without[..plain]));
                 let ids = |text: &str, gate| receipt(&rows, text, gate).into_iter().map(|h| h.0).collect::<Vec<_>>();
-                let quotes = quoted(&rows, &p);
-                if quotes.is_empty() {
-                    assert_eq!(ids(&w, true), ids(&p, false), "cut {cut} of {w:?}");
-                } else {
-                    named += 1;
-                    assert!(quotes.iter().all(|id| ids(&w, true).contains(id)), "the named limit, cut {cut} of {w:?}");
-                }
+                let whole_in = |r: &DeliveryRow, text: &str, gate: bool| {
+                    if gate { !oracle_candidates(r, canon_of(text).as_bytes()).is_empty() } else { canon_of(text).contains(&canon_of(&r.line)) }
+                };
+                let stand = |text: &str, gate: bool| rows.iter().filter(|r| whole_in(r, text, gate)).map(|r| r.id).collect::<Vec<_>>();
+                assert_eq!(ids(&w, true), stand(&w, true), "cut {cut} of {w:?}");
+                assert_eq!(ids(&p, false), stand(&p, false), "its plain cut {plain} of {p:?}");
+                assert!(!ids(&w, true).contains(&1) && !ids(&p, false).contains(&1), "never the row it is a cut of: {w:?}");
+                whole_inside += usize::from(!stand(&w, true).is_empty());
                 cuts += 1;
             }
+            assert_eq!(ids_of(&rows, &with, true), [1], "the whole typed line settles its row: {with:?}");
         }
-        eprintln!("[258-gen-cut] cuts {cuts}, the named quote limit {named}");
+        eprintln!("[279-gen-cut] proper cuts {cuts}, of which a pending line stands whole in {whole_inside}");
         assert!(cuts > 10_000, "{cuts}");
+        fn ids_of(rows: &[DeliveryRow], text: &str, gate: bool) -> Vec<i64> {
+            receipt(rows, text, gate).into_iter().map(|h| h.0).collect()
+        }
     }
 
     /// Validator's probe on 1bce6bc8 (note 66), as a literal row: a Team row whose context block in the Hub's form
@@ -466,5 +470,118 @@ mod generated {
         let before = format!("{repeat}\n\n");
         assert_eq!(receipt(&rows, &format!("{before}{plain}"), false), [(1, Some(161..494))], "main's answer");
         assert_eq!(receipt(&rows, &format!("{before}{fielded}"), true), [(1, Some(161..502))]);
+    }
+}
+
+/// Board #279 (ruling 279-1 (4)): the receipt has no cut side. An echo that is a proper part of a pending line proves
+/// the agent received a part, or a person typed it: it settles nothing, the prompt is recorded as a person's with its
+/// row, and the line is swept and reported once. A line that arrives whole settles in every dress, as before.
+mod no_cut_side {
+    use super::*;
+
+    const ASK: &str = "[tmm chat 2026-12-12 09:00] lead: @dev check the build";
+
+    /// `line` from `lead`, pending, naming a room message; the session and its room.
+    fn owed_line(tag: &str, line: &str) -> (String, String) {
+        telemetry::PERSIST_IN_TEST.with(|p| p.set(true));
+        let s = setup(tag);
+        let room = crate::projects::rooms::session_room(&s).unwrap();
+        let id = uuid::Uuid::new_v4().to_string();
+        crate::projects::rooms::post_routed_as(&room, &id, "lead", "@dev check the build", &["dev".to_string()]).unwrap();
+        assert!(deliver_with(&s, "dev", "t", line, 0, &id, || None));
+        assert_eq!(pending(&s, "dev"), 1);
+        (s, room)
+    }
+    fn owed(tag: &str) -> (String, String) {
+        owed_line(tag, ASK)
+    }
+    fn unconfirmed_lines(room: &str) -> usize {
+        let page = crate::projects::rooms::history_page(room, None, 1000);
+        page["messages"].as_array().unwrap().iter().filter(|m| m["body"].as_str().unwrap_or("").starts_with("[tmm] unconfirmed")).count()
+    }
+    /// The turn the person's prompt opened ends. The row's ack clock then runs from that end (pinned in telemetry's
+    /// tests, `every_overdue_line_is_reported_not_just_the_first`), so no sweep reports it yet; the store's activity
+    /// clock never runs backwards, so a test cannot date that end 45 s ago. What the sweep does with a row still owed
+    /// past its window is its ordinary path, below with no turn in between.
+    fn the_turn_ends(s: &str) {
+        end(s, "dev");
+        assert!(report_unconfirmed(s).is_empty(), "the clock runs from the turn's end");
+        assert_eq!(pending(s, "dev"), 1, "still owed");
+    }
+    fn last_prompt(s: &str) -> telemetry::ActivityEvent {
+        telemetry::recent_events(s, 0).into_iter().filter(|e| e.kind == "prompt").last().unwrap()
+    }
+
+    /// (ii) the red at the store, and (iii) that row carried to its end once: the part's turn ends with the row still
+    /// owed, and a row owed past its window is swept and reported once, one room line, the sender told once.
+    #[test]
+    fn a_part_of_a_pending_line_settles_nothing_and_the_line_is_reported_once() {
+        let less_one = &ASK[..ASK.len() - 1];
+        for (k, part) in ["c", "build", "[tmm chat", less_one].into_iter().enumerate() {
+            let (s, _) = owed(&format!("nocut-{k}"));
+            let out = telemetry::record_prompt_outcome(&s, "dev", part, None, None);
+            assert!(!out.acked, "{part:?}: no receipt");
+            assert!(out.row.is_some(), "{part:?}: the prompt is recorded, its turn edge kept");
+            assert_eq!(last_prompt(&s).via, "local", "{part:?}: a person's prompt");
+            assert_eq!(pending(&s, "dev"), 1, "{part:?}: the line is still owed");
+            the_turn_ends(&s);
+        }
+        let (s, room) = owed("nocut-sweep");
+        telemetry::backdate_deliveries_for_test(&s, 50);
+        let reports = report_unconfirmed(&s);
+        assert_eq!(reports.len(), 1, "swept and reported");
+        assert_eq!(senders_to_tell(&reports).keys().copied().collect::<Vec<_>>(), vec!["lead"], "the sender told once");
+        assert!(report_unconfirmed(&s).is_empty(), "once");
+        assert_eq!(unconfirmed_lines(&room), 1, "one room line");
+    }
+
+    /// (iv) a many-line line submitted in pieces (the first a prefix): nothing settles, and when the pieces' turn ends the
+    /// line is still owed with no room line yet. The report of a row owed past its window is the second half of
+    /// `a_part_of_a_pending_line_settles_nothing_and_the_line_is_reported_once`.
+    #[test]
+    fn a_line_submitted_in_pieces_settles_nothing() {
+        let line = format!("{ASK}\nsecond line\nthird line");
+        let (s, room) = owed_line("nocut-pieces", &line);
+        for piece in line.split('\n') {
+            assert!(!record_prompt(&s, "dev", piece), "{piece:?}");
+        }
+        assert_eq!(pending(&s, "dev"), 1);
+        the_turn_ends(&s);
+        assert_eq!(unconfirmed_lines(&room), 0);
+    }
+
+    /// (v) what must not change: the line whole settles in every dress, and a part's stamp still opens the reply edge.
+    #[test]
+    fn a_whole_line_settles_in_every_dress_and_a_part_still_names_its_sender() {
+        let dresses = [ASK.to_string(), ASK.replace(' ', "\n"), format!("<user_query>\n{ASK}\n</user_query>"), format!("a person's words {ASK}")];
+        for (k, echo) in dresses.iter().enumerate() {
+            let (s, _) = owed(&format!("nocut-dress-{k}"));
+            assert!(record_prompt(&s, "dev", echo), "{echo:?}");
+            assert_eq!(pending(&s, "dev"), 0);
+        }
+        let (scratch, c) = rig("nocut-team", Backend::Claude);
+        let _ = &scratch;
+        read_footer(&c, Backend::Claude);
+        let context = "[tmm team context — background]\n[12-12 08:58] a -> @b: x\n[/tmm team context]\n\n";
+        assert!(deliver_with(&c, "dev", "t", &format!("{context}{ASK}"), context.len(), "", || None));
+        let typed_line = typed().pop().unwrap();
+        assert!(typed_line.contains(" ctx 54%]"), "the field typed");
+        assert!(record_prompt(&c, "dev", &typed_line), "a Team row with its context and the field");
+        assert_eq!(pending(&c, "dev"), 0);
+        let (s, _) = owed("nocut-edge");
+        record_prompt(&s, "dev", &ASK[..ASK.len() - 6]);
+        assert_eq!(last_prompt(&s).requesters, Some(vec!["lead".to_string()]), "the reply edge comes from the prompt");
+    }
+
+    /// (vi) a person's prompt that wins no row deletes the oldest idle command row, as every such prompt does.
+    #[test]
+    fn a_part_that_wins_no_row_retires_the_idle_command_as_any_person_prompt_does() {
+        let (s, _) = owed("nocut-cmd");
+        assert!(telemetry::record_command_delivery(&s, "dev", "compact", "m-cmd").is_some());
+        let commands = || crate::projects::with_store(|st| st.pending_deliveries(&s, Some("dev"))).unwrap().into_iter().filter(|r| r.command.is_some()).count();
+        assert_eq!(commands(), 1);
+        assert!(!record_prompt(&s, "dev", "c"));
+        assert_eq!(commands(), 0, "the command echoed nothing");
+        assert_eq!(pending(&s, "dev"), 1, "the chat line is still owed");
     }
 }

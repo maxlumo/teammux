@@ -2247,12 +2247,18 @@ struct Settled<'a> {
 /// successive occurrences and spans never overlap. It is mapped from the
 /// whitespace-free form back to the echo's own bytes, whitespace included.
 /// The receipt itself is unchanged: occurrences are counted as before.
+///
+/// There is no cut side (board #279, ruling 279-1): an echo that is a proper
+/// part of a pending line settles nothing. No hook cuts the prompt it hands
+/// over (each backend's payload is read whole; the 1,024-character cut is the
+/// stored DISPLAY copy's, after matching, and the client's own rule), so a
+/// part proves only that a part arrived, or that a person typed it; the line
+/// is then reported. Measured on the real CLIs by `live-check long-echo`.
 fn settled_by<'a>(rows: &'a [super::store::DeliveryRow], prompt: &str, fielded: bool) -> Vec<Settled<'a>> {
     let (canon_prompt, origin) = canon_with_origin(prompt);
     let to_echo = |c: std::ops::Range<usize>| origin[c.start].0..origin[c.end - 1].1;
     let mut spent: HashMap<String, usize> = HashMap::new();
     let mut claimed: Vec<std::ops::Range<usize>> = Vec::new();
-    let mut reverse_spent = false;
     let mut out = Vec::new();
     for row in rows {
         let form = canon::row_form(&row.line, row.ask_at, fielded);
@@ -2270,17 +2276,6 @@ fn settled_by<'a>(rows: &'a [super::store::DeliveryRow], prompt: &str, fielded: 
             let free = candidates.into_iter().find(|h| claimed.iter().all(|c| h.end <= c.start || c.end <= h.start));
             claimed.extend(free.clone());
             out.push(Settled { row, span: free.map(to_echo) });
-            continue;
-        }
-        // The truncation-aware side: the stored echo may be cut while the full
-        // line is longer (canon_line strictly longer, containing the whole
-        // prompt). One such settle per echo — it is one submission, and the
-        // whole echo is its span.
-        if !reverse_spent && form.holds_cut(&canon_prompt) {
-            reverse_spent = true;
-            let whole = (!canon_prompt.is_empty() && claimed.is_empty()).then(|| 0..canon_prompt.len());
-            claimed.extend(whole.clone());
-            out.push(Settled { row, span: whole.map(to_echo) });
         }
     }
     out
@@ -5138,14 +5133,14 @@ mod tests {
         assert_eq!(derive("fp-open", "w1", 0).state, "running");
     }
 
-    /// The matcher over rows, pure: order, duplicates and truncation.
+    /// The matcher over rows, pure: order, duplicates, and no cut side (#279).
     #[test]
     fn settled_by_spends_one_receipt_per_occurrence() {
         let rows = [row(1, "a b", 0), row(2, "a b", 0), row(3, "other", 0), row(4, "a very long line cut short", 0)];
         let ids = |p: &str| settled_by(&rows, p, false).into_iter().map(|hit| hit.row.id).collect::<Vec<_>>();
         assert_eq!(ids("a\nb"), vec![1], "one occurrence settles the oldest duplicate");
         assert_eq!(ids("a b\na b"), vec![1, 2]);
-        assert_eq!(ids("a very long line cut"), vec![4], "a truncated echo settles the longer line");
+        assert_eq!(ids("a very long line cut"), Vec::<i64>::new(), "a proper part of a line settles nothing (#279)");
         assert_eq!(ids("nothing of ours"), Vec::<i64>::new());
     }
 

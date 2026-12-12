@@ -51,9 +51,8 @@ fn an_echo_with_the_field_after_the_rows_own_stamp_settles_it_with_any_figure() 
     assert_eq!(canon::strip_ws(TYPED), "[tmmchat2026-12-1121:12ctx47%]lead:@devgo", "the canon holds no field rule");
 }
 
-/// The five near misses stay owed; and the bare fragments of a field settle nothing, while a bare `c` gets MAIN's
-/// answer (note 36: main's truncation side settles any echo that is a substring of the row, and `c` is in
-/// `[tmmchat`; that looseness is #279's, not this ticket's).
+/// The five near misses stay owed; and the bare fragments of a field settle nothing, nor does a bare `c`, which main
+/// a7254dc2's truncation side settled because `c` is in `[tmmchat` (board #279: there is no cut side).
 #[test]
 fn near_misses_and_bare_fragments_are_compared_as_written() {
     let rows = [row(1, LINE)];
@@ -70,7 +69,7 @@ fn near_misses_and_bare_fragments_are_compared_as_written() {
         assert_eq!(ids(&rows, echo, true), Vec::<i64>::new(), "{what}");
     }
     for fielded in [false, true] {
-        assert_eq!(ids(&rows, "c", fielded), [1], "main's answer for 'c', fielded {fielded}");
+        assert_eq!(ids(&rows, "c", fielded), Vec::<i64>::new(), "'c' is no echo of the row, fielded {fielded} (#279)");
     }
 }
 
@@ -123,11 +122,10 @@ fn the_two_forms_of_a_line_are_one_count() {
     assert_eq!(ids(&rows[1..], LINE, true), [2], "the second prompt the other");
 }
 
-/// Ruling 258-2 (4) and 258-3 (c), (i), (iv), GENERATED: the echo of a typed line cut at EVERY character position
-/// gets the receipt's answer that the same line's echo without the field gets when cut at the same place in the line
-/// (the field's own characters count as the character before them). Over a line and a SHORT line cut in its last
-/// characters, with a Team context too, so an echo longer than the stored line but shorter than the typed form
-/// is in the table.
+/// GENERATED, board #279 (ruling 279-1 (4)(i)): the echo of a typed line cut at EVERY character position, with the
+/// field and without, settles NOTHING: a proper part of a line proves only a part arrived. Over a line and a SHORT
+/// line, with a Team context too, so an echo longer than the stored line but shorter than the typed form is in the
+/// table; the whole echo still settles its row alone.
 #[test]
 fn a_cut_echo_with_the_field_answers_as_the_same_cut_without_it() {
     let short = "[tmm chat 12:00] a: hi";
@@ -139,12 +137,14 @@ fn a_cut_echo_with_the_field_answers_as_the_same_cut_without_it() {
         let typed = format!("{} ctx 47%{}", &line[..close], &line[close..]);
         let rows = [row_at(1, line, *ask_at), other.clone()];
         let field_len = typed.len() - line.len();
-        for cut in (0..=typed.len()).filter(|i| typed.is_char_boundary(*i)) {
+        for cut in (0..typed.len()).filter(|i| typed.is_char_boundary(*i)) {
             let plain = if cut <= close { cut } else if cut <= close + field_len { close } else { cut - field_len };
-            assert_eq!(ids(&rows, &typed[..cut], true), ids(&rows, &line[..plain], true), "cut at {cut}: {:?}", &typed[..cut]);
+            assert_eq!(ids(&rows, &typed[..cut], true), Vec::<i64>::new(), "cut at {cut}: {:?}", &typed[..cut]);
+            assert_eq!(ids(&rows, &line[..plain], false), Vec::<i64>::new(), "its plain cut at {plain}");
             cuts += 1;
         }
         assert_eq!(ids(&rows, &typed, true), [1], "the whole echo settles its row alone");
+        assert_eq!(ids(&rows, line, false), [1], "and the whole plain line");
     }
     assert!(cuts > 3 * LINE.len(), "every position of every case");
 }
@@ -163,16 +163,15 @@ fn an_overlapping_second_form_match_is_not_a_second_receipt() {
     assert_eq!(receipt(&rows, &echo, true), [(1, Some(0..73))], "the same with the second form tried (red at db61bc28: [1, 2])");
 }
 
-/// Ruling 258-3 (i): an echo that BEGINS inside the row's stamp or inside the field is compared as written; the field
-/// is recognised only after the stamp's whole opening. Expected values: main's answers for the same echoes (an echo
-/// the stored line holds settles it by main's substring rule; one holding a field it never wrote does not).
+/// Ruling 258-3 (i): an echo that BEGINS inside the row's stamp or inside the field settles nothing; since #279 that
+/// holds for one without a field too (main a7254dc2 settled it by its substring rule).
 #[test]
 fn an_echo_beginning_inside_the_stamp_or_the_field_is_compared_as_written() {
     let rows = [row(1, LINE)];
     assert_eq!(ids(&rows, "chat 2026-12-11 21:12 ctx 47%] lead: @dev go", true), Vec::<i64>::new(), "inside the stamp, with the field");
     assert_eq!(ids(&rows, "tx 47%] lead: @dev go", true), Vec::<i64>::new(), "inside the field");
     assert_eq!(ids(&rows, "47%] lead", true), Vec::<i64>::new(), "inside the field's figure");
-    assert_eq!(ids(&rows, "chat 2026-12-11 21:12] lead: @dev go", true), [1], "inside the stamp, without one: main's substring rule");
+    assert_eq!(ids(&rows, "chat 2026-12-11 21:12] lead: @dev go", true), Vec::<i64>::new(), "inside the stamp, without one (#279)");
 }
 
 /// Validator's probe on 1bce6bc8 (note 59): a Team preamble whose own text begins like the row's stamp, after an
