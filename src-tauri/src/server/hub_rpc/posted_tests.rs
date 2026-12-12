@@ -517,3 +517,34 @@ fn a_post_refused_by_copy_mode_whose_rehold_fails_is_reported_once_and_never_typ
     rig.post(serde_json::json!({ "from": "human", "body": "@a1 CONTROL-277" }));
     assert_eq!((rig.submits("a1", "CONTROL-277"), rig.submits("a1", "REHOLD-277")), (1, 0), "the control IS typed into this pane");
 }
+
+/// Board #286, ruling 286-2 (1) made exact (note 34): one refusal of one command has ONE form. A `/command` too long
+/// for one tmux command, sent to an idle agent plainly and with `--when-idle` (released inside the request), is
+/// refused in the same answer with the door's sentence, and adds the same to the room and to the feed; nothing is
+/// typed and nothing is owed. The control just under the bound, `--when-idle`, is sent and submitted once.
+#[test]
+fn a_command_over_the_bound_has_one_form_whether_sent_plainly_or_when_idle() {
+    let scope = GlobalSocket::hold();
+    let server = PrivateTmux::start(&scope, "p-a_command_over");
+    let rig = Rig::start(&server, "cmd286", &[("a1", None)]);
+    let warns = || telemetry::recent_events(&rig.session, 0).into_iter().filter(|e| e.kind == "warn").count();
+    let call = |text: &str, when_idle: bool| handle_hub_request(&req("hub_command", serde_json::json!({ "session": rig.session, "agent": "a1", "text": text, "when_idle": when_idle })), None);
+    let said = |text: &str, when_idle: bool| {
+        let (room, feed) = (rig.bodies().len(), warns());
+        let error = call(text, when_idle).error.map(|e| e.message).unwrap_or_default();
+        (error, rig.bodies().len() - room, warns() - feed)
+    };
+    let over = format!("/OVER-286 {}", "a".repeat(16_384));
+    let (plain, plain_room, plain_feed) = said(&over, false);
+    let (idle, idle_room, idle_feed) = said(&over, true);
+    assert!(plain.starts_with("not sent — a1: too long to type as one line: its command is "), "{plain:?}");
+    assert_eq!(idle, plain, "the same answer");
+    assert!(plain_feed > 0, "the plain road says it in the feed");
+    assert_eq!((idle_room, idle_feed), (plain_room, plain_feed), "the same in the room and the feed");
+    assert_eq!((rig.held("a1").len(), rig.pending("a1").len()), (0, 0), "nothing owed");
+    let under = format!("/UNDER-286 {}", "b".repeat(16_000));
+    let sent = call(&under, true);
+    assert!(sent.error.is_none(), "{:?}", sent.error.map(|e| e.message));
+    assert_eq!(rig.submits("a1", "/UNDER-286"), 1, "typed once");
+    assert_eq!(rig.submits("a1", "/OVER-286"), 0, "the refused command typed nothing");
+}

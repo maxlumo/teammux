@@ -110,7 +110,9 @@ pub enum WhenIdle {
 /// the window lock and the turn-fact lock, in the same step as the typing, so
 /// no delivery can start a turn between "is it idle?" and the keys. `msg_id`
 /// is its room line's id: its sender is read from that line. `Err`: the row
-/// could not be written; nothing is typed.
+/// could not be written (`not held: …`), or the door refused it for good when
+/// it was released at once (its reason, board #286: too long for one tmux
+/// command, retired and said undelivered); nothing is typed.
 pub fn command_when_idle(session: &str, window: &str, target: &str, command: &str, msg_id: &str) -> Result<WhenIdle, String> {
     let lock = window_lock(session, window);
     let _guard = lock.lock().unwrap();
@@ -119,14 +121,15 @@ pub fn command_when_idle(session: &str, window: &str, target: &str, command: &st
     // Held for the window's lifetime now (board #116), so its idle edge never
     // types it into a same-name agent created after it; unreadable: nothing
     // is held (F1), and the caller says why.
-    let home = super::bind_lifetime(session, window, None).map_err(|why| why.reason().to_string())?;
-    let id = telemetry::record_held_command(session, window, command, msg_id, home.as_deref())?;
-    if let Some(row) = first.then(|| telemetry::held_rows(session, window).into_iter().find(|r| r.id == id)).flatten() {
-        // Typed now, it is said by the caller's own line (`hub_command`).
-        release_command(session, window, target, &row, false, Some(&_order), home.as_deref());
+    let home = super::bind_lifetime(session, window, None).map_err(|why| format!("not held: {}", why.reason()))?;
+    let id = telemetry::record_held_command(session, window, command, msg_id, home.as_deref()).map_err(|e| format!("not held: {e}"))?;
+    let row = first.then(|| telemetry::held_rows(session, window).into_iter().find(|r| r.id == id)).flatten();
+    // Typed now, it is said by the caller's own line (`hub_command`); the answer is what the release did.
+    match row.map(|row| release_command(session, window, target, &row, false, Some(&_order), home.as_deref())) {
+        Some(Released::Typed) => Ok(WhenIdle::Typed),
+        Some(Released::Refused(why)) => Err(why),
+        Some(Released::Kept) | None => Ok(WhenIdle::Waiting(id)),
     }
-    let waiting = telemetry::held_rows(session, window).iter().any(|r| r.id == id && r.verbatim == Some(super::super::store::CommandHold::Waiting));
-    Ok(if waiting { WhenIdle::Waiting(id) } else { WhenIdle::Typed })
 }
 
 /// When each typed command was typed, in nanoseconds since the epoch, by row
@@ -180,7 +183,9 @@ fn threads_before() -> &'static Mutex<HashMap<i64, String>> {
 /// seen, holding every line behind it; one with none is retired once typed,
 /// and the lines behind it go at the next trigger. The receipt rides the
 /// command's own room line, as `hub_command`'s does. `later`: it waited, so
-/// its typing is said in the room under its sender.
+/// its typing is said in the room under its sender. It answers what it did
+/// (`Released`), so a caller's answer is decided positively, never from the
+/// row being gone (board #286, ruling 286-2 (1)).
 ///
 /// The idle decision and the keys are ONE step under the window lock AND the
 /// turn-fact lock (validator-2's 15:27 finding: a flush trigger released it
@@ -189,7 +194,7 @@ fn threads_before() -> &'static Mutex<HashMap<i64, String>> {
 /// the delivery decision); otherwise it is taken here. It is not reentrant,
 /// so the receipt is recorded under the same guard (15:25: a second take of
 /// it deadlocked claude's `/goal`).
-pub(super) fn release_command(session: &str, window: &str, target: &str, row: &super::super::store::DeliveryRow, later: bool, order: Option<&std::sync::MutexGuard<'static, ()>>, expect: Option<&str>) {
+pub(super) fn release_command(session: &str, window: &str, target: &str, row: &super::super::store::DeliveryRow, later: bool, order: Option<&std::sync::MutexGuard<'static, ()>>, expect: Option<&str>) -> Released {
     let own;
     let order = match order {
         Some(order) => order,
@@ -199,7 +204,7 @@ pub(super) fn release_command(session: &str, window: &str, target: &str, row: &s
         }
     };
     if !command_idle(session, window) {
-        return;
+        return Released::Kept;
     }
     let backend = recipe_backend(session, window);
     let (name, args) = row.line.split_once(char::is_whitespace).map_or((row.line.as_str(), ""), |(n, a)| (n, a.trim()));
@@ -209,7 +214,7 @@ pub(super) fn release_command(session: &str, window: &str, target: &str, row: &s
     typed_at().lock().unwrap().insert(row.id, now_ns());
     if !matches!(telemetry::set_command_typed(row.id, true), Ok(true)) {
         typed_at().lock().unwrap().remove(&row.id);
-        return;
+        return Released::Kept;
     }
     let receipt = backend.and_then(|b| b.command_echo(name, args)).and_then(|echo| telemetry::record_command_delivery_held(order, session, window, &echo, &row.msg_id));
     super::super::vitals::forget_context(session, window);
@@ -230,21 +235,48 @@ pub(super) fn release_command(session: &str, window: &str, target: &str, row: &s
                 say_command(session, row, &format!("[tmm] {} → {window} (its turn ended)", row.line));
             }
             super::super::vitals::sniff_window_soon(session, window);
+            Released::Typed
         }
-        Err(e) => {
+        Err(failed) => {
             if let Some(id) = receipt {
                 telemetry::forget_delivery(id);
             }
             let _ = telemetry::set_command_typed(row.id, false);
             typed_at().lock().unwrap().remove(&row.id);
-            if e.starts_with(super::REPLACED) {
-                // Another lifetime by the keys (board #116): never typed, not kept.
-                super::retire_undelivered(session, window, std::slice::from_ref(row), super::REPLACED_REASON);
+            let too_long = matches!(failed, crate::tmux::WriteFailed::TooLong { .. });
+            let e = failed.text();
+            // Too long for one tmux command (board #286: never typeable by keys), or another lifetime by the keys
+            // (board #116; decided as flush_locked does, by equality with the constant: its own variant is #288's):
+            // never typed, not kept. ONE form per refusal, by whether its caller is still there (ruling
+            // 286-2 (1), note 34; 286-3 for the lifetime): released later, the one retire (room line, sender told);
+            // inside the request, the plain road's form: the row deleted (the door a typed command with no effect
+            // leaves by), the feed's warn, the answer.
+            let refused = if too_long { Some(e.clone()) } else { (e == super::REPLACED).then(|| super::REPLACED_REASON.to_string()) };
+            if let Some(why) = refused {
+                if later {
+                    super::retire_undelivered(session, window, std::slice::from_ref(row), &why);
+                } else {
+                    telemetry::forget_delivery(row.id);
+                    telemetry::record_undelivered(session, window, &row.line, why.trim());
+                }
+                return Released::Refused(why);
             } else if !kept_at_write(&e) {
                 telemetry::record_held_blocked(session, window, std::slice::from_ref(row), e.trim());
             }
+            Released::Kept
         }
     }
+}
+
+/// What `release_command` did with a waiting command (board #286, ruling 286-2 (1)).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Released {
+    /// Its keys went in.
+    Typed,
+    /// Still waiting: the window is not at its idle edge, or the pane refused it for now.
+    Kept,
+    /// Retired undelivered, never to be typed (too long for one tmux command; another lifetime): the reason said.
+    Refused(String),
 }
 
 /// A room line about a held command, under the sender of the line it was

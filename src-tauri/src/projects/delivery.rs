@@ -1423,7 +1423,10 @@ fn flush_locked(session: &str, window: &str, target: &str, steered: Option<i64>,
     let expect = expect.as_deref();
     match rows.first().map(|r| (r, r.verbatim)) {
         Some((_, Some(super::store::CommandHold::Typed))) => return,
-        Some((row, Some(super::store::CommandHold::Waiting))) => return release_command(session, window, target, row, true, order, expect),
+        Some((row, Some(super::store::CommandHold::Waiting))) => {
+            release_command(session, window, target, row, true, order, expect);
+            return;
+        }
         _ => {}
     }
     let lines = rows.iter().position(|r| r.verbatim.is_some()).unwrap_or(rows.len());
@@ -1455,6 +1458,9 @@ fn flush_locked(session: &str, window: &str, target: &str, steered: Option<i64>,
             super::vitals::sniff_window_soon(session, window)
         }
         Err(WriteFailed::Before(e)) if e == REPLACED => lifetime::not_owed(session, window, batch),
+        // Too long for one tmux command (board #286, ruling 286-1 (4)): nothing was typed and nothing ever can be by
+        // keys, so the batch is retired undelivered through the one retire (room line, warn, sender), never re-held.
+        Err(too_long @ WriteFailed::TooLong { .. }) => retire_undelivered(session, window, batch, &too_long.text()),
         // Refused before any pane-writing command (ruling 261-4 (i): copy mode, a pane that cannot be observed):
         // held again, said once, retried at the next trigger.
         // If the batch cannot be put back on hold (a store write that fails), its rows stay pending, never typed: the
@@ -1529,8 +1535,8 @@ fn type_text_checked(session: &str, window: &str, target: &str, text: &str, ask_
 /// A held `/command`'s keys (board #45): verbatim, as `hub_command` types
 /// one, keeping its `@` behind the picker guard (`send_into_locked`).
 #[cfg(not(test))]
-fn type_verbatim(session: &str, window: &str, target: &str, text: &str, expect: Option<&str>) -> Result<(), String> {
-    send_into_locked(session, window, target, text, expect)
+fn type_verbatim(session: &str, window: &str, target: &str, text: &str, expect: Option<&str>) -> Result<(), WriteFailed> {
+    send_into_checked(session, window, target, text, expect)
 }
 
 /// The text a DELIVERY types into `window`: the line with its agent's context field after the stamp at `ask_at`
@@ -1711,14 +1717,14 @@ thread_local! {
 }
 
 #[cfg(test)]
-fn type_verbatim(session: &str, window: &str, target: &str, text: &str, expect: Option<&str>) -> Result<(), String> {
+fn type_verbatim(session: &str, window: &str, target: &str, text: &str, expect: Option<&str>) -> Result<(), WriteFailed> {
     if TYPED.with(|t| t.borrow().is_none()) {
-        return send_into_locked(session, window, target, text, expect);
+        return send_into_checked(session, window, target, text, expect);
     }
-    lifetime_matches(session, window, expect)?;
+    lifetime_matches(session, window, expect).map_err(WriteFailed::Before)?;
     VERBATIM_UNDER_TURN_LOCK.with(|v| v.borrow_mut().push(telemetry::turn_order_is_held()));
     if let Some(e) = REFUSE.with(|r| r.borrow().clone()) {
-        return Err(e);
+        return Err(WriteFailed::Before(e));
     }
     TYPED.with(|t| t.borrow_mut().as_mut().unwrap().push(text.to_string()));
     Ok(())
@@ -2766,34 +2772,6 @@ mod tests {
         assert!(warns(&s).iter().any(|w| w.starts_with("undelivered (pane is in copy mode): ") && w.contains("hold-fault two")),
             "neither stored nor typed is SAID: {:?}", warns(&s));
         sql("DROP TRIGGER hold_fault;");
-    }
-
-    /// Review blocker 2: the release is ONE transaction. A failure on the
-    /// second row's UPDATE leaves the WHOLE batch held and types nothing;
-    /// after recovery the batch is typed exactly once.
-    #[test]
-    fn a_release_that_fails_mid_batch_types_nothing_and_keeps_all_held() {
-        let s = setup("release-fault");
-        busy(&s, "dev");
-        for tag in ["a", "release-fault-b", "c"] {
-            deliver_as(&s, "dev", "t", &format!("[tmm chat 03:00] lead: @dev {tag}"), "", true);
-        }
-        end(&s, "dev");
-        sql("CREATE TEMP TRIGGER release_fault BEFORE UPDATE ON deliveries
-             WHEN OLD.line LIKE '%release-fault-b%' AND NEW.held = 0
-             BEGIN SELECT RAISE(ABORT, 'locked'); END;");
-        flush_at(&s, "dev", "t");
-        assert!(typed().is_empty(), "nothing is typed when the release fails");
-        assert_eq!((held(&s, "dev"), pending(&s, "dev")), (3, 0), "the first row's UPDATE was rolled back too");
-        flush_at(&s, "dev", "t");
-        assert!(typed().is_empty(), "still failing: still nothing");
-        sql("DROP TRIGGER release_fault;");
-        flush_at(&s, "dev", "t");
-        assert_eq!(typed().len(), 1, "recovered: one prompt");
-        assert!(typed()[0].contains("@dev a") && typed()[0].contains("release-fault-b") && typed()[0].contains("@dev c"));
-        assert_eq!((held(&s, "dev"), pending(&s, "dev")), (0, 3));
-        flush_at(&s, "dev", "t");
-        assert_eq!(typed().len(), 1, "exactly once");
     }
 
     /// Board #276, as board #261 (ruling 261-5 (2)) changed it: held lines

@@ -1135,33 +1135,15 @@ pub fn send_keys(target: &str, keys: &str, literal: bool) -> Result<(), String> 
         write_pane(&["send-keys", "-t", target, "--", keys])?;
         return Ok(());
     }
-    let flush = |buf: &mut String| -> Result<(), String> {
-        if !buf.is_empty() {
-            write_pane(&["send-keys", "-t", target, "-l", "--", buf])?;
-            buf.clear();
-        }
-        Ok(())
-    };
-    let mut buf = String::new();
-    let mut chars = keys.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '\x1b' {
-            if let Some(name) = chars.peek().copied().and_then(c0_key_name) {
-                chars.next();
-                flush(&mut buf)?;
-                write_pane(&["send-keys", "-t", target, "--", &format!("M-{name}")])?;
-                continue;
-            }
-        }
-        match c0_key_name(c) {
-            Some(name) => {
-                flush(&mut buf)?;
-                write_pane(&["send-keys", "-t", target, "--", name])?;
-            }
-            None => buf.push(c),
-        }
+    // Board #286: the whole write is planned, and every command of it tested against tmux's message size, before
+    // the first one is sent; a text that does not fit types nothing.
+    let plan = write::plan_literal(target, keys, c0_key_name);
+    if let Some((bytes, limit)) = write::too_long(&plan) {
+        return Err(write::WriteFailed::TooLong { bytes, limit }.text());
     }
-    flush(&mut buf)?;
+    for args in &plan {
+        write_pane(&args.iter().map(String::as_str).collect::<Vec<_>>())?;
+    }
     Ok(())
 }
 
@@ -1205,34 +1187,12 @@ fn write_pane(args: &[&str]) -> Result<(), String> {
         PANE_WRITES.with(|n| n.set(n.get() + 1));
         return run_tmux(args).map(|_| ());
     };
-    // Only the TARGET option is rewritten: never anything after `--`, where
-    // the payload begins (a literal `-t` is text, H2 review P2).
-    let mut parts: Vec<String> = Vec::new();
-    let mut it = args.iter();
-    let mut options = true;
-    while let Some(a) = it.next() {
-        parts.push(a.to_string());
-        if options && *a == "--" {
-            options = false;
-        } else if options && *a == "-t" {
-            it.next();
-            parts.push(g.pane_id.clone());
-        }
-    }
-    let action = parts.iter().map(|p| tmux_quote(p)).collect::<Vec<_>>().join(" ");
-    let eq = |f: &str, v: &str| format!("#{{==:#{{{f}}},{v}}}");
-    let cond = format!(
-        "#{{&&:#{{&&:{},{}}},#{{&&:{},{}}}}}",
-        eq("pid", &g.pid.to_string()),
-        eq("start_time", &g.start_time.to_string()),
-        eq("pane_id", &g.pane_id),
-        eq("pane_pid", &g.pane_pid.to_string())
-    );
+    let outer = write::guarded(&g, args);
     #[cfg(test)]
     if let Some(hook) = BEFORE_GUARDED_WRITE.with(|h| h.borrow_mut().take()) {
         hook();
     }
-    let out = run_tmux(&["if-shell", "-F", "-t", &g.pane_id, &cond, &format!("{action} ; display -p TMM_BOUND_OK"), "display -p TMM_BOUND_REFUSED"]).inspect_err(|_| PANE_WRITES.with(|n| n.set(n.get() + 1)))?;
+    let out = run_tmux(&outer.iter().map(String::as_str).collect::<Vec<_>>()).inspect_err(|_| PANE_WRITES.with(|n| n.set(n.get() + 1)))?;
     // Only the guard's own refusal proves its action did not run (board #261): every other answer counts as written.
     if out.trim() != "TMM_BOUND_REFUSED" {
         PANE_WRITES.with(|n| n.set(n.get() + 1));

@@ -25,14 +25,103 @@ pub fn send_command_with(target: &str, command: &str, paste: bool, before_enter:
 pub enum WriteFailed {
     Before(String),
     Invoked(String),
+    /// A command of the write would not fit tmux's message (board #286): decided by the door BEFORE any write, from
+    /// the command's own bytes (`too_long`), never from tmux's error. Nothing was typed, and nothing ever can be by
+    /// keys: the line is undelivered, never held again.
+    TooLong { bytes: usize, limit: usize },
 }
 
 impl WriteFailed {
     pub fn text(self) -> String {
         match self {
             WriteFailed::Before(e) | WriteFailed::Invoked(e) => e,
+            WriteFailed::TooLong { bytes, limit } => format!("too long to type as one line: its command is {bytes} bytes; the limit is {limit}"),
         }
     }
+}
+
+/// The most one tmux command may carry, in bytes of its packed arguments (board #286): tmux sends a command as ONE
+/// imsg of at most MAX_IMSGSIZE = 16,384 bytes, a 16-byte header and a 4-byte argument count, then every argument
+/// with its NUL. Read from tmux's source; measured on tmux 3.2a (1,417 generated cells, tmux's own exit status the
+/// witness, #286 note 7) and 3.5a and 3.7b (in containers, 1,722 cells each; agent-status.md). A tmux with
+/// a larger message would refuse here what it could take (loud); a smaller one refuses a command this passes, which
+/// stays `Invoked` as before.
+pub const COMMAND_PACKED_MAX: usize = 16_384 - 16 - 4;
+
+/// The bytes a command's arguments take in tmux's message: each argument and its NUL.
+pub(super) fn packed(args: &[String]) -> usize {
+    args.iter().map(|a| a.len() + 1).sum()
+}
+
+/// The first command of `plan` that would not fit, as (its packed bytes, the limit), measured on the command as it
+/// will be sent: in the write guard's `if-shell` form when one is set (`guarded`).
+pub(super) fn too_long(plan: &[Vec<String>]) -> Option<(usize, usize)> {
+    let guard = WRITE_GUARD.with(|g| g.borrow().clone());
+    plan.iter()
+        .map(|args| match &guard {
+            Some(g) => packed(&guarded(g, &args.iter().map(String::as_str).collect::<Vec<_>>())),
+            None => packed(args),
+        })
+        .find(|&bytes| bytes > COMMAND_PACKED_MAX)
+        .map(|bytes| (bytes, COMMAND_PACKED_MAX))
+}
+
+/// The commands `send_keys` sends for a literal text, in order: each stretch between control bytes as one
+/// `send-keys -l`, each control byte (and an ESC before one) as a named key: `send_keys`'s loop as a list (board #286).
+pub(super) fn plan_literal(target: &str, keys: &str, c0_key_name: fn(char) -> Option<&'static str>) -> Vec<Vec<String>> {
+    let cmd = |tail: &[&str]| ["send-keys", "-t", target].iter().chain(tail).map(|a| a.to_string()).collect::<Vec<_>>();
+    let mut plan = Vec::new();
+    let mut buf = String::new();
+    let mut chars = keys.chars().peekable();
+    while let Some(c) = chars.next() {
+        let named = if c == '\x1b' { chars.peek().copied().and_then(c0_key_name).map(|n| format!("M-{n}")) } else { None };
+        let key = named.clone().or_else(|| c0_key_name(c).map(str::to_string));
+        match key {
+            Some(k) => {
+                if named.is_some() {
+                    chars.next();
+                }
+                if !buf.is_empty() {
+                    plan.push(cmd(&["-l", "--", &std::mem::take(&mut buf)]));
+                }
+                plan.push(cmd(&["--", &k]));
+            }
+            None => buf.push(c),
+        }
+    }
+    if !buf.is_empty() {
+        plan.push(cmd(&["-l", "--", &buf]));
+    }
+    plan
+}
+
+/// A pane write as the write guard sends it (moved out of `write_pane`, board #286, move only): the same command
+/// aimed at the guard's `%id`, inside `if-shell -F` on the whole identity.
+pub(super) fn guarded(g: &WriteGuard, args: &[&str]) -> Vec<String> {
+    // Only the TARGET option is rewritten: never anything after `--`, where
+    // the payload begins (a literal `-t` is text, H2 review P2).
+    let mut parts: Vec<String> = Vec::new();
+    let mut it = args.iter();
+    let mut options = true;
+    while let Some(a) = it.next() {
+        parts.push(a.to_string());
+        if options && *a == "--" {
+            options = false;
+        } else if options && *a == "-t" {
+            it.next();
+            parts.push(g.pane_id.clone());
+        }
+    }
+    let action = parts.iter().map(|p| tmux_quote(p)).collect::<Vec<_>>().join(" ");
+    let eq = |f: &str, v: &str| format!("#{{==:#{{{f}}},{v}}}");
+    let cond = format!(
+        "#{{&&:#{{&&:{},{}}},#{{&&:{},{}}}}}",
+        eq("pid", &g.pid.to_string()),
+        eq("start_time", &g.start_time.to_string()),
+        eq("pane_id", &g.pane_id),
+        eq("pane_pid", &g.pane_pid.to_string())
+    );
+    ["if-shell", "-F", "-t", &g.pane_id, &cond, &format!("{action} ; display -p TMM_BOUND_OK"), "display -p TMM_BOUND_REFUSED"].iter().map(|a| a.to_string()).collect()
 }
 
 /// `send_command_with`, saying where it failed (`WriteFailed`).
@@ -42,6 +131,7 @@ pub fn send_command_checked(target: &str, command: &str, paste: bool, before_ent
     send_command_counted(target, command, paste, before_enter).map_err(|e| match e {
         WriteFailed::Before(e) => WriteFailed::Before(e),
         WriteFailed::Invoked(e) => failed(e),
+        too_long @ WriteFailed::TooLong { .. } => too_long,
     })
 }
 
@@ -64,6 +154,15 @@ fn send_command_counted(target: &str, command: &str, paste: bool, before_enter: 
     // paste-buffer both vanish, `pane_in_mode` 1 → 0). The mode is a person
     // reading scrollback, so it is never cancelled for them; the send fails
     // instead and the caller says so.
+    // The size before the mode (board #286, ruling 286-1 (3)): a line too long can never be typed by keys, whatever
+    // the pane does later, so it is never held again behind copy mode. Keys only: a paste has no command size.
+    if !command.contains('\n') && !paste {
+        let mut plan = plan_literal(target, command, c0_key_name);
+        plan.push(["send-keys", "-t", target, "--", "Enter"].iter().map(|a| a.to_string()).collect());
+        if let Some((bytes, limit)) = too_long(&plan) {
+            return Err(WriteFailed::TooLong { bytes, limit });
+        }
+    }
     if pane_in_mode(target).map_err(WriteFailed::Before)? {
         return Err(WriteFailed::Before(PANE_IN_MODE.to_string()));
     }
@@ -104,3 +203,7 @@ fn send_command_counted(target: &str, command: &str, paste: bool, before_enter: 
     send_keys(target, "Enter", false).map_err(invoked)?;
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "write_tests.rs"]
+mod tests;

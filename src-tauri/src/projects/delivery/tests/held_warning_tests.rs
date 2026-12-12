@@ -108,3 +108,31 @@ fn a_held_command_refused_at_its_write_is_warned_once_and_typed_later() {
     flush_at(&s, "dev", "t");
     assert_eq!(typed(), ["/clear"]);
 }
+
+/// Review blocker 2: the release is ONE transaction. A failure on the
+/// second row's UPDATE leaves the WHOLE batch held and types nothing;
+/// after recovery the batch is typed exactly once.
+#[test]
+fn a_release_that_fails_mid_batch_types_nothing_and_keeps_all_held() {
+    let s = setup("release-fault");
+    busy(&s, "dev");
+    for tag in ["a", "release-fault-b", "c"] {
+        deliver_as(&s, "dev", "t", &format!("[tmm chat 03:00] lead: @dev {tag}"), "", true);
+    }
+    end(&s, "dev");
+    sql("CREATE TEMP TRIGGER release_fault BEFORE UPDATE ON deliveries
+         WHEN OLD.line LIKE '%release-fault-b%' AND NEW.held = 0
+         BEGIN SELECT RAISE(ABORT, 'locked'); END;");
+    flush_at(&s, "dev", "t");
+    assert!(typed().is_empty(), "nothing is typed when the release fails");
+    assert_eq!((held(&s, "dev"), pending(&s, "dev")), (3, 0), "the first row's UPDATE was rolled back too");
+    flush_at(&s, "dev", "t");
+    assert!(typed().is_empty(), "still failing: still nothing");
+    sql("DROP TRIGGER release_fault;");
+    flush_at(&s, "dev", "t");
+    assert_eq!(typed().len(), 1, "recovered: one prompt");
+    assert!(typed()[0].contains("@dev a") && typed()[0].contains("release-fault-b") && typed()[0].contains("@dev c"));
+    assert_eq!((held(&s, "dev"), pending(&s, "dev")), (0, 3));
+    flush_at(&s, "dev", "t");
+    assert_eq!(typed().len(), 1, "exactly once");
+}

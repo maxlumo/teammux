@@ -248,9 +248,9 @@ mod tests {
     /// queue home in a project, a window `dev` whose pane is a stand-in that
     /// prints what it reads, and a `keep` window holding the session (and the
     /// server) across a remove. Real typing: no TYPED capture.
-    struct Lifetime {
+    pub(super) struct Lifetime {
         scratch: crate::tmux::Scratch,
-        s: String,
+        pub(super) s: String,
         /// The test's private server, named on this rig's own tmux calls.
         socket: String,
     }
@@ -263,7 +263,7 @@ mod tests {
         });
     }
     impl Lifetime {
-        fn new(server: &crate::tmux::test_support::PrivateTmux, tag: &str) -> Option<Self> {
+        pub(super) fn new(server: &crate::tmux::test_support::PrivateTmux, tag: &str) -> Option<Self> {
             Self::with_mode(server, tag, "queue")
         }
         fn with_mode(server: &crate::tmux::test_support::PrivateTmux, tag: &str, mode: &str) -> Option<Self> {
@@ -297,7 +297,7 @@ mod tests {
         /// A same-name REPLACEMENT made without `agent_remove` (so nothing
         /// purges): the old window killed, its home deleted, a new home (a new
         /// lifetime) and a new window at the same index.
-        fn replace(&self) {
+        pub(super) fn replace(&self) {
             let index = self.index();
             crate::tmux::run_tmux(&["kill-window", "-t", &format!("={}:dev", self.s)]).unwrap();
             let home = std::path::Path::new(&self.scratch.path()).join(".tmm/agents/dev");
@@ -305,23 +305,23 @@ mod tests {
             agent_with_recipe(&self.scratch, &self.s, "dev", "kiro", "queue");
             self.window(Some(&index));
         }
-        fn shown(&self) -> String {
+        pub(super) fn shown(&self) -> String {
             crate::tmux::capture_pane_plain(&format!("={}:dev", self.s), Some(0)).unwrap_or_default()
         }
-        fn target(&self) -> String {
+        pub(super) fn target(&self) -> String {
             agent_target(&self.s, "dev").expect("a managed agent pane")
         }
-        fn hold(&self, word: &str) {
+        pub(super) fn hold(&self, word: &str) {
             busy(&self.s, "dev");
             assert!(deliver(&self.s, "dev", &self.target(), &format!("[tmm chat 03:00] lead: @dev {word}"), 0, ""));
             assert_eq!(held(&self.s, "dev"), 1, "held behind the busy turn");
         }
         /// Every line a returned delivery or flush typed into the `cat` stand-in has shown (#159 B5c):
         /// the writes before it are synchronous, so a fence orders them (test_wait::fenced).
-        fn settle(&self) {
+        pub(super) fn settle(&self) {
             crate::test_wait::fenced(&format!("={}:dev", self.s));
         }
-        fn home_dir(&self) -> std::path::PathBuf {
+        pub(super) fn home_dir(&self) -> std::path::PathBuf {
             std::path::Path::new(&self.scratch.path()).join(".tmm/agents/dev")
         }
         /// The home unreadable (validator's probes, #116 note 15): its id and
@@ -802,3 +802,8 @@ mod tests {
     }
 
 }
+
+// The rows of board #286 through the real delivery door, on this file's `Lifetime` rig.
+#[cfg(test)]
+#[path = "tests/too_long_tests.rs"]
+mod too_long_tests;
