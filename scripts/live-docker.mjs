@@ -224,6 +224,11 @@ export function liveRunArgs({ image, env, need = [], check, stage = [], turns = 
   // 226-11 (B)) gets NO credential at all and no network, so its raw output may be exported.
   const names = check === 'kiro-help' ? [] : check === 'kiro-v3' ? ['KIRO_API_KEY'] : CREDENTIAL_NAMES;
   for (const n of names) if (set(n)) args.push('-e', n);
+  // Board #224: which names were passed (names only), so the entrypoint writes exactly those into its
+  // own user's login profile, where a gateway-started tmux server (#210's login_env) finds them. The two
+  // kiro checks keep #226's own arrangement, unchanged.
+  const passed = names === CREDENTIAL_NAMES ? names.filter(set) : [];
+  if (passed.length) args.push('-e', `TMM_LIVE_CREDENTIAL_NAMES=${passed.join(',')}`);
   if (check === 'kiro-help') args.push('--network', 'none');
   if (check === 'kiro-v3' && turns) args.push('-e', 'TMM_KIRO_TURNS=1');
   // Board #166 (ruling 1, one parser): the catalogues' (original path, staged name) pairs, as the

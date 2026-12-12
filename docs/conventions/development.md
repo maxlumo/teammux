@@ -1264,6 +1264,40 @@ pnpm run test:live:docker codex-picker     # board #66: a delivery waits while c
   `docker run -e NAME`, by name only. No value is ever in an argv, a log, the
   image or a file in the image. Nothing else of the host is mounted: no HOME,
   no `~/.config/teammux`, no socket.
+- **Where the credentials live inside the container** (board #224,
+  2026-12-11). Since #210 a tmux server the GATEWAY starts takes the user's
+  LOGIN environment (`login_env`: the login shell run once), never the
+  gateway's own, so a variable docker passed to the entrypoint never reached
+  an agent's pane (measured on #220 at 788b1c24: pi "No API key found for
+  ust", codex "Missing environment variable: UST_API_KEY", omp 401; every
+  check that needs a model answer failed). The rig now gives the container's
+  own user the credential the way a person has it: `scripts/live-docker.mjs`
+  passes the NAMES it passed (`TMM_LIVE_CREDENTIAL_NAMES`, names only; not
+  for `kiro-v3` and `kiro-help`, which keep #226's arrangement), and the
+  entrypoint writes those values with bash's own `printf %q` into
+  `~/.teammux-live-credentials`, created under `umask 077` (0600 from its
+  first byte), sourced from `~/.profile` and `~/.zprofile` (and
+  `~/.bash_profile` when it exists). Its one output line names the names and
+  the login shell, never a value. A value the rig itself sets later for its
+  agents goes into the same file (`login_export`): the dsh stand-in's
+  `DEEPSEEK_*` and a check's PATH with a newer CLI. The file is the
+  container's, never the image's or the host's, and goes with the container.
+  So `restore-pi` no longer starts each tmux server itself: every server is
+  the gateway's, from `login_env` (its first live proof).
+  The source line is added to each startup file only when it is not there
+  yet, so a second run of the entrypoint does not repeat it (a container
+  starts fresh anyway). The values are in bash's `printf %q` form, which the
+  login shell reads because it is bash; a value holding a control character
+  is not supported.
+- **Unexplained, codex-start** (board #224, 2026-12-11, 22:45 to 22:53 UTC, on
+  builder-2-224b before c6d4aa3d, this host's Docker): one run FAILED
+  `timed out after 180s: csq's busy-a`, its other rows passing: cs1 to cs8
+  answered and were each reported as one prompt; csq's `busy-b` was sent
+  while csq was running with 2 rows pending, and afterwards `each line
+  reported as one prompt`. The pane was not captured by the check, and the
+  run's full log was overwritten by its rerun (the runner wrote one file a
+  check; it now writes one a run), so only those lines remain. The rerun
+  PASSED. Not explained; a green rerun does not close it (253-5).
 - **Model catalogues** (board #166, 2026-11-18: codex 0.166's own catalogue
   has no gpt-6.2, so the owner's `config.toml` names one with
   `model_catalog_json`; the rig staged the config but not the file, and codex

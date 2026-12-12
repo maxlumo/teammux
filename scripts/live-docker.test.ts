@@ -86,7 +86,9 @@ test('docker run gets each allow-listed credential by NAME only, never its value
   const { args, missing } = liveRunArgs({ image: 'tmm-live:test', env, need: ['UST_API_KEY', 'ANTHROPIC_AUTH_TOKEN'], check: 'smoke' });
   const joined = args.join('\0');
   for (const v of ['sk-SECRET-1', 'tok-SECRET-2', 'https://p.example', 'nope', '/home/u', 'https://not-passed']) assert.ok(!joined.includes(v), `no value in the argv: ${v}`);
-  assert.deepEqual(args.filter((a, i) => args[i - 1] === '-e').sort(), ['ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL', 'UST_API_KEY']);
+  // Board #224: EVERY -e argument, exactly: the three names, and the passed NAMES once for the entrypoint's login
+  // profile; no value of any kind (the reviewer's early read: one assertion over all of them).
+  assert.deepEqual(args.filter((a, i) => args[i - 1] === '-e').sort(), ['ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL', 'TMM_LIVE_CREDENTIAL_NAMES=UST_API_KEY,ANTHROPIC_BASE_URL,ANTHROPIC_AUTH_TOKEN', 'UST_API_KEY']);
   assert.ok(!args.some((a) => a.startsWith('-v') || a.startsWith('--mount') || a.startsWith('--volume')), 'nothing of the host is mounted without a stage list');
   assert.ok(args.includes('--rm') && args.at(-2) === 'tmm-live:test' && args.at(-1) === 'smoke');
   assert.deepEqual(missing, []);

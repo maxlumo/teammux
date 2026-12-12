@@ -124,6 +124,31 @@ if [ -d /stage ]; then
     for f in /stage/$d/* /stage/$d/.[!.]*; do [ -f "$f" ] && install -m 600 "$f" "$HOME/.$d/$(basename "$f")"; done
   done
 fi
+# Board #224: the credentials docker passed by NAME (TMM_LIVE_CREDENTIAL_NAMES, names only) go where a
+# person on a real machine has them: the login shell's startup files of this container's own user.
+# Since #210 a tmux server the gateway starts takes the user's LOGIN environment (login_env), so a
+# variable that only this process has never reaches an agent's pane (measured on #220: pi "No API
+# key found for ust", codex "Missing environment variable: UST_API_KEY"). The values are written by
+# the shell's own printf, never as an argument or to a log; the file is this container's, mode 600,
+# never the image's or the host's.
+cred="$HOME/.teammux-live-credentials"
+( umask 077; : > "$cred"
+  IFS=',' read -r -a names <<< "${TMM_LIVE_CREDENTIAL_NAMES:-}"
+  for n in "${names[@]}"; do
+    case "$n" in *[!A-Z0-9_]*|"") continue ;; esac
+    [ -n "${!n:-}" ] && printf 'export %s=%q\n' "$n" "${!n}" >> "$cred"
+  done )
+# The source line, once per startup file (a container starts fresh; the guard keeps a second entrypoint run from
+# adding it again). bash reads ~/.bash_profile instead of ~/.profile when it exists.
+src_line='[ -r "$HOME/.teammux-live-credentials" ] && . "$HOME/.teammux-live-credentials"'
+for f in .profile .zprofile .bash_profile; do
+  [ "$f" != .bash_profile ] || [ -f "$HOME/$f" ] || continue
+  grep -qxF -- "$src_line" "$HOME/$f" 2>/dev/null || printf '%s\n' "$src_line" >> "$HOME/$f"
+done
+echo "live-check: credentials for the login shell: $(cut -d= -f1 "$cred" | sed 's/^export //' | tr '\n' ' ')(names only; the file's mode $(stat -c %a "$cred"); the login shell is $(getent passwd "$(id -un)" | cut -d: -f7))"
+# A value the rig itself sets later for its agents (a stand-in's address, a PATH with a newer CLI) goes the same
+# way, so a pane of a gateway-started server has it: appended to the same file, still names only in any output.
+login_export() { local n; for n in "$@"; do printf 'export %s=%q\n' "$n" "${!n}" >> "$cred"; done; }
 # Board #166: each model catalogue a staged codex config names arrives under /stage/codex-catalog,
 # with its (original path, staged name) pair in TMM_LIVE_CATALOGUES, set by scripts/live-docker.mjs,
 # the ONE reader of the configs' grammar. Here each catalogue is copied into this HOME, its original
@@ -241,9 +266,19 @@ JS
   steps=""; [ "$check" = write-guard ] && steps=none
   STAND_IN_STEPS=$steps node /work/stand-in.mjs & for _ in $(seq 1 50); do [ -s /work/stand-in.port ] && break; sleep 0.1; done
   export DEEPSEEK_API_KEY=not-a-key DEEPSEEK_BASE_URL="http://127.0.0.1:$(cat /work/stand-in.port)"
+  login_export DEEPSEEK_API_KEY DEEPSEEK_BASE_URL
 fi
 start_gateway
 
+
+# The user's ~/.omp/agent in the owner's provider shape (UST, sonnet, low), for every check that runs an omp
+# turn (board #224: page's omp had none and called omp's built-in default provider). Needs `base`, the UST URL.
+omp_user() {
+  base=$(sed -n 's/^base_url *= *"\(.*\)"/\1/p' "$HOME/.codex/config.toml" | head -1)
+  O="$HOME/.omp/agent"; mkdir -p "$O"
+  printf 'providers:\n  ust:\n    baseUrl: %s\n    api: anthropic-messages\n    auth: apiKey\n    apiKey: UST_API_KEY\n    models:\n      - id: claude-sonnet-5-5\n        reasoning: true\n' "${base%/v1}" > "$O/models.yml"
+  printf 'modelRoles:\n  default: ust/claude-sonnet-5-5\ndefaultThinkingLevel: low\n' > "$O/config.yml"
+}
 
 # The user's ~/.pi/agent in the owner's provider shape (#71 note 6), for every pi check.
 pi_user() {
@@ -610,9 +645,7 @@ if [ "$check" = omp-resume ]; then
   [ -n "${UST_API_KEY:-}" ] || { echo "live-check: omp-resume: skipped: UST_API_KEY not set"; exit 2; }
   [ -f "$HOME/.codex/config.toml" ] || { echo "live-check: omp-resume: skipped: no UST base URL (codex config not staged)"; exit 2; }
   base=$(sed -n 's/^base_url *= *"\(.*\)"/\1/p' "$HOME/.codex/config.toml" | head -1)
-  O="$HOME/.omp/agent"; mkdir -p "$O"
-  printf 'providers:\n  ust:\n    baseUrl: %s\n    api: anthropic-messages\n    auth: apiKey\n    apiKey: UST_API_KEY\n    models:\n      - id: claude-sonnet-5-5\n        reasoning: true\n' "${base%/v1}" > "$O/models.yml"
-  printf 'modelRoles:\n  default: ust/claude-sonnet-5-5\ndefaultThinkingLevel: low\n' > "$O/config.yml"
+  omp_user
   rc=0; ok() { echo "live-check: omp-resume: $*"; }; bad() { echo "live-check: omp-resume: FAIL ($*)"; rc=1; }
   H=/work/live/.tmm/agents/lomp
   pane() { tmux list-panes -a -F '#{pane_id} #{window_name}' | awk '$2=="lomp"{print $1; exit}'; }
@@ -701,9 +734,7 @@ own_tmux() {
 if [ "$check" = restore-evidence ]; then
   own_tmux
   pi_user
-  O="$HOME/.omp/agent"; mkdir -p "$O"
-  printf 'providers:\n  ust:\n    baseUrl: %s\n    api: anthropic-messages\n    auth: apiKey\n    apiKey: UST_API_KEY\n    models:\n      - id: claude-sonnet-5-5\n        reasoning: true\n' "${base%/v1}" > "$O/models.yml"
-  printf 'modelRoles:\n  default: ust/claude-sonnet-5-5\ndefaultThinkingLevel: low\n' > "$O/config.yml"
+  omp_user
   say() { echo "live-check: restore-evidence: $*"; }
   inbox="$cfg/agent-notifications/inbox"
   pane() { T list-panes -a -F '#{pane_id} #{window_name}' | awk -v w="$1" '$2==w{print $1; exit}'; }
@@ -804,7 +835,7 @@ if [ "$check" = restore-evidence ]; then
   # Cell 2 (leader, 2026-12-08 16:33): the owner's host runs pi 1.7.0 and omp 18.22.2, not the
   # image's pins; the same checks again on those, installed into this container only.
   if npm install -g --prefix /work/cell2 @earendil-works/pi-coding-agent@1.7.0 @oh-my-pi/pi-coding-agent@18.22.2 >/work/cell2.log 2>&1; then
-    export PATH="/work/cell2/bin:$PATH"; T set-environment -g PATH "$PATH"
+    export PATH="/work/cell2/bin:$PATH"; T set-environment -g PATH "$PATH"; login_export PATH
     gw_stop; gw_start || say "the gateway did not start"
     say "cell 2: pi --version: $(pi --version 2>&1 | head -1); omp --version: $(omp --version 2>&1 | head -1)"
     measure s pi omp
@@ -825,13 +856,11 @@ if [ "$check" = restore-pi ]; then
   # The user lines of the conversation file named by its id (pi: sessions/<cwd>/<ts>_<id>.jsonl).
   in_conv() { cat /work/live/.tmm/agents/"$1"/sessions/*/*"$2"*.jsonl 2>/dev/null | grep -c "$3" || true; }
   stage() { node --no-warnings -e 'const {DatabaseSync}=require("node:sqlite");const d=new DatabaseSync(process.argv[1],{readOnly:true});const r=d.prepare("SELECT stage FROM restore_holds WHERE slot=?").get(process.argv[2]);console.log(r?r.stage:"none")' "$cfg/state.db" "$1"; }
-  # Board #210 starts a GATEWAY-made tmux server from the user's LOGIN environment, and this
-  # container's login shell knows none of the credentials docker passed by name (measured here: pi
-  # "No API key found for ust", codex "Missing environment variable: UST_API_KEY"). So the rig starts
-  # each server itself, from this script's environment, before anything needs one; the gateway then
-  # finds a server answering and leaves its environment alone (a limit: login_env is not exercised).
-  anchor() { T new-session -d -s anchor220 /bin/sh 2>/dev/null || true; }
-  tmux -S "${S:?}" kill-server 2>/dev/null || true; anchor; tmm project up live >/dev/null 2>&1 || true
+  # Board #224: every tmux server here is the GATEWAY's, started from the user's LOGIN environment
+  # (#210's login_env), which holds the credentials since the entrypoint wrote them to the login profile.
+  # Before #224 the rig started each server itself from this script's environment (the `anchor`), so
+  # login_env was never exercised; now the restore starts the server it restores into.
+  tmux -S "${S:?}" kill-server 2>/dev/null || true; tmm project up live >/dev/null 2>&1 || true
   round() {
     local cell=$1 a="${1}a" b="${1}b" n id t0
     for n in "$a" "$b"; do
@@ -851,7 +880,6 @@ if [ "$check" = restore-pi ]; then
     tmux -S "${S:?}" kill-server || true
     end=$((SECONDS + 60)); until tmm project restore 2>/dev/null | grep -q "the tmux server was lost" || [ $SECONDS -ge $end ]; do sleep 1; done
     say "$cell: before --run: $(tmm project restore 2>&1 | tr '\n' '|' | cut -c1-700)"
-    anchor
     t0=$SECONDS
     tmm project restore --run >/dev/null || bad "$cell: restore --run refused"
     sleep 5; say "$cell: after --run: $(tmm project restore 2>&1 | tr '\n' '|' | cut -c1-400)"
@@ -886,11 +914,11 @@ if [ "$check" = restore-pi ]; then
   round p
   if [ $rc != 0 ]; then say "FAIL (cell 1 failed; cell 2 not run)"; exit 1; fi
   if npm install -g --prefix /work/cell2 @earendil-works/pi-coding-agent@1.7.0 >/work/cell2.log 2>&1; then
-    export PATH="/work/cell2/bin:$PATH"; T set-environment -g PATH "$PATH" 2>/dev/null || true
+    export PATH="/work/cell2/bin:$PATH"; login_export PATH
     pkill -x server || true; for _ in $(seq 1 50); do pgrep -x server >/dev/null || break; sleep 0.2; done
+    tmux -S "${S:?}" kill-server 2>/dev/null || true
     server >>"$HOME/server.log" 2>&1 & for _ in $(seq 1 100); do tmm project list >/dev/null 2>&1 && break; sleep 0.2; done
     tmm project up live >/dev/null 2>&1 || true
-    tmux -S "${S:?}" kill-server 2>/dev/null || true; anchor; tmm project up live >/dev/null 2>&1 || true
     say "cell 2: pi $(pi --version 2>&1 | head -1)"
     round q
   else
@@ -1059,6 +1087,7 @@ if [ "$check" = page ]; then
   # need a model here (its stand-in is scripted for #87's commands only).
   [ -f "$HOME/.codex/config.toml" ] || { echo "live-check: page: skipped: ~/.codex/config.toml not staged"; exit 2; }
   pi_user
+  omp_user
   rc=0
   ok() { echo "live-check: page: $1"; }; bad() { echo "live-check: page: FAIL ($1)"; rc=1; }
   idle() { tmm agent list --project live | grep -q "$1 \[[a-z]*\] idle"; }
@@ -1334,7 +1363,21 @@ if [ "$check" = codex-limit ]; then
       n=$(cat "$H"/sessions/*/*/*/*.jsonl 2>/dev/null | grep -c '"type":"compacted"' || true)
       echo "live-check: codex-limit: profile limit $limit: compactions $n; codex said: ${out:0:160}"
       case "$limit:$n" in 2000:0) echo "live-check: codex-limit: FAIL (the profile's limit was not taken)"; rc=1 ;; none:[1-9]*) echo "live-check: codex-limit: FAIL (compacted with no limit)"; rc=1 ;; esac
-      rm -rf "$H"
+      # Board #224 (ruling 224-1 (3)): `codex exec` can leave a process of its own writing in the scratch home after
+      # it answers (measured: rm -rf failed on its .tmp/plugins-clone-…, "Directory not empty"). The home is removed
+      # once no process has its cwd in it or names it in its arguments, waited for with a deadline; the wait prints
+      # only the writers' program names.
+      # (No grep in the loop: its own argv would name the home. `set -euo pipefail` holds, so it ends with 0.)
+      writers() { local p a; for p in /proc/[0-9]*; do
+        case "$(readlink "$p/cwd" 2>/dev/null || true)" in "$H"|"$H"/*) basename "$(readlink "$p/exe" 2>/dev/null || echo gone)"; continue ;; esac
+        a=$(tr '\0' ' ' < "$p/cmdline" 2>/dev/null || true)
+        if [[ $a == *"$H"* ]]; then basename "$(readlink "$p/exe" 2>/dev/null || echo gone)"; fi
+      done; return 0; }
+      w=$(writers | sort | uniq -c | awk '{printf "%s x%s ", $2, $1}')
+      [ -z "$w" ] || echo "live-check: codex-limit: waiting for ${w}to leave the scratch home"
+      end=$((SECONDS + 60)); until [ -z "$(writers)" ] || [ $SECONDS -ge $end ]; do sleep 0.5; done
+      if [ -n "$(writers)" ]; then echo "live-check: codex-limit: FAIL (still in the scratch home after 60 s: $(writers | sort -u | tr '\n' ' '))"; rc=1
+      elif ! rm -rf "$H"; then echo "live-check: codex-limit: FAIL (the scratch home could not be removed)"; rc=1; fi
     done
     exit $rc
   }
