@@ -9,7 +9,30 @@ installDoubles();
 const { createConnection } = await import('./connection.ts');
 const { diagLog } = await import('./rpc-diag.ts');
 
-test('a post past its timer is recorded with its write, and its answer arriving later says how late and what it was', (t) => withWebCrypto(async () => {
+// The late answer is received and decrypted asynchronously: a row waits on THE FACT it then reads (the record holds the
+// late answer's kind), with a wall-clock deadline, never on a count of event-loop turns (board #266, the second
+// sighting: 20 turns can end before the receive completes; validator-2's held-decrypt control showed it).
+async function untilLate(rec: { lateKind: string | null }, ms = 5000) {
+  for (const end = Date.now() + ms; !rec.lateKind && Date.now() < end;) await new Promise<void>((ok) => setTimeout(ok, 2));
+  assert.ok(rec.lateKind, `the late answer joined its record within ${ms} ms`);
+}
+
+// A held decrypt (the control): crypto.subtle.decrypt answers only after `ms`, every other call unchanged.
+function holdDecrypt(ms: number) {
+  const real = globalThis.crypto;
+  const subtle = new Proxy(real.subtle, {
+    get(target, key) {
+      const v = Reflect.get(target, key);
+      if (key === 'decrypt') return async (...a: unknown[]) => { await new Promise<void>((ok) => setTimeout(ok, ms)); return (v as (...x: unknown[]) => unknown).apply(target, a); };
+      return typeof v === 'function' ? v.bind(target) : v;
+    },
+  });
+  const held = { subtle, getRandomValues: real.getRandomValues.bind(real), randomUUID: real.randomUUID.bind(real) };
+  Object.defineProperty(globalThis, 'crypto', { configurable: true, value: held });
+  return () => Object.defineProperty(globalThis, 'crypto', { configurable: true, value: real });
+}
+
+for (const held of [0, 100]) test(`a post past its timer is recorded with its write, and its answer arriving later says how late and what it was${held ? ` (decrypt held ${held} ms: the control)` : ''}`, (t) => withWebCrypto(async () => {
   const server = new FakeE2eServer('tok-d', 2, 'machine-d', 'delta');
   const c = createConnection();
   t.after(() => c.dispose());
@@ -24,8 +47,12 @@ test('a post past its timer is recorded with its write, and its answer arriving 
   assert.deepEqual([rec.why, rec.method, rec.postId, rec.sealed, rec.timeoutMs], ['timeout', 'hub_post', 'cid-266-late', true, 20]);
   assert.ok(rec.written && rec.timer && rec.timer.wall >= rec.written.wall, 'written, then its timer');
   assert.equal(rec.atWrite?.state, 1, 'the socket was open at the write');
-  socket.binary(await server.seal(JSON.stringify({ id: req.id, result: { duplicate: true, seq: 9 } })));
-  for (let i = 0; i < 20 && !rec.lateKind; i++) await new Promise<void>((ok) => setImmediate(ok));
+  const sealed = await server.seal(JSON.stringify({ id: req.id, result: { duplicate: true, seq: 9 } }));
+  const release = held ? holdDecrypt(held) : () => {};
+  try {
+    socket.binary(sealed);
+    await untilLate(rec);
+  } finally { release(); }
   assert.equal(rec.lateKind, 'duplicate', 'the late answer joined its record');
   assert.ok(rec.late && rec.late.wall >= 0);
   assert.ok(rec.inbound.frames >= 0 && !JSON.stringify(rec).includes('NEVER-RECORDED'));
