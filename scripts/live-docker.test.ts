@@ -1440,45 +1440,54 @@ test('long-echo prints one closed verdict per line, each figure its own token, a
       assert.equal(ask(le), 'settled lecodex 0\nline_settled lecodex m 0\nsaid lecodex m 1\nreported_as lecodex unconfirmed m 1\nnum point 0\ndone_or_said lecodex m 0\n', 'a store it reads');
       // Ruling 285-4: a wait's end names its LAST poll; a failed poll a later one replaced is counted, never a reason.
       // The real await, pace, the poll and fact, cut out of the file, over stand-in readers that answer from a list
-      // ('x' a failed read; the last answer repeats).
+      // ('x' a failed read; the last answer repeats). THE CLOCK IS THE ROW'S (#285 note 129): the wait's deadline is far
+      // (1000) and its 'sleep' is a function of its own shell that steps SECONDS by 400, so a wait to its deadline makes
+      // EXACTLY four polls (at 0, 400, 800, 1200 s) and a deadline of 0 exactly one. SECONDS is unset first, so it is a
+      // plain variable that never ticks (an assigned special SECONDS goes on counting the wall clock: validator's jump).
       const waits = ['await', 'again', 'say', 'num', 'line_settled', 'reported_as', 'said', 'done_or_said', 'idle', 'pace', 'gone', 'fact'].map(fn).join('\n');
       const stand = (answers: Record<string, string>, run: string) => {
         const d = mkdtempSync(join(dir, 'w285-'));
         for (const [k, v] of Object.entries(answers)) writeFileSync(join(d, k), `${v}\n`);
-        const pre = `D=${d}; ok() { echo "ok $1"; }; again_store=0; again_room=0; pace_secs=1
+        const pre = `D=${d}; ok() { echo "ok $1"; }; again_store=0; again_room=0; pace_secs=1000
+unset SECONDS; SECONDS=0; sleep() { SECONDS=$((SECONDS + 400)); }
 next() { local a; a=$(head -n1 "$D/$1"); [ "$(wc -l < "$D/$1")" -gt 1 ] && sed -i 1d "$D/$1"; [ "$a" = x ] && return 1; echo "$a"; }
 owed() { next owed; }; warned() { next "warned-$2"; }; tmm() { local a; a=$(next room) || return 1; echo "lecodex [x] $a"; }`;
         return spawnSync('bash', ['-c', `set -euo pipefail\n${pre}\n${waits}\n${run}`], { encoding: 'utf8' }).stdout.split('\n').filter((l) => l && !l.startsWith('ok ')).join('\n');
       };
       const cell = 'r=0; await "$T" "the line" store done_or_said lecodex m || r=$?; echo "$r $again_store $again_room$(again)"';
       // A read that fails once and then reads until a true timeout: no outcome, the count 1.
-      assert.equal(stand({ owed: 'x\n1', 'warned-unconfirmed': '0', 'warned-undelivered': '0' }, `T=1; ${cell}`), '1 1 0; store reads asked again 1');
+      assert.equal(stand({ owed: 'x\n1', 'warned-unconfirmed': '0', 'warned-undelivered': '0' }, `T=1000; ${cell}`), '1 1 0; store reads asked again 1');
+      // The same answers when the first poll is the last (deadline 0, the state of note 126's red): could not be read, none replaced.
+      assert.equal(stand({ owed: 'x\n1', 'warned-unconfirmed': '0', 'warned-undelivered': '0' }, `T=0; ${cell}`), '2 0 0');
+      // Ruling 285-8: the stand-in's own prelude makes SECONDS an ordinary variable: a letter assigned to it reads back
+      // as the letter (bash's special SECONDS would make it a number), so nothing but the stand-in's sleep moves it.
+      assert.equal(stand({}, 'SECONDS=x; echo "$SECONDS"'), 'x');
       // The last poll: the row reads 'not settled' and a report read fails: could not be read, never 'no outcome'.
       assert.equal(stand({ owed: '1', 'warned-unconfirmed': 'x', 'warned-undelivered': '0' }, `T=0; ${cell}`), '2 0 0');
       // A store failure early, then healthy: the outcome plus the count.
-      assert.equal(stand({ owed: 'x\n0', 'warned-unconfirmed': '0', 'warned-undelivered': '0' }, `T=1; ${cell}`), '0 1 0; store reads asked again 1');
+      assert.equal(stand({ owed: 'x\n0', 'warned-unconfirmed': '0', 'warned-undelivered': '0' }, `T=1000; ${cell}`), '0 1 0; store reads asked again 1');
       // The row unread, a report read that gives the outcome: the outcome, and the failed read counted.
       assert.equal(stand({ owed: 'x', 'warned-unconfirmed': '1', 'warned-undelivered': '0' }, `T=0; ${cell}`), '0 1 0; store reads asked again 1');
       // said's own arm: the first report kind fails, the second gives the outcome: the outcome, the failed read counted.
       assert.equal(stand({ owed: '1', 'warned-unconfirmed': 'x', 'warned-undelivered': '1' }, `T=0; ${cell}`), '0 1 0; store reads asked again 1');
       // THE TOOL'S OWN LINES (ruling 285-5): the driver's wait for the outcome and its pace, cut out of the file (their
-      // 400 s deadline made 1 s), with its own not_measured, over the stand-ins: every ending carries this stage's count,
-      // printed; the cells' file keeps the word alone. (At 391b691e this row asserted a line the TEST composed from gone
+      // 400 s deadline made the row's far 1000 s), with its own not_measured, over the stand-ins: every ending carries
+      // this stage's count, printed; the cells' file keeps the word alone. (At 391b691e this row asserted a line the TEST composed from gone
       // and again, so it passed while the tool printed no count on a not-measured line.)
       const from = block.indexOf('      r=0; await 400 ');
       const driverEnds = block.slice(from, block.indexOf('\n', block.indexOf('      if [ $r != 0 ]; then not_measured "$b" "$(gone $r room not-idle)', from)) + 1);
       assert.equal(driverEnds.split('\n').filter((l) => l && !l.trim().startsWith('#')).length, 4, driverEnds);
       const nm = ['not_measured', 'verdict_line'].map(fn).join('\n');
-      const printed = (answers: Record<string, string>) => stand(answers, `cells=$D/cells; : > "$cells"; ok() { echo "line $1"; }; codex() { echo v; }\n${nm}\nb=codex; w=lecodex; marker=m; len=1500; shape=one\nfor _ in 1; do\n${driverEnds.replace('await 400 ', 'await 1 ')}done\necho "file $(cat "$cells")"`)
+      const printed = (answers: Record<string, string>) => stand(answers, `cells=$D/cells; : > "$cells"; ok() { echo "line $1"; }; codex() { echo v; }\n${nm}\nb=codex; w=lecodex; marker=m; len=1500; shape=one\nfor _ in 1; do\n${driverEnds.replace('await 400 ', 'await 1000 ')}done\necho "file $(cat "$cells")"`)
         .split('\n').filter((l) => !l.startsWith('line timed out')).join(' | ');
       // The true timeout after one replaced poll: no-outcome, with the count 1.
       assert.equal(printed({ owed: 'x\n1', 'warned-unconfirmed': '0', 'warned-undelivered': '0' }), 'line codex (v): not-measured no-outcome after its 1500 one line; store reads asked again 1 | file not-measured codex no-outcome after its 1500 one line');
       // The busy room after a store failure: not-idle, with the store's count, never the room's.
       assert.equal(printed({ owed: 'x\n0', 'warned-unconfirmed': '0', 'warned-undelivered': '0', room: 'busy' }), 'line codex (v): not-measured not-idle after its 1500 one line; store reads asked again 1 | file not-measured codex not-idle after its 1500 one line');
-      // The last poll unread (the row 'not settled', a report read failing): could not be read, with the polls before it.
-      assert.match(printed({ owed: '1', 'warned-unconfirmed': 'x', 'warned-undelivered': '0' }), /^line codex \(v\): not-measured the store could not be read after its 1500 one line; store reads asked again [1-9]\d* \| file not-measured codex the store could not be read after its 1500 one line$/u);
+      // The last poll unread (the row 'not settled', a report read failing): could not be read, with the three polls before it.
+      assert.match(printed({ owed: '1', 'warned-unconfirmed': 'x', 'warned-undelivered': '0' }), /^line codex \(v\): not-measured the store could not be read after its 1500 one line; store reads asked again 3 \| file not-measured codex the store could not be read after its 1500 one line$/u);
       // The await's own 'timed out' line goes through the one place too.
-      assert.match(stand({ owed: 'x\n1', 'warned-unconfirmed': '0', 'warned-undelivered': '0' }, `ok() { echo "line $1"; }\nT=1; ${cell} >/dev/null`), /^line timed out after 1s: the line; store reads asked again 1$/u);
+      assert.match(stand({ owed: 'x\n1', 'warned-unconfirmed': '0', 'warned-undelivered': '0' }, `ok() { echo "line $1"; }\nT=1000; ${cell} >/dev/null`), /^line timed out after 1000s: the line; store reads asked again 1$/u);
       // The counts start at the TOP of each backend's turn and each cell (the reviewer's (i)): a cell with a count, then a
       // cell that ends before its send: its line carries none.
       const loop = block.slice(block.indexOf('  for b in codex'), block.indexOf('\n  done\n', block.indexOf('  for b in codex')));
@@ -1491,7 +1500,7 @@ owed() { next owed; }; warned() { next "warned-$2"; }; tmm() { local a; a=$(next
       assert.ok(fn('verdict_line').includes(' say "') && fn('not_measured').includes('verdict_line') && fn('await').includes('say "timed out'), 'verdict_line, not_measured and the wait print through say');
       // A store failure early and a room that reads busy to the deadline: 'not idle', never 'the room could not be read'.
       const pace = 'r=0; pace lecodex || r=$?; echo "$r $again_store $again_room $(gone $r room not-idle)$(again)"';
-      assert.equal(stand({ owed: 'x\n0', 'warned-unconfirmed': '0', 'warned-undelivered': '0', room: 'busy' }, `T=1; ${cell} >/dev/null; ${pace}`), '1 1 0 not-idle; store reads asked again 1');
+      assert.equal(stand({ owed: 'x\n0', 'warned-unconfirmed': '0', 'warned-undelivered': '0', room: 'busy' }, `T=1000; ${cell} >/dev/null; ${pace}`), '1 1 0 not-idle; store reads asked again 1');
       // A room failure, then ready: the cell goes on with the count; one that fails on its last poll: the room.
       assert.equal(stand({ room: 'x\nidle' }, pace), '0 0 1 not-idle; room reads asked again 1');
       assert.equal(stand({ room: 'x' }, `pace_secs=0; ${pace}`), '2 0 0 the room could not be read');
