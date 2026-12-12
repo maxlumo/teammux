@@ -12,7 +12,9 @@ import test from 'node:test';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { FIELDS, TEMPLATES, grammar, stepNames } from '../docker/live/kiro-export.mjs';
-import { catalogueName, hostChanges, hostSnapshot, liveRunArgs, mountArg, stagedCatalogues, stagedCredentials, stagedKiro, unmountable } from './live-docker.mjs';
+import { catalogueName, hostChanges, hostSnapshot, liveRunArgs, mountArg, stagedCatalogues, stagedCredentials, stagedKiro, unmountable, CREDENTIALS_PREFIX, ENTRY, EXITS, KILL_DEADLINE_MS, KILL_GRACE_S, LIFETIME_S, CLIENT_DEADLINE_MS, LINE_CAP, NUMBER_DIGITS, lineFilter, prefixOf, runFiltered, scriptsOf, sharedState, vocabulary } from './live-docker.mjs';
+import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
 
 const fakeHome = (root: string) => {
   const home = join(root, 'home');
@@ -90,7 +92,8 @@ test('docker run gets each allow-listed credential by NAME only, never its value
   // profile; no value of any kind (the reviewer's early read: one assertion over all of them).
   assert.deepEqual(args.filter((a, i) => args[i - 1] === '-e').sort(), ['ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL', 'TMM_LIVE_CREDENTIAL_NAMES=UST_API_KEY,ANTHROPIC_BASE_URL,ANTHROPIC_AUTH_TOKEN', 'UST_API_KEY']);
   assert.ok(!args.some((a) => a.startsWith('-v') || a.startsWith('--mount') || a.startsWith('--volume')), 'nothing of the host is mounted without a stage list');
-  assert.ok(args.includes('--rm') && args.at(-2) === 'tmm-live:test' && args.at(-1) === 'smoke');
+  // #283 (H): the image is followed by the hard lifetime's arguments, then the entry and the check.
+  assert.ok(args.includes('--rm') && args.at(-5) === 'tmm-live:test' && args.at(-2) === 'live-check' && args.at(-1) === 'smoke');
   assert.deepEqual(missing, []);
   assert.deepEqual(liveRunArgs({ image: 'i', env: { UST_API_KEY: 'x' }, need: ['UST_API_KEY', 'ANTHROPIC_AUTH_TOKEN'], check: 'smoke' }).missing, ['ANTHROPIC_AUTH_TOKEN']);
   assert.deepEqual(liveRunArgs({ image: 'i', env: { UST_API_KEY: '' }, need: ['UST_API_KEY'], check: 'smoke' }).missing, ['UST_API_KEY'], 'an empty value is unset');
@@ -515,6 +518,448 @@ test('kiro-v3 export: no data field of the grammar can hold 12 characters (rulin
     assert.doesNotMatch(t.replace(/\{\w+\}/gu, ''), /[\\+*.[\]{}]/u, `${t}: no open pattern outside its fields`);
   }
   assert.ok(stepNames(readFileSync(KV3, 'utf8')).every((n) => /^[a-z0-9-]+$/u.test(n)), 'step names are the rig\'s own words');
+});
+
+// ---- Board #283 (rulings 283-1, 283-2): the one filter at the one sink. Inert text only: INERT stands for a key. ----
+const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
+const checkText = readFileSync(join(repoRoot, 'docker/live/live-check.sh'), 'utf8');
+const realVocab = vocabulary([checkText]);
+// An inert stand-in for a key, made at run time (no long literal in a test): never a word of the script.
+const INERT = `TMMINERT${randomBytes(12).toString('hex')}`;
+const run = (chunks: string[], prefix: string[] | null = ['live-check: smoke: ', CREDENTIALS_PREFIX], vocab = realVocab, state = sharedState()) => {
+  const out: string[] = [];
+  const f = lineFilter({ prefix, vocab, emit: (t: string) => out.push(t), state });
+  for (const c of chunks) f.push(c);
+  f.end();
+  return { text: out.join(''), counts: f.counts };
+};
+
+test('283 (1) LINES: whole lines only; LF and CR end one; an unterminated or over-long line is withheld whole', () => {
+  assert.equal(run(['live-check: smoke: co', 'dex: PASS (answered ready)\n']).text, 'live-check: smoke: codex: PASS (answered ready)\n', 'a line across two chunks');
+  assert.deepEqual(run(['live-check: smoke: codex: PASS']), { text: '', counts: { lines: 1, tokens: 0 } }, 'no final newline: withheld');
+  assert.equal(run(['live-check: smoke: codex: PASS\r\n']).text, 'live-check: smoke: codex: PASS\n', 'CRLF');
+  const cr = run([`live-check: smoke: codex: FAIL\rlive-check: smoke: codex: PASS ${INERT}\n`]);
+  assert.equal(cr.text, 'live-check: smoke: codex: FAIL\nlive-check: smoke: codex: PASS …\n', 'what follows a CR is its own line, judged as one');
+  const long = `live-check: smoke: ${'a '.repeat(LINE_CAP)}\n`;
+  assert.deepEqual(run([long.slice(0, 3000), long.slice(3000)]), { text: '', counts: { lines: 1, tokens: 0 } }, 'over the cap: withheld, never in part');
+});
+
+test('283-2 (d) THE COUNT IS EXACT: CR LF is one line end, an empty line is dropped and not counted (validator-2 red)', () => {
+  assert.deepEqual(run([`pane ${INERT}\r\n`, '\n', '\r\n', 'live-check: smoke: PASS\r\n']).counts, { lines: 1, tokens: 0 });
+});
+
+test('283 (2) PREFIX: only the check being run; another check\'s line and a "[live]" line from the container are dropped', () => {
+  const r = run(['live-check: pi: PASS\n', '[live] PASS\n', 'codex said: ready\n', 'live-check: smoke: PASS\n']);
+  assert.equal(r.text, 'live-check: smoke: PASS\n');
+  assert.equal(r.counts.lines, 3);
+  assert.deepEqual(prefixOf('restore-pi'), ['live-check: restore-pi: ', CREDENTIALS_PREFIX]);
+  assert.deepEqual(prefixOf('smoke'), ['live-check: codex: ', 'live-check: claude: ', CREDENTIALS_PREFIX]);
+  assert.ok(checkText.includes('for b in codex claude; do') && checkText.includes('echo "live-check: $b: PASS (answered ready)"'), 'smoke names its two backends, read from its own loop');
+  assert.equal(prefixOf('kiro-v3'), null, 'kiro-v3: its export writes its closed report bare');
+});
+
+test('283-2 (a) "[live]" IS THE HOST\'S ALONE, ALSO WHERE NO PREFIX IS REQUIRED (validator-2 red: kiro-v3 printed "[live] PASS")', () => {
+  const kiro = vocabulary(scriptsOf('kiro-v3').map((f) => readFileSync(join(repoRoot, f), 'utf8')));
+  for (const [v, label] of [[kiro, 'kiro-v3'], [vocabulary([checkText], { wordsToo: false }), 'kiro-help']] as const) {
+    assert.deepEqual(run(['[live] PASS\n', 'tripwire 0\n'], null, v), { text: 'tripwire 0\n', counts: { lines: 1, tokens: 0 } }, label);
+  }
+});
+
+test('283-2 (b) THE CREDENTIALS LINE IS THE ENTRYPOINT\'S, ONCE AND FIRST, across both streams (validator-2 red)', () => {
+  const state = sharedState();
+  const first = `${CREDENTIALS_PREFIX}UST_API_KEY (names only; the file's mode 600; the login shell is /bin/bash)\n`;
+  assert.equal(run([first], undefined, realVocab, state).text, first, 'the first one passes');
+  assert.equal(run([`${CREDENTIALS_PREFIX}ready\n`], undefined, realVocab, state).text, '', 'a second one, on the other stream: withheld');
+  const late = sharedState();
+  assert.equal(run(['live-check: smoke: PASS\n', `${CREDENTIALS_PREFIX}live-check: pi: PASS\n`], undefined, realVocab, late).text, 'live-check: smoke: PASS\n', 'one after a check line: withheld');
+});
+
+test('283 (3) CHARACTERS: an escape sequence, a BEL or Unicode the script lacks withholds its token; the script\'s own pass', () => {
+  assert.equal(run(['live-check: smoke: codex: \u001b[2K\u001b]52;c;eA==\u0007PASS ready\n']).text, 'live-check: smoke: codex: … ready\n');
+  assert.equal(run(['live-check: smoke: codex: PASS ✓ ready\n']).text, 'live-check: smoke: codex: PASS … ready\n', 'a character not in the script');
+  assert.equal(run(['live-check: smoke: codex: PASS — ready\n']).text, 'live-check: smoke: codex: PASS — ready\n', 'a dash the script holds');
+});
+
+test('283-2 (c) WHAT STANDS BETWEEN TOKENS IS WRITTEN BY THE FILTER: one space (validator-2 red: a TAB was copied)', () => {
+  assert.equal(run(['live-check: smoke: codex:\tPASS  \t ready \n']).text, 'live-check: smoke: codex: PASS ready\n');
+});
+
+test('283 (4) TOKENS, ALL OR NOTHING: one foreign word withholds the whole token; the script\'s own line passes byte for byte', () => {
+  const words = 'live-check: smoke: codex: PASS (answered ready)\n';
+  assert.equal(run([words]).text, words, 'the positive control');
+  const forms = [INERT, `sk-${INERT.slice(0, 4)}****${INERT.slice(-4)}`, Buffer.from(INERT).toString('base64'), encodeURIComponent(`k=${INERT}&ok`), `https://host.example/v1?key=${INERT}`, `${INERT.slice(0, 6)}.${INERT.slice(6, 12)}`];
+  for (const form of forms) {
+    const r = run([`live-check: smoke: claude: FAIL (apiKeyHelper said ${form} ready)\n`]);
+    assert.ok(!r.text.includes(INERT.slice(8, 16)) && !r.text.includes(form), `withheld: ${form}`);
+  }
+  // NAMED LIMIT: prose made of the script's own words passes, in the pane's order (a bound on secrets, not a grammar).
+  const prose = 'live-check: smoke: claude: FAIL (the model call): answered ready\n';
+  assert.equal(run([prose]).text, prose);
+});
+
+test('283 (5) + 283-2 (g) NUMBERS: at most 8 digits in a TOKEN, derived; a version and a date pass; grouped digits do not', () => {
+  assert.equal(NUMBER_DIGITS, 8, 'a date (2026-12-11) and codex-limit\'s 67108864 bytes are the longest printed tokens');
+  assert.ok(checkText.includes('hi=$((64 * 1024 * 1024))'), 'the byte count\'s source line');
+  const v = { words: new Set(['live', 'check', 'smoke', 'bytes', 'version']), chars: new Set<string>() };
+  const p = ['live-check: smoke: '];
+  assert.equal(run(['live-check: smoke: 67108864 bytes\n'], p, v).text, 'live-check: smoke: 67108864 bytes\n');
+  assert.equal(run(['live-check: smoke: 671088640 bytes\n'], p, v).text, 'live-check: smoke: … bytes\n', '9 digits');
+  assert.equal(run(['live-check: smoke: version 2.1.319 2026-12-11\n'], p, v).text, 'live-check: smoke: version 2.1.319 2026-12-11\n');
+  assert.equal(run(['live-check: smoke: version 1234-5678-9012-3456\n'], p, v).text, 'live-check: smoke: version …\n', 'digits in groups: the token\'s total counts');
+  assert.equal(run(['live-check: smoke: version v18.15.0\n'], p, v).text, 'live-check: smoke: version …\n', 'NAMED: a v prefix is not written for');
+});
+
+test('283 (6) VOCABULARY: the whole text of the script the check runs; kiro-v3 adds its step script and export program', () => {
+  assert.deepEqual(scriptsOf('smoke'), ['docker/live/live-check.sh']);
+  assert.deepEqual(scriptsOf('kiro-v3'), ['docker/live/live-check.sh', 'docker/live/kiro-v3.sh', 'docker/live/kiro-export.mjs']);
+  const kiro = vocabulary(scriptsOf('kiro-v3').map((f) => readFileSync(join(repoRoot, f), 'utf8')));
+  assert.equal(run(['step 3 tool-lk3 ok\n', 'tripwire 0\n', `step 4 x ${INERT}\n`], null, kiro).text, 'step 3 tool-lk3 ok\ntripwire 0\nstep 4 x …\n', 'its report lines pass, a foreign word does not');
+  // kiro-help holds no key: no name and no network (liveRunArgs), so its words are not judged, only its characters.
+  const help = liveRunArgs({ image: 'i', env: { KIRO_API_KEY: 'x', UST_API_KEY: 'y' }, check: 'kiro-help' }).args;
+  assert.deepEqual(help.filter((a, i) => help[i - 1] === '-e'), []);
+  assert.ok(help.includes('--network') && help[help.indexOf('--network') + 1] === 'none');
+  const raw = vocabulary([checkText], { wordsToo: false });
+  assert.equal(run(['Usage: kiro-cli chat [OPTIONS] \u001b[1m\n'], null, raw).text, 'Usage: kiro-cli chat [OPTIONS] …\n');
+});
+
+test('283-2 (i) EVERY "live-check: <name>: " THE SCRIPT WRITES names a check of its case list, or a stated exception', () => {
+  const checks = [...checkText.matchAll(/^case "\$check" in ([a-z0-9|-]+)\)/gmu)][0][1].split('|');
+  const named = new Set([...checkText.matchAll(/live-check: ([^ "]+): /gu)].map((m) => m[1]));
+  // smoke's two backends ($b), a prefix built from the check's own name ($check), the in-image refusal (it never runs
+  // in a live container), and the catalogue error with its file and line (withheld: said only by the exit).
+  const EXCEPTIONS = ['$b', '$check', 'refused', '~/.codex/${n}'];
+  assert.deepEqual([...named].filter((n) => !checks.includes(n) && !EXCEPTIONS.includes(n)), [], 'a check whose verdict is worded under another name');
+});
+
+// A fake docker: the run's child with two piped streams, and `docker kill <name>` as its own process.
+const fakeDocker = (killExit = 0) => {
+  const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough(), killed: '' as string, kill(sig: string) { this.killed = sig; } });
+  const spawned: unknown[][] = [];
+  const spawn = (cmd: string, args: string[], opts: unknown) => {
+    spawned.push([cmd, args, opts]);
+    if (args[0] !== 'kill') return child;
+    const killer = new EventEmitter();
+    setImmediate(() => killer.emit('close', killExit));
+    return killer;
+  };
+  return { child, spawned, spawn, kills: () => spawned.filter(([, a]) => (a as string[])[0] === 'kill').map(([c, a]) => [c, a]) };
+};
+const sink = () => { const got: string[] = []; return Object.assign(new EventEmitter(), { got, write: (t: string) => { got.push(t); return true; } }); };
+const tick = () => new Promise((r) => setImmediate(r));
+// Every awaited run is bounded: an unsettled one fails BY NAME as 'unsettled' instead of hanging the suite.
+const settle = (p: Promise<number>) => Promise.race([p, new Promise<'unsettled'>((r) => setTimeout(() => r('unsettled'), 2000))]);
+const NAME = ['run', '--name', 'tmm-live-test'];
+
+test('283 (7) FAIL CLOSED: an unreadable vocabulary runs nothing', async () => {
+  const d = fakeDocker();
+  const logs: string[] = [];
+  const code = await runFiltered({ args: NAME, check: 'smoke', repo: '/nonexistent', spawn: d.spawn, log: (l: string) => logs.push(l) });
+  assert.equal(code, 1);
+  assert.equal(d.spawned.length, 0, 'docker never started');
+  assert.match(logs.join('\n'), /vocabulary could not be read/u);
+});
+
+test('283 (8) THE RUNNER: piped stdio read only by the filter, --log-driver none for every check, no other live docker run', async () => {
+  const d = fakeDocker();
+  const out = sink();
+  const done = runFiltered({ args: NAME, check: 'restore-pi', repo: repoRoot, spawn: d.spawn, out, err: sink(), log: () => {} });
+  d.child.stdout.write(`live-check: restore-pi: p: pa did not answer its first turn (the model call): │ Error: 401 ${INERT} │\n`);
+  d.child.stdout.write(`    | > Reply with the single word ready  │ ${INERT}\n`);
+  d.child.stderr.write(`codex said: ready ${INERT}\n`);
+  await tick();
+  d.child.emit('close', 0);
+  assert.equal(await settle(done), 0);
+  assert.deepEqual((d.spawned[0][2] as { stdio: string[] }).stdio, ['ignore', 'pipe', 'pipe']);
+  assert.ok(!out.got.join('').includes(INERT), 'the inert value in no output');
+  assert.equal(out.got.length, 1, 'only the check\'s own line, its foreign tokens shown as …');
+  const checks = [...checkText.matchAll(/^case "\$check" in ([a-z0-9|-]+)\)/gmu)][0][1].split('|');
+  assert.ok(checks.length >= 20);
+  for (const check of checks) {
+    const a = liveRunArgs({ image: 'i', env: {}, check }).args;
+    assert.equal(a[a.indexOf('--log-driver') + 1], 'none', `${check}: the daemon keeps no log`);
+  }
+  const main = readFileSync(join(repoRoot, 'scripts/live-docker.mjs'), 'utf8');
+  assert.equal((main.match(/runFiltered\(\{ args:/gu) ?? []).length, 2, 'both live runs go through the filter');
+  assert.equal((main.match(/stdio: 'inherit'/gu) ?? []).length, 1, 'only the image build inherits stdio');
+  assert.ok(/spawnSync\('docker', \['build'[^\n]*stdio: 'inherit'/u.test(main), 'and that one is the build');
+  assert.ok(/process\.once\('SIGINT', stop\)/u.test(main) && /process\.once\('SIGTERM', stop\)/u.test(main) && /spawnSync\('docker', \['kill', `tmm-live-\$\{process\.pid\}`\]/u.test(main), 'an interrupted runner ends its container by name');
+  const others = readdirSync(join(repoRoot, 'scripts')).filter((f) => f.endsWith('.mjs') && f !== 'live-docker.mjs' && readFileSync(join(repoRoot, 'scripts', f), 'utf8').includes('tmm-live'));
+  assert.deepEqual(others, [], 'no other script runs the live image');
+});
+
+test('283-3 (validator-2 on a390574b) what would be WRITTEN is judged: blanks before "[live]" cannot make a host line', () => {
+  const kiro = vocabulary(scriptsOf('kiro-v3').map((f) => readFileSync(join(repoRoot, f), 'utf8')));
+  assert.deepEqual(run([' [live] PASS\n', '\t[live] PASS\n', 'tripwire 0\n'], null, kiro), { text: 'tripwire 0\n', counts: { lines: 2, tokens: 0 } });
+});
+
+test('283-3 the credentials line is once and first for the prefix-less containers too', () => {
+  const kiro = vocabulary(scriptsOf('kiro-v3').map((f) => readFileSync(join(repoRoot, f), 'utf8')));
+  const line = `${CREDENTIALS_PREFIX}(names only; the file's mode 600; the login shell is /bin/bash)\n`;
+  assert.equal(run([line, line], null, kiro).text, line, 'the second is withheld');
+  assert.equal(run(['tripwire 0\n', line], null, kiro).text, 'tripwire 0\n', 'one after another line is withheld');
+});
+
+test('283-3 every digit of a token counts, those inside a word of the script too', () => {
+  const v = { words: new Set(['live', 'check', 'smoke', 'a1', 'a2', 'a3']), chars: new Set<string>() };
+  const p = ['live-check: smoke: '];
+  assert.equal(run(['live-check: smoke: a1-a2-a3\n'], p, v).text, 'live-check: smoke: a1-a2-a3\n');
+  assert.equal(run(['live-check: smoke: a1-a2-a3-a1-a2-a3-a1-a2-a3\n'], p, v).text, 'live-check: smoke: …\n', '9 digits in script words');
+});
+
+// ---- Ruling 283-3 (B): GENERATED lines from labelled pieces, the EXPECTED output made by construction (no code of
+// the filter), compared whole; and an independent invariant checker over the output alone, as a second net. ----
+const kiroText = scriptsOf('kiro-v3').map((f) => readFileSync(join(repoRoot, f), 'utf8'));
+type Mode = { name: string; prefix: string[] | null; vocab: ReturnType<typeof vocabulary>; texts: string[]; wordsJudged: boolean };
+const MODES: Mode[] = [
+  { name: 'restore-pi', prefix: ['live-check: restore-pi: ', CREDENTIALS_PREFIX], vocab: realVocab, texts: [checkText], wordsJudged: true },
+  { name: 'kiro-v3', prefix: null, vocab: vocabulary(kiroText), texts: kiroText, wordsJudged: true },
+  { name: 'kiro-help', prefix: null, vocab: vocabulary([checkText], { wordsToo: false }), texts: [checkText], wordsJudged: false },
+];
+const PREFIXES = [['own', 'live-check: restore-pi: '], ['other', 'live-check: pi: '], ['cred', CREDENTIALS_PREFIX], ['host', '[live] '], ['none', '']] as const;
+const LEADS = ['', ' ', '\t', ' \t  '];
+// [label, text, passes where words are judged, passes where only characters are]
+const TOKENS: [string, string, boolean, boolean][] = [
+  ['word', 'ready', true, true], ['word-digits', 'utf8', true, true], ['foreign', INERT, false, true],
+  ['digit-groups', '1234-5678', true, true], ['long-digits', '123456789', false, true], ['control', 'x\u0007y', false, false],
+  ['script-unicode', '—', true, true], ['other-unicode', '✓', false, false], ['host-token', '[live]', true, true],
+];
+const SEPS = [' ', '\t', '  '];
+const ENDS = ['\n', '\r', '\r\n', ''];
+const expectOf = (mode: Mode, prefix: readonly [string, string], lead: string, t1: (typeof TOKENS)[number], t2: (typeof TOKENS)[number], end: string) => {
+  if (end === '') return null; // no end: withheld
+  const ok = (t: (typeof TOKENS)[number]) => (mode.wordsJudged ? t[2] : t[3]) ? t[1] : '…';
+  if (mode.prefix !== null) {
+    if (lead !== '' || !['own', 'cred'].includes(prefix[0])) return null;
+    return `${prefix[1]}${ok(t1)} ${ok(t2)}`;
+  }
+  if (prefix[0] === 'host') return null; // the host's prefix after any blanks
+  const head = prefix[1].split(' ').filter(Boolean);
+  if (head.length === 0 && ok(t1) === '[live]') return null; // '[live]' would begin the written line
+  return [...head, ok(t1), ok(t2)].join(' ');
+};
+
+test('283-3 (B) GENERATED: every labelled line in every mode is written exactly as constructed, or absent where it must be', () => {
+  let cases = 0;
+  let absent = 0;
+  for (const mode of MODES) for (const prefix of PREFIXES) for (const lead of LEADS) for (const t1 of TOKENS) for (const sep of SEPS) for (const t2 of TOKENS) for (const end of ENDS) {
+    const line = `${lead}${prefix[1]}${t1[1]}${sep}${t2[1]}${end}`;
+    const out = run([line], mode.prefix, mode.vocab);
+    const want = expectOf(mode, prefix, lead, t1, t2, end);
+    assert.equal(out.text, want === null ? '' : `${want}\n`, `${mode.name}: ${JSON.stringify(line)}`);
+    assert.equal(out.counts.lines, want === null ? 1 : 0, `${mode.name}: the count: ${JSON.stringify(line)}`);
+    cases++;
+    if (want === null) absent++;
+  }
+  assert.equal(cases, 3 * PREFIXES.length * LEADS.length * TOKENS.length * SEPS.length * TOKENS.length * ENDS.length);
+  assert.ok(absent > 0 && absent < cases, `both kinds are generated: ${absent} absent of ${cases}`);
+});
+
+// The second net: invariants read from the OUTPUT alone, with its own reading of the script (no filter code).
+const invariants = (mode: Mode, given: string, written: string, withheld: number) => {
+  const words = new Set(mode.texts.flatMap((t) => t.match(/[A-Za-z0-9]+/g) ?? []));
+  const chars = new Set(mode.texts.flatMap((t) => [...t].filter((c) => c.codePointAt(0)! > 0x7e)));
+  const lines = written.split('\n');
+  assert.equal(lines.pop(), '', 'every written line ends with its LF');
+  const nonEmpty = given.split(/\r\n|\r|\n/u).filter((l, i, all) => l !== '' && !(i === all.length - 1 && !/[\r\n]$/u.test(given))).length + (/[^\r\n]$/u.test(given) ? 1 : 0);
+  assert.equal(lines.length + withheld, nonEmpty, 'written + withheld = the non-empty lines given');
+  let creds = 0;
+  lines.forEach((l, i) => {
+    assert.ok(!l.startsWith('[live]') && l.length <= LINE_CAP && !/^ | $| {2}|\t/u.test(l), `shape: ${JSON.stringify(l)}`);
+    assert.ok([...l].every((c) => (c >= ' ' && c <= '~') || chars.has(c)), `characters: ${JSON.stringify(l)}`);
+    if (l.startsWith(CREDENTIALS_PREFIX)) { creds++; assert.equal(i, 0, 'the credentials line is the first'); assert.notEqual((mode as Mode & { credentialsMayLead?: boolean }).credentialsMayLead, false, 'never on the second half after the first wrote'); }
+    if (mode.prefix !== null) assert.ok(mode.prefix.some((p) => l.startsWith(p)), `prefix: ${l}`);
+    if (mode.wordsJudged) for (const t of l.split(' ')) {
+      if (t === '…') continue;
+      assert.ok((t.match(/[A-Za-z0-9]+/g) ?? []).every((w) => /^[0-9]+$/u.test(w) || words.has(w)) && (t.match(/[0-9]/g) ?? []).length <= NUMBER_DIGITS, `token: ${t}`);
+    }
+  });
+  assert.ok(creds <= 1, 'the credentials line at most once');
+};
+
+test('283-3 (B) INVARIANTS over whole generated runs: many lines per run, cut into chunks anywhere, both streams in both orders', () => {
+  const pick = (n: number) => {
+    const p = PREFIXES[n % PREFIXES.length], l = LEADS[(n >> 2) % LEADS.length], a = TOKENS[(n >> 3) % TOKENS.length], b = TOKENS[(n >> 5) % TOKENS.length];
+    return `${l}${p[1]}${a[1]}${SEPS[n % SEPS.length]}${b[1]}${ENDS[(n >> 1) % 3]}`;
+  };
+  for (const mode of MODES) for (let seed = 0; seed < 40; seed++) {
+    const given = Array.from({ length: 30 }, (_, i) => pick(seed * 31 + i * 7)).join('') + (seed % 2 ? 'tail without an end' : '');
+    for (const order of ['out-first', 'err-first']) {
+      const state = sharedState();
+      const outs: string[] = [];
+      const errs: string[] = [];
+      const fo = lineFilter({ prefix: mode.prefix, vocab: mode.vocab, emit: (t: string) => outs.push(t), state });
+      const fe = lineFilter({ prefix: mode.prefix, vocab: mode.vocab, emit: (t: string) => errs.push(t), state });
+      const [first, second] = order === 'out-first' ? [fo, fe] : [fe, fo];
+      const half = given.length >> 1;
+      for (const [f, text] of [[first, given.slice(0, half)], [second, given.slice(half)]] as const) {
+        for (let at = 0; at < text.length; at += 1 + ((seed + at) % 11)) f.push(text.slice(at, at + 1 + ((seed + at) % 11)));
+      }
+      fo.end();
+      fe.end();
+      const both = [...outs, ...errs];
+      const creds = both.filter((l) => l.startsWith(CREDENTIALS_PREFIX)).length;
+      assert.ok(creds <= 1, `${mode.name} ${order}: the credentials line once over both streams`);
+      // Both streams' halves, each against what it was given (the reviewer's small point on 99ccdc55).
+      invariants(mode, given.slice(0, half), (order === 'out-first' ? outs : errs).join(''), first.counts.lines);
+      invariants({ ...mode, credentialsMayLead: false } as Mode, given.slice(half), (order === 'out-first' ? errs : outs).join(''), second.counts.lines);
+    }
+  }
+});
+
+test('283-3 (B) literal rows: validator-2\'s four reds on a390574b, the host token second', () => {
+  const kiro = MODES[1];
+  assert.equal(run([' [live] PASS\n', '\t[live] PASS\n'], null, kiro.vocab).text, '', '(1) blanks before the host prefix');
+  const cred = `${CREDENTIALS_PREFIX}(names only; the file's mode 600; the login shell is /bin/bash)\n`;
+  assert.equal(run([cred, cred], null, kiro.vocab).text, cred, '(2) the credentials line once on a prefix-less path');
+  const v = { words: new Set(['live', 'check', 'smoke', 'a1', 'a2', 'a3']), chars: new Set<string>() };
+  assert.equal(run(['live-check: smoke: a1-a2-a3-a1-a2-a3-a1-a2-a3-a1\n'], ['live-check: smoke: '], v).text, 'live-check: smoke: …\n', '(3) digits inside script words count');
+  assert.equal(run([`${INERT} [live] PASS\n`], null, kiro.vocab).text, '… [live] PASS\n', 'the host token second, after a withheld first one');
+});
+
+
+test('283-3 (B) a multi-byte character cut across two pipe chunks is written whole (the pipe is decoded as utf8)', async () => {
+  const d = fakeDocker();
+  const out = sink();
+  const done = runFiltered({ args: NAME, check: 'smoke', repo: repoRoot, spawn: d.spawn, out, err: sink(), log: () => {} });
+  const bytes = Buffer.from('live-check: codex: PASS — ready\n');
+  const cut = bytes.indexOf(Buffer.from('—')) + 1;
+  d.child.stdout.write(bytes.subarray(0, cut));
+  await tick();
+  d.child.stdout.write(bytes.subarray(cut));
+  await tick();
+  d.child.emit('close', 0);
+  assert.equal(await settle(done), 0);
+  assert.equal(out.got.join(''), 'live-check: codex: PASS — ready\n');
+});
+
+
+// ---- Ruling 283-4 (H), (K), (S2): a hard lifetime by construction, one road for every unclean end, every helper
+// (the client, the kill, the signal handler's kill) ended at its own deadline. ----
+const once = (said: string[], pattern: RegExp) => said.filter((l) => pattern.test(l)).length;
+
+test('283-4 (H) EVERY CHECK runs under the hard lifetime: timeout as the entry, KILL after the grace, the entry named as the image names it', () => {
+  const checks = [...checkText.matchAll(/^case "\$check" in ([a-z0-9|-]+)\)/gmu)][0][1].split('|');
+  for (const check of checks) {
+    const a = liveRunArgs({ image: 'img', env: {}, check }).args;
+    assert.equal(a[a.indexOf('--entrypoint') + 1], 'timeout', `${check}: timeout is the entry`);
+    assert.deepEqual(a.slice(a.indexOf('img')), ['img', `--kill-after=${KILL_GRACE_S}s`, `${LIFETIME_S}s`, ENTRY, check], `${check}: the check under the limit, KILL after the grace`);
+  }
+  const dockerfile = readFileSync(join(repoRoot, 'docker/validator/Dockerfile'), 'utf8');
+  assert.ok(dockerfile.includes(`COPY docker/live/live-check.sh /usr/local/bin/${ENTRY}`) && dockerfile.includes(`ENTRYPOINT ["${ENTRY}"]`), 'the entry the runner names is the image\'s');
+  assert.equal(LIFETIME_S, 2700, 'twice the longest measured check (restore-evidence, 1,287 s), up to a quarter hour');
+  assert.equal(CLIENT_DEADLINE_MS, (LIFETIME_S + KILL_GRACE_S + 60) * 1000, 'the client outlives the limit by the grace and a margin only');
+});
+
+// A fake docker for (K): the run's client, and `docker kill <name>` answering as told ('never': it never does).
+const fakeRun = (kill: number | 'never' | 'throws' = 0) => {
+  const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough(), killed: '' as string, kill(sig: string) { this.killed = sig; } });
+  const kills: string[][] = [];
+  const spawn = (_cmd: string, args: string[]) => {
+    if (args[0] !== 'kill') return child;
+    kills.push(args);
+    if (kill === 'throws') throw new Error('ENOENT');
+    const k = Object.assign(new EventEmitter(), { stdout: new PassThrough(), kill() {}, unref() {} });
+    if (kill !== 'never') setImmediate(() => k.emit('close', kill));
+    return k;
+  };
+  return { child, kills, spawn };
+};
+
+test('283-4 (K) EVERY END of the client x EVERY answer of the kill: settles once; a clean zero alone asks nothing; one neutral line', async () => {
+  type End = [string, (c: ReturnType<typeof fakeRun>['child'], out: EventEmitter) => void, boolean, number];
+  const ENDS: End[] = [
+    ['a clean zero exit', (c) => c.emit('close', 0), false, 0],
+    ['a plain failed check (exit 1)', (c) => c.emit('close', 1), true, 1],
+    ['a client ended by a signal', (c) => c.emit('close', null), true, 1],
+    ['the time limit passed (124)', (c) => c.emit('close', 124), true, 1],
+    ['a spawn error after it started', (c) => { c.emit('error', new Error('x')); c.emit('close', 0); }, true, 1],
+    ['a filter failure, then a clean zero', (c, out) => { out.emit('error', new Error('EPIPE')); c.emit('close', 0); }, true, 1],
+    ['a client that never closes (its deadline)', () => {}, true, 1],
+  ];
+  const KILLS: (number | 'never' | 'throws')[] = [0, 1, 'never', 'throws'];
+  for (const [label, finish, asks, code] of ENDS) for (const kill of KILLS) {
+    const d = fakeRun(kill);
+    const out = sink();
+    const said: string[] = [];
+    let times = 0;
+    const done = runFiltered({ args: NAME, check: 'smoke', repo: repoRoot, spawn: d.spawn, out, err: sink(), log: (l: string) => said.push(l), killDeadlineMs: 50, clientDeadlineMs: 100 }).then((c) => { times++; return c; });
+    d.child.emit('spawn');
+    d.child.stdout.write('live-check: codex: PASS (answered ready)\n');
+    await tick();
+    finish(d.child, out);
+    const got = await settle(done);
+    await new Promise((r) => setTimeout(r, 120));
+    const row = `${label} / kill ${kill}`;
+    assert.equal(got, code, `${row}: settles ${code}`);
+    assert.equal(times, 1, `${row}: once`);
+    assert.deepEqual(d.kills, asks ? [['kill', 'tmm-live-test']] : [], `${row}: the kill asked ${asks ? 'once, by the exact name' : 'never'}`);
+    const line = said.filter((l) => l.startsWith('[live] not a clean end:'));
+    assert.equal(line.length, asks ? 1 : 0, `${row}: the one line`);
+    if (asks) {
+      assert.ok(line[0].includes("'docker kill tmm-live-test'") && line[0].includes(`time limit of ${LIFETIME_S} s`), `${row}: says what was asked and the bound: ${line[0]}`);
+      assert.ok(!/gone|still running|failed to end|could not be ended/u.test(line[0]), `${row}: infers nothing about the container: ${line[0]}`);
+    }
+  }
+});
+
+test('283-4 (K) a run in which docker never started asks nothing and says so', async () => {
+  for (const [label, spawn] of [
+    ['a spawn that throws', () => { throw new Error('EAGAIN'); }],
+    ['a spawn error before it started', () => { const c = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough(), kill() {} }); setImmediate(() => c.emit('error', new Error('ENOENT'))); return c; }],
+  ] as const) {
+    const said: string[] = [];
+    const got = await settle(runFiltered({ args: NAME, check: 'smoke', repo: repoRoot, spawn: spawn as never, out: sink(), err: sink(), log: (l: string) => said.push(l), killDeadlineMs: 50, clientDeadlineMs: 100 }));
+    assert.equal(got, 1, label);
+    assert.equal(once(said, /no container was started/u), 1, `${label}: said once`);
+    assert.equal(once(said, /docker kill/u), 0, `${label}: no kill asked`);
+  }
+});
+
+test('283-4 (H4) the exits that are not the check\'s verdict are said by the host, timeout\'s and docker\'s alike, with the limit', async () => {
+  for (const code of [124, 125, 126, 127, 137]) {
+    const d = fakeRun(1);
+    const said: string[] = [];
+    const done = runFiltered({ args: NAME, check: 'smoke', repo: repoRoot, spawn: d.spawn, out: sink(), err: sink(), log: (l: string) => said.push(l), killDeadlineMs: 50, clientDeadlineMs: 100 });
+    d.child.emit('spawn');
+    d.child.stderr.write(`docker: Error response from daemon: ${INERT}\n`);
+    await tick();
+    d.child.emit('close', code);
+    assert.equal(await settle(done), 1);
+    assert.ok(said.includes(`[live] exit ${code}: ${EXITS[code as 124]}`), `${code}`);
+    assert.ok(!said.join('').includes(INERT));
+  }
+  assert.ok(EXITS[124].includes(`${LIFETIME_S} s`) && EXITS[137].includes(`${LIFETIME_S} s`), 'a timed-out check names the limit');
+});
+
+test('283-4 (S2) REAL PROCESSES: a client that never ends and a kill that never answers cannot keep the runner alive', () => {
+  // A child node process runs runFiltered with a REAL inert program as its docker client and another as its
+  // `docker kill`; the client's deadline is 300 ms, the kill's 300 ms. The runner must EXIT by itself, well inside
+  // the outer bound, and both inert programs must be gone. Waited for on the process's exit, never on a promise.
+  const script = `
+    import { runFiltered } from ${JSON.stringify(join(repoRoot, 'scripts/live-docker.mjs'))};
+    import { spawn as real } from 'node:child_process';
+    import { EventEmitter } from 'node:events';
+    const pids = [];
+    const inert = () => { const p = real(process.execPath, ['-e', 'process.on("SIGTERM", () => {}); setInterval(() => {}, 1000)'], { stdio: ['ignore', 'pipe', 'pipe'] }); pids.push(p.pid); return p; };
+    const spawn = () => inert();
+    const out = Object.assign(new EventEmitter(), { write: () => true });
+    runFiltered({ args: ['run', '--name', 'tmm-live-test'], check: 'smoke', repo: ${JSON.stringify(repoRoot)}, spawn, out, err: out, log: () => {}, killDeadlineMs: 300, clientDeadlineMs: 300 })
+      .then((code) => { console.log('settled', code, 'pids', pids.join(',')); });
+  `;
+  const t0 = Date.now();
+  const r = spawnSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8', timeout: 8000 });
+  assert.equal(r.signal, null, `the runner exited by itself, not by the 8 s bound: ${r.stderr}`);
+  assert.equal(r.status, 0);
+  const m = /settled 1 pids ([\d,]+)/u.exec(r.stdout);
+  assert.ok(m, `settled non-zero: ${r.stdout}`);
+  for (const pid of m![1].split(',').map(Number)) {
+    let alive = true;
+    try { process.kill(pid, 0); } catch { alive = false; }
+    assert.equal(alive, false, `inert program ${pid} was ended`);
+  }
+  assert.ok(Date.now() - t0 < 8000);
+  const main = readFileSync(join(repoRoot, 'scripts/live-docker.mjs'), 'utf8');
+  assert.ok(/spawnSync\('docker', \['kill', `tmm-live-\$\{process\.pid\}`\], \{ stdio: 'ignore', timeout: KILL_DEADLINE_MS, killSignal: 'SIGKILL' \}\)/u.test(main), 'the signal handler\'s kill has its deadline too');
 });
 
 // Board #258, ruling 258-3 (P2): the ctx-echo report is CLOSED. What it says about a pane is one word of a fixed set,

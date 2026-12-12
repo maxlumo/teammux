@@ -1290,6 +1290,133 @@ pnpm run test:live:docker codex-picker     # board #66: a delivery waits while c
   starts fresh anyway). The values are in bash's `printf %q` form, which the
   login shell reads because it is bash; a value holding a control character
   is not supported.
+- **What a live run may write: one filter at the one sink** (board #283,
+  rulings 283-1 and 283-2, 2026-12-12). Since #224 every pane of a
+  gateway-started server holds the owner's credentials, and the checks print
+  pane screens, a CLI's own lines, room rows and the gateway's log through
+  dozens of paths (counted on #283: 46 `capture-pane`, 40 `tmm log`, 25
+  `2>&1`, …). So the rule closes where bytes LEAVE, not where they come
+  from: the container's stdout and stderr, and the daemon's json log of
+  them. `scripts/live-docker.mjs` runs every check with `--log-driver none`
+  and with docker's stdout and stderr piped through `runFiltered`, their only
+  reader; nothing else runs the live image. What passes: whole non-empty
+  lines (LF and CR both end one, so CR LF is one end and an empty line is
+  dropped uncounted; at most `LINE_CAP` = 4,096 characters; an unterminated
+  or longer line is withheld whole) that begin `live-check: <the check being
+  run>: ` (smoke, the script's final block, names its two backends instead,
+  `live-check: codex: ` and `live-check: claude: `, read from its loop; and
+  the entrypoint's one line `live-check: credentials for the login shell: `,
+  #224's evidence, only as the FIRST such line and before any line of the
+  check, on either stream, in every mode); a written line beginning `[live]`
+  is the host's alone and is withheld from every container, kiro-v3 and
+  kiro-help included; the rest
+  is cut at blanks into tokens, each whole or not at all: every character
+  printable ASCII or one the script's own text holds, every word (a maximal
+  run of `[A-Za-z0-9]`) a word of the script's text or digits, and at most
+  `NUMBER_DIGITS` = 8 digits in the whole token, every digit counted, those
+  inside a word of the script too; a token that fails is shown
+  as `…`, and the filter writes one space between tokens (a TAB or a run of
+  blanks from the container is never copied). Every one of these is decided
+  at ONE emit point, on the FINAL text after every normalisation, which also
+  writes the line's end (ruling 283-3 (A): each hole found in rounds 1 and 2
+  was a test made on the input before a later step changed what was
+  written). The word is cut that small so
+  that a version (`2.1.319`) and a date (`2026-12-11`) pass without a grammar
+  written for them. The 8 is derived from the longest tokens the checks
+  print: a date (8 digits) and codex-limit's first bisection bound, 64 MiB =
+  67108864 bytes (`hi=$((64 * 1024 * 1024))`); a version, a time, a pid or a
+  count holds fewer, and digits printed in groups (`1234-5678-9012-3456`)
+  count as one token's. The vocabulary is the whole text of the script the
+  container runs, read at the run: live-check.sh, and for kiro-v3 also
+  kiro-v3.sh and kiro-export.mjs. WHAT THE TWO KIRO CONTAINERS WRITE, by
+  source: kiro-v3's steps run in a child whose output goes to its own
+  `log.txt` (kiro-v3.sh `exec </dev/null >"$out/log.txt" 2>&1`), so its
+  stdout holds the entrypoint's lines (the credentials line with no names:
+  kiro-v3 gets none of the general list), its `live-check: kiro-v3: FAIL …`
+  lines, and its export program's closed report, written bare (`step N
+  <name> ok`, `tripwire 0`): those lines are judged with no prefix, by its
+  three scripts' words. kiro-help's container holds no key (no name passed,
+  `--network none`); it writes the entrypoint's lines and `===== kiro-cli
+  <args>: stdout|stderr|exit` around kiro's raw help, judged by its lines
+  and characters only. It FAILS CLOSED: a vocabulary that cannot be read
+  runs nothing; an exception in the filter, a read error on either pipe, a
+  write error on this process's own output, docker's spawn error or an
+  exception at the close withholds everything after it and answers
+  non-zero. EVERY CONTAINER HAS A HARD LIFETIME (ruling 283-4 (H)): the
+  runner starts it with coreutils' `timeout` as the entry
+  (`--entrypoint timeout … --kill-after=30s 2700s live-check <check>`, the
+  entry named as the Dockerfile names it, held equal by a row): TERM at the
+  limit, KILL 30 s later, so the entry script ends whatever it traps; the
+  container then ends because its first process (`--init`'s, whose child
+  timeout was) exits, which takes the gateway, the tmux server and the
+  agents still running with it, and `--rm` removes it. The 2,700 s is
+  derived: the longest check measured on this host, restore-evidence, took
+  1,287 s for the whole runner (#224, image build included); twice that,
+  up to the next quarter hour. This bound holds even when the runner itself
+  is killed with a signal it cannot catch. ON EVERY END THAT IS NOT A CLEAN
+  ZERO EXIT (a non-zero exit, a plain failed check included, a signal, a
+  spawn error after the start, a filter failure, a client past its own
+  deadline) the runner withholds from then on, asks ONE `docker kill` of
+  the exact name it chose, answers non-zero, and writes one neutral line:
+  what it asked, what docker answered, and the limit; it infers nothing
+  about the container (after a plain failed check the container has
+  normally ended and the kill's non-zero answer means nothing). A run in
+  which docker never started asks nothing and says so. EVERY HELPER HAS A
+  LIFETIME (283-4 (S2)): the kill 10 s (docker stop's default grace, the
+  longest docker itself waits for a container to end; a kill has none), the
+  docker client the limit plus the grace plus 60 s, and the signal
+  handler's synchronous kill 10 s; at its deadline each is killed and no
+  longer referenced, so that a helper that ANSWERS cannot keep the runner
+  alive. NAMED LIMITS of ruling 283-6, each measured or read on #283 and
+  each the work of #284: the runner's PROCESS can fail to exit when a
+  descendant of the kill helper or of the docker client keeps a pipe the
+  runner holds (validator-2, two inert controls: the run settled, the
+  process did not exit); on a filter failure the container's kill waits
+  for the client's close, so with its pipes kept it is not asked until the
+  client's deadline; and the host says "passed its time limit" for any exit
+  124 or 137, which a docker kill, the kernel or a check's own inner
+  timeout also produce. The container itself stays bounded by its lifetime
+  above. An
+  interrupted runner (SIGINT, SIGTERM, SIGHUP) asks that kill before it
+  exits. The exits that are not the check's verdict are said by the host:
+  124 (the limit passed, TERM) and 137 (KILL after the grace) with the
+  limit's figure; 125, 126 and 127, which docker and timeout share
+  (failed before the check, could not be invoked, not found). The host's
+  own `[live]` line counts the non-empty lines and the tokens it withheld. A
+  source row checks that every `live-check: <name>: ` the script writes
+  names a check of its case list or a stated exception (smoke's `$b`,
+  `$check`, the in-image refusal, the catalogue error), so a check that words
+  its verdict under another name is found without a live run. WHAT THIS IS:
+  a bound on secrets in what is WRITTEN (the terminal, a log, a task's last
+  lines, the board). It is not 226-11's closed grammar: text made of the
+  script's own words still passes in a pane's order, and a pane could forge
+  a prefixed line, so THE EXIT CODE IS THE VERDICT, never a printed word.
+  The host itself is protected only by the rule that no agent reads or
+  prints a value: anyone who can run docker here can read a running check's
+  environment (`docker inspect`), its files and panes (`docker exec`), and
+  this user's processes' environments under `/proc`, and every agent's login
+  environment holds the keys, which is how they are passed by name at all.
+  NAMED LIMITS: prose of the script's words passes (`FAIL (the model call):
+  answered ready`); a token whose every piece is a short word of the script
+  passes; a value made only of digits and the script's words passes (an
+  address such as 10.0.0.12:80); a one-letter word passes, so a value spelled
+  one character a token would; a version with a `v` prefix (`v18.15.0`) is
+  withheld unless the script holds that word; and a red whose check has no
+  word for its cause cannot be diagnosed by an agent (#224's own cause was
+  read from a pane's error row, `No API key found for ust`): a person runs
+  docker by hand. The cure for that is a closed class at each failure site
+  in the checks' file, its own ticket when such a red first costs time. Not
+  built: a raw switch for a person, and masking of known values (one
+  mechanism). #258's ctx-echo keeps its verdict word and its version line;
+  what was typed and what the hook held stays in the container.
+- **Unexplained, smoke** (board #283, 2026-12-12, on builder-2-283 at
+  7aab6da4's tree, this host's Docker): one run FAILED `live-check: codex:
+  FAIL (no answer in 180 s)` and `live-check: claude: FAIL (no answer in 180
+  s)` (a 535 s run), then the one neutral line of an unclean end; the two
+  reruns passed, and restore-pi and codex-limit passed on the same tree.
+  The filter withheld the panes, so its cause could not be read by an agent
+  (283-1's named cost). Not explained; a green rerun does not close it
+  (253-5).
 - **Unexplained, codex-start** (board #224, 2026-12-11, 22:45 to 22:53 UTC, on
   builder-2-224b before c6d4aa3d, this host's Docker): one run FAILED
   `timed out after 180s: csq's busy-a`, its other rows passing: cs1 to cs8
