@@ -108,7 +108,7 @@ for the deliveries queue:
   `/command` therefore first runs the window's releasable held rows by the same decision (`posted::command_after_rows`:
   `deliver_recorded`, then `delivery::send_into`), and the pane shows the line, then the command. A row the decision
   keeps (a busy queue-mode CLI) stays held behind the command, as on main; a command that must follow such a line uses
-  `--when-idle` (tmm-cli.md) A command whose own write is then REFUSED (copy mode, a restore's
+  `--when-idle` (tmm-cli.md). A command whose own write is then REFUSED (copy mode, a restore's
   bar, a respawned pane) has still run the release decision first: the RELEASABLE held rows were typed, and a row the
   decision keeps (copy mode, a restore, a turn that does not take it) stays held (rulings 263-2 (C)(4), 263-3 (2)).
 - **Named** (ruling 263-1 (5)(b), (c)): an interrupt (`Escape`) sent straight after a post's answer drops the window's
@@ -125,6 +125,37 @@ for the deliveries queue:
   answer's typing by the function the tail runs (`Response::typed`, `Typing::run`); a list dropped with steps unrun
   fails by name (`board #263: a request's typing was dropped unrun`) unless its row said `leave_held` (`Response::left_held`),
   and never while the thread is already panicking. So no row passes on a line typed late by a later trigger.
+
+### Lines sent faster than the typing arrive as one prompt per batch the delivery releases (board #278, 2026-12-12)
+
+Source: builder-2 on #224, MEASURED in the live rig on main fb99182a with pi 1.5.0: five quick `tmm send`s to a busy
+pi arrived as 2 user messages (2 + 3), where #85 had measured five. Ruling 278-1: no product change, the combined form
+stays. A burst is one or more such batches: whichever typist takes the lock first types the rows held by then.
+
+- **Cause** (shown in-process, below). Since #263 a send returns at its commit, so the next sends' rows are held
+  before the first typing takes the window's lock, and that typing types every releasable held row as ONE batch
+  (`flush_locked`: the stamped lines joined by `SEPARATOR`, a blank line, then one Enter). Before #263 each send typed
+  its one row inside its own request. A batch was already the queue's form (#257) and every held batch's (#261); a
+  burst now makes it common for an idle or a steer agent too.
+- **Why it stays.** A person and an agent get every line whole, once, in room order, in one turn, and every sender
+  gets the reply: the reply edge reads every stamped line of a prompt (`address::requesters`), and the CLI's one echo
+  settles every row of the batch (`telemetry::settled_by`).
+- **What it needs from the CLI: bracketed paste.** A multi-line batch goes through `tmux::paste_text`
+  (`paste-buffer -p`), which brackets it only where the CLI turned `?2004` on. A CLI that did not gets every line
+  break as an Enter: the batch arrives split at each line break, each blank separator line an empty submission. That
+  risk is not new with #263 (a Team-context line and any multi-line message already carry it). Per backend:
+  codex 0.166.0, claude 2.1.319 and omp 18.15.0: a TWO-LINE message typed into an IDLE agent came back as one
+  prompt (#258's ctx-echo); a batch, with blank separator lines and perhaps into a busy agent, was not measured; pi 1.5.0 MEASURED (#85, and pi-paste below); dsh MEASURED in-process only (the real zsh
+  front end with a stand-in dsh: held lines typed as one prompt, `a_busy_dsh_turn_holds_lines_and_ends_in_order`); kiro, kimi and grok NEVER typed a combined
+  prompt in the rig (agents-overview.md § Backend parity).
+- **Pinned by** `hub_rpc::posted::answer_tests` on posted_tests' private tmux: `a_burst_of_posts_is_one_submission_in_room_order_settled_by_its_one_echo`
+  (a fake that reads a bracketed paste as the real CLIs do: five posts held, one run, ONE submission of the five
+  lines in room order with a blank line between and nothing else, one echo settles all five, nothing reported) and,
+  beside it, `a_burst_into_a_cli_without_bracketed_paste_is_split_at_every_line_break` (the fake without paste: the
+  literal nine submissions), so a change to the separator or the paste door shows. Live: `pi-paste`'s busy case
+  (development.md). A batch is many lines, so it is pasted whatever a backend's `types_by_paste` says: the busy
+  case cannot go red on #85's cause (measured with pi's paste turned off: the busy case passed), and #85 is guarded
+  by the idle case alone.
 
 ### Killing an agent's CLI ends its open turn; held lines go to the next CLI on its ready edge (board #38, 2026-11-06)
 

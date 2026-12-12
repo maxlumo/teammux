@@ -1214,7 +1214,7 @@ pnpm run test:live:docker codex-start      # board #113: the first line to a fre
 pnpm run test:live:docker pi             # board #71: a managed pi end to end (agents-overview.md § The pi backend)
 pnpm run test:live:docker pi-tools       # board #86: a pi tool call is one row with its argument (agent-status.md)
 pnpm run test:live:docker asks           # board #106: a pi asks with tmm ask, the person answers over the WS, the pi receives it once (asks.md)
-pnpm run test:live:docker pi-paste       # board #85: lines carrying `#81` reach a busy and an idle pi whole and alone (agents-overview.md § The pi backend)
+pnpm run test:live:docker pi-paste       # board #85: lines carrying `#81` reach a busy pi whole, once, in room order (several in one message only in the combined form, #278) and an idle pi alone; #85's cause is guarded by the idle case alone, since a combined batch is pasted anyway (agents-overview.md § The pi backend)
 pnpm run test:live:docker pi-start       # board #88: a line sent to ten fresh pi agents at launch waits for pi's ready edge (agents-overview.md § The pi backend)
 pnpm run test:live:docker dsh-tools      # board #87: a dsh tool call is one row, its result folded by call id (agents-overview.md § dsh)
 pnpm run test:live:docker omp-tools        # board #72: omp's own tools off by default, on by the switch (agents-overview.md)

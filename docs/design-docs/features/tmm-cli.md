@@ -30,7 +30,9 @@ this reference stays one screen.
 ```
 # the room (context from $TMM_PROJECT / $TMM_AGENT, exported by the launcher)
 tmm send "@name <text>"              send to one or more recipients (@all, @human)
-                                     a name nobody is running is noted on stderr (#347)
+                                     a name nobody is running is noted on stderr (#347);
+                                     sends faster than the typing arrive as one prompt
+                                     per batch the delivery releases (#278)
 tmm send "@name /command [args]"     typed VERBATIM into its CLI, like the composer (#274);
                                      @name must be a managed agent (else exit 4, nothing
                                      recorded); "@human /x" is a chat message to the person

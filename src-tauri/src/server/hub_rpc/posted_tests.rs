@@ -27,6 +27,29 @@ while True:
         buf += c
 ";
 
+/// Board #278: `FAKE` as the real CLIs read a paste. It turns bracketed paste on (`ESC[?2004h`) before its ready
+/// marker, so tmux's `paste-buffer -p` wraps a paste in `ESC[200~` … `ESC[201~`; an Enter inside a paste is text (shown
+/// as a line break), an Enter outside one submits.
+const PASTE_FAKE: &str = "\
+import os, sys, time, tty
+tty.setraw(0)
+sys.stdout.write('\\x1b[?2004h'); sys.stdout.flush()
+time.sleep(1.0)  # // grace: nothing may be typed before the ready marker, as #38's fake
+sys.stdout.write('\\u203a Ask Codex to do anything\\r\\n'); sys.stdout.flush()
+buf = b''
+pasting = False
+while True:
+    buf += os.read(0, 1)
+    if buf.endswith(b'\\x1b[200~'):
+        pasting, buf = True, buf[:-6]
+    elif buf.endswith(b'\\x1b[201~'):
+        pasting, buf = False, buf[:-6]
+    elif buf.endswith(b'\\r') and not pasting:
+        text = buf[:-1].decode('utf-8', 'replace').replace('\\r', '\\r\\n')
+        sys.stdout.write('SUBMIT:' + text + '\\r\\n'); sys.stdout.flush()
+        buf = b''
+";
+
 pub(super) struct Rig {
     pub(super) session: String,
     pub(super) room: String,
@@ -49,11 +72,20 @@ impl Rig {
 
     /// `start` with the fake run as `backend` in `mode` ("" for a backend with no input mode).
     pub(super) fn start_as(server: &PrivateTmux, tag: &str, agents: &[(&str, Option<&str>)], backend: &str, mode: &str) -> Rig {
+        Rig::start_fake(server, tag, agents, backend, mode, FAKE)
+    }
+
+    /// `start` with `PASTE_FAKE`: agents that read a bracketed paste as one prompt (board #278).
+    pub(super) fn start_pasting(server: &PrivateTmux, tag: &str, agents: &[(&str, Option<&str>)]) -> Rig {
+        Rig::start_fake(server, tag, agents, "codex", "queue", PASTE_FAKE)
+    }
+
+    fn start_fake(server: &PrivateTmux, tag: &str, agents: &[(&str, Option<&str>)], backend: &str, mode: &str, fake: &str) -> Rig {
         crate::projects::tests::use_test_store();
         let session = format!("tmm-261-{tag}-{}", &uuid::Uuid::new_v4().to_string()[..8]);
         let ws = crate::config::test_scratch(&format!("tmm-261-{tag}"));
         std::fs::create_dir_all(&ws).unwrap();
-        std::fs::write(ws.join("cli.py"), FAKE).unwrap();
+        std::fs::write(ws.join("cli.py"), fake).unwrap();
         let cmd = format!("exec -a {backend} python3 {}", ws.join("cli.py").display());
         let dir = ws.to_string_lossy().to_string();
         for (i, (name, team)) in agents.iter().enumerate() {

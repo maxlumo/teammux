@@ -55,8 +55,11 @@
 #                      the ask and says which option it got; a retried answer is refused and typed
 #                      nothing.
 #   live-check pi-paste  board #85: five lines carrying `#81` and ending in `"..."`. typed into a
-#                      BUSY pi, then into an idle one, each arrive as their own user message with no
-#                      inserted text and no unconfirmed report; a /command stays a command, and a
+#                      BUSY pi arrive each whole, once, in room order, with no inserted text and no
+#                      unconfirmed report; a user message holding several holds them in the combined
+#                      form only (#278); typed into an idle one, each arrives as its own user
+#                      message (the idle case alone guards #85's cause: a combined batch is
+#                      pasted whatever types_by_paste says); a /command stays a command, and a
 #                      two-line delivery keeps its break.
 #   live-check pi-start  board #88: ten fresh pi agents, each sent one line the moment its pane
 #                      exists (before pi's footer, while its tools download): each line is held
@@ -574,7 +577,7 @@ if [ "$check" = pi-paste ]; then
   is() { [ "$(state)" = "$1" ]; }
   footer_has() { case "$(foot)" in *"$1"*) return 0 ;; *) return 1 ;; esac; }
   # The user messages pi recorded, one JSON string per line, from its own session files.
-  users() { { cat "$H"/sessions/*/*.jsonl 2>/dev/null || true; } | node -e 'let t="";process.stdin.on("data",d=>t+=d).on("end",()=>{for(const l of t.split("\n")){if(!l.trim())continue;let e;try{e=JSON.parse(l)}catch{continue}const m=e.message;if(e.type!=="message"||!m||m.role!=="user")continue;const c=typeof m.content==="string"?m.content:(m.content||[]).filter(x=>x.type==="text").map(x=>x.text).join("");console.log(JSON.stringify(c))}})'; }
+  users() { { cat "$H"/sessions/*/*.jsonl 2>/dev/null || true; } | node -e 'let t="";process.stdin.setEncoding("utf8").on("data",d=>t+=d).on("end",()=>{for(const l of t.split("\n")){if(!l.trim())continue;let e;try{e=JSON.parse(l)}catch{continue}const m=e.message;if(e.type!=="message"||!m||m.role!=="user")continue;const c=typeof m.content==="string"?m.content:(m.content||[]).filter(x=>x.type==="text").map(x=>x.text).join("");console.log(JSON.stringify(c))}})'; }
   # Delivery rows still waiting for their confirmation (a confirmed row is deleted), read-only.
   pending() { node --no-warnings -e 'const {DatabaseSync}=require("node:sqlite");const d=new DatabaseSync(process.argv[1],{readOnly:true});console.log(d.prepare("SELECT count(*) AS n FROM deliveries WHERE win = ?").get("lpi").n)' "$cfg/state.db"; }
   settled() { [ "$(pending)" = 0 ]; }
@@ -582,7 +585,7 @@ if [ "$check" = pi-paste ]; then
   rows() { node --no-warnings -e 'const {DatabaseSync}=require("node:sqlite");const d=new DatabaseSync(process.argv[1],{readOnly:true});for(const r of d.prepare("SELECT id, ts, line FROM deliveries WHERE win = ? ORDER BY id").all("lpi"))console.log(`    row ${r.id} ts=${r.ts} ${String(r.line).slice(0,90)}`)' "$cfg/state.db"; }
   unconfirmed() { tmm log --project live --limit 200 | grep -c '\[tmm\] unconfirmed lpi' || true; }
   # The room's reply row naming `$1`, and its recipients (`to`), from the room JSON.
-  reply_to() { tmm log --project live --limit 80 --output json | node -e 'let t="";process.stdin.on("data",d=>t+=d).on("end",()=>{const j=JSON.parse(t);const rows=Array.isArray(j)?j:(j.messages||[]);const r=rows.filter(m=>m.from==="lpi"&&new RegExp("\\b"+process.argv[1]+"\\b").test(m.body||"")).pop();console.log(r?JSON.stringify(r.to):"none")})' "$1"; }
+  reply_to() { tmm log --project live --limit 80 --output json | node -e 'let t="";process.stdin.setEncoding("utf8").on("data",d=>t+=d).on("end",()=>{const j=JSON.parse(t);const rows=Array.isArray(j)?j:(j.messages||[]);const r=rows.filter(m=>m.from==="lpi"&&new RegExp("\\b"+process.argv[1]+"\\b").test(m.body||"")).pop();console.log(r?JSON.stringify(r.to):"none")})' "$1"; }
   # The incident's shape: `#81`, and a last token `` `…"..."`. ``. The quote is text, not a task.
   line() { printf '[board #81 reply] builder: note %s. Run nothing; reply with the single word %s. Quoted: `tmm board note 81 "..."`.' "$1" "$1"; }
   # Each marker in exactly one user message, alone, and no message carrying `.claude/`.
@@ -596,16 +599,122 @@ if [ "$check" = pi-paste ]; then
     if printf '%s\n' "$all" | grep -q '\.claude/'; then bad "$label: a user message carries .claude/"; fi
     ok "$label: user messages so far: $(printf '%s\n' "$all" | wc -l)"
   }
+  # Board #278 (rulings 278-1, 278-2): lines sent faster than the typing are typed as one combined prompt per batch
+  # the delivery releases (the held rows' stamped lines joined by a blank line), so a busy pi may record several in
+  # one user message. The judge: each marker once, in room order across the messages; every user message holding a
+  # line of this check is the combined form and nothing else: each part between blank lines a stamped line of this
+  # check, whole, its stamp exactly `[tmm chat YYYY-MM-DD HH:MM] human: ` (pi gets no context field, #258); and
+  # exactly one other user message, EQUAL to the bootstrap as pi records it: that stamp, U+FF20 `lpi `, then the
+  # text the check sent (ruling 278-3). #85's junk at a junction (`.claude/` accepted from the completion list)
+  # makes a part that is no such line. The mention's `@` is typed as U+FF20, written as an escape so this script's
+  # own characters stay what they were. `judge check <label> <line template> <bootstrap> <markers…>` reads pi's
+  # user messages (one JSON string a line) and prints its verdict; `judge bootstrap …` exits 0 when the one user
+  # message is the bootstrap; `judge self-test …` runs it on inert sets first, and the check is never a pass
+  # without that.
+  judge() {
+    node -e '
+const [mode, label, tmpl, bootText, ...marks] = process.argv.slice(1);
+const P = "live-check: pi-paste: ";
+const want = new Map(marks.map((m) => [tmpl.split("@M@").join(m), m]));
+const stamp = /^\[tmm chat \d{4}-\d{2}-\d{2} \d{2}:\d{2}\] human: \uff20lpi /;
+const isBoot = (c) => { const s = stamp.exec(c); return !!s && c.slice(s[0].length) === bootText; };
+// One JSON string a line, the stream decoded as UTF-8 across chunk boundaries (ruling 278-2 (5): a U+FF20 cut
+// between two chunks must not fail a valid prompt).
+function read(stream, done) {
+  let t = "";
+  stream.setEncoding("utf8").on("data", (x) => (t += x)).on("end", () => done(t.split("\n").filter(Boolean).map((l) => JSON.parse(l))));
+}
+function classify(msgs) {
+  const fails = [];
+  const seen = [];
+  const shape = [];
+  let boots = 0;
+  msgs.forEach((c, k) => {
+    if (!c.includes("board #81 reply")) {
+      if (isBoot(c)) boots++;
+      else fails.push(`user message ${k + 1} is neither the bootstrap nor a line of this check`);
+      return;
+    }
+    const parts = c.split("\n\n");
+    const got = [];
+    parts.forEach((p, j) => {
+      const s = stamp.exec(p);
+      const name = s ? want.get(p.slice(s[0].length)) : undefined;
+      if (name === undefined) fails.push(`user message ${k + 1} part ${j + 1} of ${parts.length} is not a stamped line of this check, whole`);
+      else got.push(name);
+    });
+    seen.push(...got);
+    shape.push(got.join(" ") || "none");
+  });
+  if (boots !== 1) fails.push(`${boots} user messages are the bootstrap, where one is`);
+  if (msgs.some((c) => c.includes(".claude/"))) fails.push("a user message carries .claude/");
+  if (seen.join(" ") !== marks.join(" ")) fails.push(`the lines arrived as ${seen.join(" ") || "none"}, not once each in room order`);
+  return { fails, shape };
+}
+if (mode === "self-test") {
+  const boot = "[tmm chat 2026-12-12 06:29] human: \uff20lpi " + bootText;
+  const head = "[tmm chat 2026-12-12 06:30] human: \uff20lpi ";
+  const st = (m) => head + tmpl.split("@M@").join(m);
+  const join = (...ms) => ms.map(st).join("\n\n");
+  const all = marks.map(st);
+  const [a, b, c, d, e] = marks;
+  // Each set: its name, the reason it must fail by (null: it must pass), its user messages.
+  const cases = [
+    ["the combined form", null, [boot, join(a, b), join(c, d, e)]],
+    ["five separate messages", null, [boot, ...all]],
+    ["the junk join", "user message 2 part 1 of 1 is not a stamped line", [boot, all.join(".claude/")]],
+    ["junk at one junction", "user message 2 part 2 of 5 is not a stamped line", [boot, `${join(a, b)}.claude/\n\n${join(c, d, e)}`]],
+    ["junk inside a stamp", "user message 2 part 2 of 2 is not a stamped line", [boot, `${st(a)}\n\n${head.replace("06:30", "06:30 x")}${tmpl.split("@M@").join(b)}`, join(c, d, e)]],
+    ["a wrong order", `the lines arrived as ${b} ${a} ${c} ${d} ${e},`, [boot, join(b, a), join(c, d, e)]],
+    ["a line twice", `the lines arrived as ${a} ${b} ${b} ${c} ${d} ${e},`, [boot, join(a, b), join(b, c, d, e)]],
+    ["a single line break", "user message 2 part 1 of 4 is not a stamped line", [boot, `${st(a)}\n${join(b, c, d, e)}`]],
+    ["a missing line", `the lines arrived as ${a} ${b} ${c} ${d},`, [boot, join(a, b, c, d)]],
+    ["a stray user message", "user message 3 is neither the bootstrap", [boot, join(a, b), "Ok", join(c, d, e)]],
+    ["no bootstrap", "0 user messages are the bootstrap", [join(a, b), join(c, d, e)]],
+    ["a message that only ends like the bootstrap", "user message 1 is neither the bootstrap", [`Ok, ${bootText.slice(bootText.length >> 1)}`, join(a, b), join(c, d, e)]],
+    ["junk before the bootstrap", "user message 1 is neither the bootstrap", [`.claude/${boot}`, join(a, b), join(c, d, e)]],
+    ["the bootstrap twice", "2 user messages are the bootstrap", [boot, boot, join(a, b), join(c, d, e)]],
+  ];
+  const judged = (why, fails) => (why === null ? fails.length === 0 : fails.some((f) => f.startsWith(why)));
+  const wrong = cases.filter(([, why, msgs]) => !judged(why, classify(msgs).fails)).map(([name]) => name);
+  // The combined form through the reader, its bytes cut inside the U+FF20 of the first line (the control of
+  // validator-2, note 16).
+  const bytes = Buffer.from([boot, join(a, b), join(c, d, e)].map((m) => JSON.stringify(m)).join("\n") + "\n");
+  const cut = bytes.indexOf(Buffer.from("\uff20"), bytes.indexOf("\n")) + 1;
+  const pipe = new (require("node:stream").PassThrough)();
+  read(pipe, (msgs) => {
+    if (classify(msgs).fails.length !== 0) wrong.push("a chunk cut inside a character");
+    if (wrong.length) { console.log(`${P}FAIL (self-test: the busy judge is wrong on ${wrong.join(", ")})`); process.exit(1); }
+    const names = (pass) => cases.filter(([, why]) => (why === null) === pass).map(([name]) => name);
+    console.log(`${P}self-test: the busy judge passes ${[...names(true), "a chunk cut inside a character"].join(", ")}; it fails ${names(false).join(", ")}, each by its own reason`);
+    process.exit(0);
+  });
+  pipe.write(bytes.subarray(0, cut));
+  setImmediate(() => pipe.end(bytes.subarray(cut)));
+} else if (mode === "bootstrap") read(process.stdin, (msgs) => process.exit(msgs.length === 1 && isBoot(msgs[0]) ? 0 : 1));
+else read(process.stdin, (msgs) => {
+  const { fails, shape } = classify(msgs);
+  for (const f of fails) console.log(`${P}FAIL (${label}: ${f})`);
+  console.log(`${P}${label}: ${shape.length} user messages hold the lines: ${shape.join(" | ")}`);
+  process.exit(fails.length ? 1 : 0);
+});' "$@"
+  }
+  combined() { # $1 label, $2.. markers in room order
+    local label=$1; shift
+    users | judge check "$label" "$(line @M@)" "$boot" "$@" || rc=1
+  }
+  boot="run the shell command 'sleep 40' with your bash tool, then reply with the single word slept"
+  judge self-test - "$(line @M@)" "$boot" b1 b2 b3 b4 b5 < /dev/null || exit 1
   tmm registry save --name lpi --backend pi --model ust/claude-haiku-5-5 --effort low --system "Live check agent. Answer in one short line." >/dev/null
   tmm spawn lpi --project live >/dev/null
   until_ok 120 "pi's footer (ready)" footer_has '%/' && ok "ready: $(foot)"
   # BUSY: a turn whose bash tool runs for 40 s; the five lines go in while it is working.
-  tmm send --project live "@lpi run the shell command 'sleep 40' with your bash tool, then reply with the single word slept" >/dev/null
+  tmm send --project live "@lpi $boot" >/dev/null
   # Busy is pi's own paint of the running tool (reviewer, #88 note 6), and the bootstrap is its own
   # user message, before any b-line is sent; `running` is a receipt only.
   tool_shown() { tmux capture-pane -p -t "$(pane)" | grep -qE '^ *\$ sleep 40'; }
   until_ok 120 "pi paints the running sleep 40" tool_shown && ok "busy: pi shows '$ sleep 40' running; lpi is $(state)"
-  [ "$(users | grep -c .)" = 1 ] && users | grep -q "then reply with the single word slept\"$" && ok "busy: the bootstrap is its own user message" || bad "busy: the bootstrap is not alone: $(users)"
+  users | judge bootstrap - "$(line @M@)" "$boot" && ok "busy: the bootstrap is its own user message" || bad "busy: the bootstrap is not alone: $(users)"
   for i in 1 2 3 4 5; do tmm send --project live "@lpi $(line b$i)" >/dev/null; done
   ok "busy: after the five sends lpi is $(state), $(pending) delivery rows pending:"; rows
   is running || bad "busy: the five lines were not sent into a running turn"
@@ -613,7 +722,7 @@ if [ "$check" = pi-paste ]; then
   until_ok 240 "every busy delivery confirmed" settled && ok "busy: every delivery row confirmed ($(pending) pending)"
   until_ok 240 "the busy turn's end" is idle || true
   ok "busy: reply $(tmm log --project live --limit 40 | grep '] lpi: ' | tail -1 | cut -c1-100)"
-  apart busy b1 b2 b3 b4 b5
+  combined busy b1 b2 b3 b4 b5
   [ "$(unconfirmed)" = 0 ] && ok "busy: no unconfirmed report" || bad "busy: $(unconfirmed) unconfirmed reports"
   # IDLE: the same five lines, each to an agent at rest: five turns, five replies, each to its sender.
   for i in 1 2 3 4 5; do

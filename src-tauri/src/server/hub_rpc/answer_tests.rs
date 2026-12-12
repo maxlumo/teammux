@@ -218,3 +218,67 @@ fn the_door_that_owes_typing_has_one_production_caller() {
         assert!(!tail.contains(gone), "answer.rs calls #266's temporary {gone}");
     }
 }
+
+/// Board #278's burst: five posts to `a1` whose typing has not run, held in room order, then every typing run, the
+/// last post's first (ruling 278-1: one run types the window's held rows, the others find nothing). Returns the held
+/// rows' lines in room order as typed and the SUBMIT lines the pane shows, the fence's left out.
+fn burst(rig: &Rig) -> (Vec<String>, String, Vec<String>) {
+    let mut answers: Vec<_> = (1..=5).map(|i| rig.post_unrun(serde_json::json!({ "from": "human", "body": format!("@a1 BURST{i}-278") }))).collect();
+    let held = rig.held("a1");
+    assert_eq!(held.len(), 5, "five rows held at the answers, nothing typed yet");
+    assert!(held.windows(2).all(|w| w[0].id < w[1].id), "the rows are in room order");
+    answers.last_mut().unwrap().typing.run();
+    for a in &mut answers {
+        a.typing.run();
+    }
+    crate::test_wait::fenced_submitted(&rig.target("a1"));
+    let screen = rig.screen("a1");
+    let submits = screen.lines().filter(|l| l.starts_with("SUBMIT:") && !l.contains("fence-")).map(|l| l.trim_end().to_string()).collect();
+    // A pane is typed `＠` for `@` (a typed line carries no address of its own); the room keeps `@`.
+    let typed: Vec<String> = held.iter().map(|r| r.line.replace('@', "＠")).collect();
+    for (i, line) in typed.iter().enumerate() {
+        assert!(line.ends_with(&format!("human: ＠a1 BURST{}-278", i + 1)), "row {} is post {}: {line}", i + 1, i + 1);
+    }
+    (typed, screen, submits)
+}
+
+/// Board #278 (what #263 changed for a burst), into a CLI that reads a bracketed paste as one prompt, as the real
+/// CLIs measured do: ONE submission holding the five lines in room order, joined as `flush_locked` joins a batch (a
+/// blank line between lines) and nothing between; each row typed once; the CLI's ONE echo of it settles all five,
+/// so nothing is reported.
+#[test]
+fn a_burst_of_posts_is_one_submission_in_room_order_settled_by_its_one_echo() {
+    let scope = GlobalSocket::hold();
+    let server = PrivateTmux::start(&scope, "p278-burst");
+    let rig = Rig::start_pasting(&server, "burst278", &[("a1", None)]);
+    let (lines, screen, submits) = burst(&rig);
+    assert_eq!(submits.len(), 1, "ONE submission: {screen}");
+    // The pane shows each pasted line break as a line break, so the screen from the SUBMIT to the fence's SUBMIT is
+    // the submitted text line for line.
+    let from = screen.find("SUBMIT:").unwrap() + "SUBMIT:".len();
+    let shown: Vec<&str> = screen[from..].lines().map(str::trim_end).take_while(|l| !l.starts_with("SUBMIT:fence-")).collect();
+    let expected = vec![lines[0].as_str(), "", lines[1].as_str(), "", lines[2].as_str(), "", lines[3].as_str(), "", lines[4].as_str()];
+    assert_eq!(shown, expected, "the five lines in room order, a blank line between, nothing else: {screen}");
+    assert_eq!(rig.pending("a1").len(), 5, "five rows typed, each waiting for its echo");
+    // The CLI's prompt hook echoes what it submitted: the text the pane shows.
+    assert!(crate::projects::telemetry::record_prompt(&rig.session, "a1", &shown.join("\n")), "the one echo settles the batch");
+    assert!(rig.pending("a1").is_empty(), "every row settled by that one echo");
+    rig.sweep();
+    assert_eq!(rig.reports("a1"), 0, "nothing to report: {:?}", rig.bodies());
+}
+
+/// Ruling 278-1's named risk, as a row: the same burst into a CLI that does NOT turn bracketed paste on. tmux's paste
+/// sends each line break of the combined text as an Enter, so the five lines arrive as NINE submissions (measured
+/// on the draft, 2026-12-11): each line alone, in room order, with an empty submission for each blank separator line.
+/// A change to the separator or the paste door shows here.
+#[test]
+fn a_burst_into_a_cli_without_bracketed_paste_is_split_at_every_line_break() {
+    let scope = GlobalSocket::hold();
+    let server = PrivateTmux::start(&scope, "p278-split");
+    let rig = Rig::start(&server, "split278", &[("a1", None)]);
+    let (lines, screen, submits) = burst(&rig);
+    assert_eq!(submits.len(), 9, "nine submissions: {screen}");
+    let alone = [lines[0].as_str(), "", lines[1].as_str(), "", lines[2].as_str(), "", lines[3].as_str(), "", lines[4].as_str()];
+    let expected: Vec<String> = alone.iter().map(|l| format!("SUBMIT:{l}")).collect();
+    assert_eq!(submits, expected, "each line alone in room order, an empty submission between: {screen}");
+}
