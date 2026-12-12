@@ -1,6 +1,6 @@
 //! Board #285, ruling 285-2 (2): long-echo's tap is controlled against the REAL writer. The helper's text comes from
 //! the product (`AgentNotificationHub::ensure_helper`, the template the gateway writes), and the tap is put into it by
-//! long-echo's own `tapped` and `put_tap`, cut out of `docker/live/long-echo.sh` (never written again here). Then the
+//! long-echo's own `tapped` and `put_tap`, cut out of `docker/live/long-echo-lib.sh` (never written again here). Then the
 //! tapped helper runs with one payload: with a tap directory it can write, the payload lands in the inbox and in the
 //! tap; with one it cannot write, in the inbox only, which is the case long-echo's cell calls `tap-missed`. A shell
 //! and the helper run; the helper's tmux probe needs `$TMUX`, which is not set, so no tmux runs.
@@ -13,7 +13,7 @@ const ANCHOR: &str = "IFS= read -r payload || true";
 
 /// long-echo's `tapped` line and `put_tap` function, as the file holds them.
 fn tap_functions() -> String {
-    let block = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../docker/live/long-echo.sh")).expect("long-echo.sh");
+    let block = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../docker/live/long-echo-lib.sh")).expect("long-echo-lib.sh");
     let tapped = block.lines().find(|l| l.trim_start().starts_with("tapped() {")).expect("tapped()").to_string();
     let start = block.find("  put_tap() {\n").expect("put_tap()");
     let end = start + block[start..].find("\n  }\n").expect("put_tap's end") + "\n  }\n".len();

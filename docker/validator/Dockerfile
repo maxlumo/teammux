@@ -107,6 +107,7 @@ COPY --from=rust /out/tmm /out/server /usr/local/bin/
 COPY docker/live/live-check.sh /usr/local/bin/live-check
 COPY docker/live/kiro-v3.sh docker/live/kiro-export.mjs /usr/local/lib/teammux-live/
 COPY docker/live/long-echo.sh /usr/local/lib/teammux-live/
+COPY docker/live/long-echo-lib.sh /usr/local/lib/teammux-live/
 COPY docker/live/restore-evidence.sh /usr/local/lib/teammux-live/
 USER tmm
 # Every CLI's no-update switch (scripts/test-rust.mjs UPDATE_SWITCHES), so nothing self-updates.

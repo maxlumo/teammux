@@ -617,7 +617,7 @@ test('283 (5) + 283-2 (g) NUMBERS: at most 8 digits in a TOKEN, derived; a versi
 });
 
 test('283 (6) VOCABULARY: the whole text of the script the check runs; kiro-v3 adds its step script and export program', () => {
-  const base = ['docker/live/live-check.sh', 'docker/live/long-echo.sh', 'docker/live/restore-evidence.sh'];
+  const base = ['docker/live/live-check.sh', 'docker/live/long-echo.sh', 'docker/live/long-echo-lib.sh', 'docker/live/restore-evidence.sh'];
   assert.deepEqual(scriptsOf('smoke'), base);
   assert.deepEqual(scriptsOf('kiro-v3'), [...base, 'docker/live/kiro-v3.sh', 'docker/live/kiro-export.mjs']);
   const kiro = vocabulary(scriptsOf('kiro-v3').map((f) => readFileSync(join(repoRoot, f), 'utf8')));
@@ -1369,11 +1369,13 @@ test('ctx-echo reports a pane as a word of a closed set and never prints its tex
 // verdict it gives over generated echoes of a generated 65536-character line (cuts at many positions, pieces, inert
 // text with a stand-in for a key) comes through the filter unchanged, with no token withheld and none of the echo.
 test('long-echo prints one closed verdict per line, each figure its own token, and none of a hook\'s text (#279)', async () => {
-  // Board #285: the block's body is its own file, sourced by live-check.sh's long-echo branch and copied into the image.
-  const block = readFileSync(join(repoRoot, 'docker/live/long-echo.sh'), 'utf8');
+  // Board #285: the block's body is its own file, sourced by live-check.sh's long-echo branch and copied into the image;
+  // ruling 285-6 (a): it sources its shared part, long-echo-lib.sh, where it stood (the rows read the two as one text).
+  const main = readFileSync(join(repoRoot, 'docker/live/long-echo.sh'), 'utf8');
+  const block = readFileSync(join(repoRoot, 'docker/live/long-echo-lib.sh'), 'utf8') + main;
   const live = readFileSync(join(repoRoot, 'docker/live/live-check.sh'), 'utf8');
-  assert.ok(live.includes('if [ "$check" = long-echo ]; then\n  . /usr/local/lib/teammux-live/long-echo.sh\nfi\n'), 'the branch sources the body');
-  assert.ok(/^COPY [^\n]*docker\/live\/long-echo\.sh [^\n]*\/usr\/local\/lib\/teammux-live\/$/mu.test(readFileSync(join(repoRoot, 'docker/validator/Dockerfile'), 'utf8')), 'the image holds it');
+  assert.ok(live.includes('if [ "$check" = long-echo ]; then\n  . /usr/local/lib/teammux-live/long-echo.sh\nfi\n') && main.includes('\n  . /usr/local/lib/teammux-live/long-echo-lib.sh\n'), 'the branch sources the body, the body its shared part');
+  assert.equal(readFileSync(join(repoRoot, 'docker/validator/Dockerfile'), 'utf8').match(/^COPY [^\n]*docker\/live\/long-echo(-lib)?\.sh [^\n]*\/usr\/local\/lib\/teammux-live\/$/gmu)?.length, 2, 'the image holds both');
   const src = block.slice(block.indexOf("<<'JS'\n") + "<<'JS'\n".length, block.indexOf('\nJS\n'));
   const dir = mkdtempSync(join(tmpdir(), 'le279-'));
   try {
