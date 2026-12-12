@@ -18,6 +18,9 @@ mod sleep_pin_tests;
 /// Board #229: test code runs tmux only on a server it names.
 #[cfg(test)]
 mod tmux_socket_pin_tests;
+/// Board #285: long-echo's tap against the product's own helper.
+#[cfg(all(test, unix))]
+mod long_echo_tap_tests;
 pub mod server;
 pub mod backends;
 pub mod shell;
