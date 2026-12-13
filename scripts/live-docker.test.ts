@@ -1452,7 +1452,7 @@ test('long-echo prints one closed verdict per line, each figure its own token, a
         const pre = `D=${d}; ok() { echo "ok $1"; }; again_store=0; again_room=0; pace_secs=1000
 unset SECONDS; SECONDS=0; sleep() { SECONDS=$((SECONDS + 400)); }
 next() { local a; a=$(head -n1 "$D/$1"); [ "$(wc -l < "$D/$1")" -gt 1 ] && sed -i 1d "$D/$1"; [ "$a" = x ] && return 1; echo "$a"; }
-owed() { next owed; }; warned() { next "warned-$2"; }; tmm() { local a; a=$(next room) || return 1; echo "lecodex [x] $a"; }`;
+owed() { next owed; }; warned() { next "warned-$2"; }; tmm() { local a; a=$(next room) || return 1; echo "{\\"panes\\":\\"ok\\",\\"agents\\":[{\\"name\\":\\"lecodex\\",\\"state\\":\\"$a\\"}]}"; }`;
         return spawnSync('bash', ['-c', `set -euo pipefail\n${pre}\n${waits}\n${run}`], { encoding: 'utf8' }).stdout.split('\n').filter((l) => l && !l.startsWith('ok ')).join('\n');
       };
       const cell = 'r=0; await "$T" "the line" store done_or_said lecodex m || r=$?; echo "$r $again_store $again_room$(again)"';
@@ -1484,7 +1484,7 @@ owed() { next owed; }; warned() { next "warned-$2"; }; tmm() { local a; a=$(next
       // The true timeout after one replaced poll: no-outcome, with the count 1.
       assert.equal(printed({ owed: 'x\n1', 'warned-unconfirmed': '0', 'warned-undelivered': '0' }), 'line codex (v): not-measured no-outcome after its 1500 one line; store reads asked again 1 | file not-measured codex no-outcome after its 1500 one line');
       // The busy room after a store failure: not-idle, with the store's count, never the room's.
-      assert.equal(printed({ owed: 'x\n0', 'warned-unconfirmed': '0', 'warned-undelivered': '0', room: 'busy' }), 'line codex (v): not-measured not-idle after its 1500 one line; store reads asked again 1 | file not-measured codex not-idle after its 1500 one line');
+      assert.equal(printed({ owed: 'x\n0', 'warned-unconfirmed': '0', 'warned-undelivered': '0', room: 'running' }), 'line codex (v): not-measured not-idle after its 1500 one line; store reads asked again 1 | file not-measured codex not-idle after its 1500 one line');
       // The last poll unread (the row 'not settled', a report read failing): could not be read, with the three polls before it.
       assert.match(printed({ owed: '1', 'warned-unconfirmed': 'x', 'warned-undelivered': '0' }), /^line codex \(v\): not-measured the store could not be read after its 1500 one line; store reads asked again 3 \| file not-measured codex the store could not be read after its 1500 one line$/u);
       // The await's own 'timed out' line goes through the one place too.
@@ -1501,7 +1501,7 @@ owed() { next owed; }; warned() { next "warned-$2"; }; tmm() { local a; a=$(next
       assert.ok(fn('verdict_line').includes(' say "') && fn('not_measured').includes('verdict_line') && fn('await').includes('say "timed out'), 'verdict_line, not_measured and the wait print through say');
       // A store failure early and a room that reads busy to the deadline: 'not idle', never 'the room could not be read'.
       const pace = 'r=0; pace lecodex || r=$?; echo "$r $again_store $again_room $(gone $r room not-idle)$(again)"';
-      assert.equal(stand({ owed: 'x\n0', 'warned-unconfirmed': '0', 'warned-undelivered': '0', room: 'busy' }, `T=1000; ${cell} >/dev/null; ${pace}`), '1 1 0 not-idle; store reads asked again 1');
+      assert.equal(stand({ owed: 'x\n0', 'warned-unconfirmed': '0', 'warned-undelivered': '0', room: 'running' }, `T=1000; ${cell} >/dev/null; ${pace}`), '1 1 0 not-idle; store reads asked again 1');
       // A room failure, then ready: the cell goes on with the count; one that fails on its last poll: the room.
       assert.equal(stand({ room: 'x\nidle' }, pace), '0 0 1 not-idle; room reads asked again 1');
       assert.equal(stand({ room: 'x' }, `pace_secs=0; ${pace}`), '2 0 0 the room could not be read');

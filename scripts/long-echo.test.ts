@@ -35,11 +35,17 @@ const heredoc = (text: string, name: string, dir: string) => {
 
 /** What a stand-in gateway was asked, in order: each request's method and params. */
 type Asked = { method: string; params: Record<string, unknown> };
+/** What the stand-in does with a request: true ok; false an error; 'close' takes it and closes with no reply;
+ * 'silent' takes it and never replies; 'ack-close' replies ok and then closes; 'empty' replies with its id and an empty
+ * result (neither success nor error); 'null' replies with a JSON null. */
+type Door = boolean | 'close' | 'silent' | 'ack-close' | 'empty' | 'null';
 /** A stand-in for the gateway's WebSocket door (RFC 6455, text frames only, as much as the tool's client uses): it
- * greets, takes the auth, and answers each request by `answer` (true: ok; false: an error), recording each. */
-const gateway = (answer: (a: Asked, n: number) => boolean, onAsked: (a: Asked) => void = () => {}) => new Promise<{ port: number; asked: Asked[]; close: () => Promise<void> }>((resolve) => {
+ * greets, takes the auth (on its `dropAuth`th connection it closes instead), and answers each request by `answer`,
+ * recording each. */
+const gateway = (answer: (a: Asked, n: number) => Door, onAsked: (a: Asked) => void = () => {}, dropAuth = 0) => new Promise<{ port: number; asked: Asked[]; close: () => Promise<void> }>((resolve) => {
   const asked: Asked[] = [];
   const socks = new Set<Socket>();
+  let conns = 0;
   const send = (s: Socket, obj: unknown) => {
     const data = Buffer.from(JSON.stringify(obj));
     const head = data.length < 126 ? Buffer.from([0x81, data.length]) : data.length < 65536 ? Buffer.from([0x81, 126, data.length >> 8, data.length & 255]) : (() => { const h = Buffer.alloc(10); h[0] = 0x81; h[1] = 127; h.writeBigUInt64BE(BigInt(data.length), 2); return h; })();
@@ -47,6 +53,8 @@ const gateway = (answer: (a: Asked, n: number) => boolean, onAsked: (a: Asked) =
   };
   const server: Server = createServer((s) => {
     socks.add(s);
+    conns += 1;
+    const conn = conns;
     s.on('close', () => socks.delete(s));
     let buf = Buffer.alloc(0); let open = false;
     s.on('data', (c) => {
@@ -71,11 +79,17 @@ const gateway = (answer: (a: Asked, n: number) => boolean, onAsked: (a: Asked) =
         if (op === 8) { s.end(); return; }
         if (op !== 1) continue;
         const m = JSON.parse(data.toString());
-        if (m.method === 'auth') { send(s, { id: m.id, result: { authenticated: m.params?.token === 'le285-inert-token' } }); continue; }
+        if (m.method === 'auth') { if (conn === dropAuth) { s.destroy(); return; } send(s, { id: m.id, result: { authenticated: m.params?.token === 'le285-inert-token' } }); continue; }
         const a = { method: m.method, params: m.params };
         asked.push(a);
         onAsked(a);
-        send(s, answer(a, asked.length) ? { id: m.id, result: { ok: true } } : { id: m.id, error: { code: -1, message: 'refused by the stand-in' } });
+        const how = answer(a, asked.length);
+        if (how === 'close') { s.destroy(); return; }
+        if (how === 'silent') continue;
+        if (how === 'empty') { send(s, { id: m.id, result: {} }); continue; }
+        if (how === 'null') { send(s, null); continue; }
+        send(s, how ? { id: m.id, result: { ok: true } } : { id: m.id, error: { code: -1, message: 'refused by the stand-in' } });
+        if (how === 'ack-close') { s.end(); s.destroy(); return; }
       }
     });
   });
@@ -100,13 +114,15 @@ const config = (dir: string, port: number) => writeFileSync(join(dir, 'config.to
 // bytes, then send_keys Enter (the named key, no literal flag); the keys road is send_keys with the literal flag in
 // stretches of at most 16,000 bytes, never cutting a character, that join to exactly the file's bytes, then the Enter.
 // A refused step ends the road there (nothing after it is asked), and the line names the step, never the product's
-// text; a door it cannot reach, a config it cannot read or a target that is not a pane id: 'unreachable'.
+// text; a door it cannot reach, a config it cannot read or a target that is not a pane id: 'unreachable before any
+// request'.
 test('(2) the tool types through the product\'s paste_text and send_keys RPCs only, and says one closed line (#285)', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'le285-type-'));
   try {
     const type = heredoc(ends, 'type.mjs', dir);
     const file = join(dir, 'line.tool');
     const enter = { method: 'send_keys', params: { target: '%7', keys: 'Enter' } };
+    const before = 'unreachable before any request';
     {
       const g = await gateway(() => true);
       config(dir, g.port);
@@ -156,7 +172,7 @@ test('(2) the tool types through the product\'s paste_text and send_keys RPCs on
         return (await run('bash', ['-c', sh])).out.trim();
       };
       assert.equal(await answer('typed keys 3'), '0 3 typed keys 3');
-      assert.equal(await answer('typed keys 2'), '2 3 the typing program ended without its line (exit 0)');
+      assert.equal(await answer('typed keys 2'), '6 3 the typing program ended without its line (exit 0)');
       assert.equal(g.asked.slice(0, -1).map((a) => a.params.keys).join(''), text, 'the stretches join to the bytes sent');
     }
     {
@@ -177,14 +193,42 @@ test('(2) the tool types through the product\'s paste_text and send_keys RPCs on
       const bad = await run(process.execPath, [type, 'paste', dir, 'live:1', file]);
       await g.close();
       assert.deepEqual([r.out, r.code, g.asked], ['typed enter\n', 0, [enter]]);
-      assert.deepEqual([bad.out, bad.code], ['unreachable\n', 2], 'a target that is not a pane id types nothing');
+      assert.deepEqual([bad.out, bad.code], [`${before}\n`, 2], 'a target that is not a pane id types nothing');
       assert.equal(g.asked.length, 1);
-      // The door gone (the stand-in closed): unreachable.
+      // The door gone (the stand-in closed): nothing was written.
       const gone = await run(process.execPath, [type, 'enter', dir, '%7']);
-      assert.deepEqual([gone.out, gone.code], ['unreachable\n', 2]);
+      assert.deepEqual([gone.out, gone.code], [`${before}\n`, 2]);
       rmSync(join(dir, 'config.toml'));
       const none = await run(process.execPath, [type, 'enter', dir, '%7']);
-      assert.deepEqual([none.out, none.code], ['unreachable\n', 2], 'no config');
+      assert.deepEqual([none.out, none.code], [`${before}\n`, 2], 'no config');
+    }
+    // Ruling 285-15 (3) with its two precisions: WHERE THE PROGRAM STOPPED, from the steps whose replies it read and
+    // whether a request is outstanding. Each lane says what the stand-in was asked. The mutant each lane fails on: the
+    // one word 'unreachable' for all of them.
+    // A port the WebSocket cannot open (validator's plant: the constructor throws): nothing was written, by name.
+    {
+      writeFileSync(join(dir, 'config.toml'), 'host = "127.0.0.1"\nport = 99999\ntoken = "le285-inert-token"\n');
+      const r = await run(process.execPath, [type, 'enter', dir, '%7']);
+      assert.deepEqual([r.out, r.code], [`${before}\n`, 2], r.err);
+    }
+    writeFileSync(file, 'LE279-codex-1500-paste-t03 t03n00001');
+    for (const [door, dropAuth, env, want, code, asked] of [
+      [() => true, 1, [], before, 2, []], // the door closes on the auth: no request was written
+      [() => 'close', 0, [], 'no reply to step 1 of 2', 3, ['paste_text']], // the paste taken, the door closed with no reply
+      [() => 'silent', 0, ['0.5'], 'no reply to step 1 of 2', 3, ['paste_text']], // taken, never answered: the program's own limit, its argument
+      [(_: Asked, n: number) => (n === 1 ? 'ack-close' : true), 0, [], 'stopped after 1 of 2 steps, none outstanding', 4, ['paste_text']], // closed after the paste's reply, before the Enter
+      [(_: Asked, n: number) => (n === 2 ? 'close' : true), 0, [], 'no reply to step 2 of 2', 3, ['paste_text', 'send_keys']], // the Enter taken, no reply
+      // An answer that is neither the product's success nor its error envelope is no reply READ, never a refusal
+      // (validator's HOLD at 612ce92f). Mutant: any answer without ok taken for 'refused'.
+      [() => 'empty', 0, [], 'no recognised reply to step 1 of 2', 5, ['paste_text']],
+      [() => 'null', 0, [], 'no recognised reply to step 1 of 2', 5, ['paste_text']],
+      [() => false, 0, [], 'refused 1 of 2', 1, ['paste_text']], // the error envelope: the refusal
+    ] as [(a: Asked, n: number) => Door, number, string[], string, number, string[]][]) {
+      const g = await gateway(door, () => {}, dropAuth);
+      config(dir, g.port);
+      const r = await run(process.execPath, [type, 'paste', dir, '%7', file, ...env]);
+      await g.close();
+      assert.deepEqual([r.out, r.code, g.asked.map((a) => a.method)], [`${want}\n`, code, asked], r.err);
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -196,13 +240,21 @@ test('(2) the tool types through the product\'s paste_text and send_keys RPCs on
  * product not yet; `end`: the turn's end row the product writes after it, `endWin` in another window, `endFirst` BEFORE
  * the prompt row; `after`: later rows of the window, each 'prompt' (a later prompt, tapped too) or an end word), and
  * what else the row's run changes (`dies`: the typing program ends with no line; `stub`: a typing program
- * that answers this line and exit, its plan `plan`). */
-type Cli = { echoAt?: number; refuse?: boolean; mode?: string[]; room?: string; noRow?: boolean; dies?: boolean; end?: string; endWin?: string; endFirst?: boolean; after?: string[]; stub?: { line: string; code: number; plan?: string }; during?: boolean };
-/** ONE tool-typed cell as the driver runs it (tool_cell, cut out of long-echo-b.sh, over the lib's own readers, wait,
- * pace and print lines), the real typing program against the stand-in gateway. THE CLOCK IS THE ROW'S: SECONDS is an
- * ordinary variable and the shell's sleep a function that steps it by one, as the wait rows do; the windows are 3 s
- * here. Returns the TOOL'S printed lines and what the gateway was asked. */
-const drive = async (cli: Cli, road: string) => {
+ * that answers this line and exit, its plan `plan`; `door`: what the stand-in does with the request of that number;
+ * `room`: the bound agent's state in the room's structured list at each read in turn, 'fail' a read that fails,
+ * 'absent' a list without it, 'inconclusive' / 'sessionabsent' / 'nopanes' an answer whose 'panes' is 'failed' / 'absent'
+ * / missing, listing it idle, the last one kept; `others`: other agents in that list, by name, with their states; `plant`: the line the
+ * CLI submits with no key, at that step of the row's clock (`at`) or during that read of the room (`room`), `frag` its
+ * tag-only words, `other` a person's prompt of no cell, `junk` a payload the tool cannot read, `noRow` the tap only; `dropAuth`: the stand-in closes on that
+ * connection's auth; `ghost`: with the submit, the product also stores a prompt row the tap does not hold). */
+type Plant = { at?: number; room?: number; frag?: boolean; junk?: boolean; noRow?: boolean; other?: boolean };
+type Cli = { others?: Record<string, string>; dropAuth?: number; ghost?: boolean; echoAt?: number; refuse?: boolean; mode?: string[]; room?: string | string[]; noRow?: boolean; dies?: boolean; end?: string; endWin?: string; endFirst?: boolean; after?: string[]; stub?: { line: string; code: number; plan?: string }; during?: boolean; door?: Record<number, Door>; plant?: Plant; fragAt?: number };
+/** ONE tool-typed cell as the driver runs it (tool_cell, and with `extra` the extra Enter after it, cut out of
+ * long-echo-b.sh, over the lib's own readers, wait, pace and print lines), the real typing program against the
+ * stand-in gateway. THE CLOCK IS THE ROW'S: SECONDS is an ordinary variable and the shell's sleep a function that steps
+ * it by one, as the wait rows do; the windows are 3 s here. Returns the TOOL'S printed lines and what the gateway was
+ * asked; with `extra`, the last line before the cells' file says whether the first attempt's record was sealed. */
+const drive = async (cli: Cli, road: string, extra = false) => {
   const dir = mkdtempSync(join(tmpdir(), 'le285-cell-'));
   try {
     const le = join(dir, 'le');
@@ -220,6 +272,8 @@ const drive = async (cli: Cli, road: string) => {
     db.close();
     let typed = ''; let enters = 0;
     const submit = () => {
+      // `fragAt`: the CLI submits only the line's tagged words at that Enter (no marker): a prompt of the line all the same.
+      if (enters === cli.fragAt) typed = typed.slice(typed.indexOf(' t01n'));
       writeFileSync(join(tap, `${Date.now()}-${enters}.json`), JSON.stringify({ hook_event_name: 'UserPromptSubmit', prompt: typed }));
       if (cli.noRow) return;
       const st = new DatabaseSync(join(dir, 'state.db'));
@@ -227,6 +281,7 @@ const drive = async (cli: Cli, road: string) => {
       const end = () => { if (cli.end) st.prepare('INSERT INTO activity (win, kind, text, via) VALUES (?, ?, ?, ?)').run(cli.endWin ?? 'lecodex2', 'notif', cli.end, ''); };
       if (cli.endFirst) end();
       st.prepare('INSERT INTO activity (win, kind, text, via) VALUES (?, ?, ?, ?)').run('lecodex2', 'prompt', c.length > 1024 ? `${c.slice(0, 1024).join('')}\u2026` : typed, 'local');
+      if (cli.ghost) st.prepare('INSERT INTO activity (win, kind, text, via) VALUES (?, ?, ?, ?)').run('lecodex2', 'prompt', 'a person typed this', 'local');
       if (!cli.endFirst) end();
       for (const [k, x] of (cli.after ?? []).entries()) {
         if (x !== 'prompt') { st.prepare('INSERT INTO activity (win, kind, text, via) VALUES (?, ?, ?, ?)').run('lecodex2', 'notif', x, ''); continue; }
@@ -236,31 +291,49 @@ const drive = async (cli: Cli, road: string) => {
       }
       st.close();
     };
-    const g = await gateway(() => !cli.refuse, (a) => {
+    const g = await gateway((_, n) => cli.door?.[n] ?? !cli.refuse, (a) => {
       if (a.method === 'paste_text') typed = a.params.text as string;
       if (a.method === 'send_keys' && a.params.literal) typed += a.params.keys as string;
+      writeFileSync(join(le, 'typed'), typed);
       if (a.method === 'send_keys' && a.params.keys === 'Enter') {
         enters += 1;
-        if (enters === cli.echoAt) submit();
+        if (enters === cli.echoAt || enters === cli.fragAt) submit();
       }
-    });
+    }, cli.dropAuth ?? 0);
     config(dir, g.port);
     // A later prompt of the window written DURING the room's read, after the wait on the turn's end and before the
     // final snapshot (validator's interleaving on acf7d010): its payload in the tap, its row in the store.
     if (cli.during) writeFileSync(join(dir, 'during.js'), `const fs = require('node:fs'); const { DatabaseSync } = require('node:sqlite');
 fs.writeFileSync(${JSON.stringify(join(tap, 'during.json'))}, JSON.stringify({ hook_event_name: 'UserPromptSubmit', prompt: 'a prompt during the read' }));
 new DatabaseSync(${JSON.stringify(join(dir, 'state.db'))}).prepare('INSERT INTO activity (win, kind, text, via) VALUES (?, ?, ?, ?)').run('lecodex2', 'prompt', 'a prompt during the read', 'local');`);
+    // A submit with no key (the CLI's own late arrival), by the row's plant: the typed line (or its tagged words) in
+    // the tap and, unless `noRow`, the product's row of it; or a payload the tool cannot read.
+    const pl = cli.plant;
+    if (pl) writeFileSync(join(dir, 'plant.js'), `const fs = require('node:fs'); const { DatabaseSync } = require('node:sqlite');
+const at = ${JSON.stringify(join(tap, 'plant.json'))};
+if (${pl.junk === true}) { fs.writeFileSync(at, '{"prompt": '); process.exit(0); }
+let t = ${pl.other === true} ? 'a person typed this' : fs.readFileSync(${JSON.stringify(join(le, 'typed'))}, 'utf8'); if (${pl.frag === true}) t = t.slice(t.indexOf(' t01n')); const c = [...t];
+fs.writeFileSync(at, JSON.stringify({ hook_event_name: 'UserPromptSubmit', prompt: t }));
+if (!${pl.noRow === true}) new DatabaseSync(${JSON.stringify(join(dir, 'state.db'))}).prepare('INSERT INTO activity (win, kind, text, via) VALUES (?, ?, ?, ?)').run('lecodex2', 'prompt', c.length > 1024 ? c.slice(0, 1024).join('') + '\\u2026' : t, 'local');`);
+    const plant = (when: string) => (pl ? `[ ${when} ] && node ${join(dir, 'plant.js')};` : '');
     const modes = cli.mode ?? ['0'];
     writeFileSync(join(dir, 'modes'), `${modes.join('\n')}\n`);
+    const rooms = typeof cli.room === 'string' ? [cli.room] : cli.room ?? ['idle'];
+    writeFileSync(join(dir, 'rooms'), `${rooms.join('\n')}\n`);
     const shell = ['ok', 'num', 'idle', 'await', 'again', 'say', 'pace', 'gone', 'point', 'tapped', 'not_measured', 'verdict_line', 'prompt_rows', 'prompt_row', 'turn_end_word', 'turn_ended'].map((n) => fn(lib, n)).join('\n')
-      + '\n' + ['tool_type', 'road_words', 'pane_fit', 'seen', 'tool_cell'].map((n) => fn(ends, n)).join('\n');
+      + '\n' + ['tool_type', 'road_words', 'pane_fit', 'seen', 'tool_cell', 'look', 'others', 'sighted', 'extra_enter'].map((n) => fn(ends, n)).join('\n');
     const pre = `set -euo pipefail
-cfg=${dir}; helper=${helper}; tap=${tap}; cells=${le}/cells; : > "$cells"; n=0; pace_secs=3; first_secs=3; turn_secs=3; enter_secs=3
-unset SECONDS; SECONDS=0; sleep() { SECONDS=$((SECONDS + 1)); }
-tmm() { ${cli.during ? `[ -e ${join(dir, 'during.done')} ] || { : > ${join(dir, 'during.done')}; node ${join(dir, 'during.js')}; };` : ''} echo "lecodex2 [codex] ${cli.room ?? 'idle'}"; }; codex() { echo "codex-cli 0.166.0"; }
-tmux() { local m; m=$(head -n1 ${join(dir, 'modes')}); [ "$(wc -l < ${join(dir, 'modes')})" -gt 1 ] && sed -i 1d ${join(dir, 'modes')}; echo "lecodex2 $m"; }
+cfg=${dir}; helper=${helper}; tap=${tap}; cells=${le}/cells; : > "$cells"; n=0; pace_secs=3; first_secs=3; turn_secs=3; enter_secs=3; type_secs=${cli.door && Object.values(cli.door).includes('silent') ? '0.5' : '60'}
+unset SECONDS; SECONDS=0; sleep() { SECONDS=$((SECONDS + 1)); ${plant(`$SECONDS = ${pl?.at ?? -1}`)} :; }
+echo 0 > ${join(dir, 'reads')}
+tmm() { ${cli.during ? `[ -e ${join(dir, 'during.done')} ] || { : > ${join(dir, 'during.done')}; node ${join(dir, 'during.js')}; };` : ''} local k m; k=$(($(cat ${join(dir, 'reads')}) + 1)); echo "$k" > ${join(dir, 'reads')}; ${plant(`$k = ${pl?.room ?? -1}`)} m=$(head -n1 ${join(dir, 'rooms')}); [ "$(wc -l < ${join(dir, 'rooms')})" -gt 1 ] && sed -i 1d ${join(dir, 'rooms')}; [ "$m" != fail ] || return 1; local me="{\\"name\\":\\"lecodex2\\",\\"state\\":\\"$m\\"}"; [ "$m" != absent ] || me='{"name":"lecodex20","state":"idle"}'; local panes="\\"panes\\":\\"ok\\","; case $m in inconclusive) panes="\\"panes\\":\\"failed\\"," ;; sessionabsent) panes="\\"panes\\":\\"absent\\"," ;; nopanes) panes="" ;; esac; case $m in inconclusive|sessionabsent|nopanes) me='{"name":"lecodex2","state":"idle"}' ;; esac; echo "{$panes\\"agents\\":[${Object.entries(cli.others ?? {}).map(([n, st]) => `{\\"name\\":\\"${n}\\",\\"state\\":\\"${st}\\"},`).join('')}$me]}"; }; codex() { echo "codex-cli 0.166.0"; }
+tmux() { local m; m=$(head -n1 ${join(dir, 'modes')}); [ "$(wc -l < ${join(dir, 'modes')})" -gt 1 ] && sed -i 1d ${join(dir, 'modes')}; [ "$m" != fail ] || return 1; echo "lecodex2 $m"; }
 ${shell.replaceAll('/work/le/', `${le}/`)}
 tool_cell codex lecodex2 %7 1500 ${road}
+${extra ? `snap() { find ${le} -path '*.tap/*' -type f -print0 | sort -z | xargs -0r cksum; }
+cp "$cells" ${join(le, 'first')}; first=$(snap)
+extra_enter codex lecodex2 %7 1500 ${road}
+s=yes; head -c "$(wc -c < ${join(le, 'first')})" "$cells" | cmp -s - ${join(le, 'first')} || s=no; [ "$first" = "$(snap)" ] || s=no; echo "sealed $s"` : ''}
 echo "file $(tr '\\n' '|' < "$cells")"`;
     const r = await run('bash', ['-c', pre]);
     await g.close();
@@ -367,9 +440,149 @@ test('(2) a tool-typed cell prints the road\'s words, the one judge\'s word with
     const { lines, err } = await drive({ echoAt: 1, stub }, road);
     assert.deepEqual(lines.slice(0, 1), [`${ended(stub.code)} ${road} line`], `${JSON.stringify(stub)} ${err}`);
   }
+  // Ruling 285-15 (3): where the typing program stopped is evidence only in its asked road's own steps; another
+  // road's count, a step past its count, an R of T that is all of them, or the old one word, ended without its line.
+  for (const [stub, road] of [
+    [{ line: 'no reply to step 2 of 1', code: 3 }, 'paste'], [{ line: 'no reply to step 1 of 1', code: 3 }, 'paste'], [{ line: 'no reply to step 1 of 2', code: 4 }, 'paste'],
+    [{ line: 'stopped after 2 of 2 steps, none outstanding', code: 4 }, 'paste'], [{ line: 'stopped after 1 of 3 steps, none outstanding', code: 4, plan: '1' }, 'keys'],
+    [{ line: 'unreachable', code: 2 }, 'paste'], [{ line: 'unreachable before any request', code: 3 }, 'paste'],
+  ] as [{ line: string; code: number; plan?: string }, string][]) {
+    const { lines, err } = await drive({ echoAt: 1, stub }, road);
+    assert.deepEqual(lines.slice(0, 1), [`${ended(stub.code)} ${road} line`], `${JSON.stringify(stub)} ${err}`);
+  }
+  // The same three places on the cell's roads, by the real program against the stand-in: each is the program's own
+  // words, and none of them is 'refused' or 'not typed'.
+  for (const [cli, road, want] of [
+    [{ dropAuth: 1 }, 'paste', 'unreachable before any request'],
+    [{ door: { 1: 'close' } }, 'paste', 'no reply to step 1 of 2'],
+    [{ door: { 1: 'silent' } }, 'keys', 'no reply to step 1 of 2'],
+    [{ door: { 1: 'ack-close' } }, 'paste', 'stopped after 1 of 2 steps, none outstanding'],
+    [{ door: { 1: 'ack-close' } }, 'keys', 'stopped after 1 of 2 steps, none outstanding'],
+  ] as [Cli, string, string][]) {
+    const { lines, err } = await drive(cli, road);
+    assert.deepEqual(lines.slice(0, 1), [`live-check: long-echo: codex (codex-cli 0.166.0): not-measured ${want} in its 1500 ${road} line`], `${JSON.stringify(cli)} ${err}`);
+  }
   {
     // A refusal in its asked road's own steps is the product's: 'refused S of T'.
     const { lines, err } = await drive({ stub: { line: 'refused 2 of 3', code: 1, plan: '2' } }, 'keys');
     assert.deepEqual(lines.slice(0, 1), ['live-check: long-echo: codex (codex-cli 0.166.0): not-measured refused 2 of 3 in its 1500 keys line'], err);
   }
+});
+
+// (3) THE EXTRA ENTER (ruling 285-6 (1) as amended, (f), (g); ruling 285-15 with notes 288 and 290), after the first
+// attempt's line is printed. The row's clock: the first attempt's window ends at 3, the quiet one at 6 (Q is its LAST
+// successful no-prompt poll), the second window is counted from the extra Enter's reply. Every lane asserts the TOOL'S
+// own line, the keys the stand-in was asked (zero or one more Enter), and that the first attempt's record (its
+// cells'-file line and its tap's copy) is byte-equal after the diagnostic ('sealed yes'). The mutant each lane fails on
+// is named beside it.
+test('(3) the extra Enter: eligibility said positively, the three reads right before one key, three outcomes after its RPC, the sight judged after the product\'s row; the first attempt sealed (#285)', async () => {
+  const first = "live-check: long-echo: timed out after 3s: lecodex2's 1500 paste line in the tap";
+  const quiet = "live-check: long-echo: timed out after 3s: lecodex2's 1500 paste line, no key";
+  const second = "live-check: long-echo: timed out after 3s: lecodex2's 1500 paste line after the extra Enter";
+  const none = line(paste, 'the tap holds no prompt', 0);
+  const head = 'live-check: long-echo: codex 1500 paste: ';
+  const q = 'no prompt of the line in the tap 6 s since the first typing reply';
+  const one = (cli: Cli) => drive(cli, 'paste', true);
+  {
+    // The CLI submits only at the extra Enter: the receipt, Q, the read that saw it, the judge's word after the row.
+    const { lines, asked, err } = await one({ echoAt: 2 });
+    assert.deepEqual(lines, [first, none, quiet, `${head}extra Enter: receipt read; ${q}; first seen 0 s since the extra Enter reply: whole`, 'sealed yes', `file cell codex the tap holds no prompt; ${tail}; ${agrees(0)}|enter codex 01 receipt|`], err);
+    assert.deepEqual(asked, ['paste_text', 'key Enter', 'key Enter'], 'one extra Enter, nothing else');
+  }
+  // [the CLI, the diagnostic's line, the requests the stand-in saw, the cells'-file word, the lines before it]
+  const extra = ['paste_text', 'key Enter', 'key Enter'];
+  const no = ['paste_text', 'key Enter'];
+  for (const [cli, said, ask, word, before] of [
+    // Not arrived: said only because the second window's wait ran to its deadline. Mutant: the word on any non-sight.
+    [{}, `extra Enter: receipt read; ${q}; no prompt of the line arrived within T`, extra, 'receipt', [first, none, quiet, second]],
+    // ANOTHER prompt in the quiet window (a person's): no prompt OF THE LINE, said so, and the key (validator's HOLD at
+    // 612ce92f). Mutant: 'nothing in the tap'.
+    [{ plant: { at: 5, other: true } }, `extra Enter: receipt read; ${q}; other prompts in the tap 1; no prompt of the line arrived within T; other prompts in the tap 1`, extra, 'receipt', [first, none, quiet, second]],
+    // The Enter's answer is an empty result: attempted, its outcome not measured, never a refusal.
+    [{ door: { 3: 'empty' } }, `extra Enter attempted; its outcome not measured: no recognised reply to step 1 of 1; ${q}`, extra, 'unmeasured', [first, none, quiet]],
+    // The product's REFUSAL of the Enter (its error envelope): one request counted, its outcome not measured.
+    [{ door: { 3: false } }, `extra Enter attempted; its outcome not measured: refused 1 of 1; ${q}`, extra, 'unmeasured', [first, none, quiet]],
+    // A sight after the Enter with no product row: said by name, no judge's word. Mutant: the verdict asked at once.
+    [{ echoAt: 2, noRow: true }, `extra Enter: receipt read; ${q}; first seen 0 s since the extra Enter reply: the product recorded no prompt of the line`, extra, 'receipt',
+      [first, none, quiet, "live-check: long-echo: timed out after 3s: lecodex2's prompt row of the line after the sight in the enter window"]],
+    // The verdict's not-measured words pass through as what they are. Mutant: one word ('the tap could not be read') for all.
+    [{ echoAt: 2, ghost: true }, `extra Enter: receipt read; ${q}; first seen 0 s since the extra Enter reply: not judged: witness: a prompt row the tap does not hold, of 2 rows and 1 tapped prompts`, extra, 'receipt', [first, none, quiet]],
+    // A reply lost AFTER the call (the Enter taken, the door closed): attempted, never 'no extra Enter'. Mutant: 'no extra Enter: <its line>'.
+    [{ echoAt: 2, door: { 3: 'close' } }, `extra Enter attempted; its outcome not measured: no reply to step 1 of 1; ${q}`, extra, 'unmeasured', [first, none, quiet]],
+    // The door closed before any request of the Enter's program: no key can have been pressed.
+    [{ dropAuth: 2 }, `no extra Enter: the door was not reached; ${q}`, no, 'none', [first, none, quiet]],
+    // A sight in the quiet window: the read's time, the judge's word after the product's row, and no key.
+    [{ plant: { at: 5 } }, 'no extra Enter: a prompt of the line first seen 5 s since the first typing reply, with no key: whole', no, 'late', [first, none]],
+    // A TAGGED FRAGMENT in the quiet window is a prompt of the line (ruling 285-15 (1)). Mutant: the marker-only count.
+    [{ plant: { at: 5, frag: true } }, 'no extra Enter: a prompt of the line first seen 5 s since the first typing reply, with no key: other suffix', no, 'late', [first, none]],
+    // A payload the tool cannot read in the quiet window is not 'no prompt'. Mutant: the count mode's 0 for it.
+    [{ plant: { at: 5, junk: true } }, 'no extra Enter: the tap could not be read in the quiet window; tap reads asked again 1', no, 'none', [first, none, `${quiet}; tap reads asked again 1`]],
+    // The three reads right before the key, in order. The room busy at its fresh read (the pace said idle).
+    [{ room: ['idle', 'running'] }, `no extra Enter: the agent was not idle before the Enter; ${q}`, no, 'none', [first, none, quiet]],
+    [{ room: ['idle', 'fail'] }, `no extra Enter: the agent's idle could not be read before the Enter; ${q}`, no, 'none', [first, none, quiet]],
+    // The room's answer is read for the EXACT bound agent (ruling 285-16 (3)): another agent whose name ends with it, or
+    // begins with it, idle while the bound one runs, never authorises the key. Mutant: the pattern over the printed list.
+    [{ room: ['idle', 'running'], others: { 'alias-lecodex2': 'idle' } }, `no extra Enter: the agent was not idle before the Enter; ${q}`, no, 'none', [first, none, quiet]],
+    [{ room: ['idle', 'running'], others: { lecodex22: 'idle' } }, `no extra Enter: the agent was not idle before the Enter; ${q}`, no, 'none', [first, none, quiet]],
+    // The bound agent absent from the list, or a state that is no word of the product's four: could not be read.
+    [{ room: ['idle', 'absent'] }, `no extra Enter: the agent's idle could not be read before the Enter; ${q}`, no, 'none', [first, none, quiet]],
+    [{ room: ['idle', 'asleep'] }, `no extra Enter: the agent's idle could not be read before the Enter; ${q}`, no, 'none', [first, none, quiet]],
+    // The product says its own observation is not conclusive (panes 'failed'), its rows listing the bound agent idle:
+    // no reading, no key (validator's HOLD at 81ba499b). Mutant: the agents list trusted whatever 'panes' says.
+    [{ room: ['idle', 'inconclusive'] }, `no extra Enter: the agent's idle could not be read before the Enter; ${q}`, no, 'none', [first, none, quiet]],
+    // The product's own states (ruling 285-18 (1)): an exited agent is read and not idle; a fresh one 'starting' at the
+    // pace is read and not idle, so its pace waits with NO asked-again count, then reads idle. Mutant: the four words.
+    [{ room: ['idle', 'exited'] }, `no extra Enter: the agent was not idle before the Enter; ${q}`, no, 'none', [first, none, quiet]],
+    [{ room: ['starting', 'idle', 'running'] }, `no extra Enter: the agent was not idle before the Enter; ${q.replace('6 s', '7 s')}`, no, 'none', [first, none, quiet]],
+    // The rows are trusted only when the product's answer says 'panes' is exactly 'ok' (ruling 285-18 (2)): the session
+    // absent, or no 'panes' at all, beside an idle row of the bound agent: could not be read, no key.
+    [{ room: ['idle', 'sessionabsent'] }, `no extra Enter: the agent's idle could not be read before the Enter; ${q}`, no, 'none', [first, none, quiet]],
+    [{ room: ['idle', 'nopanes'] }, `no extra Enter: the agent's idle could not be read before the Enter; ${q}`, no, 'none', [first, none, quiet]],
+    // The pane unreadable at its fresh read, and the tap unreadable at the LAST read (a payload planted during the room's read).
+    [{ mode: ['0', '0', 'fail'] }, `no extra Enter: the pane could not be read after the quiet window; ${q}`, no, 'none', [first, none, quiet]],
+    [{ plant: { room: 2, junk: true } }, `no extra Enter: the tap could not be read before the Enter; ${q}`, no, 'none', [first, none, quiet]],
+    [{ mode: ['0', '0', '1'] }, `no extra Enter: the pane is not the agent's or is in a mode after the quiet window; ${q}`, no, 'none', [first, none, quiet]],
+    // A prompt planted during the final idle read is seen by the LAST tap read. Mutant: the tap not read after the room.
+    [{ plant: { room: 2 } }, 'no extra Enter: a prompt of the line first seen 6 s since the first typing reply, with no key: whole', no, 'late', [first, none, quiet]],
+    // Not eligible, each by name, no key.
+    [{ echoAt: 1 }, 'no extra Enter: the tap holds a prompt of the line', no, 'none', [line(paste, 'whole', 1, turn('not ended at the final read'))]],
+    [{ fragAt: 1 }, 'no extra Enter: the tap holds a prompt of the line', no, 'none', []],
+    [{ refuse: true }, 'no extra Enter: the first attempt was not measured: refused 1 of 2 in its 1500 paste line', ['paste_text'], 'none', []],
+    [{ plant: { at: 1, junk: true } }, 'no extra Enter: the first attempt was not measured: the tap could not be read after its 1500 paste line', no, 'none', []],
+    [{ room: 'running' }, 'no extra Enter: the agent was not idle at the pace', no, 'none', []],
+    [{ mode: ['0', '1'] }, "no extra Enter: the pane is not the agent's or is in a mode", no, 'none', [first, none]],
+  ] as [Cli, string, string[], string, string[]][]) {
+    const { lines, asked, err } = await one(cli);
+    const at = lines.length - 3;
+    assert.equal(lines[at], `${head}${said}`, `${JSON.stringify(cli)} ${err}`);
+    for (const l of before) assert.ok(lines.slice(0, at).includes(l), `${JSON.stringify(cli)}: ${l} in ${lines.join('\n')}`);
+    assert.equal(lines[at + 1], 'sealed yes', JSON.stringify(cli));
+    assert.ok(lines[at + 2].endsWith(`|enter codex 01 ${word}|`), lines[at + 2]);
+    assert.deepEqual(asked, ask, `the keys for ${JSON.stringify(cli)}`);
+  }
+  // Said once per run: T, the poll and the edges the figures are read at.
+  const terms = await run('bash', ['-c', `${fn(lib, 'ok')}\n${fn(lib, 'again')}\n${fn(lib, 'say')}\nagain_store=0; again_room=0; enter_secs=60\n${fn(ends, 'enter_terms')}\nenter_terms`]);
+  assert.equal(terms.out, "live-check: long-echo: the extra Enter's window T is 60 s (a guess: no run has printed a late arrival's delay yet); 0.5 s between polls of the tap; each figure is the shell's clock at a read, counted from the reply of an RPC it saw (the first typing reply, the extra Enter reply), never from a key or an arrival\n", terms.err);
+});
+
+// Ruling 285-18 (1): the lib's idle knows EXACTLY the product's states, read from the product's own text (the two
+// constants of projects/exited.rs and the words telemetry's derive gives an AgentStatus), so the copy cannot drift.
+test('(3) the room\'s idle reads exactly the product\'s five agent states (#285)', () => {
+  const exited = readFileSync(join(repoRoot, 'src-tauri/src/projects/exited.rs'), 'utf8');
+  const telemetry = readFileSync(join(repoRoot, 'src-tauri/src/projects/telemetry.rs'), 'utf8');
+  const constants = ['STATE', 'STARTING'].map((n) => new RegExp(`^pub const ${n}: &str = "([a-z]+)";$`, 'mu').exec(exited)?.[1]);
+  const derived = new Set([...telemetry.matchAll(/AgentStatus \{ state: "([a-z]+)"\.into\(\)/gu)].map((m) => m[1]));
+  const product = new Set([...constants, ...derived]);
+  assert.deepEqual([...product].sort(), ['exited', 'idle', 'running', 'starting', 'waiting']);
+  const known = /\[((?:"[a-z]+"(?:, )?)+)\]\.includes\(m\[0\]\.state\)/u.exec(fn(lib, 'idle'))?.[1];
+  assert.ok(known, 'the lib\'s idle names its states in one list');
+  assert.deepEqual(known.split(', ').map((w) => w.slice(1, -1)).sort(), [...product].sort());
+  assert.ok(fn(lib, 'idle').includes('m[0].state === "idle" ? 0 : 1'), 'idle is the one word that answers 0');
+  // The answer's own word on whether it is a reading (hub_rpc.rs roster_with: ok | absent | failed): only 'ok' is trusted.
+  const hub = readFileSync(join(repoRoot, 'src-tauri/src/server/hub_rpc.rs'), 'utf8');
+  const at = hub.indexOf('let panes_read = match &listed {');
+  assert.ok(at >= 0, 'the roster names its panes word');
+  const panes = hub.slice(at, hub.indexOf('\n    };', at));
+  assert.deepEqual([...new Set([...panes.matchAll(/"(ok|absent|failed)"/gu)].map((m) => m[1]))].sort(), ['absent', 'failed', 'ok'], panes);
+  assert.ok(fn(lib, 'idle').includes('j.panes !== "ok") process.exit(2)'), 'the rows are trusted only on panes ok');
 });

@@ -8,7 +8,14 @@
   # send, idle's agent list, the tap's count, and the verdict's rows (caught in the comparator).
   num() { local v; v=$("$@") || return 2; case $v in ''|*[!0-9]*) return 2 ;; esac; NUM=$v; }
   settled() { num pending "$1" || return 2; [ "$NUM" = 0 ]; }
-  idle() { local l; l=$(tmm agent list --project live) || return 2; grep -q "$1 \[[a-z]*\] idle" <<<"$l"; }
+  # idle <agent>: the product's structured answer (tmm agent list's JSON), the agent's NAME compared exactly (ruling
+  # 285-16 (3): a pattern over the printed list matched another agent's name suffix): 0 its state is idle, 1 it is
+  # another of the product's five states (telemetry's derive: running, waiting, idle; projects/exited.rs: starting,
+  # exited; a row in scripts/long-echo.test.ts holds this list equal to the product's), 2 the read failed, the
+  # answer is not the list, the product says its own observation is not conclusive (hub_rpc.rs roster_with: 'panes'
+  # is 'ok' only then; 'failed' or 'absent' means its rows are no reading), the agent is not in it exactly once, or its
+  # state is no word of the four.
+  idle() { local l; l=$(tmm agent list --project live --output json) || return 2; node -e 'let j; let a; try { j = JSON.parse(require("node:fs").readFileSync(0, "utf8")); a = j.agents; } catch { process.exit(2); } if (j === null || typeof j !== "object" || j.panes !== "ok") process.exit(2); const m = Array.isArray(a) ? a.filter((x) => x !== null && typeof x === "object" && x.name === process.argv[1]) : []; if (m.length !== 1 || !["running", "waiting", "idle", "starting", "exited"].includes(m[0].state)) process.exit(2); process.exit(m[0].state === "idle" ? 0 : 1);' "$1" <<<"$l"; }
   gpane() { tmux list-panes -a -F '#{pane_id} #{window_name}' | awk -v w="$1" '$2==w{print $1; exit}'; }
   settled_screen() { local a b; a=$(tmux capture-pane -p -t "$(gpane "$1")" 2>/dev/null); sleep 1; b=$(tmux capture-pane -p -t "$(gpane "$1")" 2>/dev/null); [ -n "$a" ] && [ "$a" = "$b" ]; }
   ready() { idle "$1" || return $?; [ ! -e "/work/live/.tmm/agents/$1/starting" ] && settled_screen "$1"; }
@@ -44,13 +51,14 @@
   reported_as() { num warned "$1" "$2" "$3" || return 2; [ "$NUM" != 0 ]; }
   # Board #285, ruling 285-11 (1) as made exact: 'idle after its prompt' is an ORDERED FACT IN THE STORE, never the
   # room's word (the product persists a row before it sets the window's live state the room's idle is derived from).
-  # The line's prompt row: a prompt row of the window newer than the point whose stored text holds the marker (the
-  # text is the prompt cut at 1,024 characters; the marker is at its head). A turn's END, recognised POSITIVELY by the
+  # The line's prompt row: a prompt row of the window newer than the point whose stored text is of the line by the
+  # comparator's one predicate, its marker or its cell's tag (ruling 285-15 (1); the text is the prompt cut at 1,024
+  # characters, the marker at its head). A turn's END, recognised POSITIVELY by the
   # three words the product writes (ruling 285-11 (1), note 218): a 'notif' row of the window whose text is completed
   # (telemetry.rs notification()), failed (record_provider_failure) or interrupted (record_interrupt); a notice of any
   # other text is not an end. THE WINDOW'S NEWEST TURN FACT decides (ruling 285-12 (1)): the comparator's turnWord, the
   # ONE definition, which its verdict mode also reads inside the witness's own read transaction (ruling 285-13 (1)).
-  prompt_rows() { node --no-warnings -e 'const {DatabaseSync}=require("node:sqlite");const d=new DatabaseSync(process.argv[1],{readOnly:true});console.log(d.prepare("SELECT count(*) AS n FROM activity WHERE win = ? AND kind = ? AND id > ? AND instr(text, ?) > 0").get(process.argv[2],"prompt",Number(process.argv[3]),process.argv[4]).n)' "$cfg/state.db" "$1" "$2" "$3"; }
+  prompt_rows() { node --no-warnings /work/le/long-echo.mjs rows "$cfg/state.db" "$1" "$2" "$3"; }
   prompt_row() { num prompt_rows "$1" "$2" "$3" || return 2; [ "$NUM" != 0 ]; }
   turn_end_word() { node /work/le/long-echo.mjs turn "$cfg/state.db" "$1" "$2" "$3"; }
   # turn_ended <win> <since> <marker>: 0 the window's newest turn fact is an end newer than the line's prompt row (END
@@ -105,6 +113,10 @@ const head = /^\[tmm chat \d{4}-\d\d-\d\d \d\d:\d\d( ctx \d{1,3}%)?\] [^:\n]+: /
 const ANY_TAG = /t(\d\d)n\d{5}|LE279-[a-z]+-\d+-[a-z]+-t(\d\d)/gu;
 const tagsOf = (t) => new Set([...t.matchAll(ANY_TAG)].map((m) => m[1] ?? m[2]));
 const nums = (t, tag) => [...t.matchAll(new RegExp(`t${tag}n(\\d{5})`, 'gu'))].map((m) => Number(m[1]));
+/** THE ONE PREDICATE for 'a prompt of this line' (ruling 285-15 (1)): its marker or its cell's tag; the tag is the two
+ * digits the marker ends with when it is not given. The verdict's own prompts, the tap's 'line' mode, the product's
+ * prompt row and the turn's line row all ask it. */
+const ofLine = (t, marker, tag = /-t(\d\d)$/u.exec(marker)?.[1]) => t.includes(marker) || tagsOf(t).has(tag);
 const after = (t) => { const s = t.trimStart(); const m = head.exec(s); return m ? s.slice(m[0].length) : null; };
 /** One prompt that is this line's only piece, against the body. A TOOL-TYPED line (ruling 285-6 (6)) has no stamp: its
  * expected text is exactly the bytes the tool sent, so nothing is taken off its head (`stamped` false). */
@@ -148,7 +160,7 @@ function judge(own, body, tag, stamped = true) {
  * a product-typed line as its text, a tool-typed one as { tool: <its bytes> } (judged with no stamp). */
 const lineOf = (v) => (typeof v === 'string' ? [v, true] : [v.tool, false]);
 export function verdict(prompts, body, marker, tag, lines = new Map(), stamped = true) {
-  const own = prompts.filter((t) => t.includes(marker) || tagsOf(t).has(tag));
+  const own = prompts.filter((t) => ofLine(t, marker, tag));
   const others = prompts.filter((t) => !own.includes(t) && tagsOf(t).size > 0);
   const foreign = others.length;
   const stray = prompts.length - own.length - foreign;
@@ -269,12 +281,16 @@ export function end(text) {
   const fail = c.prefix + c.split + c.other + c.twice + c.unsettled + not + empty + lateBad > 0;
   return { fail, line: `${fail ? 'FAIL' : 'PASS'}: cells ${cells.length}: whole ${c.whole}, whole canon ${c.canon}, whole twice or more ${c.twice}, prefix ${c.prefix}, split ${c.split}, other ${c.other}, whole not settled ${c.unsettled}, the tap holds no prompt ${c.none}, the tap holds prompts without the line ${c.without}; late prompts ${lates.length}, of which not whole ${lateBad}; not measured ${not}, of which a tap the tool could not read ${unreadable}; backends with no whole cell ${empty}` };
 }
+/** The window's prompt rows since the point that are of the line by the one predicate, oldest first. */
+export function promptRows(conn, win, since, marker) {
+  return conn.prepare("SELECT id, text FROM activity WHERE win = ? AND kind = 'prompt' AND id > ? ORDER BY id").all(win, since).filter((r) => typeof r.text === 'string' && ofLine(r.text, marker));
+}
 /** The window's NEWEST turn fact (ruling 285-12 (1)), read on an open connection `conn` (inside the caller's read
  * transaction when it has one): the word of an end (completed, failed, interrupted) when the newest of the window's
  * prompt rows and end rows since the point is that end and it is newer than the line's prompt row (the first prompt row
  * since the point holding the marker); '' when it is not; null when the store holds no prompt row of the line. */
 export function turnWord(conn, win, since, marker) {
-  const line = conn.prepare("SELECT min(id) AS id FROM activity WHERE win = ? AND kind = 'prompt' AND id > ? AND instr(text, ?) > 0").get(win, since, marker).id;
+  const line = promptRows(conn, win, since, marker)[0]?.id ?? null;
   if (line === null) return null;
   const last = conn.prepare("SELECT id, kind, text FROM activity WHERE win = ? AND id > ? AND (kind = 'prompt' OR (kind = 'notif' AND text IN ('completed', 'failed', 'interrupted'))) ORDER BY id DESC LIMIT 1").get(win, since);
   return last && last.kind === 'notif' && last.id > line ? last.text : '';
@@ -320,6 +336,16 @@ if (mode === 'body') {
   // turn <state.db> <window> <since> <marker>: the word turnWord gives, '' for none (the shell's turn_ended reads it).
   const { DatabaseSync } = await import('node:sqlite');
   process.stdout.write(`${turnWord(new DatabaseSync(a, { readOnly: true }), b, Number(c), d) ?? ''}\n`);
+} else if (mode === 'rows') {
+  // rows <state.db> <window> <since> <marker>: how many of the window's prompt rows since the point are of the line.
+  const { DatabaseSync } = await import('node:sqlite');
+  process.stdout.write(`${promptRows(new DatabaseSync(a, { readOnly: true }), b, Number(c), d).length}\n`);
+} else if (mode === 'line') {
+  // line <tap dir> <marker> <tag> <backend>: 'yes' when the tap holds a prompt of the line by the one predicate, 'no N'
+  // when it holds none (N: its prompts of anything else, ruling 285-16 (2)), 'unreadable N' when a payload could not be
+  // read (ruling 285-15 (1): never 'no'); a tap that cannot be listed ends the program non-zero.
+  const t = tapped(a, d);
+  process.stdout.write(t.unreadable > 0 ? `unreadable ${t.unreadable}\n` : t.prompts.some((p) => ofLine(p, b, c)) ? 'yes\n' : `no ${t.prompts.length}\n`);
 } else if (mode === 'snapshot') {
   process.stdout.write(snapshot(a, b));
 } else if (mode === 'count') {
