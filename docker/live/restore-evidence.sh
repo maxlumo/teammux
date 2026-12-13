@@ -362,8 +362,12 @@ CTL
       p=$(gpane "$n" "$S") || { fail "codex: before /rename: $(pane_said $?)"; continue; }
       T resize-window -t "$p" -x 220 -y 50
       tmm send --project live "@$n /rename Live Titled 220" >/dev/null
-      t_end=$((SECONDS + 60)); until T capture-pane -p -t "$p" | grep -q 'Live Titled 220' || [ $SECONDS -ge $t_end ]; do sleep 1; done
-      say "codex: titled: $(T capture-pane -p -t "$p" | grep -v '^\s*$' | tail -2 | head -1)"
+      # The wait's last poll is the one capture its line quotes (ruling 292-6 (5)); a read that failed says so.
+      t_end=$((SECONDS + 60)); until { capture_at --socket "$S" "$p" && grep -q 'Live Titled 220' <<<"$SCREEN"; } || [ $SECONDS -ge $t_end ]; do sleep 1; done
+      # Only the poll that SAW the title announces it; otherwise the line says what the last poll read (advisory).
+      if [ "$SCREEN_AT" = read ] && grep -q 'Live Titled 220' <<<"$SCREEN"; then say "codex: titled: $(printf '%s\n' "$SCREEN" | grep -v '^\s*$' | tail -2 | head -1)"
+      elif [ "$SCREEN_AT" = read ]; then say "codex: the title was not seen on its screen in 60 s"
+      else say "codex: the title was not seen: $SCREEN_AT"; fi
     fi
     pane_read "$n" "$B" "at its first launch"
     slot_holds "$n" || { fail "$B: the slot holds no id before the restart, nothing to resume"; continue; }

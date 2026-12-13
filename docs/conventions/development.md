@@ -1307,9 +1307,31 @@ pnpm run test:live:docker codex-picker     # board #66: a delivery waits while c
   not identified prints nothing at its site and the check goes on (main
   printed another pane's screen there); reads that feed one printed fact or
   one verdict use one binding or one capture (codex-provider's project-layer
-  line: one capture for the verdict and the text it quotes). OPEN
-  until #292's B2: every capture's own status read and said, and ruling
-  291-7's words on the waits.
+  line: one capture for the verdict and the text it quotes). THE ONE CAPTURE
+  (#292 B2a, ruling 292-6): `capture_at [--socket <path>] <id> [capture
+  flags]` captures an already checked pane id into ONE fixed slot, `SCREEN`,
+  and says the read in `SCREEN_AT`; `screen_at <name> [capture flags]` looks
+  the window up once (gpane) and feeds it. Both run in the caller's shell,
+  never inside a substitution or a pipeline: their first statement clears
+  the slot and assigns the word on every path, and the bytes reach the slot
+  only after the capture ended with success. `--socket` is the primitive's
+  own word (capture-pane's `-S` is its history start) and refuses an empty
+  path; the id must be, entire, a pane id (`%N`): an empty id or a window
+  name (which tmux would resolve by prefix and pattern) asks nothing (7, `it
+  was given no pane id, nothing was asked`). `screen_said <code>` is the one
+  sayer (6 `its screen could not be read`, 7, and 1 to 5 gpane's words;
+  `ready_said` says the same words), and a wait on a pane prints its last
+  poll's word on its FAIL line (`screen_word`: the word, or `its screen read,
+  the awaited text not on it`). A wait states an ABSENCE only when its last
+  poll read the screen (`wait_said <seconds> <absence>`: else `timed out after
+  N s: <the read's word>`), and only the poll that saw a text announces it
+  (restore-evidence's `codex: titled:` line). The inventory
+  also classes HOW each capture, display-message and reader call takes its
+  status (lexical: condition, assigned and read, a function's last command,
+  heading a pipeline, inside an argument's substitution, `|| true`, bare).
+  OPEN until #292's B2b: the verdict and attribute reads, the predicates
+  that pass on an absence, the one-capture sites and the display reads on
+  the slot, `screen_of` removed, and every unread class at 0.
   NAMED LIMIT (ruling 291-7, closed by #292): write-guard's `/cost` wait
   (`slash_answered`) answers no when the pane was not found or its capture
   failed, but its FAIL line says only `timed out after 60 s: claude's /cost

@@ -84,6 +84,8 @@ function classify(w: string, lines: string[], k: number) {
       const leaves = branch && (/^(return|exit)\b/u.test(branch[1]) || /^\{.*\b(return|exit|continue|break)\b/u.test(branch[1]));
       return leaves ? 'variable:gpane-checked' : 'variable:gpane-unchecked';
     }
+    // The primitive's own id is its caller's checked argument (capture_at's 'local id=$1').
+    if (new RegExp(`^.?${name}=\\$1(;|\\s|$)`, 'u').test(rest)) return 'argument';
     const src = new RegExp(`^.?${name}=\\$\\((pane|pid)\\b`, 'u').test(rest) ? 'local' : 'inline';
     const empty = new RegExp(`\\[ -n "\\$${name}" \\]`, 'u').test(`${l}\n${lines[j + 1] ?? ''}`);
     return empty ? `variable:${src}-empty-checked` : `variable:${src}-unchecked`;
@@ -98,7 +100,7 @@ export function targets(file: string, text: string): Row[] {
   const rows: Row[] = [];
   lines.forEach((l, k) => {
     if (/^\s*#/u.test(l)) return;
-    const re = /(?:\bcommand tmux|\btmux|(?<![\w$-])T)\s+(?:-S\s+"[^"]*"\s+)?([a-z][a-z-]+)/gu;
+    const re = /(?:\bcommand tmux|\btmux|(?<![\w$-])T)\s+(?:-S\s+"[^"]*"\s+|\$\{sock:\+-S "\$sock"\}\s+)?([a-z][a-z-]+)/gu;
     let m: RegExpExecArray | null;
     while ((m = re.exec(l))) {
       const rest = l.slice(m.index + m[0].length);
@@ -133,11 +135,12 @@ test('#292: the inventory classes a checked binding, and turns a binding followe
   assert.deepEqual(cls("T new-window -d -t live -n x; T new-window -d -t '=live:' -n y; tmux -S \"${S:?}\" kill-window -t \"live:x\""), ['session', 'session-exact', 'by-name']);
 });
 
-// The inventory on the tree as it stands: #292's FINAL state (delivery B1): every target is a checked gpane binding,
-// tmux's exact session form, or the caller's argument. Literals from the parse's own output.
-test('#292: every tmux target under docker/live, by verb and class (final, delivery B1)', () => {
+// The inventory on the tree as it stands: #292's FINAL state (since delivery B1): every target is a checked gpane
+// binding, tmux's exact session form, or the caller's argument (B2a: capture_at's id, its caller's checked id).
+// Literals from the parse's own output.
+test('#292: every tmux target under docker/live, by verb and class (final; B2a: the primitive)', () => {
   assert.deepEqual(table(liveRows()), {
-    'capture-pane': { 'variable:gpane-checked': 23 },
+    'capture-pane': { argument: 1, 'variable:gpane-checked': 20 },
     display: { 'variable:gpane-checked': 1 },
     'display-message': { argument: 1, 'variable:gpane-checked': 11 },
     'kill-window': { 'variable:gpane-checked': 5 },
@@ -350,3 +353,96 @@ test('#292: one verdict and the text it quotes come from one capture of one pane
   const two = 'if screen_of lcodex -S -200 | grep -q \'thread/resume failed\'; then\n    echo "live-check: codex-provider: MEASURED project layer: honoured (codex refused the resume: $(screen_of lcodex -S -200 | grep -m1 \'thread/resume failed\'))"\n  else\n    echo "live-check: codex-provider: MEASURED project layer: not honoured for the provider (resumed; pane runs $(pane_cmd))"\n  fi\n';
   assert.match(run(two).out, /on EIGHT/u, 'mutant: two lookups quote another pane\'s text');
 });
+
+// RULING 292-6 (1): HOW EACH READ'S STATUS IS TAKEN, for every capture-pane, display-message and reader call
+// (screen_at, capture_at, screen_of) under docker/live, by its line's text: LEXICAL (a call's role in a longer
+// control flow is not read). Classes: 'primitive' (capture_at's own capture); 'condition' (inside if, until, while or
+// an && / || chain); 'returned' (the last command of a one-line function, its status its caller's); 'assigned-read'
+// (v=$(read) then || or &&, or inside an if); 'assigned-unread' (v=$(read) with nothing after); 'or-true' (its
+// status thrown away); 'pipeline' (it heads a pipe: its status lost to the pipe's); 'in-substitution' (inside an
+// argument's $( )); 'bare' (a statement alone).
+function statusRows(file: string, text: string) {
+  const rows: { file: string; line: number; what: string; cls: string }[] = [];
+  text.split('\n').forEach((l, k) => {
+    if (/^\s*#/.test(l)) return;
+    const re = /(?:\b(?:command tmux|tmux)|(?<![\w$-])T)\s+(?:-S\s+"[^"]*"\s+|\$\{sock:\+-S "\$sock"\}\s+)?(capture-pane|display-message|display)\b|(?<![\w-])(screen_at|capture_at|screen_of)(?=\s)/g;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(l))) {
+      const what = m[1] ?? m[2];
+      if (/^\s*(screen_at|capture_at|screen_of)\(\) \{/.test(l) && m[2] && l.trimStart().startsWith(`${m[2]}()`)) continue; // a definition's own name
+      const before = l.slice(0, m.index);
+      const after = l.slice(m.index + m[0].length);
+      // the command's own end: the first unquoted ; | & or ) at depth 0
+      let depth = 0, q = '', end = after.length;
+      for (let i = 0; i < after.length; i++) {
+        const c = after[i];
+        if (q) { if (c === q) q = ''; continue; }
+        if (c === '"' || c === "'") { q = c; continue; }
+        if (c === '$' && after[i + 1] === '(') { depth++; i++; continue; }
+        if (c === '(') { depth++; continue; }
+        if (c === ')') { if (depth === 0) { end = i; break; } depth--; continue; }
+        if (depth === 0 && /[;|&\n]/.test(c)) { end = i; break; }
+      }
+      const tail = after.slice(end);
+      // open substitutions before the call
+      let open = 0; for (let i = 0; i < before.length; i++) { if (before[i] === '$' && before[i + 1] === '(') { open++; i++; } else if (before[i] === ')') open = Math.max(0, open - 1); }
+      const inDef = /^\s*capture_at\(\) \{/.test(l) ? 'primitive' : null;
+      let cls: string;
+      if (inDef && !m[2]) cls = 'primitive';
+      else if (open > 0 && m[2]) cls = 'in-substitution';
+      else if (open > 0) {
+        // inside a substitution: assigned whole (v=$(cmd)) and checked, or an argument's
+                const closeTail = tail.replace(/^\s*2>\/dev\/null\s*/, '');
+        if (/\w=\$\($/.test(before.replace(/\s+$/, '')) && /^\|\|\s*(true|:)\s*\)/.test(closeTail)) cls = 'or-true';
+        else if (/\w=\$\($/.test(before.replace(/\s+$/, '')) && /^\)/.test(closeTail)) {
+          const t2 = closeTail.slice(1);
+          if (/^\s*\|\|\s*(true|:)\b/.test(t2)) cls = 'or-true';
+          else if (/^\s*(\|\||&&)/.test(t2) || /(^|[;\s])(if|elif|until|while)\s+(! )?\w+=\$\($/.test(before.replace(/\s+$/, ''))) cls = 'assigned-read';
+          else cls = 'assigned-unread';
+        } else if (/^\s*\|(?!\|)/.test(tail)) cls = 'pipeline';
+        else cls = 'in-substitution';
+      } else if (/^\s*\|(?!\|)/.test(tail)) cls = 'pipeline';
+      else if (/^\s*\|\|\s*(true|:)\b/.test(tail)) cls = 'or-true';
+      else if (/(^|[;{\s])(if|elif|until|while|!)\s*\{?\s*$/.test(before) || /(&&|\|\|)\s*$/.test(before) || /^\s*(&&|\|\|)/.test(tail)) cls = 'condition';
+      else if (/^\s*\w+\(\) \{.*$/.test(before) && /^\s*;?\s*\}\s*$/.test(tail)) cls = 'returned';
+      else cls = 'bare';
+      rows.push({ file, line: k + 1, what, cls });
+    }
+  });
+  return rows;
+}
+
+const statusTable = () => {
+  const t: Record<string, Record<string, number>> = {};
+  for (const f of readdirSync(liveDir).filter((x) => x.endsWith('.sh')).sort()) for (const r of statusRows(f, readFileSync(join(liveDir, f), 'utf8'))) { t[r.what] ??= {}; t[r.what][r.cls] = (t[r.what][r.cls] ?? 0) + 1; }
+  return t;
+};
+test('#292: the status inventory classes each form, and its plants', () => {
+  const c = (line: string) => statusRows('plant.sh', line).map((r) => `${r.what} ${r.cls}`);
+  assert.deepEqual(c('  x=$(screen_at lomp)'), ['screen_at in-substitution']);
+  assert.deepEqual(c('  screen_at lomp | grep -q x'), ['screen_at pipeline']);
+  assert.deepEqual(c('  screen_at lomp'), ['screen_at bare']);
+  assert.deepEqual(c('  screen_at lomp && grep -q x <<<"$SCREEN"'), ['screen_at condition']);
+  assert.deepEqual(c('  until capture_at --socket "$S" "$p" || [ 1 ]; do :; done'), ['capture_at condition']);
+  assert.deepEqual(c('  tmux capture-pane -p -t "$p" | grep -q x'), ['capture-pane pipeline']);
+  assert.deepEqual(c('  s=$(tmux capture-pane -p -t "$p" 2>/dev/null) || return 1'), ['capture-pane assigned-read']);
+  assert.deepEqual(c('  s=$(T capture-pane -p -t "$p" 2>/dev/null || true)'), ['capture-pane or-true']);
+  assert.deepEqual(c('  s=$(tmux capture-pane -p -t "$p")'), ['capture-pane assigned-unread']);
+  assert.deepEqual(c('  echo "pid $(tmux display-message -p -t "$p" x)"'), ['display-message in-substitution']);
+});
+// The literals on this tree (delivery B2a): the readers stand only in conditions or as a function's last command;
+// the unread classes are B2b's to bring to 0.
+test('#292: how every read under docker/live takes its status (delivery B2a)', () => {
+  assert.deepEqual(statusTable(), STATUS_B2A);
+  for (const f of readdirSync(liveDir).filter((x) => x.endsWith('.sh')).sort()) for (const r of statusRows(f, readFileSync(join(liveDir, f), 'utf8'))) {
+    if (r.what === 'screen_at' || r.what === 'capture_at') assert.ok(['condition', 'returned'].includes(r.cls), `${r.file}:${r.line} ${r.what}: ${r.cls}`);
+  }
+});
+const STATUS_B2A = {
+  'capture-pane': { primitive: 1, returned: 1, 'assigned-read': 5, condition: 1, pipeline: 10, 'or-true': 3 },
+  capture_at: { returned: 1, condition: 1 },
+  display: { condition: 1 },
+  'display-message': { 'assigned-read': 8, 'assigned-unread': 3, 'in-substitution': 2, returned: 1 },
+  screen_at: { condition: 8 },
+  screen_of: { 'in-substitution': 9, pipeline: 12 },
+};

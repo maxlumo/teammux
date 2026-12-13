@@ -447,9 +447,10 @@ if [ "$check" = pi-tools ]; then
   tmm spawn lpt --project live >/dev/null
   # Ready = pi's footer (its context meter, `%/<n>k`) painted in the pane; polled with a deadline
   # (process.md section 4, validator #86 note 5), never a guessed sleep.
-  ready() { screen_of lpt | grep -qE '%/[0-9]+k'; }
-  for _ in $(seq 1 120); do ready && break; sleep 0.5; done
-  ready && echo "live-check: pi-tools: pi is ready (its footer is painted)" || { echo "live-check: pi-tools: FAIL (pi's footer never painted in 60 s)"; exit 1; }
+  ready() { screen_at lpt && grep -qE '%/[0-9]+k' <<<"$SCREEN"; }
+  # The loop's own outcome decides (board #292): the poll that saw it ends the wait; no second poll after it.
+  seen=1; for _ in $(seq 1 120); do ready && { seen=0; break; }; sleep 0.5; done
+  [ "$seen" = 0 ] && echo "live-check: pi-tools: pi is ready (its footer is painted)" || { echo "live-check: pi-tools: FAIL ($(wait_said 60 "pi's footer never painted in 60 s"))"; exit 1; }
   ext=$(grep -rl --include='*.ts' 'PostToolUse' /work/live/.tmm/agents/lpt 2>/dev/null | head -1)
   grep -q 'hook_event_name: "PostToolUse", tool_name: event?.toolName ?? "tool", tool_input: event?.input' "$ext" \
     && echo "live-check: pi-tools: the home's extension sends tool_input on PostToolUse ($ext)" \
@@ -489,9 +490,10 @@ if [ "$check" = asks ]; then
   rc=0
   tmm registry save --name lask --backend pi --model ust/claude-haiku-5-5 --effort low --system "Live check agent. Do exactly what you are asked." >/dev/null
   tmm spawn lask --project live >/dev/null
-  ready() { screen_of lask | grep -qE '%/[0-9]+k'; }
-  for _ in $(seq 1 120); do ready && break; sleep 0.5; done
-  ready && echo "live-check: asks: pi is ready" || { echo "live-check: asks: FAIL (pi's footer never painted in 60 s)"; exit 1; }
+  ready() { screen_at lask && grep -qE '%/[0-9]+k' <<<"$SCREEN"; }
+  # The loop's own outcome decides (board #292): the poll that saw it ends the wait; no second poll after it.
+  seen=1; for _ in $(seq 1 120); do ready && { seen=0; break; }; sleep 0.5; done
+  [ "$seen" = 0 ] && echo "live-check: asks: pi is ready" || { echo "live-check: asks: FAIL ($(wait_said 60 "pi's footer never painted in 60 s"))"; exit 1; }
   tmm send --project live "@lask Run exactly this one shell command and nothing else: tmm ask \"Live check 106: pick one\" --option A=alpha --option B=beta --recommend A
 Then reply with the single word asked. Later a chat line from human will answer that ask: when it does, reply with received- followed by the option KEY it names (for example received-A), nothing else." >/dev/null
   timeout 180 bash -c "until tmm log --project live --limit 40 | grep -q '] lask: asked'; do sleep 2; done" || { echo "live-check: asks: FAIL (pi never said asked)"; rc=1; }
@@ -540,9 +542,10 @@ if [ "$check" = dsh-tools ]; then
   tmm registry save --name ld87 --backend dsh --system "Live check agent." >/dev/null
   tmm spawn ld87 --project live >/dev/null
   # Ready = the managed shell's own prompt `dsh ›` (its ready marker, #38/#53), polled with a deadline.
-  ready() { screen_of ld87 | grep -q 'dsh ›'; }
-  for _ in $(seq 1 120); do ready && break; sleep 0.5; done
-  ready && echo "live-check: dsh-tools: dsh is ready (its prompt is painted)" || { echo "live-check: dsh-tools: FAIL (no dsh prompt in 60 s)"; screen_of ld87 | tail -5 | sed 's/^/    /' || true; exit 1; }
+  ready() { screen_at ld87 && grep -q 'dsh ›' <<<"$SCREEN"; }
+  # The loop's own outcome decides (board #292): the poll that saw it ends the wait; no second poll after it.
+  seen=1; for _ in $(seq 1 120); do ready && { seen=0; break; }; sleep 0.5; done
+  [ "$seen" = 0 ] && echo "live-check: dsh-tools: dsh is ready (its prompt is painted)" || { echo "live-check: dsh-tools: FAIL ($(wait_said 60 "no dsh prompt in 60 s"))"; screen_of ld87 | tail -5 | sed 's/^/    /' || true; exit 1; }
   tmm send --project live "@ld87 run the scripted calls" >/dev/null
   timeout 120 bash -c "until tmm log --project live --limit 40 | grep -q '] ld87: done-87'; do sleep 1; done" || { echo "live-check: dsh-tools: FAIL (no answer)"; rc=1; screen_of ld87 | tail -8 | sed 's/^/    /' || true; }
   echo "live-check: dsh-tools: stand-in requests:"; sed 's/^/    /' /work/stand-in.log
@@ -643,8 +646,9 @@ if [ "$check" = pi-start ]; then
   pi_user
   rc=0
   ok() { echo "live-check: pi-start: $1"; }; bad() { echo "live-check: pi-start: FAIL ($1)"; rc=1; }
-  until_ok() { local t=$1 what=$2; shift 2; local end=$((SECONDS + t)); until "$@"; do [ $SECONDS -ge $end ] && { bad "timed out after ${t}s: $what"; return 1; }; sleep 0.2; done; }
-  has_pane() { gpane "$1" >/dev/null; }
+  until_ok() { local t=$1 what=$2; shift 2; local end=$((SECONDS + t)); until "$@"; do [ $SECONDS -ge $end ] && { bad "timed out after ${t} s: $what${said:+: $($said)}"; return 1; }; sleep 0.2; done; }
+  # has_pane <name>: its pane is identified by the one lookup; SCREEN_AT says the outcome on every path (board #292).
+  has_pane() { local r=0; gpane "$1" >/dev/null || r=$?; if [ "$r" = 0 ]; then SCREEN_AT="its pane was found"; else SCREEN_AT=$(screen_said "$r"); fi; return "$r"; }
   # Board #281 (from #278): both readers decode their pipe as UTF-8, so a character cut across two chunks stays whole.
   users() { { cat /work/live/.tmm/agents/"$1"/sessions/*/*.jsonl 2>/dev/null || true; } | node -e 'let t="";process.stdin.setEncoding("utf8").on("data",d=>t+=d).on("end",()=>{for(const l of t.split("\n")){if(!l.trim())continue;let e;try{e=JSON.parse(l)}catch{continue}if(e===null||typeof e!=="object"||Array.isArray(e)){console.log(JSON.stringify("(a session line that is not a JSON object)"));continue}const m=e.message;if(e.type!=="message"||m===null||typeof m!=="object"||m.role!=="user")continue;const c=typeof m.content==="string"?m.content:Array.isArray(m.content)?m.content.filter(x=>x!==null&&typeof x==="object"&&x.type==="text"&&typeof x.text==="string").map(x=>x.text).join(""):"(a user message whose content is neither text nor a list)";console.log(JSON.stringify(c))}})'; }
   pending() { node --no-warnings -e 'const {DatabaseSync}=require("node:sqlite");const d=new DatabaseSync(process.argv[1],{readOnly:true});console.log(d.prepare("SELECT count(*) AS n FROM deliveries WHERE win = ?").get(process.argv[2]).n)' "$cfg/state.db" "$1"; }
@@ -668,7 +672,7 @@ if [ "$check" = pi-start ]; then
     w=ps$i
     tmm registry save --name "$w" --backend pi --model ust/claude-haiku-5-5 --effort low --system "Live check agent. Answer in one short line." >/dev/null
     tmm spawn "$w" --project live >/dev/null & sp=$!
-    until_ok 30 "$w's pane" has_pane "$w" || true
+    said=screen_word until_ok 30 "$w's pane" has_pane "$w" || true
     screen=$(screen_of "$w" 2>/dev/null | grep -c '%/[0-9]*k' || true)
     tmm send --project live "@$w reply with the single word start$i" >/dev/null
     wait "$sp"
@@ -727,7 +731,9 @@ if [ "$check" = pi-paste ]; then
   foot() { screen_of lpi 2>/dev/null | grep -E '%/[0-9]+k' | tail -1 | sed 's/  */ /g'; }
   state() { agent_state lpi || echo "(its state could not be read)"; }
   is() { state_is lpi "$1"; }
-  footer_has() { case "$(foot)" in *"$1"*) return 0 ;; *) return 1 ;; esac; }
+  # footer_has <text>: ONE read of the screen (screen_at), its footer line holding <text>; the wait quotes that read.
+  foot_of() { printf '%s\n' "$1" | grep -E '%/[0-9]+k' | tail -1 | sed 's/  */ /g'; }
+  footer_has() { screen_at lpi && [[ $(foot_of "$SCREEN") == *"$1"* ]]; }
   # The user messages pi recorded, one JSON string per line, from its own session files.
   users() { { cat "$H"/sessions/*/*.jsonl 2>/dev/null || true; } | node -e 'let t="";process.stdin.setEncoding("utf8").on("data",d=>t+=d).on("end",()=>{for(const l of t.split("\n")){if(!l.trim())continue;let e;try{e=JSON.parse(l)}catch{continue}const m=e.message;if(e.type!=="message"||!m||m.role!=="user")continue;const c=typeof m.content==="string"?m.content:(m.content||[]).filter(x=>x.type==="text").map(x=>x.text).join("");console.log(JSON.stringify(c))}})'; }
   # Delivery rows still waiting for their confirmation (a confirmed row is deleted), read-only.
@@ -896,13 +902,13 @@ else read(process.stdin, (msgs) => {
   judge self-test - "$(line @M@)" "$boot" b1 b2 b3 b4 b5 < /dev/null || exit 1
   tmm registry save --name lpi --backend pi --model ust/claude-haiku-5-5 --effort low --system "Live check agent. Answer in one short line." >/dev/null
   tmm spawn lpi --project live >/dev/null
-  until_ok 120 "pi's footer (ready)" footer_has '%/' && ok "ready: $(foot)"
+  said=screen_word until_ok 120 "pi's footer (ready)" footer_has '%/' && ok "ready: $(foot_of "$SCREEN")"
   # BUSY: a turn whose bash tool runs for 40 s; the five lines go in while it is working.
   tmm send --project live "@lpi $boot" >/dev/null
   # Busy is pi's own paint of the running tool (reviewer, #88 note 6), and the bootstrap is its own
   # user message, before any b-line is sent; `running` is a receipt only.
-  tool_shown() { screen_of lpi | grep -qE '^ *\$ sleep 40'; }
-  until_ok 120 "pi paints the running sleep 40" tool_shown && ok "busy: pi shows '$ sleep 40' running; lpi is $(state)"
+  tool_shown() { screen_at lpi && grep -qE '^ *\$ sleep 40' <<<"$SCREEN"; }
+  said=screen_word until_ok 120 "pi paints the running sleep 40" tool_shown && ok "busy: pi shows '$ sleep 40' running; lpi is $(state)"
   users | judge bootstrap - "$(line @M@)" "$boot" && ok "busy: the bootstrap is its own user message" || bad "busy: the bootstrap is not alone: $(users)"
   for i in 1 2 3 4 5; do tmm send --project live "@lpi $(line b$i)" >/dev/null; done
   ok "busy: after the five sends lpi is $(state), $(pending) delivery rows pending:"; rows
@@ -928,7 +934,7 @@ else read(process.stdin, (msgs) => {
   # A /command still reaches pi as a command, and a multi-line delivery keeps its break.
   said="state_said idle" until_ok 120 "lpi idle before /thinking" is idle || true
   tmm send --project live "@lpi /thinking high" >/dev/null
-  until_ok 30 "the footer shows • high" footer_has '• high' && ok "footer after /thinking high: $(foot)"
+  said=screen_word until_ok 30 "the footer shows • high" footer_has '• high' && ok "footer after /thinking high: $(foot_of "$SCREEN")"
   if users | grep -q '/thinking'; then bad "/thinking high became a user message"; fi
   tmm send --project live "@lpi first line of two
 reply with the single word multi" >/dev/null
@@ -1327,7 +1333,7 @@ if [ "$check" = write-guard ]; then
   # a dollar amount. Pinned below by validator-2's two bad transcripts, which must fail.
   slash_counts() { printf '%s\n' "$2" | awk -v c="$1" '{ t=$0; sub(/^[[:space:]]*(>|❯|›)?[[:space:]]*/, "", t); sub(/[[:space:]]+$/, "", t); if (t == c) e++; if ($0 ~ /\$[0-9]+\.[0-9]+/) a++ } END { printf "echo=%d answer=%d", e+0, a+0 }'; }
   slash_once() { case "$(slash_counts "$1" "$2")" in "echo=1 answer="[1-9]*) true ;; *) false ;; esac; }
-  slash_answered() { local p s; p=$(gpane "$2") || return 1; s=$(tmux capture-pane -p -S -300 -t "$p") || return 1; slash_counts "$1" "$s" | grep -q 'answer=[1-9]'; }
+  slash_answered() { screen_at "$2" -S -300 && slash_counts "$1" "$SCREEN" | grep -q 'answer=[1-9]'; }
   good=$(printf '❯ /cost\n  Usage by model:\n  write ($0.1053)\n'); dup=$(printf '> /cost\n> /cost\n  write ($0.1053)\n'); bare=$(printf '> /cost\n  Esc to cancel\n')
   if slash_once /cost "$good" && ! slash_once /cost "$dup" && ! slash_once /cost "$bare"; then ok "the slash predicate passes one answered echo and fails a duplicate and an echo with no answer"; else bad "the slash predicate's own controls"; fi
   # Pacing only (omp's turn may not end in this rig): waits, never fails, says the state.
@@ -1355,7 +1361,7 @@ if [ "$check" = write-guard ]; then
       # its echo is on the pane EXACTLY once, and claude's answer is there, recognised by a
       # line the echo cannot match (a dollar amount of the cost breakdown).
       tmm send --project live "@$w /cost" >/dev/null
-      until_ok 60 "claude's /cost answer" slash_answered "/cost" "$w" || true
+      said=screen_word until_ok 60 "claude's /cost answer" slash_answered "/cost" "$w" || true
       # gpane's own word for a pane it did not identify (board #292), read from this one lookup.
       if p=$(gpane "$w"); then gr=0; else gr=$?; fi
       if [ "$gr" != 0 ]; then bad "claude: /cost: $(pane_said "$gr")"
@@ -1480,15 +1486,16 @@ if [ "$check" = codex-start ]; then
   rc=0; rounds=${CODEX_START_ROUNDS:-8}
   ok() { echo "live-check: codex-start: $1"; }; bad() { echo "live-check: codex-start: FAIL ($1)"; rc=1; }
   until_ok() { local t=$1 what=$2; shift 2; local end=$((SECONDS + t)); until "$@"; do [ $SECONDS -ge $end ] && { bad "timed out after ${t} s: $what${said:+: $($said)}"; return 1; }; sleep 0.1; done; }
-  has_pane() { gpane "$1" >/dev/null; }
-  footer() { screen_of "$1" 2>/dev/null | grep -qE 'Context [0-9]+% (used|left)'; }
+  # has_pane, footer and placeholder: each poll says its read in SCREEN_AT on every path (board #292).
+  has_pane() { local r=0; gpane "$1" >/dev/null || r=$?; if [ "$r" = 0 ]; then SCREEN_AT="its pane was found"; else SCREEN_AT=$(screen_said "$r"); fi; return "$r"; }
+  footer() { screen_at "$1" && grep -qE 'Context [0-9]+% (used|left)' <<<"$SCREEN"; }
   pending() { node --no-warnings -e 'const {DatabaseSync}=require("node:sqlite");const d=new DatabaseSync(process.argv[1],{readOnly:true});console.log(d.prepare("SELECT count(*) AS n FROM deliveries WHERE win = ?").get(process.argv[2]).n)' "$cfg/state.db" "$1"; }
   settled() { [ "$(pending "$1")" = 0 ]; }
   answered() { tmm log --project live --limit 80 | grep -q "] $1: .*$2"; }
   # The user prompts codex itself recorded (its rollout's user_message events).
   # The prompts the CLI's own hook reported for this window (userPromptSubmit), holding $2.
   prompts() { node --no-warnings -e 'const {DatabaseSync}=require("node:sqlite");const d=new DatabaseSync(process.argv[1],{readOnly:true});console.log(d.prepare("SELECT count(*) AS n FROM activity WHERE win = ? AND kind = ? AND instr(text, ?) > 0").get(process.argv[2],"prompt",process.argv[3]).n)' "$cfg/state.db" "$1" "$2"; }
-  placeholder() { local f; f=$(screen_of "$1" 2>/dev/null) && [[ $f == *"Ask Codex to do anything"* ]] && [[ $f != *"Context "* ]]; }
+  placeholder() { screen_at "$1" && [[ $SCREEN == *"Ask Codex to do anything"* ]] && [[ $SCREEN != *"Context "* ]]; }
   # Every distinct frame, stamped in ms since the spawn, until the file /tmp/stop-$1 exists.
   record() { local w=$1 t0=$2 last="" f; until [ -f "/tmp/stop-$w" ]; do
       f=$(screen_of "$w" 2>/dev/null | grep -v '^\s*$') && [ "$f" != "$last" ] && { echo "=== +$(( $(date +%s%3N) - t0 )) ms"; echo "$f"; last=$f; }
@@ -1507,11 +1514,11 @@ if [ "$check" = codex-start ]; then
     t0=$(date +%s%3N); record "$w" "$t0" & rec=$!
     tmm spawn "$w" --project live >/dev/null & sp=$!
     case $when in
-      launch) until_ok 30 "$w's pane" has_pane "$w" || true ;;
-      footer) until_ok 120 "$w's footer" footer "$w" || true ;;
-      idle) until_ok 120 "$w's footer" footer "$w" || true; sleep 10 ;;
+      launch) said=screen_word until_ok 30 "$w's pane" has_pane "$w" || true ;;
+      footer) said=screen_word until_ok 120 "$w's footer" footer "$w" || true ;;
+      idle) said=screen_word until_ok 120 "$w's footer" footer "$w" || true; sleep 10 ;;
       # The placeholder painted before the footer, the validator's #106 poll (/Ask Codex/).
-      placeholder) until_ok 60 "$w's placeholder" placeholder "$w" || true ;;
+      placeholder) said=screen_word until_ok 60 "$w's placeholder" placeholder "$w" || true ;;
     esac
     if [ $size = long ]; then line="Execute this shell command: touch /work/live/start$i; while ! test -f /work/live/start$i; do sleep 1; done; echo gate-open. Then reply with the single word start$i. When you subsequently receive an answer to an ask, reply BUSY-B only."
     else line="Run the shell command: echo start$i. Then reply with the single word start$i"; fi
@@ -1532,7 +1539,7 @@ if [ "$check" = codex-start ]; then
   # turn's end and becomes its own prompt, once.
   w=csq; tmm registry save --name "$w" --backend codex --input-mode queue --system "Follow the requested shell command exactly; answer in one short line." >/dev/null
   tmm spawn "$w" --project live >/dev/null
-  until_ok 120 "$w's footer" footer "$w" || true
+  said=screen_word until_ok 120 "$w's footer" footer "$w" || true
   tmm send --project live "@$w Run the shell command: sleep 20. Then reply with the single word busy-a" >/dev/null
   said="state_said running" until_ok 60 "$w working" state_is "$w" running || true
   tmm send --project live "@$w Reply with the single word busy-b" >/dev/null
