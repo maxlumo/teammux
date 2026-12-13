@@ -1086,7 +1086,7 @@ test('(5) the extra Enter\'s ONE predicate on a product cell: both unconfirmed w
 
 test('(5) a check takes ONE part of its plan: the part read once before anything starts; the plans\' parts in order, each cell once, its number its line\'s; a failed removal fails the run beside a clean close (#285)', async () => {
   // The plans as data: every line of the closed form, the parts 1..Q in the plan's order, the agents' names distinct.
-  for (const [plan, cells, parts] of [['ends_plan', 10, 2], ['roads_plan', 21, 4]] as [string, number, number][]) {
+  for (const [plan, cells, parts] of [['ends_plan', 10, 4], ['roads_plan', 21, 8]] as [string, number, number][]) {
     const r = await stepB(`${plan}`);
     assert.equal(r.lines.length, cells, plan);
     const ps = r.lines.map((l) => { assert.match(l, /^[a-z]+ [1-9]\d* (one|many) (product|under|paste|keys) (yes|no) [1-9]\d*$/u, l); return Number(l.split(' ')[5]); });
@@ -1097,10 +1097,10 @@ test('(5) a check takes ONE part of its plan: the part read once before anything
   }
   // The part: absent, not digits, 0 and one past the last: the check ends by name and nothing starts.
   // Ruling 285-26 (2): a closed set of strings: a wider number, a sign, a leading zero, an empty word are each refused.
-  for (const part of [undefined, 'x', '0', '3', '', '99999999999999999999', '9223372036854775808', '+1', '-1', '01', ' 1', '1\n2', '2\n', '1\njunk', 'junk\n2', '\n1']) {
+  for (const part of [undefined, 'x', '0', '5', '', '99999999999999999999', '9223372036854775808', '+1', '-1', '01', ' 1', '1\n2', '2\n', '1\njunk', 'junk\n2', '\n1']) {
     // Run as the check itself: its lines carry ITS prefix, the one the runner's filter admits.
     const r = await stepB('step_b ends_plan "a skip"', { check: 'long-echo-ends', TMM_LIVE_LIFETIME_S: '2700', ...(part === undefined ? {} : { TMM_LIVE_PART: part }) });
-    assert.deepEqual(r.lines, ['live-check: long-echo-ends: FAIL (the part could not be read: one of 1 to 2 is the runner\'s second argument)'], `${part} ${r.err}`);
+    assert.deepEqual(r.lines, ['live-check: long-echo-ends: FAIL (the part could not be read: one of 1 to 4 is the runner\'s second argument)'], `${part} ${r.err}`);
     assert.equal(r.code, 1); assert.equal(r.calls, '');
   }
   // Part 2 of a tiny plan: only its cells are planned, numbered by their lines; the cell stand-in writes one record; the
@@ -1170,10 +1170,10 @@ test('(5) the runner: the part by name to the two budgeted checks only, refused 
   assert.equal(partRefusal('long-echo', undefined), null);
   // Ruling 285-26 (2): the runner's positions; every argument it does not know is refused before the build.
   assert.deepEqual(positions(['long-echo', '-1']), { check: 'long-echo', part: '-1', refused: "[live] a part is taken only by long-echo-ends and long-echo-roads: 'long-echo' was given one; nothing was started" });
-  assert.equal(positions(['long-echo-ends', '-1']).refused, "[live] 'long-echo-ends' takes one part of its plan, exactly one of 1, 2; that was not one; nothing was started");
-  assert.equal(positions(['long-echo-roads']).refused, "[live] 'long-echo-roads' takes one part of its plan, exactly one of 1, 2, 3, 4; none was given; nothing was started");
-  for (const part of ['0', '5', '01', '+1', '', '99999999999999999999']) assert.ok(positions(['long-echo-roads', part]).refused, part);
-  assert.equal(positions(['long-echo-roads', '4']).refused, null);
+  assert.equal(positions(['long-echo-ends', '-1']).refused, "[live] 'long-echo-ends' takes one part of its plan, exactly one of 1, 2, 3, 4; that was not one; nothing was started");
+  assert.equal(positions(['long-echo-roads']).refused, "[live] 'long-echo-roads' takes one part of its plan, exactly one of 1, 2, 3, 4, 5, 6, 7, 8; none was given; nothing was started");
+  for (const part of ['0', '9', '01', '+1', '', '99999999999999999999']) assert.ok(positions(['long-echo-roads', part]).refused, part);
+  assert.equal(positions(['long-echo-roads', '8']).refused, null);
   assert.equal(positions(['long-echo-ends', '1', 'x']).refused, '[live] one check and at most one part are taken; 1 more arguments were given; nothing was started');
   assert.deepEqual(positions([]), { check: 'smoke', part: undefined, refused: null });
   assert.equal(positions(['kiro-v3', '--turns']).refused, null);
