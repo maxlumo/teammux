@@ -223,9 +223,8 @@ test('281-4 the version is read only from the CLI\'s own process and package, as
     for (const k of kids) k.kill('SIGKILL');
     rmSync(root, { recursive: true, force: true });
   }
-  // Every pi and omp check but one reads it, after a named fact; the #220 checks pass their own socket's pid. TWELVE OF
-  // THIRTEEN (ruling 281-2 (4)): long-echo runs pi and omp cells and reads no pane's version yet (whoever lands second of
-  // #285's step A and this ticket's delivery C adds its line, and turns this row round).
+  // Every pi and omp check reads it, after a named fact; the #220 checks pass their own socket's pid. ALL THIRTEEN
+  // (ruling 281-2 (4)): long-echo reads once per backend, in its loop, after the control line reached the tap (#281 C).
   const READS = [['pi', 2], ['pi-tools', 1], ['asks', 1], ['pi-paste', 1], ['pi-start', 2], ['page', 1], ['write-guard', 1], ['omp-tools', 2], ['omp-resume', 2], ['restore-pi', 2], ['ctx-echo', 1]] as const;
   for (const [check, n] of READS) {
     const at = text.indexOf(`if [ "$check" = ${check} ]; then`);
@@ -236,15 +235,18 @@ test('281-4 the version is read only from the CLI\'s own process and package, as
   const ev = readFileSync(join(repoRoot, 'docker/live/restore-evidence.sh'), 'utf8');
   assert.match(ev, /pane_read\(\) \{ pane_note "\$1" "\$2" "\$3" "\$\(T display-message -p -t "\$\(pane "\$1"\)" '#\{pane_pid\}' 2>\/dev\/null\)"; \}/u, 'the #220 wrapper reads in its own socket');
   assert.doesNotMatch(ev, /pane_proves/u, 'the wrapper no longer says proves');
-  assert.equal(READS.length + 1, 12, 'eleven blocks in live-check.sh and restore-evidence: twelve');
-  assert.doesNotMatch(readFileSync(join(repoRoot, 'docker/live/long-echo.sh'), 'utf8'), /\bpane_note\b/u, 'long-echo: the one without the read, said in the docs');
+  const le = readFileSync(join(repoRoot, 'docker/live/long-echo.sh'), 'utf8');
+  assert.deepEqual(le.match(/^ *pane_note [^\n]*$/gmu)?.map((l) => l.trim()), ['pane_note "$w" "$b" "after its control line"'], 'long-echo: one read, bare');
+  assert.ok(le.indexOf('pane_note ') > le.indexOf('verdict_line "$b" "measured, the control line reached the tap"') && le.indexOf('pane_note ') < le.indexOf('for cell in '), 'long-echo: after the control line reached the tap, before the cells');
+  assert.equal(READS.length + 2, 13, 'eleven blocks in live-check.sh, restore-evidence and long-echo: thirteen');
   for (const f of ['docker/live/live-check.sh', 'docker/live/restore-evidence.sh']) assert.doesNotMatch(readFileSync(join(repoRoot, f), 'utf8'), /cell2|want_pi|want_omp/u, `${f}: cell 2 is gone`);
 });
 
 // 281-5 (e), note 125: the pane read's printed line, BUILT FROM THE CALL SITES, passes the runner's filter WHOLE for
-// its check: every call of pane_note in live-check.sh (and of restore-evidence's wrapper), counted from the files, with
-// that call's own backend and phrase as written there (a call whose arguments are not literal words fails by name),
-// for each of the six answers, the versions as printed and both pins. The line names the backend, never an agent.
+// its check: every call of pane_note in live-check.sh and long-echo.sh (and of restore-evidence's wrapper), counted
+// from the files, with that call's own backend and phrase as written there (a call whose arguments are not literal
+// words fails by name), for each of the six answers, the versions as printed and both pins. The line names the
+// backend, never an agent.
 test('281-5 (e) every pane read line, from its own call site, is admitted whole by the filter for its check', () => {
   const live = readFileSync(join(repoRoot, 'docker/live/live-check.sh'), 'utf8');
   const ev = readFileSync(join(repoRoot, 'docker/live/restore-evidence.sh'), 'utf8');
@@ -269,7 +271,12 @@ test('281-5 (e) every pane read line, from its own call site, is admitted whole 
   assert.equal((ev.match(/\bpane_read /gu) ?? []).length, 2, 'the wrapper\'s two callers, and no other');
   assert.deepEqual(wrapped, ['at its first launch', 'after the restart']);
   for (const phrase of wrapped) for (const backend of ['pi', 'omp']) sites.push({ check: 'restore-evidence', backend, phrase });
-  assert.deepEqual([...new Set(sites.map((x) => x.check))].sort(), ['asks', 'ctx-echo', 'omp-resume', 'omp-tools', 'page', 'pi', 'pi-paste', 'pi-start', 'pi-tools', 'restore-evidence', 'restore-pi', 'write-guard']);
+  // long-echo's body is its own file: its one call, the backend its loop's variable (#281 C).
+  const le = [...readFileSync(join(repoRoot, 'docker/live/long-echo.sh'), 'utf8').matchAll(/\bpane_note ([^\n;]*)/gu)].map((m) => /^"\$w" "\$b" "([^"$`\\]+)"\s*$/u.exec(m[1]));
+  assert.equal(le.length, 1, 'one call in long-echo.sh');
+  assert.ok(le[0], 'long-echo\'s phrase is a literal and its backend the loop\'s');
+  for (const backend of ['pi', 'omp']) sites.push({ check: 'long-echo', backend, phrase: le[0][1] });
+  assert.deepEqual([...new Set(sites.map((x) => x.check))].sort(), ['asks', 'ctx-echo', 'long-echo', 'omp-resume', 'omp-tools', 'page', 'pi', 'pi-paste', 'pi-start', 'pi-tools', 'restore-evidence', 'restore-pi', 'write-guard']);
   // The tail as pane_note PRINTS it (its own blank between versions), for each answer as pane_answer gives it, made
   // once by the real function; every site's line is then that site's backend and phrase with that tail.
   const defs = ['pane_note'].map((name) => { const at = live.indexOf(`\n${name}() {`); return live.slice(at + 1, live.indexOf('\n}\n', at) + 2); }).join('\n');

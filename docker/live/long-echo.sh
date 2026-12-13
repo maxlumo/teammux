@@ -42,6 +42,8 @@
       not_measured "$b" "$(gone $r tap no-tap)"; tmm agent remove "$w" --project live >/dev/null || true; continue
     fi
     verdict_line "$b" "measured, the control line reached the tap"
+    # The pane read, printed after the control line (ruling 281-5): pi and omp only; it decides nothing.
+    pane_note "$w" "$b" "after its control line"
     picker=no; case $b in codex|omp|pi) picker=yes ;; esac
     # The cells: 8192 for the one-line shape only (ruling 279-3 (6)), then 1500, 16384 and 65536 in both shapes.
     for cell in "1500 one" "1500 many" "8192 one" "16384 one" "16384 many" "65536 one" "65536 many"; do
