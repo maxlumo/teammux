@@ -29,6 +29,10 @@ pub(crate) const SWITCHES_INPUT_MODE: bool = false;
 /// delivery types every `@` as `＠` (`delivery::typed_form`).
 pub(crate) const AT_OPENS_FILE_PICKER: bool = true;
 
+/// The context field typed in a line came back from pi's prompt hook unchanged (board #258, ruling 258-6: live check
+/// `ctx-echo` on pi 1.7.0, #281's rerun 6, 2026-12-13: mid-line and at the start of a second line). True of that version.
+pub(crate) const ECHOES_CONTEXT_FIELD: bool = true;
+
 /// The context commands an agent may schedule for itself (board #67, ruling 67-1): pi 1.7.0's docs, `/compact
 /// [instructions]` (docs/compaction.md) and `/new` "starts a new session"; neither opens a picker or asks to
 /// confirm, and this team types both into pi panes through `hub_command` (the leader, 2026-12-03 10:28: `/new` →

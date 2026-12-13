@@ -753,7 +753,9 @@ if [ "$check" = pi-paste ]; then
   # the delivery releases (the held rows' stamped lines joined by a blank line), so a busy pi may record several in
   # one user message. The judge: each marker once, in room order across the messages; every user message holding a
   # line of this check is the combined form and nothing else: each part between blank lines a stamped line of this
-  # check, whole, its stamp exactly `[tmm chat YYYY-MM-DD HH:MM] human: ` (pi gets no context field, #258); and
+  # check, whole, its stamp exactly `[tmm chat YYYY-MM-DD HH:MM] human: `, or on a message's FIRST part only that
+  # stamp with the context field `[tmm chat YYYY-MM-DD HH:MM ctx N%] human: ` (#258: the product types the field once
+  # per typed text, at its first stamp; a field on a later part is not the product's form and fails by name); and
   # exactly one other user message, EQUAL to the bootstrap as pi records it: that stamp, U+FF20 `lpi `, then the
   # text the check sent (ruling 278-3). #85's junk at a junction (`.claude/` accepted from the completion list)
   # makes a part that is no such line. The mention's `@` is typed as U+FF20, written as an escape so this script's
@@ -766,8 +768,14 @@ if [ "$check" = pi-paste ]; then
 const [mode, label, tmpl, bootText, ...marks] = process.argv.slice(1);
 const P = "live-check: pi-paste: ";
 const want = new Map(marks.map((m) => [tmpl.split("@M@").join(m), m]));
-const stamp = /^\[tmm chat \d{4}-\d{2}-\d{2} \d{2}:\d{2}\] human: \uff20lpi /;
-const isBoot = (c) => { const s = stamp.exec(c); return !!s && c.slice(s[0].length) === bootText; };
+const plain = /^\[tmm chat \d{4}-\d{2}-\d{2} \d{2}:\d{2}\] human: \uff20lpi /;
+const fielded = /^\[tmm chat \d{4}-\d{2}-\d{2} \d{2}:\d{2} ctx \d{1,3}%\] human: \uff20lpi /;
+const stamp = (p, first) => plain.exec(p) || (first ? fielded.exec(p) : null);
+const isBoot = (c) => { const s = stamp(c, true); return !!s && c.slice(s[0].length) === bootText; };
+// The closed count of the context field (rulings 258-8 (1) (b), 258-9), out of the walk of classify, the one
+// decision of the busy verdict: of the messages of the check it ACCEPTED whole, how many begin with a fielded stamp;
+// the bootstrap is said apart. A message the verdict rejected is in neither figure.
+const countLine = (label, r) => `${P}${label}: the bootstrap: ${r.boot}; fielded first stamps ${r.fieldedN} of ${r.acceptedM} messages the judge accepted`;
 // One JSON string a line, the stream decoded as UTF-8 across chunk boundaries (ruling 278-2 (5): a U+FF20 cut
 // between two chunks must not fail a valid prompt).
 function read(stream, done) {
@@ -779,33 +787,42 @@ function classify(msgs) {
   const seen = [];
   const shape = [];
   let boots = 0;
+  let boot = "none or several";
+  let fieldedN = 0;
+  let acceptedM = 0;
   msgs.forEach((c, k) => {
     if (!c.includes("board #81 reply")) {
-      if (isBoot(c)) boots++;
+      if (isBoot(c)) { boots++; boot = boots === 1 ? (fielded.test(c) ? "fielded" : "plain") : "none or several"; }
       else fails.push(`user message ${k + 1} is neither the bootstrap nor a line of this check`);
       return;
     }
+    const before = fails.length;
     const parts = c.split("\n\n");
     const got = [];
     parts.forEach((p, j) => {
-      const s = stamp.exec(p);
+      if (j > 0 && fielded.test(p)) { fails.push(`user message ${k + 1} part ${j + 1} of ${parts.length} carries the context field, which the product types only at the first stamp of a prompt`); return; }
+      const s = stamp(p, j === 0);
       const name = s ? want.get(p.slice(s[0].length)) : undefined;
       if (name === undefined) fails.push(`user message ${k + 1} part ${j + 1} of ${parts.length} is not a stamped line of this check, whole`);
       else got.push(name);
     });
     seen.push(...got);
     shape.push(got.join(" ") || "none");
+    if (fails.length === before) { acceptedM++; if (fielded.test(c)) fieldedN++; }
   });
   if (boots !== 1) fails.push(`${boots} user messages are the bootstrap, where one is`);
   if (msgs.some((c) => c.includes(".claude/"))) fails.push("a user message carries .claude/");
   if (seen.join(" ") !== marks.join(" ")) fails.push(`the lines arrived as ${seen.join(" ") || "none"}, not once each in room order`);
-  return { fails, shape };
+  return { fails, shape, boot, fieldedN, acceptedM };
 }
 if (mode === "self-test") {
   const boot = "[tmm chat 2026-12-12 06:29] human: \uff20lpi " + bootText;
   const head = "[tmm chat 2026-12-12 06:30] human: \uff20lpi ";
   const st = (m) => head + tmpl.split("@M@").join(m);
   const join = (...ms) => ms.map(st).join("\n\n");
+  // The context field (#258) where the product types it: at the first stamp of a typed text only.
+  const ctx = (t, f = " ctx 54%") => t.replace("06:30]", `06:30${f}]`).replace("06:29]", `06:29${f}]`);
+  const fjoin = (...ms) => [ctx(st(ms[0])), ...ms.slice(1).map(st)].join("\n\n");
   const all = marks.map(st);
   const [a, b, c, d, e] = marks;
   // Each set: its name, the reason it must fail by (null: it must pass), its user messages.
@@ -824,9 +841,27 @@ if (mode === "self-test") {
     ["a message that only ends like the bootstrap", "user message 1 is neither the bootstrap", [`Ok, ${bootText.slice(bootText.length >> 1)}`, join(a, b), join(c, d, e)]],
     ["junk before the bootstrap", "user message 1 is neither the bootstrap", [`.claude/${boot}`, join(a, b), join(c, d, e)]],
     ["the bootstrap twice", "2 user messages are the bootstrap", [boot, boot, join(a, b), join(c, d, e)]],
+    ["the field on the bootstrap", null, [ctx(boot), join(a, b), join(c, d, e)]],
+    ["the field on the first part of a batch", null, [ctx(boot), fjoin(a, b), fjoin(c, d, e)]],
+    ["the field on one line alone", null, [boot, ...all.map((m) => ctx(m))]],
+    ["the field on a later part", "user message 2 part 2 of 2 carries the context field", [boot, `${st(a)}\n\n${ctx(st(b))}`, join(c, d, e)]],
+    ["a field without its percent sign", "user message 2 part 1 of 2 is not a stamped line", [boot, ctx(join(a, b), " ctx 5"), join(c, d, e)]],
+    ["a field of four digits", "user message 2 part 1 of 2 is not a stamped line", [boot, ctx(join(a, b), " ctx 1000%"), join(c, d, e)]],
+    ["a field outside the brackets", "user message 2 part 1 of 2 is not a stamped line", [boot, join(a, b).replace("06:30] human: ", "06:30] ctx 5% human: "), join(c, d, e)]],
   ];
   const judged = (why, fails) => (why === null ? fails.length === 0 : fails.some((f) => f.startsWith(why)));
   const wrong = cases.filter(([, why, msgs]) => !judged(why, classify(msgs).fails)).map(([name]) => name);
+  // The count sets: every case message fielded; none; mixed; only the bootstrap fielded; a fielded message
+  // that is not valid whole (validator-2, note 122).
+  const counts = [
+    ["the count on a fielded set", [ctx(boot), fjoin(a, b), fjoin(c, d, e)], "fielded 2 2"],
+    ["the count on an unfielded set", [boot, join(a, b), join(c, d, e)], "plain 0 2"],
+    ["the count on a mixed set", [boot, fjoin(a, b), join(c, d, e)], "plain 1 2"],
+    ["the count with only the bootstrap fielded", [ctx(boot), join(a, b), join(c, d, e)], "fielded 0 2"],
+    ["the count on a fielded message not valid whole", [boot, `${fjoin(a, b)}.claude/`, join(c, d, e)], "plain 0 1"],
+    ["the count with no bootstrap", [fjoin(a, b), join(c, d, e)], "none or several 1 2"],
+  ];
+  for (const [name, msgs, want3] of counts) { const r = classify(msgs); if (`${r.boot} ${r.fieldedN} ${r.acceptedM}` !== want3) wrong.push(name); }
   // The combined form through the reader, its bytes cut inside the U+FF20 of the first line (the control of
   // validator-2, note 16).
   const bytes = Buffer.from([boot, join(a, b), join(c, d, e)].map((m) => JSON.stringify(m)).join("\n") + "\n");
@@ -836,16 +871,18 @@ if (mode === "self-test") {
     if (classify(msgs).fails.length !== 0) wrong.push("a chunk cut inside a character");
     if (wrong.length) { console.log(`${P}FAIL (self-test: the busy judge is wrong on ${wrong.join(", ")})`); process.exit(1); }
     const names = (pass) => cases.filter(([, why]) => (why === null) === pass).map(([name]) => name);
-    console.log(`${P}self-test: the busy judge passes ${[...names(true), "a chunk cut inside a character"].join(", ")}; it fails ${names(false).join(", ")}, each by its own reason`);
+    console.log(`${P}self-test: the busy judge passes ${[...names(true), "a chunk cut inside a character"].join(", ")}; it fails ${names(false).join(", ")}, each by its own reason; its field count holds ${counts.map(([name]) => name.slice(10)).join(", ")}`);
     process.exit(0);
   });
   pipe.write(bytes.subarray(0, cut));
   setImmediate(() => pipe.end(bytes.subarray(cut)));
 } else if (mode === "bootstrap") read(process.stdin, (msgs) => process.exit(msgs.length === 1 && isBoot(msgs[0]) ? 0 : 1));
 else read(process.stdin, (msgs) => {
-  const { fails, shape } = classify(msgs);
+  const r = classify(msgs);
+  const { fails, shape } = r;
   for (const f of fails) console.log(`${P}FAIL (${label}: ${f})`);
   console.log(`${P}${label}: ${shape.length} user messages hold the lines: ${shape.join(" | ")}`);
+  console.log(countLine(label, r));
   process.exit(fails.length ? 1 : 0);
 });' "$@"
   }

@@ -240,7 +240,8 @@ use super::shared;
 pub(crate) const AT_OPENS_FILE_PICKER: bool = true;
 
 /// The context field typed in a line came back from omp's prompt hook byte for byte (board #258, live check
-/// `ctx-echo` on omp 18.15.0, 2026-12-11 21:44: mid-line and at the start of a second line). True of that version.
+/// `ctx-echo` on omp 18.15.0, 2026-12-11 21:44: mid-line and at the start of a second line; again on omp 18.22.2, #281's
+/// rerun 6, 2026-12-13). True of those versions.
 pub(crate) const ECHOES_CONTEXT_FIELD: bool = true;
 
 /// omp (oh-my-pi) 18.x. The whole agent state — auth store (`agent.db`),

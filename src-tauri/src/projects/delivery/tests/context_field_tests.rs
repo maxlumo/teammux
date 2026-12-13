@@ -34,7 +34,7 @@ fn as_typed(backend: Backend, line: &str) -> String {
 fn the_field_is_typed_from_the_stored_reading_only_for_a_measured_backend() {
     let mut measured: Vec<&str> = Backend::ALL.iter().filter(|b| b.echoes_context_field()).map(|b| b.name()).collect();
     measured.sort_unstable();
-    assert_eq!(measured, ["claude", "codex", "omp"], "the ctx-echo list (board #258 note 14)");
+    assert_eq!(measured, ["claude", "codex", "omp", "pi"], "the ctx-echo list (board #258 note 14; pi: ruling 258-6)");
     for backend in Backend::ALL {
         let (_scratch, s) = rig(&format!("ctx-{}", backend.name()), backend);
         assert_eq!(typed_form(&s, "dev", LINE, 0), as_typed(backend, LINE), "{backend:?}: no reading yet");
