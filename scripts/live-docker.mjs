@@ -383,8 +383,9 @@ export function scriptsOf(check) {
   // Board #281: restore-evidence's body likewise.
   // Board #291: the one reader of an agent's idle, agent-idle.sh, likewise (moved out of long-echo-lib.sh).
   const base = ['docker/live/live-check.sh', 'docker/live/long-echo.sh', 'docker/live/long-echo-lib.sh', 'docker/live/agent-idle.sh', 'docker/live/restore-evidence.sh'];
-  // Board #285 step B (5): step B's two checks also print from long-echo-b.sh; no other check's vocabulary gains it.
-  if (BUDGETED.has(check)) return [...base, 'docker/live/long-echo-b.sh'];
+  // Board #285 step B (5): step B's two checks also print from long-echo-b.sh and its plan file (ruling 285-33 (A));
+  // no other check's vocabulary gains them.
+  if (BUDGETED.has(check)) return [...base, 'docker/live/long-echo-b.sh', 'docker/live/long-echo-plan.sh'];
   return check === 'kiro-v3' ? [...base, 'docker/live/kiro-v3.sh', 'docker/live/kiro-export.mjs'] : base;
 }
 

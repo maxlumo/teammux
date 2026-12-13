@@ -1616,6 +1616,7 @@ fi
 if [ "$check" = long-echo-ends ] || [ "$check" = long-echo-roads ]; then
   . /usr/local/lib/teammux-live/long-echo-lib.sh
   . /usr/local/lib/teammux-live/long-echo-b.sh
+  . /usr/local/lib/teammux-live/long-echo-plan.sh
   if [ "$check" = long-echo-ends ]; then step_b ends_plan "claude, pi and dsh: run 1 is codex's and omp's ends (ruling 285-6 (2))"
   else step_b roads_plan "pi: every pi line is pasted by the product, and #279 measured it whole at 16384 and 65536"; fi
 fi

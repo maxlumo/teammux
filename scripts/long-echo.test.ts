@@ -991,6 +991,8 @@ test('(5a) long-echo.sh through the lib\'s control_line and product_cell: every 
 // set -euo pipefail as live-check.sh does, with stand-ins defined after them for what reaches outside (tmm, tmux,
 // the gate, the control line). The clock is the row's: 'sleep' steps SECONDS by 400.
 const bSh = readFileSync(join(repoRoot, 'docker/live/long-echo-b.sh'), 'utf8');
+// The two plans, in their own file since ruling 285-33 (A), sourced after long-echo-b.sh as live-check.sh does.
+const planSh = readFileSync(join(repoRoot, 'docker/live/long-echo-plan.sh'), 'utf8');
 const stepB = async (body: string, env: Record<string, string> = {}, texts: { lib?: string; b?: string } = {}) => {
   const d = mkdtempSync(join(tmpdir(), 'le285-b5-'));
   try {
@@ -998,9 +1000,9 @@ const stepB = async (body: string, env: Record<string, string> = {}, texts: { li
     mkdirSync(join(d, 'home', '.codex'), { recursive: true }); writeFileSync(join(d, 'home', '.codex', 'config.toml'), 'x\n');
     mkdirSync(join(d, 'bin'));
     writeFileSync(join(d, 'bin', 'tmm'), `#!/bin/sh\necho "tmm $*" >> ${join(d, 'calls')}\nexit "\${TMM_RC:-0}"\n`, { mode: 0o755 });
-    writeFileSync(join(d, 'idle.sh'), idleSh); writeFileSync(join(d, 'lib.sh'), rw(texts.lib ?? lib)); writeFileSync(join(d, 'b.sh'), rw(texts.b ?? bSh));
+    writeFileSync(join(d, 'idle.sh'), idleSh); writeFileSync(join(d, 'lib.sh'), rw(texts.lib ?? lib)); writeFileSync(join(d, 'b.sh'), rw(texts.b ?? bSh)); writeFileSync(join(d, 'plans.sh'), planSh);
     const script = [
-      'set -euo pipefail', `cfg=${join(d, 'cfg')}; mkdir -p "$cfg"`, `. ${join(d, 'idle.sh')}`, `. ${join(d, 'lib.sh')}`, `. ${join(d, 'b.sh')}`,
+      'set -euo pipefail', `cfg=${join(d, 'cfg')}; mkdir -p "$cfg"`, `. ${join(d, 'idle.sh')}`, `. ${join(d, 'lib.sh')}`, `. ${join(d, 'b.sh')}`, `. ${join(d, 'plans.sh')}`,
       'unset SECONDS; SECONDS=0; sleep() { SECONDS=$((SECONDS + 400)); }', `cells=${join(d, 'le', 'cells')}; : > "$cells"; D=${d}`,
       'omp_user() { :; }', rw(body).replaceAll('<D>', d)].join('\n');
     const r = await run('timeout', ['120', 'bash', '-c', script], { HOME: join(d, 'home'), PATH: `${join(d, 'bin')}:${process.env.PATH}`, ...env });
@@ -1162,7 +1164,7 @@ test('(5) the runner: the part by name to the two budgeted checks only, refused 
     assert.deepEqual(e(check, '2'), [`TMM_LIVE_LIFETIME_S=${LIFETIME_S}`, 'TMM_LIVE_PART=2'], check);
     assert.deepEqual(e(check), [`TMM_LIVE_LIFETIME_S=${LIFETIME_S}`], `${check}: no part given, none passed (the check ends by name)`);
     assert.equal(partRefusal(check, '2'), null);
-    assert.deepEqual(scriptsOf(check).slice(-1), ['docker/live/long-echo-b.sh']);
+    assert.deepEqual(scriptsOf(check).slice(-2), ['docker/live/long-echo-b.sh', 'docker/live/long-echo-plan.sh']);
   }
   assert.equal(partRefusal('long-echo', '2'), "[live] a part is taken only by long-echo-ends and long-echo-roads: 'long-echo' was given one; nothing was started");
   assert.equal(partRefusal('long-echo', undefined), null);
@@ -1182,11 +1184,11 @@ test('(5) the runner: the part by name to the two budgeted checks only, refused 
     assert.deepEqual(r.lines, [String(PARTS[check as keyof typeof PARTS])], check);
   }
   assert.ok(!e('long-echo', '2').some((a) => a.startsWith('TMM_LIVE_PART')), 'never passed to another check');
-  for (const check of ['smoke', 'long-echo', 'ctx-echo', 'pi', 'restore-evidence', 'kiro-v3']) assert.ok(!scriptsOf(check).includes('docker/live/long-echo-b.sh'), check);
+  for (const check of ['smoke', 'long-echo', 'ctx-echo', 'pi', 'restore-evidence', 'kiro-v3']) assert.ok(!scriptsOf(check).includes('docker/live/long-echo-b.sh') && !scriptsOf(check).includes('docker/live/long-echo-plan.sh'), check);
   const live = readFileSync(join(repoRoot, 'docker/live/live-check.sh'), 'utf8');
-  assert.ok(live.includes('if [ "$check" = long-echo-ends ] || [ "$check" = long-echo-roads ]; then\n  . /usr/local/lib/teammux-live/long-echo-lib.sh\n  . /usr/local/lib/teammux-live/long-echo-b.sh\n'), 'one block sources both files');
+  assert.ok(live.includes('if [ "$check" = long-echo-ends ] || [ "$check" = long-echo-roads ]; then\n  . /usr/local/lib/teammux-live/long-echo-lib.sh\n  . /usr/local/lib/teammux-live/long-echo-b.sh\n  . /usr/local/lib/teammux-live/long-echo-plan.sh\n'), 'one block sources the three files');
   assert.match(live, /\|long-echo\|long-echo-ends\|long-echo-roads\|/u);
-  assert.match(readFileSync(join(repoRoot, 'docker/validator/Dockerfile'), 'utf8'), /^COPY docker\/live\/long-echo-b\.sh \/usr\/local\/lib\/teammux-live\/$/mu);
+  assert.match(readFileSync(join(repoRoot, 'docker/validator/Dockerfile'), 'utf8'), /^COPY docker\/live\/long-echo-b\.sh \/usr\/local\/lib\/teammux-live\/\nCOPY docker\/live\/long-echo-plan\.sh \/usr\/local\/lib\/teammux-live\/$/mu);
 });
 
 // Ruling 285-26 (1) with its additions: THE REAL CHILD PATH. step_b to run_cell to cell_unit to fresh, the real functions
