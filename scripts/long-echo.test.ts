@@ -1220,7 +1220,11 @@ test('(5) the real child on every road: step_b, run_cell, cell_unit, fresh, with
   assert.equal(own.filter((l) => / the screen: tag seen in final viewport$/u.test(l)).length, 4, own.join('\n'));
   assert.equal(own.filter((l) => /: no extra Enter: the tap holds a prompt of the line$/u.test(l)).length, 3, own.join('\n'));
   // The eligible one (no prompt, reported unconfirmed): its quiet window ran, and the sight's edge is the post's answer.
-  assert.ok(own.includes("live-check: long-echo-roads: codex 1500 one: no extra Enter: a prompt of the line first seen 0 s since the post's answer, with no key: the tap holds no prompt"), own.join('\n'));
+  // Ruling 285-35: a FIGURE THE ROW DOES NOT OWN is asserted by its FORM, never its value. Its seconds are two reads of
+  // bash's own counter in run_cell's real child, a new shell whose clock the row's stand-in sleep does not reach (a red
+  // seen once printed 1 s where 0 s was asserted). The only such figure in this row's expected lines; every other figure
+  // in them comes from the row's stand-ins or the plan.
+  assert.equal(own.filter((l) => /^live-check: long-echo-roads: codex 1500 one: no extra Enter: a prompt of the line first seen [0-9]+ s since the post's answer, with no key: the tap holds no prompt$/u.test(l)).length, 1, own.join('\n'));
   assert.match(own.at(-1) ?? '', /^live-check: long-echo-roads: PASS: planned 4, not started by the budget 0, first-attempt records 4 \(measured 4, not measured 0\)/u);
   // The check's RAW stdout and stderr through the real filter, each its own stream with one shared state as the runner
   // does: every stdout line written whole, nothing withheld, stderr empty (a shell's own error line has no prefix).
