@@ -353,7 +353,7 @@ export function end(text) {
  * ending is not a line). The forms: 'plan <N> <backend> <length> <one|many> <product|under|paste|keys> <yes|no>'; 'skip
  * <why>'; 'late <N>'; 'ledger <N> start|done|not-started'; 'ledger <N> claim <K> <measured|not-measured> <K>
  * <finished|code-R>'; 'cell <backend> <rest>' and 'not-measured <backend> <rest>' (a non-empty rest, never parsed);
- * 'enter <backend> <NN> <none|late|receipt|unmeasured>'. THEN ONE BOUND, called that: per backend, the number of
+ * 'enter <backend> <NN> <none|late|typed|unmeasured>'. THEN ONE BOUND, called that: per backend, the number of
  * first-attempt records (measured or not measured) EQUALS the number of planned cells. Each line acts alone, with no
  * order and no state: a not-measured record fails the run; a claim whose end is not 'finished' fails it by name ('cell
  * N ended with exit R', note 469); a late write fails it; a second skip of one reason fails it; a not-started line is
@@ -367,7 +367,7 @@ const FORMS = [
   /^ledger [1-9]\d* (start|done|not-started)$/u,
   /^ledger [1-9]\d* claim \d+ (measured|not-measured) \d+ (finished|code-\d+)$/u,
   /^(cell|not-measured) [a-z]+ \S.*$/u,
-  /^enter [a-z]+ \d\d (none|late|receipt|unmeasured)$/u,
+  /^enter [a-z]+ \d\d (none|late|typed|unmeasured)$/u,
 ];
 export function close(text) {
   const bad = [];

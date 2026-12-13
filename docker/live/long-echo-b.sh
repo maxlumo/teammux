@@ -221,7 +221,7 @@ JS
   # worth its cells, and returns nothing a caller acts on (the cell's agent is removed after it, as every agent).
   # THE FIRST ATTEMPT'S RECORD IS SEALED: its line is printed and its line in the cells' file written before anything is
   # pressed, and nothing here writes either again; this adds its own line and its own cells'-file line ('enter <backend>
-  # <tag> none|late|receipt|unmeasured'). ELIGIBLE, said positively: the first attempt's record is a judged cell whose
+  # <tag> none|late|typed|unmeasured'; 'typed' is the reply to the Enter's own key, never the product's receipt (#285, the ruling on run 1's record)). ELIGIBLE, said positively: the first attempt's record is a judged cell whose
   # tap holds no prompt of the line by the one predicate (a tagged fragment is a prompt of the line; an unread or refused
   # attempt is a not-measured record), the agent was idle at the pace, and the pinned pane is still the bound agent's
   # and in no mode. Else 'no extra Enter: <the reason by name>' and no key. An eligible cell: a QUIET window of T, no key;
@@ -316,8 +316,8 @@ JS
       1) word="no prompt of the line arrived within T$(others)" ;;
       *) word="the tap could not be read after the Enter" ;;
     esac
-    echo "enter $b $tag receipt" >> "$cells"
-    say "$head: extra Enter: receipt read; $quiet; $word"
+    echo "enter $b $tag typed" >> "$cells"
+    say "$head: extra Enter typed, its reply read; $quiet; $word"
   }
   # THE LEDGER AND THE TIME BUDGET (ruling 285-21): every planned cell is declared once, as data, before the first
   # spawn ('plan <N> <backend> <length> <shape> <road> <flagged>', printed as 'ledger: planned N: ...'), the skips by

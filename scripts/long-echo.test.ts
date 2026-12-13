@@ -497,6 +497,15 @@ test('(2) a tool-typed cell prints the road\'s words, the one judge\'s word with
 // own line, the keys the stand-in was asked (zero or one more Enter), and that the first attempt's record (its
 // cells'-file line and its tap's copy) is byte-equal after the diagnostic ('sealed yes'). The mutant each lane fails on
 // is named beside it.
+// Ruling 285-36 (1): 'receipt' is the PRODUCT's word (the store's receipt of the message); the extra Enter's outcome is
+// the reply to its own key, so no line of extra_enter's body says 'receipt' (a renamed outcome left in one place would
+// read as the message's receipt arriving after the Enter, the opposite of what is measured).
+test('(3) the extra Enter never says receipt: its outcome is its own key\'s reply (#285, ruling 285-36)', () => {
+  const body = fn(ends, 'extra_enter');
+  assert.ok(body.length > 0 && body.includes('extra Enter typed, its reply read') && body.includes('enter $b $tag typed'), 'its outcome line and its cells\' file word');
+  assert.doesNotMatch(body, /receipt/u);
+});
+
 test('(3) the extra Enter: eligibility said positively, the three reads right before one key, three outcomes after its RPC, the sight judged after the product\'s row; the first attempt sealed (#285)', async () => {
   const first = "live-check: long-echo: timed out after 3 s: lecodex2's 1500 paste line in the tap";
   const quiet = "live-check: long-echo: timed out after 3 s: lecodex2's 1500 paste line, no key";
@@ -508,7 +517,7 @@ test('(3) the extra Enter: eligibility said positively, the three reads right be
   {
     // The CLI submits only at the extra Enter: the receipt, Q, the read that saw it, the judge's word after the row.
     const { lines, asked, err } = await one({ echoAt: 2 });
-    assert.deepEqual(lines, [first, none, quiet, `${head}extra Enter: receipt read; ${q}; first seen 0 s since the extra Enter reply: whole`, 'sealed yes', `file cell codex the tap holds no prompt; ${tail}; ${agrees(0)}|enter codex 01 receipt|`], err);
+    assert.deepEqual(lines, [first, none, quiet, `${head}extra Enter typed, its reply read; ${q}; first seen 0 s since the extra Enter reply: whole`, 'sealed yes', `file cell codex the tap holds no prompt; ${tail}; ${agrees(0)}|enter codex 01 typed|`], err);
     assert.deepEqual(asked, ['paste_text', 'key Enter', 'key Enter'], 'one extra Enter, nothing else');
   }
   // [the CLI, the diagnostic's line, the requests the stand-in saw, the cells'-file word, the lines before it]
@@ -516,19 +525,19 @@ test('(3) the extra Enter: eligibility said positively, the three reads right be
   const no = ['paste_text', 'key Enter'];
   for (const [cli, said, ask, word, before] of [
     // Not arrived: said only because the second window's wait ran to its deadline. Mutant: the word on any non-sight.
-    [{}, `extra Enter: receipt read; ${q}; no prompt of the line arrived within T`, extra, 'receipt', [first, none, quiet, second]],
+    [{}, `extra Enter typed, its reply read; ${q}; no prompt of the line arrived within T`, extra, 'typed', [first, none, quiet, second]],
     // ANOTHER prompt in the quiet window (a person's): no prompt OF THE LINE, said so, and the key (validator's HOLD at
     // 612ce92f). Mutant: 'nothing in the tap'.
-    [{ plant: { at: 5, other: true } }, `extra Enter: receipt read; ${q}; other prompts in the tap 1; no prompt of the line arrived within T; other prompts in the tap 1`, extra, 'receipt', [first, none, quiet, second]],
+    [{ plant: { at: 5, other: true } }, `extra Enter typed, its reply read; ${q}; other prompts in the tap 1; no prompt of the line arrived within T; other prompts in the tap 1`, extra, 'typed', [first, none, quiet, second]],
     // The Enter's answer is an empty result: attempted, its outcome not measured, never a refusal.
     [{ door: { 3: 'empty' } }, `extra Enter attempted; its outcome not measured: no recognised reply to step 1 of 1; ${q}`, extra, 'unmeasured', [first, none, quiet]],
     // The product's REFUSAL of the Enter (its error envelope): one request counted, its outcome not measured.
     [{ door: { 3: false } }, `extra Enter attempted; its outcome not measured: refused 1 of 1; ${q}`, extra, 'unmeasured', [first, none, quiet]],
     // A sight after the Enter with no product row: said by name, no judge's word. Mutant: the verdict asked at once.
-    [{ echoAt: 2, noRow: true }, `extra Enter: receipt read; ${q}; first seen 0 s since the extra Enter reply: the product recorded no prompt of the line`, extra, 'receipt',
+    [{ echoAt: 2, noRow: true }, `extra Enter typed, its reply read; ${q}; first seen 0 s since the extra Enter reply: the product recorded no prompt of the line`, extra, 'typed',
       [first, none, quiet, "live-check: long-echo: timed out after 3 s: lecodex2's prompt row of the line after the sight in the enter window"]],
     // The verdict's not-measured words pass through as what they are. Mutant: one word ('the tap could not be read') for all.
-    [{ echoAt: 2, ghost: true }, `extra Enter: receipt read; ${q}; first seen 0 s since the extra Enter reply: not judged: witness: a prompt row the tap does not hold, of 2 rows and 1 tapped prompts`, extra, 'receipt', [first, none, quiet]],
+    [{ echoAt: 2, ghost: true }, `extra Enter typed, its reply read; ${q}; first seen 0 s since the extra Enter reply: not judged: witness: a prompt row the tap does not hold, of 2 rows and 1 tapped prompts`, extra, 'typed', [first, none, quiet]],
     // A reply lost AFTER the call (the Enter taken, the door closed): attempted, never 'no extra Enter'. Mutant: 'no extra Enter: <its line>'.
     [{ echoAt: 2, door: { 3: 'close' } }, `extra Enter attempted; its outcome not measured: no reply to step 1 of 1; ${q}`, extra, 'unmeasured', [first, none, quiet]],
     // The door closed before any request of the Enter's program: no key can have been pressed.
@@ -1092,6 +1101,8 @@ test('(5) a check takes ONE part of its plan: the part read once before anything
     const ps = r.lines.map((l) => { assert.match(l, /^[a-z]+ [1-9]\d* (one|many) (product|under|paste|keys) (yes|no) [1-9]\d*$/u, l); return Number(l.split(' ')[5]); });
     assert.deepEqual([...new Set(ps)], Array.from({ length: parts }, (_, i) => i + 1), `${plan}: parts 1..${parts}, in order`);
     assert.deepEqual(ps, [...ps].sort((a, b) => a - b), `${plan}: a part's cells stand together in the plan's order`);
+    // Ruling 285-36 (2): the size settled by run 1's first record: no part holds more than three cells.
+    for (const p of new Set(ps)) assert.ok(ps.filter((x) => x === p).length <= 3, `${plan}: part ${p} holds ${ps.filter((x) => x === p).length} cells`);
     const names = await stepB(`k=0; while read -r b _; do k=$((k + 1)); agent_name "$b" "$k"; echo; done < <(${plan})`);
     assert.equal(new Set(names.lines).size, cells, `${plan}: one agent name a cell`);
   }
