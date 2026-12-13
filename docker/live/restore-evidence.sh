@@ -113,7 +113,7 @@ open(out, "w").write(word.sub(lambda m: new, text))' "$@"
   judge() {
     local n=$1 b=$2 id=$3 p ppid tp q rc words="" w
     if [ "$b" = pi ]; then echo "not judged from its arguments: the process hides them"; return; fi
-    p=$(gpane "$n" "$S") || { echo "from the process: $(pane_said $?)"; return; }; ppid=$(T display-message -p -t "$p" '#{pane_pid}' 2>/dev/null); tp=$(ps -o tpgid= -p "$ppid" | tr -d ' ')
+    p=$(gpane "$n" "$S") || { echo "from the process: $(pane_said $?)"; return; }; ppid=$(T display-message -p -t "$p" '#{pane_pid}' 2>/dev/null) && [[ $ppid =~ ^[1-9][0-9]*$ ]] || { echo "from the process: its pane's pid could not be read"; return; }; tp=$(ps -o tpgid= -p "$ppid" | tr -d ' ')
     for q in $(ps -axo pid=,pgid= | awk -v g="$tp" '$2==g{print $1}'); do
       args_into "$b" process < <(head -c -1 "/proc/$q/cmdline" 2>/dev/null) || continue
       w=$(args_form "$b" "$id" "${ARGS[@]}")
@@ -205,9 +205,15 @@ ARGV
   # not identify otherwise is gpane's word (board #292).
   shell_state() {
     local p ppid r; p=$(gpane "$1" "$S") || { r=$?; if [ "$r" = 1 ]; then echo "the pane is gone"; else pane_said "$r"; fi; return; }
-    ppid=$(T display-message -p -t "$p" '#{pane_pid}' 2>/dev/null); [ -n "$ppid" ] && [ -e "/proc/$ppid" ] || { echo "the pane is gone"; return; }
+    # The pid first, its status read and held to digits (board #292 B2b: a read that printed a pid and ended non-zero
+    # said 'the shell'); a pid that was read and has no process is a pane that is gone.
+    ppid=$(T display-message -p -t "$p" '#{pane_pid}' 2>/dev/null) && [[ $ppid =~ ^[1-9][0-9]*$ ]] || { echo "its pane's pid could not be read"; return; }
+    [ -e "/proc/$ppid" ] || { echo "the pane is gone"; return; }
     # Both paths READ, non-empty and absolute, before they are compared (280-4 (2); the reviewer's note 52 (b)).
-    local exe sh; exe=$(readlink "/proc/$ppid/exe" 2>/dev/null); sh=$(readlink -f "$(T show -gv default-shell 2>/dev/null)" 2>/dev/null)
+    # Each read's own status is taken (board #292 B2b round 1: the option read printed a path and ended 73, and the
+    # shell was still named); a read that failed is the same word as one that answered nothing.
+    local exe sh dsh; exe=$(readlink "/proc/$ppid/exe" 2>/dev/null) || exe=""
+    dsh=$(T show -gv default-shell 2>/dev/null) && sh=$(readlink -f "$dsh" 2>/dev/null) || sh=""
     [[ $exe == /* ]] && [[ $sh == /* ]] || { echo "the shell could not be read"; return; }
     [ "$exe" = "$sh" ] || { echo "the pane's process is not its shell"; return; }
     # Nothing is compared that was not read (280-4 (2)): both numbers, non-empty and numeric, first.
@@ -229,7 +235,8 @@ ARGV
     T send-keys -t "$fg" 'sleep 300' Enter; T send-keys -t "$ex" 'exec sleep 300' Enter
     tmux -S "${S:?}" kill-window -t "$gone" || { say "FAIL: shell self-test: st-gone was found and could not be ended"; return 1; }
     local end=$((SECONDS + 20))
-    until [ "$(shell_state st-fg)" != "the shell" ] && [ "$(shell_state st-exec)" != "the shell" ] || [ $SECONDS -ge $end ]; do sleep 0.5; done
+    # The wait ends on the words the rows below expect, never on 'not the shell' (a pid not read is not the shell either).
+    until [ "$(shell_state st-fg)" = "another program holds the foreground" ] && [ "$(shell_state st-exec)" = "the pane's process is not its shell" ] || [ $SECONDS -ge $end ]; do sleep 0.5; done
     while IFS='|' read -r w want; do
       got=$(shell_state "$w"); [ "$got" = "$want" ] || { say "FAIL: shell self-test: $w is '$got', not '$want'"; bad=1; }
     done <<'CTL'
@@ -295,19 +302,24 @@ CTL
       sleep 0.5
     done
     say "$B $label: PATH version $($B --version 2>&1 | head -1); launch=$L pane=$p screen: $(screen "$n" 6)"
-    local env shot; env=$(envelopes "$p" "$rec" "$L"); shot=$(T capture-pane -p -J -t "$p" 2>/dev/null || true)
+    # The verdict's screen: ONE capture of the bound id on this check's socket (board #292 B2b); not read, the verdicts
+    # that read it say so (below), never decide on an empty or partial screen.
+    local env shot shot_at; env=$(envelopes "$p" "$rec" "$L"); capture_at --socket "$S" "$p" -J && shot=$SCREEN || shot=""; shot_at=$SCREEN_AT
     say "$B $label: envelopes (gateway stopped, raw):"; [ -n "$env" ] && printf '%s\n' "$env"
     say "$B $label: files written since the relaunch: $(files "$n" "$mark")"
     rm -f "$mark"
     # The verdict (ruling 220-2): what the product's release evidence rests on, per backend.
     local mine; mine=$(printf '%s\n' "$env" | grep -c "pane=$p(this)" || true)
+    if [ "$shot_at" != read ] && { [ "$B" = codex ] || [ "$B" = omp ]; }; then fail "$B $label: its verdict's screen: $shot_at"; return; fi
     case "$B:$4" in
       claude:rec) printf '%s\n' "$env" | grep -q "event=SessionStart source=resume session_id=$rec (= recorded) launch=this" && pass "claude resumed: SessionStart resume with the recorded id" || fail "claude resumed: no SessionStart resume naming $rec" ;;
       pi:rec) printf '%s\n' "$env" | grep -q "event=SessionStart source=[a-z]* session_id=$rec (= recorded) launch=this" && pass "pi resumed: SessionStart with the recorded id" || fail "pi resumed: no SessionStart naming $rec" ;;
       pi:unknown) printf '%s\n' "$env" | grep -q "event=SessionStart source=[a-z]* session_id=.* (NOT recorded) launch=this" && pass "pi on an unknown id: SessionStart with ANOTHER id (why the id is the evidence)" || fail "pi on an unknown id: no SessionStart with another id" ;;
       codex:rec) # Rulings 220-8 to 220-11: a process of the pane terminal's foreground group whose own
         # whole argv is codex with `resume <recorded id>`, the ready screen, on a TITLED thread.
-        local ppid tp fgargs; ppid=$(T display-message -p -t "$p" '#{pane_pid}'); tp=$(ps -o tpgid= -p "$ppid" | tr -d ' ')
+        local ppid tp fgargs
+        ppid=$(T display-message -p -t "$p" '#{pane_pid}' 2>/dev/null) && [[ $ppid =~ ^[1-9][0-9]*$ ]] || { fail "codex resumed: its pane's pid could not be read"; return; }
+        tp=$(ps -o tpgid= -p "$ppid" | tr -d ' ')
         fgargs=$(ps -axo pid=,pgid= | awk -v g="$tp" '$2==g{print $1}' | while read -r q; do tr '\0' ' ' < "/proc/$q/cmdline" 2>/dev/null; echo; done)
         say "codex resumed: foreground group $tp: $(printf '%s' "$fgargs" | tr '\n' '|' | cut -c1-400)"
         foot=$(printf '%s\n' "$shot" | grep -v '^\s*$' | tail -2 | head -1)
@@ -315,7 +327,11 @@ CTL
       codex:unknown) [ "$mine" = 0 ] && [[ $shot == *"No saved session found"* ]] && [[ $shot != *"Ask Codex to do anything"* ]] && pass "codex refuses an unknown id: the shell, never ready" || fail "codex did not refuse an unknown id" ;;
       # Board #280 (280-1 (3)): omp's OWN sentence naming the id passed (the shell's 'command not found' is not it), the
       # pane back at the shell (no omp in its foreground) and no envelope.
-      omp:unknown) [ "$mine" = 0 ] && [[ $shot == *"Session \"$id\" not found"* ]] && [ "$(shell_state "$n")" = "the shell" ] && pass "omp refuses an unknown id: its own 'Session not found' naming it, the shell, no envelope" || fail "omp did not refuse an unknown id with its own sentence (the pane: $(shell_state "$n"))" ;;
+      omp:unknown) local st; st=$(shell_state "$n") # ONE sample, judged and quoted; each fact failed by its own name
+        if [[ $shot != *"Session \"$id\" not found"* ]]; then fail "omp did not refuse an unknown id with its own sentence (the pane: $st)"
+        elif [ "$mine" != 0 ]; then fail "omp refused an unknown id with its own sentence, and an envelope was written for this pane ($mine)"
+        elif [ "$st" = "the shell" ]; then pass "omp refuses an unknown id: its own 'Session not found' naming it, the shell, no envelope"
+        else fail "omp refused an unknown id with its own sentence; the pane is not shown back at its shell: $st"; fi ;;
       omp:rec) local j; j=$(judge "$n" omp "$rec")
         omp_resumed "$j" "$shot" && pass "omp resumed: its foreground omp's arguments resume the recorded id, no refusal" || fail "omp resumed: $j" ;;
     esac
@@ -378,10 +394,10 @@ CTL
     wait_idle "$n" 180 || say "$B: after the restart: $(state_said idle): $(screen "$n" 5)"
     pane_read "$n" "$B" "after the restart"
     verdict_of=""; t_end=$((SECONDS + 60))
-    until verdict_of=$(judge "$n" "$B" "$rec"); [ "$B" = pi ] || [[ $verdict_of == *": resume of the recorded id" ]] || [ $SECONDS -ge $t_end ]; do sleep 2; done
+    until verdict_of=$(judge "$n" "$B" "$rec"); [ "$B" = pi ] || [ "$verdict_of" = "from the process: resume of the recorded id" ] || [ $SECONDS -ge $t_end ]; do sleep 2; done
     say "$B: the restarted CLI's arguments, $verdict_of"
     now=$(slot "$n"); [ "$now" = "$rec" ] || { fail "$B: the slot's id changed across the restart"; continue; }
-    [ "$B" = pi ] || [[ $verdict_of == *": resume of the recorded id" ]] || { fail "$B: not a resume of the recorded id ($verdict_of)"; continue; }
+    [ "$B" = pi ] || [ "$verdict_of" = "from the process: resume of the recorded id" ] || { fail "$B: not a resume of the recorded id ($verdict_of)"; continue; }
     gw_stop || say "the gateway did not stop"
     relaunch "$n" "$rec" "resume on the recorded id" rec
     relaunch "$n" "$(cat /proc/sys/kernel/random/uuid)" "resume on an id its home does not hold" unknown

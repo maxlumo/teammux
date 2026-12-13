@@ -413,6 +413,8 @@ pane_answer() {
     console.log(`${word} ${JSON.stringify(versions)}`);
 ' "$1" "$2" "$run" "${@:3}" 2>/dev/null || echo "unreadable []"
 }
+# foot_of <screen>: pi's footer line (its context gauge, '%/<n>k') of a screen already read, blanks squeezed.
+foot_of() { printf '%s\n' "$1" | grep -E '%/[0-9]+k' | tail -1 | sed 's/  */ /g'; }
 # The pane read PRINTED, never a verdict (ruling 281-5, the cap applied: in three rounds an inert input gave the read a
 # false version each time, the last a directory in the script position, read from its parent's package). One line per
 # agent, named by its backend: what pane_answer answered and the image's pin (the Dockerfile's build argument,
@@ -522,15 +524,19 @@ setTimeout(() => { console.log("TIMEOUT"); process.exit(1); }, 15000);
     || { echo "live-check: asks: FAIL (the answer did not apply and reach the pane)"; rc=1; }
   timeout 180 bash -c "until tmm log --project live --limit 40 | grep -q '] lask: received-B'; do sleep 2; done" \
     && echo "live-check: asks: pi received the answer and named option B" || { echo "live-check: asks: FAIL (pi never said received-B)"; rc=1; }
-  typed=$(screen_of lask -S -200 | grep -c 'B · beta — live-106' || true)
+  # Board #292 B2b: each count from ONE read that succeeded (its word kept); the second read feeds both its count and
+  # the alpha test. Two reads on purpose: before and after the retry.
+  screen_at lask -S -200 && typed=$(grep -c 'B · beta — live-106' <<<"$SCREEN" || true) || typed=""; typed_at=$SCREEN_AT
   r2=$(answer "$seq" A)
   echo "live-check: asks: retried answer: $r2"
   printf '%s' "$r2" | python3 -c 'import json,sys; r=json.load(sys.stdin); sys.exit(0 if not r["applied"] and r["ask"]["answer_key"]=="B" and r["refused"].startswith("already answered") else 1)' \
     || { echo "live-check: asks: FAIL (a retry was not refused with the winner)"; rc=1; }
   sleep 5
-  typed2=$(screen_of lask -S -200 | grep -c 'B · beta — live-106' || true)
-  [ "$typed" = "$typed2" ] && ! screen_of lask -S -200 | grep -q 'A · alpha — live-106' \
-    && echo "live-check: asks: the retry typed nothing (answer lines in the pane: $typed2)" || { echo "live-check: asks: FAIL (the retry typed something)"; rc=1; }
+  screen_at lask -S -200 && typed2=$(grep -c 'B · beta — live-106' <<<"$SCREEN" || true) && alpha=$(grep -c 'A · alpha — live-106' <<<"$SCREEN" || true) || { typed2=""; alpha=""; }
+  if [ "$typed_at" != read ]; then echo "live-check: asks: FAIL (the retry's effect not measured: the read before it: $typed_at)"; rc=1
+  elif [ "$SCREEN_AT" != read ]; then echo "live-check: asks: FAIL (the retry's effect not measured: the read after it: $SCREEN_AT)"; rc=1
+  elif [ "$typed" = "$typed2" ] && [ "$alpha" = 0 ]; then echo "live-check: asks: the retry typed nothing (answer lines in the pane: $typed2)"
+  else echo "live-check: asks: FAIL (the retry typed something)"; rc=1; fi
   echo "live-check: asks: tmm ask list --all:"; tmm ask list --project live --all | sed 's/^/    /'
   if [ $rc = 0 ]; then echo "live-check: asks: PASS"; fi
   exit $rc
@@ -613,8 +619,9 @@ if [ "$check" = pi ]; then
   sleep 25
   H=/work/live/.tmm/agents/lpi
   for f in auth.json models.json; do [ "$(readlink "$H/$f")" = "$A/$f" ] && ok "$f linked to the user's" || bad "$f is not a link to the user's ($(ls -la "$H/$f" 2>&1))"; done
-  foot() { screen_of lpi | grep -E '%/[0-9]+k' | tail -1 | sed 's/  */ /g'; }
-  ok "pane runs: $(p=$(gpane lpi) && tmux display-message -p -t "$p" '#{pane_current_command}')"
+  # foot: the footer line of ONE read of lpi's screen, or '(<the read's word>)' when it was not read (board #292 B2b).
+  foot() { if screen_at lpi; then foot_of "$SCREEN"; else echo "($SCREEN_AT)"; fi; }
+  ok "pane runs: $(pane_cmd lpi)"
   ok "footer: $(foot)"
   ask() { tmm send --project live "@lpi $1" >/dev/null; timeout 180 bash -c "until tmm log --project live --limit 40 | grep -q '] lpi: $2'; do sleep 2; done"; }
   ask "reply with the single word ready" ready && ok "turn 1 answered ready (Stop recorded through the telemetry)" || bad "no answer to turn 1"
@@ -623,8 +630,9 @@ if [ "$check" = pi ]; then
   # /model first: switching the model resets the level (measured), so /thinking follows it.
   tmm send --project live "@lpi /model ust/claude-sonnet-5-5" >/dev/null; sleep 6
   tmm send --project live "@lpi /thinking high" >/dev/null; sleep 4
-  ok "footer after /model ust/claude-sonnet-5-5, /thinking high: $(foot)"
-  case "$(foot)" in *"claude-sonnet-5-5 • high"*) ;; *) bad "the footer does not show the switched model and level" ;; esac
+  # The line quoted and the line judged are ONE read; a screen not read is said, never a footer without the model.
+  if screen_at lpi; then f=$(foot_of "$SCREEN") || f=""; ok "footer after /model ust/claude-sonnet-5-5, /thinking high: $f"; case "$f" in *"claude-sonnet-5-5 • high"*) ;; *) bad "the footer does not show the switched model and level" ;; esac
+  else bad "the footer after /model and /thinking: $SCREEN_AT"; fi
   ask "reply with the single word second" second && ok "turn 2 answered second" || bad "no answer to turn 2"
   tmm agent restart lpi --project live >/dev/null
   sleep 25
@@ -673,7 +681,7 @@ if [ "$check" = pi-start ]; then
     tmm registry save --name "$w" --backend pi --model ust/claude-haiku-5-5 --effort low --system "Live check agent. Answer in one short line." >/dev/null
     tmm spawn "$w" --project live >/dev/null & sp=$!
     said=screen_word until_ok 30 "$w's pane" has_pane "$w" || true
-    screen=$(screen_of "$w" 2>/dev/null | grep -c '%/[0-9]*k' || true)
+    screen_at "$w" && screen=$(grep -c '%/[0-9]*k' <<<"$SCREEN" || true) || screen=$SCREEN_AT
     tmm send --project live "@$w reply with the single word start$i" >/dev/null
     wait "$sp"
     ok "$w: sent at launch (footer painted then: $screen), $(pending "$w") row pending"
@@ -687,7 +695,7 @@ if [ "$check" = pi-start ]; then
       echo "live-check: pi-start: --- $w's screen:"; screen_of "$w" -S -60 | grep -v '^\s*$' | tail -25 | sed 's/^/    |/' || true
       tmm log --project live --limit 40 | grep -E "$w|ready" | sed 's/^/    log|/'
     fi
-    if screen_of "$w" -S -200 | grep -q 'Startup is still in progress'; then bad "$w: pi refused an Enter during startup"; fi
+    if screen_at "$w" -S -200; then if grep -q 'Startup is still in progress' <<<"$SCREEN"; then bad "$w: pi refused an Enter during startup"; fi; else bad "$w: the startup refusal not checked: $SCREEN_AT"; fi
     tmm log --project live --limit 80 | grep -q "\[tmm\] unconfirmed $w" && bad "$w: unconfirmed" || true
     [ $i = 10 ] || tmm agent remove "$w" --project live >/dev/null   # the project's cap is 8 agents (spawn::SPAWN_CAP)
   done
@@ -705,7 +713,9 @@ if [ "$check" = pi-start ]; then
   until_ok 200 "$w's line confirmed after the restart" settled "$w" || true
   until_ok 180 "$w's answer after the restart" answered "$w" "restarted" && ok "$w: answered restarted" || true
   pane_note "$w" pi "after the restart's answer"
-  lines=$(screen_of "$w" -S - | wc -l) || lines=""; ok "$w: pane history after the restart: $lines lines; [Extensions] on it: $(screen_of "$w" -S - | grep -c '^\[Extensions\]' || true)"
+  # ONE read for both counts (board #292 B2b): the slot holds the capture as a substitution leaves it, so the lines
+  # counted are those through its last non-empty one; an empty slot counts 0.
+  if screen_at "$w" -S -; then n=0; [ -z "$SCREEN" ] || n=$(grep -c '' <<<"$SCREEN"); x=$(grep -c '^\[Extensions\]' <<<"$SCREEN" || true); ok "$w: pane history after the restart: $n lines through its last non-empty one; [Extensions] lines on it: $x"; else ok "$w: pane history after the restart: $SCREEN_AT"; fi
   after=$(users "$w")
   n=$(printf '%s\n' "$after" | grep -c "single word restarted\"$" || true)
   [ "$n" = 1 ] && [ "$(printf '%s\n' "$after" | grep -c . || true)" = $((before + 1)) ] && ok "$w: the line arrived once, as its own message" || bad "$w: after the restart: $after"
@@ -732,7 +742,6 @@ if [ "$check" = pi-paste ]; then
   state() { agent_state lpi || echo "(its state could not be read)"; }
   is() { state_is lpi "$1"; }
   # footer_has <text>: ONE read of the screen (screen_at), its footer line holding <text>; the wait quotes that read.
-  foot_of() { printf '%s\n' "$1" | grep -E '%/[0-9]+k' | tail -1 | sed 's/  */ /g'; }
   footer_has() { screen_at lpi && [[ $(foot_of "$SCREEN") == *"$1"* ]]; }
   # The user messages pi recorded, one JSON string per line, from its own session files.
   users() { { cat "$H"/sessions/*/*.jsonl 2>/dev/null || true; } | node -e 'let t="";process.stdin.setEncoding("utf8").on("data",d=>t+=d).on("end",()=>{for(const l of t.split("\n")){if(!l.trim())continue;let e;try{e=JSON.parse(l)}catch{continue}const m=e.message;if(e.type!=="message"||!m||m.role!=="user")continue;const c=typeof m.content==="string"?m.content:(m.content||[]).filter(x=>x.type==="text").map(x=>x.text).join("");console.log(JSON.stringify(c))}})'; }
@@ -1039,7 +1048,8 @@ own_tmux() {
   if [ "$S" != /work/tmm-220/sock ] || [ ! -S "$S" ] || ! T has-session 2>/dev/null; then
     echo "live-check: $check: refused: no tmux server of its own on '${S:-<empty>}'" >&2; exit 2
   fi
-  echo "live-check: $check: the checks' own tmux server: $S ($(T display-message -p '#{pid}'))"
+  local pid; pid=$(T display-message -p '#{pid}' 2>/dev/null) && [[ $pid =~ ^[1-9][0-9]*$ ]] || pid="its pid could not be read"
+  echo "live-check: $check: the checks' own tmux server: $S ($pid)"
 }
 
 if [ "$check" = restore-evidence ]; then
@@ -1124,29 +1134,44 @@ if [ "$check" = omp-tools ]; then
   rc=0
   # omp's /tools is a scrolling table (│ │ name │ description); every page is read, then closed. lomp's pane is
   # found by the ONE lookup (gpane, board #292) before anything is typed, once per list (a restart makes a new pane).
+  # tools() prints the list and answers 0 only when /tools was sent, EVERY page was read and every key was sent (board
+  # #292 B2b): a page not read, or a PageDown not sent (25 captures of one page would look whole), makes the list unread:
+  # it then prints ONLY the first reason and answers non-zero, after the close is still tried. Pages are joined with a
+  # line end, so a page's first row is not glued to the last row of the page before it.
   tools() {
-    local pn; pn=$(gpane lomp) || { echo "live-check: omp-tools: FAIL (/tools: $(pane_said $?))" >&2; return 1; }
-    tmm send --project live "@lomp /tools" >/dev/null; sleep 6
-    for _ in $(seq 1 25); do tmux capture-pane -p -t "$pn" || true; tmux send-keys -t "$pn" PageDown; sleep 0.4; done \
-      | sed -n 's/^[[:space:]]*│ │ \([a-z_][a-z0-9_]*\)[[:space:]]*│.*/\1/p' | sort -u
-    tmux send-keys -t "$pn" Escape
+    local pn k why="" pages=""; pn=$(gpane lomp) || { pane_said $?; return 1; }
+    tmm send --project live "@lomp /tools" >/dev/null || { echo "its /tools could not be sent"; return 6; }
+    sleep 6
+    for k in $(seq 1 25); do
+      capture_at "$pn" || { why="page $k: $SCREEN_AT"; break; }
+      pages+=$SCREEN$'\n'
+      tmux send-keys -t "$pn" PageDown || { why="page $k: its PageDown could not be sent"; break; }
+      sleep 0.4
+    done
+    tmux send-keys -t "$pn" Escape || why=${why:-"its Escape could not be sent"}
+    [ -z "$why" ] || { echo "$why"; return 6; }
+    printf '%s' "$pages" | sed -n 's/^[[:space:]]*│ │ \([a-z_][a-z0-9_]*\)[[:space:]]*│.*/\1/p' | sort -u
   }
   has() { printf '%s\n' "$1" | grep -qx "$2"; }
   tmm registry save --name lomp --backend omp --system "Live check agent." >/dev/null
   tmm spawn lomp --project live >/dev/null
   sleep 25
   echo "live-check: omp-tools: config.yml (default): $(tr '\n' ' ' < /work/live/.tmm/agents/lomp/config.yml)"
-  off=$(tools) || { r=$?; rc=1; echo "live-check: omp-tools: FAIL (/tools with the switch off ended $r)"; }; echo "live-check: omp-tools: /tools with the switch off: $(printf '%s ' $off)"
+  if off=$(tools); then
+    echo "live-check: omp-tools: /tools with the switch off: $(printf '%s ' $off)"
+    for t in ask goal; do if has "$off" "$t"; then echo "live-check: omp-tools: FAIL ($t active with the switch off)"; rc=1; fi; done
+    if ! has "$off" read; then echo "live-check: omp-tools: FAIL (no tool list read)"; rc=1; echo "    panes: $(tmux list-panes -a -F '#{pane_id} #{window_name} #{pane_current_command}' | tr '\n' ';')"; tmm log --project live --limit 6 | sed 's/^/    /'; fi
+  else rc=1; echo "live-check: omp-tools: FAIL (/tools with the switch off: the list was not read: $off)"; fi
   pane_note lomp omp "after its tool list"
-  for t in ask goal; do if has "$off" "$t"; then echo "live-check: omp-tools: FAIL ($t active with the switch off)"; rc=1; fi; done
-  if ! has "$off" read; then echo "live-check: omp-tools: FAIL (no tool list read)"; rc=1; echo "    panes: $(tmux list-panes -a -F '#{pane_id} #{window_name} #{pane_current_command}' | tr '\n' ';')"; tmm log --project live --limit 6 | sed 's/^/    /'; fi
   tmm registry save --name lomp --backend omp --system "Live check agent." --omp-tools on >/dev/null
   tmm agent restart lomp --project live >/dev/null
   sleep 25
   echo "live-check: omp-tools: config.yml (on): $(tr '\n' ' ' < /work/live/.tmm/agents/lomp/config.yml 2>/dev/null || echo absent)"
-  on=$(tools) || { r=$?; rc=1; echo "live-check: omp-tools: FAIL (/tools with the switch on ended $r)"; }; echo "live-check: omp-tools: /tools with the switch on: $(printf '%s ' $on)"
+  if on=$(tools); then
+    echo "live-check: omp-tools: /tools with the switch on: $(printf '%s ' $on)"
+    if ! has "$on" ask; then echo "live-check: omp-tools: FAIL (ask not active with the switch on)"; rc=1; fi
+  else rc=1; echo "live-check: omp-tools: FAIL (/tools with the switch on: the list was not read: $on)"; fi
   pane_note lomp omp "after the restart's tool list"
-  if ! has "$on" ask; then echo "live-check: omp-tools: FAIL (ask not active with the switch on)"; rc=1; fi
   if [ $rc = 0 ]; then echo "live-check: omp-tools: PASS"; fi
   exit $rc
 fi
@@ -1211,7 +1236,6 @@ if [ "$check" = codex-provider ]; then
     tmm send --project live "@lcodex reply with the single word $1" >/dev/null
     timeout 180 bash -c "until tmm log --project live --limit 30 | grep -q '] lcodex: $1'; do sleep 2; done"
   }
-  pane_cmd() { local p; p=$(gpane lcodex) || return 1; tmux display-message -p -t "$p" '#{pane_current_command}'; }
   tmm registry save --name lcodex --backend codex --system "Live check agent. Answer in one short line." >/dev/null
   tmm spawn lcodex --project live >/dev/null
   sleep 20
@@ -1235,10 +1259,12 @@ if [ "$check" = codex-provider ]; then
   line=$(tmm log --project live --limit 40 | grep '\[tmm\] restarted lcodex' | tail -1)
   echo "live-check: codex-provider: cross-provider restart line: $line"
   case "$line" in *"fresh conversation: its chat was started on $provider and codex is now on ${provider}2"*) ;; *) echo "live-check: codex-provider: FAIL (the room did not say why)"; rc=1 ;; esac
-  echo "live-check: codex-provider: pane runs: $(pane_cmd)"
-  case "$(pane_cmd)" in bash|zsh|sh|dash) echo "live-check: codex-provider: FAIL (a shell, not codex)"; rc=1 ;; esac
+  # The command printed is the command judged: ONE read, decided on through its status (board #292 B2b).
+  if c=$(pane_cmd lcodex); then echo "live-check: codex-provider: pane runs: $c"; case "$c" in bash|zsh|sh|dash) echo "live-check: codex-provider: FAIL (a shell, not codex)"; rc=1 ;; esac
+  else echo "live-check: codex-provider: FAIL (its command: $c)"; rc=1; fi
   if ask beta; then echo "live-check: codex-provider: after the switch it answered beta"; else echo "live-check: codex-provider: FAIL (no answer after the switch)"; rc=1; fi
-  if screen_of lcodex -S -200 | grep -q 'thread/resume failed'; then echo "live-check: codex-provider: FAIL (codex printed thread/resume failed)"; rc=1; fi
+  if screen_at lcodex -S -200; then if grep -q 'thread/resume failed' <<<"$SCREEN"; then echo "live-check: codex-provider: FAIL (codex printed thread/resume failed)"; rc=1; fi
+  else echo "live-check: codex-provider: FAIL (thread/resume failed not checked: $SCREEN_AT)"; rc=1; fi
   # Review R2, MEASURED and reported, never pass/fail: does a trusted project config's
   # model_provider outrank the home's? The chat now runs on ${provider}2. The project names
   # ${provider}; our rule then predicts nothing (unknown), so the restart resumes as before.
@@ -1249,12 +1275,13 @@ if [ "$check" = codex-provider ]; then
   tmm agent restart lcodex --project live >/dev/null
   sleep 25
   echo "live-check: codex-provider: project-layer restart line: $(tmm log --project live --limit 40 | grep '\[tmm\] restarted lcodex' | tail -1)"
-  # ONE capture feeds the verdict and the text it quotes (ruling 292-5 (4)).
-  shown=$(screen_of lcodex -S -200) || shown=""
-  if grep -q 'thread/resume failed' <<<"$shown"; then
-    echo "live-check: codex-provider: MEASURED project layer: honoured (codex refused the resume: $(grep -m1 'thread/resume failed' <<<"$shown"))"
+  # ONE capture feeds the verdict and the text it quotes (ruling 292-5 (4)); three outcomes (ruling 292-6 (4)).
+  if ! screen_at lcodex -S -200; then
+    echo "live-check: codex-provider: MEASURED project layer: not measured: $SCREEN_AT"
+  elif grep -q 'thread/resume failed' <<<"$SCREEN"; then
+    echo "live-check: codex-provider: MEASURED project layer: honoured (codex refused the resume: $(grep -m1 'thread/resume failed' <<<"$SCREEN"))"
   else
-    echo "live-check: codex-provider: MEASURED project layer: not honoured for the provider (resumed; pane runs $(pane_cmd))"
+    echo "live-check: codex-provider: MEASURED project layer: not honoured for the provider (resumed; pane runs $(pane_cmd lcodex))"
   fi
   # Round 3 (orchestrator, #74 note 27): the home goes back to ${provider}, so home and project
   # AGREE on ${provider} while the chat runs on ${provider}2. Whichever layer wins, codex would
@@ -1265,7 +1292,8 @@ if [ "$check" = codex-provider ]; then
   line=$(tmm log --project live --limit 40 | grep '\[tmm\] restarted lcodex' | tail -1)
   echo "live-check: codex-provider: agreeing project and home restart line: $line"
   case "$line" in *"fresh conversation: its chat was started on ${provider}2 and codex is now on ${provider}"*) ;; *) echo "live-check: codex-provider: FAIL (agreeing layers: no fresh start with its reason)"; rc=1 ;; esac
-  case "$(pane_cmd)" in bash|zsh|sh|dash) echo "live-check: codex-provider: FAIL (agreeing layers: a shell, not codex)"; rc=1 ;; esac
+  if c=$(pane_cmd lcodex); then case "$c" in bash|zsh|sh|dash) echo "live-check: codex-provider: FAIL (agreeing layers: a shell, not codex)"; rc=1 ;; esac
+  else echo "live-check: codex-provider: FAIL (agreeing layers: its command: $c)"; rc=1; fi
   if ask gamma; then echo "live-check: codex-provider: agreeing layers: it answered gamma"; else echo "live-check: codex-provider: FAIL (agreeing layers: no answer)"; rc=1; fi
   tmm agent list --project live
   exit $rc
@@ -1498,7 +1526,8 @@ if [ "$check" = codex-start ]; then
   placeholder() { screen_at "$1" && [[ $SCREEN == *"Ask Codex to do anything"* ]] && [[ $SCREEN != *"Context "* ]]; }
   # Every distinct frame, stamped in ms since the spawn, until the file /tmp/stop-$1 exists.
   record() { local w=$1 t0=$2 last="" f; until [ -f "/tmp/stop-$w" ]; do
-      f=$(screen_of "$w" 2>/dev/null | grep -v '^\s*$') && [ "$f" != "$last" ] && { echo "=== +$(( $(date +%s%3N) - t0 )) ms"; echo "$f"; last=$f; }
+      if screen_at "$w"; then f=$(printf '%s\n' "$SCREEN" | grep -v '^\s*$' || true); else f="($SCREEN_AT)"; fi
+      [ "$f" != "$last" ] && { echo "=== +$(( $(date +%s%3N) - t0 )) ms"; echo "$f"; last=$f; }
       sleep 0.05; done > "/tmp/frames-$w"; }
   for i in $(seq 1 "$rounds"); do
     w=cs$i; mode=queue; [ $((i % 4)) = 0 ] && mode=steer
@@ -1565,7 +1594,9 @@ if [ "$check" = codex-picker ]; then
   sleep 20
   # lcodex's pane by the ONE lookup (gpane, board #292), before the first key; no key is typed without it.
   pane=$(gpane lcodex) || { echo "live-check: codex-picker: FAIL (lcodex: $(pane_said $?))"; exit 1; }
-  shot() { echo "live-check: codex-picker: --- screen: $1"; tmux capture-pane -p -t "$pane" | sed 's/^/    |/'; }
+  # shot: ONE capture into the slot (capture_at), printed; the line after it decides from that slot and its word, so
+  # the screen shown and the verdict are one read (board #292 B2b).
+  shot() { echo "live-check: codex-picker: --- screen: $1"; if capture_at "$pane"; then printf '%s\n' "$SCREEN" | sed 's/^/    |/'; else echo "    |($SCREEN_AT)"; fi; }
   shot "idle composer"
   # The menus a person can open: the slash list, then each menu's bottom furniture (round 1:
   # validator's /experimental footer starts `space toggle`). Escape twice closes any of them.
@@ -1580,11 +1611,13 @@ if [ "$check" = codex-picker ]; then
   timeout 180 bash -c "until tmm log --project live --limit 20 | grep -q '] lcodex: ready'; do sleep 2; done" || { echo "live-check: codex-picker: FAIL (no first answer)"; exit 1; }
   sleep 2
   tmux send-keys -t "$pane" -l /new; sleep 1; tmux send-keys -t "$pane" Enter; sleep 3; shot "/new during a conversation"
-  tmux capture-pane -p -t "$pane" | grep -q 'enter select' || { echo "live-check: codex-picker: FAIL (no /new picker to test against)"; exit 1; }
+  [ "$SCREEN_AT" = read ] || { echo "live-check: codex-picker: FAIL (the /new picker: $SCREEN_AT)"; exit 1; }
+  grep -q 'enter select' <<<"$SCREEN" || { echo "live-check: codex-picker: FAIL (no /new picker to test against)"; exit 1; }
   # The incident: the stamp's `2026` answered the picker (option 2, a new worktree).
   tmm send --project live "@lcodex reply with the single word picked" >/dev/null; sleep 6
   shot "a delivery sent while the /new picker is open"
-  if tmux capture-pane -p -t "$pane" | grep -q 'enter select'; then echo "live-check: codex-picker: the picker is still open, nothing typed into it"; else echo "live-check: codex-picker: FAIL (the picker was answered)"; rc=1; fi
+  if [ "$SCREEN_AT" != read ]; then echo "live-check: codex-picker: FAIL (the picker's state: $SCREEN_AT)"; rc=1
+  elif grep -q 'enter select' <<<"$SCREEN"; then echo "live-check: codex-picker: the picker is still open, nothing typed into it"; else echo "live-check: codex-picker: FAIL (the picker was answered)"; rc=1; fi
   if ls -d /work/live/.tmm/agents/lcodex/codex/worktrees/* >/dev/null 2>&1; then echo "live-check: codex-picker: FAIL (a new worktree was created)"; rc=1; fi
   if tmm log --project live --limit 10 | grep -q '] lcodex: picked'; then echo "live-check: codex-picker: FAIL (answered under the picker)"; rc=1; fi
   # A person closes it (Escape: back, keeping the current chat); the capture tick types the line.
@@ -1596,10 +1629,12 @@ if [ "$check" = codex-picker ]; then
   # Round 1 (validator's note 10): a menu whose footer leads with `space`, not `enter`.
   sleep 3
   tmux send-keys -t "$pane" -l /experimental; sleep 1; tmux send-keys -t "$pane" Enter; sleep 3; shot "/experimental opened"
-  tmux capture-pane -p -t "$pane" | grep -q 'esc save/close' || { echo "live-check: codex-picker: FAIL (no /experimental menu to test against)"; exit 1; }
+  [ "$SCREEN_AT" = read ] || { echo "live-check: codex-picker: FAIL (the /experimental menu: $SCREEN_AT)"; exit 1; }
+  grep -q 'esc save/close' <<<"$SCREEN" || { echo "live-check: codex-picker: FAIL (no /experimental menu to test against)"; exit 1; }
   tmm send --project live "@lcodex reply with the single word toggled" >/dev/null; sleep 6
   shot "a delivery sent while /experimental is open"
-  if tmux capture-pane -p -t "$pane" | grep -q 'esc save/close'; then echo "live-check: codex-picker: /experimental is still open, nothing typed into it"; else echo "live-check: codex-picker: FAIL (the /experimental menu was answered)"; rc=1; fi
+  if [ "$SCREEN_AT" != read ]; then echo "live-check: codex-picker: FAIL (the /experimental menu's state: $SCREEN_AT)"; rc=1
+  elif grep -q 'esc save/close' <<<"$SCREEN"; then echo "live-check: codex-picker: /experimental is still open, nothing typed into it"; else echo "live-check: codex-picker: FAIL (the /experimental menu was answered)"; rc=1; fi
   if tmm log --project live --limit 10 | grep -q '] lcodex: toggled'; then echo "live-check: codex-picker: FAIL (answered under /experimental)"; rc=1; fi
   tmux send-keys -t "$pane" Escape
   if timeout 120 bash -c "until tmm log --project live --limit 10 | grep -q '] lcodex: toggled'; do sleep 2; done"; then echo "live-check: codex-picker: after Escape on /experimental the held line was typed and answered"; else echo "live-check: codex-picker: FAIL (no answer after /experimental closed)"; rc=1; fi

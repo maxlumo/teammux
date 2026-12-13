@@ -23,7 +23,7 @@ const TABLE: &[(&str, &str, usize, &str)] = &[
     ("scripts/restore-acceptance.sh", "verb", 2, "private: both are tmux -S \"$SOCK\" on the rig's own socket"),
     ("scripts/test-rust.mjs", "verb", 2, "1 private (spawn tmux -S <its socket> kill-server), 1 a comment"),
     ("scripts/test-rust.test.ts", "verb", 1, "data: the recorded argv its row asserts"),
-    ("scripts/live-targets.test.ts", "verb", 10, "data: the #292 inventory row's parser plants (text it parses) and its stand-in's verb names; this file starts no tmux"),
+    ("scripts/live-targets.test.ts", "verb", 12, "data: the #292 inventory row's parser plants (text it parses), its stand-in's verb names and B2b's named set of acting verbs; this file starts no tmux"),
     ("src-tauri/src/agent_notifications.rs", "verb", 4, "1 private (run_tmux_on(Some(socket2))), 2 global #231 (a test rig's run_tmux kill-session teardown, a test's run_tmux kill-window), 1 a comment"),
     ("src-tauri/src/backends/dsh/dsh_tests.rs", "verb", 7, "global #231: run_tmux kill-session teardowns"),
     ("src-tauri/src/backends/readiness.rs", "launch", 1, "product: the baseline probe of the running server"),

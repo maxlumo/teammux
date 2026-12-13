@@ -18,7 +18,7 @@ const fn = (text: string, name: string) => {
   assert.ok(one?.trimEnd().endsWith('}'), name);
   return one;
 };
-const NAMES = ['agent_state', 'state_is', 'idle', 'state_wait', 'state_said', 'gpane', 'pane_said', 'screen_of', 'screen_said', 'capture_at', 'screen_at', 'wait_said', 'screen_word', 'settled_screen', 'agent_ready', 'screen_class', 'ready_said'];
+const NAMES = ['agent_state', 'state_is', 'idle', 'state_wait', 'state_said', 'gpane', 'pane_said', 'screen_of', 'screen_said', 'capture_at', 'screen_at', 'wait_said', 'screen_word', 'settled_screen', 'agent_ready', 'screen_class', 'pane_cmd', 'ready_said'];
 const defsOf = (text: string) => NAMES.map((n) => fn(text, n)).join('\n');
 
 /** An agent list answer: `panes` (null: the field missing) and the agents. */
@@ -320,7 +320,7 @@ test('#291: no tmux call takes a target from gpane inside an argument', () => {
       binds += (l.match(/\bp=\$\(gpane "\$[0-9a-z]+"\)/gu) ?? []).length;
     });
   }
-  assert.equal(binds, 6, 'the six bind the id first: settled_screen, screen_class (ctx-echo\'s and long-echo\'s control-line word), slash_answered, the /cost screen, screen_of and pane_note\'s pid (#292)');
+  assert.equal(binds, 7, 'the seven bind the id first: settled_screen, screen_class (ctx-echo\'s and long-echo\'s control-line word), slash_answered, the /cost screen, screen_of, pane_note\'s pid (#292) and pane_cmd (#292 B2b)');
 });
 
 // Note 76 (validator-2, measured at 1dfef165): slash_answered reads its capture's own status before its bytes.

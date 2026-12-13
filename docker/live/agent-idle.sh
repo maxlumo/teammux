@@ -71,6 +71,10 @@
   # screen_class <agent>: the caller's pane_class word for the agent's own screen, read through the one checked pane
   # id and a capture that succeeded; else gpane's word (pane_said) or 'its screen could not be read' (ruling 291-5).
   screen_class() { local p s; p=$(gpane "$1") || { pane_said $?; return 0; }; s=$(tmux capture-pane -p -t "$p" 2>/dev/null) || { screen_said 6; return 0; }; printf '%s\n' "$s" | pane_class; }
+  # pane_cmd <name>: the command the window's ONE pane runs (gpane, the default server), printed with 0 only when its
+  # read ended with success and said something; else the read's word (gpane's, or 'its command could not be read')
+  # and non-zero. A caller decides on the command only through this status (board #292 B2b), never on its text alone.
+  pane_cmd() { local p r c; p=$(gpane "$1") || { r=$?; pane_said "$r"; return "$r"; }; c=$(tmux display-message -p -t "$p" '#{pane_current_command}' 2>/dev/null) && [ -n "$c" ] || { echo "its command could not be read"; return 6; }; printf '%s' "$c"; }
   # ready_said: what the last poll of agent_ready looked at last (READY_AT: state, mark, screen, pane1 to pane4 when
   # its pane was not identified (gpane's code, said by pane_said), or noscreen when a capture of the screen failed: a screen not read is not an unsettled one).
   ready_said() { case ${READY_AT:-state} in mark) echo "idle, its start mark still present" ;; screen) echo "idle, its screen not settled" ;; noscreen) echo "idle, $(screen_said 6)" ;; pane[1-5]) echo "idle, $(screen_said "${READY_AT#pane}")" ;; *) state_said idle ;; esac; }

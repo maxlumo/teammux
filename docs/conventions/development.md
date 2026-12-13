@@ -1329,9 +1329,54 @@ pnpm run test:live:docker codex-picker     # board #66: a delivery waits while c
   also classes HOW each capture, display-message and reader call takes its
   status (lexical: condition, assigned and read, a function's last command,
   heading a pipeline, inside an argument's substitution, `|| true`, bare).
-  OPEN until #292's B2b: the verdict and attribute reads, the predicates
-  that pass on an absence, the one-capture sites and the display reads on
-  the slot, `screen_of` removed, and every unread class at 0.
+  THE READS THAT DECIDE (#292 B2b, ruling 292-9): a pid or command read
+  takes its value first, reads its status and holds the value to digits
+  (a pid) before it is used, dropping whatever a failed read printed
+  (restore-evidence's judge, shell_state and codex verdict; own_tmux's
+  server pid); a pane's command is read by ONE `pane_cmd <name>`
+  (agent-idle.sh: the command and 0, else the read's word and non-zero), and
+  a caller decides on it only through that status. A predicate that passes
+  on an ABSENCE passes only on a screen that was READ: an unread one is said
+  by name and does not pass (pi-start's startup refusal, codex-provider's
+  resume failure), never a false cause (codex-picker never says `answered`
+  of a screen it did not read); codex-provider's MEASURED line says
+  honoured, not honoured or `not measured: <word>`. omp-tools' list is whole
+  only when `/tools` was sent, every page was read and every key sent:
+  otherwise `tools()` prints only its first reason and no verdict on the
+  list is made. Each fact is said of its own read: restore-evidence's
+  omp:unknown names the one that failed (the refusal not seen, an
+  envelope, or the shell state not read) and never denies the other. A screen
+  shown and the verdict beside it are ONE capture (codex-picker's `shot`
+  fills the slot the next line decides from; asks' second read feeds its
+  count and the alpha test; pi's footer is quoted and judged from one read;
+  pi-start's history counts, an empty slot counted 0, say they count the
+  lines through the last non-empty one). THE WRAPPER INVENTORY
+  (`scripts/live-targets.test.ts`) is a LEXICAL RATCHET over the scripts as
+  they are written today (rulings 292-10, 292-11): it lists the functions
+  defined in the one form it reads (`name() {` where a command starts) whose
+  body holds a tmux read (capture-pane, display-message and its alias
+  display, list-panes, list-windows, show, has-session; any other verb after
+  tmux is a named act or fails its row) or calls such a function, to a fixed
+  point (the row asserts how many), and classes each call where it stands:
+  status-tested (heading no pipeline, no always-true alternative), compared
+  whole with a non-empty quoted sentence, printed (alone or through the
+  display stages sed, tr, cut, tail, head, sort and a grep that is not
+  quiet), or assigned / compared with a variable, listed with one word each
+  WRITTEN BY HAND; any other form of the calls it reads is `other`, at 0. It
+  turns red when a listed site changes or a plain regression of the planted
+  kinds appears. It is NOT a proof: a definition in the keyword form fails by
+  name, but one continued over a line end is not seen; an outer command
+  deciding on a text it classed as printed is not seen; whether an
+  alternative after a failed call can itself fail is not judged; which side
+  of an equality with a sentence passes is not seen (an equality whose
+  failing side is the pass passes on an unread word), so the compared-whole
+  sites are in the hand column too (today the two of restore-evidence's
+  self-test wait, where equality is what it waits for); a call built at run
+  time, a wrapper passed through a variable and how an assigned output is
+  consumed after its assignment (the hand column) are not seen. What holds
+  each site is its own row on the line as it stands. OPEN until
+  #292's B2c: the display reads on the one display reader, `screen_of`
+  removed, and every unread class at 0.
   NAMED LIMIT (ruling 291-7, closed by #292): write-guard's `/cost` wait
   (`slash_answered`) answers no when the pane was not found or its capture
   failed, but its FAIL line says only `timed out after 60 s: claude's /cost
