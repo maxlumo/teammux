@@ -6,9 +6,6 @@
   # reader's output only when it succeeded and printed a count. The readers: the point before a send, the message's
   # outcome (outcome_of), idle's agent list, the tap's count, and the verdict's facts (caught in the comparator).
   num() { local v; v=$("$@") || return 2; case $v in ''|*[!0-9]*) return 2 ;; esac; NUM=$v; }
-  gpane() { tmux list-panes -a -F '#{pane_id} #{window_name}' | awk -v w="$1" '$2==w{print $1; exit}'; }
-  settled_screen() { local a b; a=$(tmux capture-pane -p -t "$(gpane "$1")" 2>/dev/null); sleep 1; b=$(tmux capture-pane -p -t "$(gpane "$1")" 2>/dev/null); [ -n "$a" ] && [ "$a" = "$b" ]; }
-  ready() { idle "$1" || return $?; [ ! -e "/work/live/.tmm/agents/$1/starting" ] && settled_screen "$1"; }
   # await <seconds> <what> <store|room|tap> <poll...> (ruling 285-4 (2)): 0 when a poll found the fact; at the deadline the
   # status of the LAST poll: 1 it read and found nothing, 2 its read failed. A failed poll that a later poll replaced is
   # neither an outcome nor a reason: it is counted in again_store, again_room or again_tap, which the cell's line says.

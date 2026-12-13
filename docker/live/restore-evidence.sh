@@ -4,8 +4,7 @@
   say() { echo "live-check: restore-evidence: $*"; }
   inbox="$cfg/agent-notifications/inbox"
   pane() { T list-panes -a -F '#{pane_id} #{window_name}' | awk -v w="$1" '$2==w{print $1; exit}'; }
-  idle() { tmm agent list --project live | grep -q "$1 \[[a-z]*\] idle"; }
-  wait_idle() { local end=$((SECONDS + ${2:-180})); until idle "$1" || [ $SECONDS -ge $end ]; do sleep 2; done; idle "$1"; }
+  wait_idle() { state_wait "$1" idle "${2:-180}" 2; }
   answered() { local end=$((SECONDS + 240)); until tmm log --project live --limit 60 | grep -q "] $1: $2" || [ $SECONDS -ge $end ]; do sleep 2; done; tmm log --project live --limit 60 | grep -q "] $1: $2"; }
   slot() { node --no-warnings -e 'const {DatabaseSync}=require("node:sqlite");const d=new DatabaseSync(process.argv[1],{readOnly:true});console.log(d.prepare("SELECT agent_session_id AS id FROM slots WHERE window_name=?").get(process.argv[2])?.id ?? "")' "$cfg/state.db" "$1"; }
   # Board #280 (ruling 280-1 (1)): the slot's id is read on FACTS, never after a fixed pause. Before a restart: the slot
@@ -246,7 +245,6 @@ CTL
   gw_stop() { pkill -x server || true; for _ in $(seq 1 50); do pgrep -x server >/dev/null || break; sleep 0.2; done; ! pgrep -x server >/dev/null; }
   gw_start() { server >>"$HOME/server.log" 2>&1 & for _ in $(seq 1 100); do tmm project list >/dev/null 2>&1 && return 0; sleep 0.2; done; return 1; }
   screen() { T capture-pane -p -t "$(pane "$1")" 2>/dev/null | grep -v '^\s*$' | tail -"${2:-4}" | tr '\n' '|'; }
-  settled_screen() { local a b; a=$(T capture-pane -p -t "$(pane "$1")" 2>/dev/null); sleep 2; b=$(T capture-pane -p -t "$(pane "$1")" 2>/dev/null); [ -n "$a" ] && [ "$a" = "$b" ]; }
   # Every envelope in the inbox for this launch's pane, one line each: what it is, judged by nobody.
   envelopes() { node --no-warnings -e '
     const fs=require("fs"),path=require("path");const [dir,pane,rec,launch]=process.argv.slice(1);
@@ -337,7 +335,7 @@ CTL
     case "$B" in pi) model="--model ust/claude-haiku-5-5 --effort low" ;; *) model="" ;; esac
     tmm registry save --name "$n" --backend "$B" $model --system "Live check agent. Answer in one short line." >/dev/null
     tmm spawn "$n" --project live >/dev/null
-    wait_idle "$n" 180 || say "$B: not idle after its spawn: $(screen "$n" 5)"
+    wait_idle "$n" 180 || say "$B: after its spawn: $(state_said idle): $(screen "$n" 5)"
     tmm send --project live "@$n reply with the single word one-220" >/dev/null
     # The answer FENCES the restart (280-4 (3)): a fact of its own, read before the id; without it nothing is restarted.
     answered "$n" one-220 || { fail "$B: no answer before the restart"; continue; }
@@ -355,7 +353,7 @@ CTL
     # across the restart is a FAIL by name whatever the CLI resumed.
     rec=$(frozen "$n") || { fail "$B: the frozen id could not be read"; continue; }
     tmm agent restart "$n" --project live >/dev/null
-    wait_idle "$n" 180 || say "$B: not idle after the restart: $(screen "$n" 5)"
+    wait_idle "$n" 180 || say "$B: after the restart: $(state_said idle): $(screen "$n" 5)"
     pane_read "$n" "$B" "after the restart"
     verdict_of=""; t_end=$((SECONDS + 60))
     until verdict_of=$(judge "$n" "$B" "$rec"); [ "$B" = pi ] || [[ $verdict_of == *": resume of the recorded id" ]] || [ $SECONDS -ge $t_end ]; do sleep 2; done

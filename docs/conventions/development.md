@@ -1225,6 +1225,59 @@ pnpm run test:live:docker codex-limit      # board #66: the provider's body limi
 pnpm run test:live:docker codex-picker     # board #66: a delivery waits while codex's /new picker is open (hub-composer.md)
 ```
 
+- **An agent's state has ONE reader** (board #291, ruling 291-1): `agent_state` in
+  `docker/live/agent-idle.sh`, sourced by live-check.sh before any check, reads the
+  product's structured list (`tmm agent list --output json`) and gives the word only
+  when `panes` is exactly `ok` and the exact name occurs once with one of the
+  product's five states; `idle`, `state_is` and `state_wait` stand on it, and a wait's
+  end says its LAST poll by name (`idle`, `not idle: <the word>`, `its state could not
+  be read`), never a second read, and a FAIL line it ends with says the same in its
+  own sentence (ruling 291-2: a ready() wait names what its last poll looked at
+  last: the state, the start mark or the screen); no check gains a FAIL from it.
+  `agent_state` answers 0 with one word or 2 with none, whatever its parser ends
+  with. The kiro report's state line takes that word too (the product's five
+  states or `could not be read`); kiro-v3's state lines changed in #291 and it
+  has not run live since (ruling 291-3: its live run needs the owner's kiro key,
+  not authorised for #291). No wait's status is left to end a check silently:
+  every caller names what its last poll read. The ONE readiness gate is
+  `agent_ready` (the agent idle, its start mark gone, its screen settled; the
+  screen read `settled_screen` and `gpane` beside it, defined once): it answers
+  2 only when the agent's state could not be read and 1 for every other
+  not-ready, its word saying which (`ready_said`: not idle, the start mark
+  still present, the screen not settled, or `its screen could not be read`: a
+  capture that ends non-zero is no reading, its bytes dropped; only two
+  successful, equal captures are a settled screen, both of the ONE pane id the
+  poll resolved). `gpane` answers exactly one pane id (`%N`) for the exact window
+  name, or fails (the list failing, whatever it printed; no such window; two):
+  every caller binds the id first and reads its capture's own status before its
+  bytes, and says `its pane was not found` / `its screen could not be read`;
+  no tmux call takes a target from it inside an argument (ruling 291-5; the
+  local `pane()` lookups are #292's). NAMED LIMIT (ruling 291-6, closed by
+  #292): `gpane` compares the window name as awk's second field of the list's
+  `<id> <name>` line, so a window name holding a blank, or two number-like
+  names (`07` and `7`), could answer wrongly; no run meets it today, because
+  every window gpane is ASKED FOR is an agent's window, named by its check's
+  agent name, one lowercase word that is not a number (`lpi`, `lomp`, `lpt`, `lask`, `lcodex`, `ld87`,
+  `csq`, `gsteer`, `ps<N>`, `cs<N>`, and a prefix with the backend:
+  `g`, `x`, `pg`, `le`, `l`). The product's own name rule
+  (`agents::valid_name`) allows a name that starts with a digit and forbids
+  whitespace: so the number-looking case is reachable by a valid agent name
+  (the rig's checks use none), and the blank case is not reachable through an
+  agent's name, only through a window a person names by hand. The standalone
+  control windows the checks also make are never asked of gpane (by source):
+  omp-resume's `bare` is read by its target `live:bare`; restore-evidence's
+  `st-prompt`, `st-fg`, `st-exec`, `st-gone` and `st-read`, on its own socket,
+  through its local `pane()` lookup, which is #292's.
+  NAMED LIMIT (ruling 291-7, closed by #292): write-guard's `/cost` wait
+  (`slash_answered`) answers no when the pane was not found or its capture
+  failed, but its FAIL line says only `timed out after 60 s: claude's /cost
+  answer`, not which. NAMED LIMIT: a failed
+  screen capture that a later poll replaced is not counted on long-echo's line
+  (its counts are of store, room and tap reads, ruling 285-4); whether
+  long-echo prints the gate's word or counts screen reads is #285's to decide
+  in its wiring commit. Every other `tmm agent list` line is display
+  only (its output read again by nothing but the tripwire's count), named in
+  `scripts/agent-idle.test.ts`.
 - **A new check polls, never sleeps** (process.md § 4, board #208): every
   state it relies on — the CLI ready, a turn running, a row confirmed, a
   reply recorded — is read from the pane, the log or state.db with a

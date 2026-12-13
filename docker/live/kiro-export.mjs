@@ -90,7 +90,7 @@ export const TEMPLATES = [
   'room-lines moved-lk2 {num3}',
   'activity (?:prompt|tool|stop|other) {num6}',
   'tool-ran lk3 (?:yes|no|unreadable)',
-  'state {agent} (?:running|idle|working|stopped|asking|other|absent)',
+  'state {agent} (?:running|waiting|idle|starting|exited|could not be read)',
 ];
 
 /** THE GRAMMAR: one regex per template; a line is in the grammar when one of them matches it whole. */

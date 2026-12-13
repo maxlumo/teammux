@@ -92,7 +92,7 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends tmux zsh ca-certificates procps git python3 \
     && rm -rf /var/lib/apt/lists/*
 # Board #281 (ruling 281-1 (2)): pi's and omp's versions, each declared ONCE: the install line uses them and the image
-# exports them; live-check.sh's pane_note prints the pin beside what a pane's process read (a line, not a verdict).
+# exports them; live-check.sh's pane_note prints the pin beside what the read of a pane's process answered (a line, not a verdict).
 # Declared after the apt layer, which a changed value then does not rebuild.
 ARG PI_VERSION=1.7.0
 ARG OMP_VERSION=18.22.2

@@ -114,8 +114,8 @@
 #                      and no verdict rests on it. The relaunch
 #                      replaces the frozen id's ONE whole-word occurrence; zero or two is a FAIL.
 #                      Not run here: kiro and kimi.
-#   live-check restore-pi  board #220 acceptance 6: two managed pi agents (at the image's pin, read
-#                      from each pane's process) lose their tmux server in the same boot; the
+#   live-check restore-pi  board #220 acceptance 6: two managed pi agents (at the image's pin; the
+#                      pane read printed beside it, not a verdict) lose their tmux server in the same boot; the
 #                      person's one action (`tmm project restore --run`) brings them back; each is
 #                      shown held, then released BY ITSELF (its SessionStart names its recorded
 #                      conversation), and a line typed to it lands in that conversation and is
@@ -721,13 +721,13 @@ if [ "$check" = pi-paste ]; then
   mkdir -p /work/live/.claude   # the cwd's first dot-entry, as in the incident
   ok() { echo "live-check: pi-paste: $1"; }; bad() { echo "live-check: pi-paste: FAIL ($1)"; rc=1; }
   # until <seconds> <what> <command…>: poll the command until it succeeds or the deadline passes.
-  until_ok() { local t=$1 what=$2; shift 2; local end=$((SECONDS + t)); until "$@"; do [ $SECONDS -ge $end ] && { bad "timed out after ${t}s: $what"; return 1; }; sleep 1; done; }
+  until_ok() { local t=$1 what=$2; shift 2; local end=$((SECONDS + t)); until "$@"; do [ $SECONDS -ge $end ] && { bad "timed out after ${t} s: $what${said:+: $($said)}"; return 1; }; sleep 1; done; }
   H=/work/live/.tmm/agents/lpi
   pane() { tmux list-panes -a -F '#{pane_id} #{window_name}' | awk '$2=="lpi"{print $1; exit}'; }
   shot() { echo "live-check: pi-paste: --- screen: $1"; tmux capture-pane -p -t "$(pane)" | grep -v '^\s*$' | tail -12 | sed 's/^/    |/'; }
   foot() { tmux capture-pane -p -t "$(pane)" 2>/dev/null | grep -E '%/[0-9]+k' | tail -1 | sed 's/  */ /g'; }
-  state() { tmm agent list --project live | sed -n 's/^[0-9]*: lpi \[pi\] \([a-z]*\).*/\1/p'; }
-  is() { [ "$(state)" = "$1" ]; }
+  state() { agent_state lpi || echo "(its state could not be read)"; }
+  is() { state_is lpi "$1"; }
   footer_has() { case "$(foot)" in *"$1"*) return 0 ;; *) return 1 ;; esac; }
   # The user messages pi recorded, one JSON string per line, from its own session files.
   users() { { cat "$H"/sessions/*/*.jsonl 2>/dev/null || true; } | node -e 'let t="";process.stdin.setEncoding("utf8").on("data",d=>t+=d).on("end",()=>{for(const l of t.split("\n")){if(!l.trim())continue;let e;try{e=JSON.parse(l)}catch{continue}const m=e.message;if(e.type!=="message"||!m||m.role!=="user")continue;const c=typeof m.content==="string"?m.content:(m.content||[]).filter(x=>x.type==="text").map(x=>x.text).join("");console.log(JSON.stringify(c))}})'; }
@@ -907,16 +907,16 @@ else read(process.stdin, (msgs) => {
   users | judge bootstrap - "$(line @M@)" "$boot" && ok "busy: the bootstrap is its own user message" || bad "busy: the bootstrap is not alone: $(users)"
   for i in 1 2 3 4 5; do tmm send --project live "@lpi $(line b$i)" >/dev/null; done
   ok "busy: after the five sends lpi is $(state), $(pending) delivery rows pending:"; rows
-  is running || bad "busy: the five lines were not sent into a running turn"
+  is running || bad "busy: the five lines were sent while lpi was not known to be running ($(state_said running))"
   shot "busy, after the five lines"
   until_ok 240 "every busy delivery confirmed" settled && ok "busy: every delivery row confirmed ($(pending) pending)"
-  until_ok 240 "the busy turn's end" is idle || true
+  said="state_said idle" until_ok 240 "the busy turn's end" is idle || true
   ok "busy: reply $(tmm log --project live --limit 40 | grep '] lpi: ' | tail -1 | cut -c1-100)"
   combined busy b1 b2 b3 b4 b5
   [ "$(unconfirmed)" = 0 ] && ok "busy: no unconfirmed report" || bad "busy: $(unconfirmed) unconfirmed reports"
   # IDLE: the same five lines, each to an agent at rest: five turns, five replies, each to its sender.
   for i in 1 2 3 4 5; do
-    until_ok 120 "lpi idle before i$i" is idle || true
+    said="state_said idle" until_ok 120 "lpi idle before i$i" is idle || true
     tmm send --project live "@lpi $(line i$i)" >/dev/null
     ok "idle: i$i sent, pending:"; rows
     until_ok 180 "a reply naming i$i" bash -c "tmm log --project live --limit 60 | grep -q '] lpi: .*\bi$i\b'" || true
@@ -927,7 +927,7 @@ else read(process.stdin, (msgs) => {
   apart idle i1 i2 i3 i4 i5
   [ "$(unconfirmed)" = 0 ] && ok "idle: no unconfirmed report" || bad "idle: $(unconfirmed) unconfirmed reports"
   # A /command still reaches pi as a command, and a multi-line delivery keeps its break.
-  until_ok 120 "lpi idle before /thinking" is idle || true
+  said="state_said idle" until_ok 120 "lpi idle before /thinking" is idle || true
   tmm send --project live "@lpi /thinking high" >/dev/null
   until_ok 30 "the footer shows • high" footer_has '• high' && ok "footer after /thinking high: $(foot)"
   if users | grep -q '/thinking'; then bad "/thinking high became a user message"; fi
@@ -955,10 +955,10 @@ if [ "$check" = omp-resume ]; then
   H=/work/live/.tmm/agents/lomp
   pane() { tmux list-panes -a -F '#{pane_id} #{window_name}' | awk '$2=="lomp"{print $1; exit}'; }
   shown() { tmux capture-pane -p -t "$(pane)" | grep -v '^\s*$' | tail -${1:-3} | tr '\n' '|'; }
-  idle() { tmm agent list --project live | grep -q "lomp \[[a-z]*\] idle"; }
-  wait_idle() { end=$((SECONDS + ${1:-180})); until idle || [ $SECONDS -ge $end ]; do sleep 2; done; idle; }
+  wait_idle() { state_wait lomp idle "${1:-180}" 2; }
   said() { tmm log --project live --limit 40 | grep -F -- "$1"; }
-  turn() { tmm send --project live "@lomp $1" >/dev/null; sleep 5; wait_idle 300; }
+  # A turn's wait that does not end idle still ends the check (its bare calls, as before), naming its last poll.
+  turn() { tmm send --project live "@lomp $1" >/dev/null; sleep 5; local r=0; wait_idle 300 || r=$?; [ $r = 0 ] || ok "the turn's end: $(state_said idle)"; return $r; }
   slot() { node --no-warnings -e 'const {DatabaseSync}=require("node:sqlite");const d=new DatabaseSync(process.argv[1],{readOnly:true});console.log(d.prepare("SELECT agent_session_id AS id FROM slots WHERE window_name=?").get("lomp")?.id ?? "")' "$cfg/state.db"; }
   setslot() { node --no-warnings -e 'const {DatabaseSync}=require("node:sqlite");const d=new DatabaseSync(process.argv[1]);d.prepare("UPDATE slots SET agent_session_id=? WHERE window_name=?").run(process.argv[2],"lomp")' "$cfg/state.db" "$1"; }
   # A capture tick (20 s) writes the remembered id to the slot; read it after one has passed.
@@ -968,7 +968,7 @@ if [ "$check" = omp-resume ]; then
   top() { find "$H/sessions" -mindepth 2 -maxdepth 2 -name '*.jsonl' 2>/dev/null | sort; }
   tmm registry save --name lomp --backend omp --system "Live check agent. Do exactly what you are asked." >/dev/null
   tmm spawn lomp --project live >/dev/null
-  wait_idle 120 || bad "omp never came up: $(shown 5)"
+  wait_idle 120 || bad "omp at its start: $(state_said idle): $(shown 5)"
 
   # 1. A sub-agent's events never become the window's: its id is not recorded, its final not posted.
   turn "Use your task tool to run exactly one sub-agent whose whole job is to reply with the word sub-done-177. Wait for its result, then reply with the single word done-177."
@@ -983,7 +983,7 @@ if [ "$check" = omp-resume ]; then
   # 2. A4: the id survives a gateway restart, and a restart resumes it.
   gw_stop && gw_start || bad "the gateway did not restart"
   s=$(slot_settled); [ "$s" = "$own" ] && ok "slot after a gateway restart: $s" || bad "slot after a gateway restart is $s"
-  tmm agent restart lomp --project live >/dev/null; sleep 5; wait_idle 120 || bad "not back after the restart: $(shown 4)"
+  tmm agent restart lomp --project live >/dev/null; sleep 5; wait_idle 120 || bad "after the restart: $(state_said idle): $(shown 4)"
   turn "Reply with the single word back-177."
   pane_note lomp omp "after the restart's answer"
   s=$(slot_settled); n=$(top | wc -l)
@@ -993,7 +993,7 @@ if [ "$check" = omp-resume ]; then
   gw_stop; setslot 01a20000-0000-7000-8000-000000000000; gw_start || bad "the gateway did not start"
   ok "slot corrupted: $(slot)"
   tmm agent restart lomp --project live >/dev/null; sleep 5
-  if wait_idle 120; then ok "back after the restart: $(shown 2)"; else bad "not back after a restart on a missing id: $(shown 4)"; fi
+  if wait_idle 120; then ok "back after the restart: $(shown 2)"; else bad "after a restart on a missing id: $(state_said idle): $(shown 4)"; fi
   line=$(said "] lomp: [tmm] restarted lomp" | tail -1); ok "room: $line"
   case "$line" in *"resumed its newest conversation ${own:0:8}: 01a20000 is not in its home"*) ;; *) bad "the room did not say it resumed the newest, by its id" ;; esac
   turn "Reply with the single word again-177."
@@ -1008,7 +1008,7 @@ if [ "$check" = omp-resume ]; then
   ok "the other directory's header: $(grep -m1 -o '"type":"session"[^}]*"cwd":"[^"]*"' "$H/sessions/-work-else/$(basename "$f")" | grep -o '"cwd":"[^"]*"')"
   setslot 01a20000-0000-7000-8000-000000000000; gw_start || bad "the gateway did not start"
   tmm agent restart lomp --project live >/dev/null; sleep 5
-  if wait_idle 120; then ok "back, fresh: $(shown 2)"; else bad "not back after a restart with no conversation for its directory: $(shown 4)"; fi
+  if wait_idle 120; then ok "back, fresh: $(shown 2)"; else bad "after a restart with no conversation for its directory: $(state_said idle): $(shown 4)"; fi
   line=$(said "] lomp: [tmm] restarted lomp" | tail -1); ok "room: $line"
   case "$line" in *"fresh conversation: 01a20000 is not in its home, which holds none for this directory"*) ;; *) bad "the room did not say fresh for this directory" ;; esac
   mkdir -p /work/omp-empty/agent; cp "$O/models.yml" "$O/config.yml" /work/omp-empty/agent/
@@ -1064,7 +1064,7 @@ if [ "$check" = restore-pi ]; then
       tmm spawn "$n" --project live >/dev/null
     done
     for n in "$a" "$b"; do
-      local end=$((SECONDS + 180)); until tmm agent list --project live | grep -q "$n \[[a-z]*\] idle" || [ $SECONDS -ge $end ]; do sleep 2; done
+      state_wait "$n" idle 180 2 || say "$cell: a pi agent after its spawn: $(state_said idle)"
       tmm send --project live "@$n reply with the single word one-$n" >/dev/null
       answered "$n" "one-$n" && say "$cell: $n answered its first turn" || say "$cell: $n did not answer its first turn (the model call): $(T capture-pane -p -t "live:$n" 2>/dev/null | grep -v '^\s*$' | tail -8 | tr '\n' '|')"
       pane_note "$n" pi "after its first answer" "$(T display-message -p -t "live:$n" '#{pane_pid}' 2>/dev/null)"
@@ -1278,12 +1278,11 @@ if [ "$check" = page ]; then
   omp_user
   rc=0
   ok() { echo "live-check: page: $1"; }; bad() { echo "live-check: page: FAIL ($1)"; rc=1; }
-  idle() { tmm agent list --project live | grep -q "$1 \[[a-z]*\] idle"; }
   for b in codex claude pi omp; do
     w=pg$b; extra=""; [ $b = pi ] && extra="--model ust/claude-haiku-5-5 --effort low"
     tmm registry save --name "$w" --backend "$b" $extra --system "Live check agent. Do exactly what you are asked." >/dev/null
     tmm spawn "$w" --project live >/dev/null
-    end=$((SECONDS + 120)); until idle "$w" || [ $SECONDS -ge $end ]; do sleep 1; done
+    state_wait "$w" idle 120 1 || ok "$b after its spawn: $(state_said idle)"
     tmm send --project live "@$w Run exactly these shell commands in your working directory, then reply with the single word done: pwd; mkdir -p page-$b && printf '<h1>PAGE-$b-111</h1>' > page-$b/index.html && tmm dashboard publish page-$b" >/dev/null
     end=$((SECONDS + 240)); until python3 - "$w" "$b" <<'PY' 2>/dev/null || [ $SECONDS -ge $end ]; do sleep 2; done
 import json, sys, pathlib
@@ -1320,31 +1319,27 @@ if [ "$check" = write-guard ]; then
   pi_user
   rc=0
   ok() { echo "live-check: write-guard: $1"; }; bad() { echo "live-check: write-guard: FAIL ($1)"; rc=1; }
-  until_ok() { local t=$1 what=$2; shift 2; local end=$((SECONDS + t)); until "$@"; do [ $SECONDS -ge $end ] && { bad "timed out after ${t}s: $what"; return 1; }; sleep 0.5; done; }
+  until_ok() { local t=$1 what=$2; shift 2; local end=$((SECONDS + t)); until "$@"; do [ $SECONDS -ge $end ] && { bad "timed out after ${t} s: $what${said:+: $($said)}"; return 1; }; sleep 0.5; done; }
   pending() { node --no-warnings -e 'const {DatabaseSync}=require("node:sqlite");const d=new DatabaseSync(process.argv[1],{readOnly:true});console.log(d.prepare("SELECT count(*) AS n FROM deliveries WHERE win = ?").get(process.argv[2]).n)' "$cfg/state.db" "$1"; }
   prompts() { node --no-warnings -e 'const {DatabaseSync}=require("node:sqlite");const d=new DatabaseSync(process.argv[1],{readOnly:true});console.log(d.prepare("SELECT count(*) AS n FROM activity WHERE win = ? AND kind = ? AND instr(text, ?) > 0").get(process.argv[2],"prompt",process.argv[3]).n)' "$cfg/state.db" "$1" "$2"; }
-  idle() { tmm agent list --project live | grep -q "$1 \[[a-z]*\] idle"; }
   # Ready to be typed into: idle, its start released (no start mark: the backend's own ready
   # edge where it has one), and its screen settled (two reads 1 s apart are the same).
-  gpane() { tmux list-panes -a -F '#{pane_id} #{window_name}' | awk -v w="$1" '$2==w{print $1; exit}'; }
-  settled_screen() { local a b; a=$(tmux capture-pane -p -t "$(gpane "$1")" 2>/dev/null); sleep 1; b=$(tmux capture-pane -p -t "$(gpane "$1")" 2>/dev/null); [ -n "$a" ] && [ "$a" = "$b" ]; }
-  ready() { idle "$1" && [ ! -e "/work/live/.tmm/agents/$1/starting" ] && settled_screen "$1"; }
   # A typed slash command's arrival (AC4: once and whole): its echo, a line that is the command
   # alone after an optional prompt glyph, EXACTLY once; and an answer line the echo cannot be:
   # a dollar amount. Pinned below by validator-2's two bad transcripts, which must fail.
   slash_counts() { printf '%s\n' "$2" | awk -v c="$1" '{ t=$0; sub(/^[[:space:]]*(>|❯|›)?[[:space:]]*/, "", t); sub(/[[:space:]]+$/, "", t); if (t == c) e++; if ($0 ~ /\$[0-9]+\.[0-9]+/) a++ } END { printf "echo=%d answer=%d", e+0, a+0 }'; }
   slash_once() { case "$(slash_counts "$1" "$2")" in "echo=1 answer="[1-9]*) true ;; *) false ;; esac; }
-  slash_answered() { slash_counts "$1" "$(tmux capture-pane -p -S -300 -t "$(gpane "$2")")" | grep -q 'answer=[1-9]'; }
+  slash_answered() { local p s; p=$(gpane "$2") || return 1; s=$(tmux capture-pane -p -S -300 -t "$p") || return 1; slash_counts "$1" "$s" | grep -q 'answer=[1-9]'; }
   good=$(printf '❯ /cost\n  Usage by model:\n  write ($0.1053)\n'); dup=$(printf '> /cost\n> /cost\n  write ($0.1053)\n'); bare=$(printf '> /cost\n  Esc to cancel\n')
   if slash_once /cost "$good" && ! slash_once /cost "$dup" && ! slash_once /cost "$bare"; then ok "the slash predicate passes one answered echo and fails a duplicate and an echo with no answer"; else bad "the slash predicate's own controls"; fi
   # Pacing only (omp's turn may not end in this rig): waits, never fails, says the state.
-  pace() { local end=$((SECONDS + 120)); until idle "$1" || [ $SECONDS -ge $end ]; do sleep 0.5; done; ok "$1 is $(tmm agent list --project live | grep -o "$1 \[[a-z]*\] [a-z]*" | awk '{print $3}') before the next line"; }
+  pace() { state_wait "$1" idle 120 0.5 || true; ok "${1#g} before the next line: $(state_said idle)"; }
   long=$(for i in $(seq 1 160); do printf 'w%03d ' "$i"; done)
   for b in codex claude pi omp dsh; do
     w=g$b; extra=""; [ $b = pi ] && extra="--model ust/claude-haiku-5-5 --effort low"
     tmm registry save --name "$w" --backend "$b" $extra --system "Live check agent. Answer in one short line." >/dev/null
     tmm spawn "$w" --project live >/dev/null
-    until_ok 120 "$w ready" ready "$w" || true
+    said=ready_said until_ok 120 "$b ready" agent_ready "$w" || true
     tmm send --project live "@$w LONG-$b-117 reply with the single word long. $long" >/dev/null
     until_ok 120 "$w's long line settled" bash -c "[ \"\$(node --no-warnings -e 'const {DatabaseSync}=require(\"node:sqlite\");const d=new DatabaseSync(process.argv[1],{readOnly:true});console.log(d.prepare(\"SELECT count(*) AS n FROM deliveries WHERE win = ?\").get(process.argv[2]).n)' $cfg/state.db $w)\" = 0 ]" || true
     pace "$w"
@@ -1363,9 +1358,12 @@ if [ "$check" = write-guard ]; then
       # line the echo cannot match (a dollar amount of the cost breakdown).
       tmm send --project live "@$w /cost" >/dev/null
       until_ok 60 "claude's /cost answer" slash_answered "/cost" "$w" || true
-      shown=$(tmux capture-pane -p -S -300 -t "$(gpane "$w")")
-      echo "live-check: write-guard: --- $w after /cost:"; printf '%s\n' "$shown" | grep -v '^\s*$' | tail -12 | sed 's/^/    |/'
-      if slash_once "/cost" "$shown"; then ok "claude: /cost reached the CLI once and was answered"; else bad "claude: /cost: $(slash_counts "/cost" "$shown")"; fi
+      if ! p=$(gpane "$w"); then bad "claude: /cost: its pane was not found"
+      elif ! shown=$(tmux capture-pane -p -S -300 -t "$p"); then bad "claude: /cost: its screen could not be read"
+      else
+        echo "live-check: write-guard: --- $w after /cost:"; printf '%s\n' "$shown" | grep -v '^\s*$' | tail -12 | sed 's/^/    |/'
+        if slash_once "/cost" "$shown"; then ok "claude: /cost reached the CLI once and was answered"; else bad "claude: /cost: $(slash_counts "/cost" "$shown")"; fi
+      fi
     fi
     tmm agent remove "$w" --project live >/dev/null || true
   done
@@ -1375,9 +1373,9 @@ if [ "$check" = write-guard ]; then
   w=gsteer
   tmm registry save --name "$w" --backend codex --input-mode steer --system "Follow the requested shell command exactly; answer in one short line." >/dev/null
   tmm spawn "$w" --project live >/dev/null
-  until_ok 120 "$w ready" ready "$w" || true
+  said=ready_said until_ok 120 "$w ready" agent_ready "$w" || true
   tmm send --project live "@$w Run the shell command: sleep 25. Then reply with the single word slept" >/dev/null
-  until_ok 60 "$w working" bash -c "tmm agent list --project live | grep -q '$w \[codex\] running'" || true
+  said="state_said running" until_ok 60 "$w working" state_is "$w" running || true
   tmm send --project live "@$w STEER-codex-117 also say the word steered. $long" >/dev/null
   steered() { node --no-warnings -e 'const {DatabaseSync}=require("node:sqlite");const d=new DatabaseSync(process.argv[1],{readOnly:true});console.log(d.prepare("SELECT count(*) AS n FROM activity WHERE win = ? AND kind = ? AND instr(text, ?) > 0").get(process.argv[2],"steered",process.argv[3]).n)' "$cfg/state.db" "$1" "$2"; }
   until_ok 60 "$w's steered event" bash -c "[ \"\$(node --no-warnings -e 'const {DatabaseSync}=require(\"node:sqlite\");const d=new DatabaseSync(process.argv[1],{readOnly:true});console.log(d.prepare(\"SELECT count(*) AS n FROM activity WHERE win = ? AND kind = ? AND instr(text, ?) > 0\").get(process.argv[2],\"steered\",\"STEER-codex-117\").n)' $cfg/state.db $w)\" = 1 ]" || true
@@ -1404,14 +1402,10 @@ if [ "$check" = ctx-echo ]; then
   pi_user
   rc=0
   ok() { echo "live-check: ctx-echo: $1"; }; bad() { echo "live-check: ctx-echo: FAIL ($1)"; rc=1; }
-  until_ok() { local t=$1 what=$2; shift 2; local end=$((SECONDS + t)); until "$@"; do [ $SECONDS -ge $end ] && { ok "timed out after ${t}s: $what"; return 1; }; sleep 0.5; done; }
+  until_ok() { local t=$1 what=$2; shift 2; local end=$((SECONDS + t)); until "$@"; do [ $SECONDS -ge $end ] && { ok "timed out after ${t} s: $what${said:+: $($said)}"; return 1; }; sleep 0.5; done; }
   pending() { node --no-warnings -e 'const {DatabaseSync}=require("node:sqlite");const d=new DatabaseSync(process.argv[1],{readOnly:true});console.log(d.prepare("SELECT count(*) AS n FROM deliveries WHERE win = ?").get(process.argv[2]).n)' "$cfg/state.db" "$1"; }
   settled() { [ "$(pending "$1")" = 0 ]; }
-  idle() { tmm agent list --project live | grep -q "$1 \[[a-z]*\] idle"; }
-  gpane() { tmux list-panes -a -F '#{pane_id} #{window_name}' | awk -v w="$1" '$2==w{print $1; exit}'; }
-  settled_screen() { local a b; a=$(tmux capture-pane -p -t "$(gpane "$1")" 2>/dev/null); sleep 1; b=$(tmux capture-pane -p -t "$(gpane "$1")" 2>/dev/null); [ -n "$a" ] && [ "$a" = "$b" ]; }
-  ready() { idle "$1" && [ ! -e "/work/live/.tmm/agents/$1/starting" ] && settled_screen "$1"; }
-  pace() { local end=$((SECONDS + 120)); until idle "$1" || [ $SECONDS -ge $end ]; do sleep 0.5; done; }
+  pace() { state_wait "$1" idle 120 0.5 || ok "${1#x} before the next line: $(state_said idle)"; }
   # The hook's prompt rows for window $1 holding marker $2, each JSON-quoted on its own line. A prompt
   # row whose line has ask_at 0 is stored as the hook gave it (telemetry::stored_prompt), cut at 1024.
   echoes() { node --no-warnings -e 'const {DatabaseSync}=require("node:sqlite");const d=new DatabaseSync(process.argv[1],{readOnly:true});for (const r of d.prepare("SELECT text FROM activity WHERE win = ? AND kind = ? AND instr(text, ?) > 0 ORDER BY id").all(process.argv[2],"prompt",process.argv[3])) console.log(JSON.stringify(r.text))' "$cfg/state.db" "$1" "$2"; }
@@ -1425,7 +1419,9 @@ if [ "$check" = ctx-echo ]; then
   lead_field() { node --no-warnings -e 'process.stdout.write(/^\[tmm chat [^\]\n]* ctx \d{1,3}%\] /u.test(JSON.parse(process.argv[1])) ? "present" : "absent")' "$1"; }
   # Why a window took no line, as ONE word of a closed set the check chooses (ruling 258-3 (P2)): the pane's text
   # on stdin is classified and never printed. 'no-credential' only for a CLI's own words about a missing key or
-  # variable; 'no-echo' for any other pane. Pinned by scripts/live-docker.test.ts with inert text.
+  # variable; 'no-echo' for any other pane. Pinned by scripts/live-docker.test.ts with inert text. The word is
+  # given by screen_class (agent-idle.sh, #291): when the pane is not read, it is 'its pane was not found' or 'its
+  # screen could not be read' instead.
   pane_class() { if grep -qiE 'api key|apikeyhelper|missing environment variable|not set in the login'; then echo no-credential; else echo no-echo; fi; }
   case "$(printf 'Error: No API key found for ust. CTX-SELFTEST-PANE\n' | pane_class)/$(printf 'the model said CTX-SELFTEST-PANE\n' | pane_class)" in
     no-credential/no-echo) ok "self-test: a pane is reported as a word of the closed set, never its text" ;;
@@ -1437,11 +1433,11 @@ if [ "$check" = ctx-echo ]; then
     w=x$b; extra=""; [ $b = pi ] && extra="--model ust/claude-haiku-5-5 --effort low"
     tmm registry save --name "$w" --backend "$b" $extra --system "Live check agent. Answer in one short line." >/dev/null
     if ! tmm spawn "$w" --project live >/dev/null 2>&1; then verdict_line "$b" not-measured:did-not-start; continue; fi
-    until_ok 120 "$w ready" ready "$w" || true
+    said=ready_said until_ok 120 "$b ready" agent_ready "$w" || true
     ctl="CTX-CTRL-258-$b reply with the single word ok"
     tmm send --project live "@$w $ctl" >/dev/null
     if ! until_ok 120 "$w's control line settled" settled "$w"; then
-      verdict_line "$b" "not-measured:$(tmux capture-pane -p -t "$(gpane "$w")" 2>/dev/null | pane_class)"
+      verdict_line "$b" "not-measured:$(screen_class "$w")"
       tmm agent remove "$w" --project live >/dev/null || true; continue
     fi
     pace "$w"
@@ -1483,7 +1479,7 @@ if [ "$check" = codex-start ]; then
   [ -f "$HOME/.codex/config.toml" ] || { echo "live-check: codex-start: skipped: ~/.codex/config.toml not staged"; exit 2; }
   rc=0; rounds=${CODEX_START_ROUNDS:-8}
   ok() { echo "live-check: codex-start: $1"; }; bad() { echo "live-check: codex-start: FAIL ($1)"; rc=1; }
-  until_ok() { local t=$1 what=$2; shift 2; local end=$((SECONDS + t)); until "$@"; do [ $SECONDS -ge $end ] && { bad "timed out after ${t}s: $what"; return 1; }; sleep 0.1; done; }
+  until_ok() { local t=$1 what=$2; shift 2; local end=$((SECONDS + t)); until "$@"; do [ $SECONDS -ge $end ] && { bad "timed out after ${t} s: $what${said:+: $($said)}"; return 1; }; sleep 0.1; done; }
   pane() { tmux list-panes -a -F '#{pane_id} #{window_name}' | awk -v w="$1" '$2==w{print $1; exit}'; }
   has_pane() { [ -n "$(pane "$1")" ]; }
   footer() { tmux capture-pane -p -t "$(pane "$1")" 2>/dev/null | grep -qE 'Context [0-9]+% (used|left)'; }
@@ -1539,9 +1535,9 @@ if [ "$check" = codex-start ]; then
   tmm spawn "$w" --project live >/dev/null
   until_ok 120 "$w's footer" footer "$w" || true
   tmm send --project live "@$w Run the shell command: sleep 20. Then reply with the single word busy-a" >/dev/null
-  until_ok 60 "$w working" bash -c "tmm agent list --project live | grep -q '$w \[codex\] running'" || true
+  said="state_said running" until_ok 60 "$w working" state_is "$w" running || true
   tmm send --project live "@$w Reply with the single word busy-b" >/dev/null
-  ok "$w: busy-b sent while $w is $(tmm agent list --project live | grep -o "$w \[codex\] [a-z]*" | awk '{print $3}'), $(pending "$w") row pending"
+  ok "$w: busy-b sent while $w is $(agent_state "$w" || echo "(its state could not be read)"), $(pending "$w") row pending"
   until_ok 180 "$w's busy-a" answered "$w" busy-a && until_ok 120 "$w's busy-b" answered "$w" busy-b && ok "$w: answered busy-a, then busy-b" || true
   until_ok 60 "$w's lines confirmed" settled "$w" || true
   a=$(prompts "$w" "single word busy-a"); b=$(prompts "$w" "single word busy-b")

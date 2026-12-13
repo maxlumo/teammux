@@ -336,6 +336,8 @@ test('kiro-v3 passes only its own key by name and stages the kiro binary alone (
 // and sed first on PATH (each records its call and the step it ran in; nothing real is reached: no gateway, no tmux
 // server, no key). A failure is injected as KV3_FAIL=<step>:<kind>.
 const KV3 = fileURLToPath(new URL('../docker/live/kiro-v3.sh', import.meta.url));
+// Board #291: live-check.sh sources the one state reader before any check; the inert run does the same.
+const AGENT_IDLE = fileURLToPath(new URL('../docker/live/agent-idle.sh', import.meta.url));
 const STAND_INS = {
   // Every stand-in tmm call also writes a marker to descriptors 1, 2 and every one the fixture parent opened (3, 9, 254,
   // 255, 300 and one below the process's limit): none may reach the run's output (226-12 (1), 226-13 (1)).
@@ -384,7 +386,7 @@ function inert(key: string, extra: Record<string, string>, settings?: string) {
   const env = { PATH: `${bin}:${dirname(process.execPath)}:/usr/bin:/bin`, HOME: join(t, 'home'), K: key, cfg, KV3_OUT: join(t, 'out'), KV3_WS: join(t, 'ws'), KV3_POLL: '0', KV3_MAX_WAIT: '4', KV3_ACTIONS: join(t, 'actions.log'), KV3_PANES: join(t, 'panes'), ...extra };
   // As live-check.sh sources it, with descriptors 3, 9, 254, 255, 300 and one below the limit ALSO open onto the run's
   // output: the keyed child must hold none of them, and still run its steps to the end. start_gateway is live-check.sh's; here there is no gateway, and it fails on injection.
-  const r = spawnSync('bash', ['-c', 'set -euo pipefail; KIRO_KEY=$K; unset K; start_gateway() { [ "${KV3_FAIL:-}" != "${KV3_STEP:-}:exit" ]; }; export KV3_LEAK_FDS="3 9 254 255 300 $(( $(ulimit -n) - 1 ))"; for n in $KV3_LEAK_FDS; do eval "exec $n>&1"; done; . "$0"', KV3], { env, encoding: 'utf8' });
+  const r = spawnSync('bash', ['-c', 'set -euo pipefail; KIRO_KEY=$K; unset K; start_gateway() { [ "${KV3_FAIL:-}" != "${KV3_STEP:-}:exit" ]; }; export KV3_LEAK_FDS="3 9 254 255 300 $(( $(ulimit -n) - 1 ))"; for n in $KV3_LEAK_FDS; do eval "exec $n>&1"; done; . "$1"; . "$0"', KV3, AGENT_IDLE], { env, encoding: 'utf8' });
   const read = (f: string) => (existsSync(f) ? readFileSync(f, 'utf8') : '');
   const result = { status: r.status, stdout: r.stdout, stderr: r.stderr, actions: read(env.KV3_ACTIONS).trim().split('\n').filter(Boolean), steps: read(join(env.KV3_OUT, 'steps.txt')).trim().split('\n').filter(Boolean) };
   rmSync(t, { recursive: true, force: true });
@@ -1360,7 +1362,8 @@ test('ctx-echo reports a pane as a word of a closed set and never prints its tex
     assert.ok(words.has(out.stdout.trim()), JSON.stringify(out.stdout));
     assert.ok(!/INERT|sk-/u.test(out.stdout), 'no byte of the pane');
   }
-  const captures = block.split('\n').filter((l) => l.includes('capture-pane'));
+  // Board #291: the screen read moved to agent-idle.sh, the one definition; it is read here with the block.
+  const captures = `${block}\n${readFileSync(join(repoRoot, 'docker/live/agent-idle.sh'), 'utf8')}`.split('\n').filter((l) => l.includes('capture-pane'));
   assert.ok(captures.length >= 2);
   for (const l of captures) assert.ok(/\| pane_class/u.test(l) || /settled_screen\(\)/u.test(l), l);
 });
@@ -1451,7 +1454,7 @@ test('long-echo prints one closed verdict per line, each figure its own token, a
       // (1000) and its 'sleep' is a function of its own shell that steps SECONDS by 400, so a wait to its deadline makes
       // EXACTLY four polls (at 0, 400, 800, 1200 s) and a deadline of 0 exactly one. SECONDS is unset first, so it is a
       // plain variable that never ticks (an assigned special SECONDS goes on counting the wall clock: validator's jump).
-      const waits = ['await', 'again', 'say', 'num', 'idle', 'pace', 'gone'].map(fn).join('\n');
+      const waits = ['await', 'again', 'say', 'num', 'agent_state', 'state_is', 'idle', 'pace', 'gone'].map(fn).join('\n');
       const stand = (answers: Record<string, string>, run: string) => {
         const d = mkdtempSync(join(dir, 'w285-'));
         for (const [k, v] of Object.entries(answers)) writeFileSync(join(d, k), `${v}\n`);

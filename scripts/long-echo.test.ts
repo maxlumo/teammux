@@ -325,7 +325,7 @@ if (!${pl.noRow === true}) new DatabaseSync(${JSON.stringify(join(dir, 'state.db
     writeFileSync(join(dir, 'modes'), `${modes.join('\n')}\n`);
     const rooms = typeof cli.room === 'string' ? [cli.room] : cli.room ?? ['idle'];
     writeFileSync(join(dir, 'rooms'), `${rooms.join('\n')}\n`);
-    const shell = ['ok', 'num', 'idle', 'await', 'again', 'say', 'pace', 'gone', 'point', 'tapped', 'not_measured', 'verdict_line', 'prompt_rows', 'prompt_row', 'turn_end_word', 'turn_ended'].map((n) => fn(n === 'idle' ? idleSh : lib, n)).join('\n')
+    const shell = ['ok', 'num', 'idle', 'await', 'again', 'say', 'pace', 'gone', 'point', 'tapped', 'not_measured', 'verdict_line', 'prompt_rows', 'prompt_row', 'turn_end_word', 'turn_ended'].map((n) => (n === 'idle' ? ['agent_state', 'state_is', 'idle'].map((m) => fn(idleSh, m)).join('\n') : fn(lib, n))).join('\n')
       + '\n' + ['tool_type', 'road_words', 'pane_fit', 'seen', 'tool_cell', 'look', 'others', 'sighted', 'extra_enter'].map((n) => fn(ends, n)).join('\n');
     const pre = `set -euo pipefail
 cfg=${dir}; helper=${helper}; tap=${tap}; cells=${le}/cells; : > "$cells"; n=0; session=s1; pace_secs=3; first_secs=3; turn_secs=3; enter_secs=3; type_secs=${cli.door && Object.values(cli.door).includes('silent') ? '0.5' : '60'}
@@ -595,17 +595,19 @@ test('(3) the room\'s idle reads exactly the product\'s five agent states (#285)
   const derived = new Set([...telemetry.matchAll(/AgentStatus \{ state: "([a-z]+)"\.into\(\)/gu)].map((m) => m[1]));
   const product = new Set([...constants, ...derived]);
   assert.deepEqual([...product].sort(), ['exited', 'idle', 'running', 'starting', 'waiting']);
-  const known = /\[((?:"[a-z]+"(?:, )?)+)\]\.includes\(m\[0\]\.state\)/u.exec(fn(idleSh, 'idle'))?.[1];
-  assert.ok(known, 'the lib\'s idle names its states in one list');
+  // Board #291 (ruling 291-1 (2)): the parser is agent_state, and idle is its word compared with idle.
+  const known = /\[((?:"[a-z]+"(?:, )?)+)\]\.includes\(m\[0\]\.state\)/u.exec(fn(idleSh, 'agent_state'))?.[1];
+  assert.ok(known, 'agent_state names its states in one list');
   assert.deepEqual(known.split(', ').map((w) => w.slice(1, -1)).sort(), [...product].sort());
-  assert.ok(fn(idleSh, 'idle').includes('m[0].state === "idle" ? 0 : 1'), 'idle is the one word that answers 0');
+  assert.equal(fn(idleSh, 'idle'), '  idle() { state_is "$1" idle; }', 'idle is the one word that answers 0');
+  assert.ok(fn(idleSh, 'agent_state').includes('process.stdout.write(m[0].state)'), 'agent_state prints the word it read');
   // The answer's own word on whether it is a reading (hub_rpc.rs roster_with: ok | absent | failed): only 'ok' is trusted.
   const hub = readFileSync(join(repoRoot, 'src-tauri/src/server/hub_rpc.rs'), 'utf8');
   const at = hub.indexOf('let panes_read = match &listed {');
   assert.ok(at >= 0, 'the roster names its panes word');
   const panes = hub.slice(at, hub.indexOf('\n    };', at));
   assert.deepEqual([...new Set([...panes.matchAll(/"(ok|absent|failed)"/gu)].map((m) => m[1]))].sort(), ['absent', 'failed', 'ok'], panes);
-  assert.ok(fn(idleSh, 'idle').includes('j.panes !== "ok") process.exit(2)'), 'the rows are trusted only on panes ok');
+  assert.ok(fn(idleSh, 'agent_state').includes('j.panes !== "ok") process.exit(2)'), 'the rows are trusted only on panes ok');
 });
 
 // Ruling 285-17 (6) as confirmed (notes 344, 346): THE SETTLEMENT WORD is a total table over the four facts of one

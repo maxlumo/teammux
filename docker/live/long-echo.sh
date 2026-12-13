@@ -23,7 +23,7 @@
     w=le$b; extra=""; [ $b = pi ] && extra="--model ust/claude-haiku-5-5 --effort low"
     tmm registry save --name "$w" --backend "$b" $extra --system "Live check agent. Answer in one short line." >/dev/null
     if ! tmm spawn "$w" --project live >/dev/null 2>&1; then not_measured "$b" did-not-start; continue; fi
-    r=0; await 120 "$w ready" room ready "$w" || r=$?
+    r=0; await 120 "$w ready" room agent_ready "$w" || r=$?
     if [ $r != 0 ]; then not_measured "$b" "$(gone $r room not-ready)"; tmm agent remove "$w" --project live >/dev/null || true; continue; fi
     put_tap || { not_measured "$b" no-tap; tmm agent remove "$w" --project live >/dev/null || true; continue; }
     rm -f "$tap"/*.json
@@ -38,7 +38,7 @@
     if [ $r != 0 ]; then not_measured "$b" "$(posted $r) for its control line"; tmm agent remove "$w" --project live >/dev/null || true; continue; fi
     LAST=""; r=0; await 120 "$w's control line's receipt" store outcome_of "$w" "$since" "$MSG" "LE279-CTRL-$b" || r=$?
     if [ $r != 0 ] || [ "$LAST" != receipt ]; then
-      if [ $r = 2 ]; then not_measured "$b" "the store could not be read"; elif [ $r = 0 ]; then not_measured "$b" "the control line was reported, with no receipt"; else not_measured "$b" "$(tmux capture-pane -p -t "$(gpane "$w")" 2>/dev/null | pane_class)"; fi
+      if [ $r = 2 ]; then not_measured "$b" "the store could not be read"; elif [ $r = 0 ]; then not_measured "$b" "the control line was reported, with no receipt"; else not_measured "$b" "$(screen_class "$w")"; fi
       tmm agent remove "$w" --project live >/dev/null || true; continue
     fi
     r=0; pace "$w" || r=$?

@@ -100,6 +100,10 @@ step() {
 
 # Actions with their own redirections, each called only by `step`.
 kv3_to() { local f=$1; shift; "$@" >"$out/$f" 2>&1; }
+# The end's agent list, printed for a person (staged raw, read again only by the tripwire's count), and each agent's
+# state word by the ONE reader (agent_state, board #291): the report's state line is read from that word, never from
+# the printed list.
+kv3_list_end() { tmm agent list --project live >"$out/agent-list-end.txt" 2>&1 || return $?; local a s; for a in lk3 lk2; do s=$(agent_state "$a") || s="could not be read"; echo "$a $s"; done >"$out/states-end.txt"; }
 kv3_expect() { local want=$1; shift; "$@"; [ "$?" = "$want" ]; }
 kv3_set_key() { printf '%s' "$KIRO_KEY" | tmm agent backends set kiro KIRO_API_KEY; [ "${PIPESTATUS[1]}" = 0 ]; }
 kv3_versions() { kiro-cli --version >"$out/versions-$1.txt" 2>&1; }
@@ -177,7 +181,7 @@ if [ -n "${TMM_KIRO_TURNS:-}" ]; then
   step versions-after - - 0 -- kv3_versions after
 fi
 step room-end - - 0 -- kv3_to room-end.txt tmm log --project live --limit 80
-step agent-list-end - - 0 -- kv3_to agent-list-end.txt tmm agent list --project live
+step agent-list-end - - 0 -- kv3_list_end
 
 # Pure reads, after the steps, whatever happened: raw files staged for the tripwire, then the FACTS, each a grammar
 # line computed from them (their values from closed sets; anything else is the word 'other' or 'unreadable').
@@ -245,11 +249,10 @@ try:
     print(f"tool-ran lk3 {ran}")
 except Exception:
     print("tool-ran lk3 unreadable")
-lst = read("agent-list-end.txt")
+said = dict(l.partition(" ")[::2] for l in (read("states-end.txt") or "").splitlines() if l)
 for agent in ("lk3", "lk2"):
-    m = re.search(r"^\s*\d+: " + agent + r" \[kiro\] (\w+)", lst or "", re.M)
-    st = m.group(1) if m else "absent"
-    print(f"state {agent} {st if st in ('running', 'idle', 'working', 'stopped', 'asking', 'absent') else 'other'}")
+    st = said.get(agent, "could not be read")
+    print(f"state {agent} {st if st in ('running', 'waiting', 'idle', 'starting', 'exited') else 'could not be read'}")
 PY
 [ -z "$kv3_failed" ]
 }
