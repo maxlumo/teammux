@@ -305,3 +305,92 @@ JS
     echo "enter $b $tag receipt" >> "$cells"
     say "$head: extra Enter: receipt read; $quiet; $word"
   }
+  # THE LEDGER AND THE TIME BUDGET (ruling 285-21): every planned cell is declared once, as data, before the first
+  # spawn ('plan <N> <backend> <length> <shape> <road> <flagged>', printed as 'ledger: planned N: ...'), the skips by
+  # design once each ('skip <why>'); a cell runs only through run_cell, which frames the cell's records ('ledger <N>
+  # start', the records, the child's 'ledger <N> done', one 'ledger <N> claim ...'; or start, its not-measured record,
+  # 'ledger <N> not-started'), and the close (the comparator's 'close' mode, as cut by ruling 285-24) parses every line
+  # and checks ONE bound. The existing record lines stay as they are: the ledger is additive (the reviewer's form, note
+  # 427), and the end mode ignores its lines.
+  # THE BUDGET'S CLOCK IS THE CONTAINER'S: the lifetime is the runner's one figure, passed by name
+  # (TMM_LIVE_LIFETIME_S), read ONCE; the container's age (its first process, the runner's --init, PID 1, against the
+  # kernel's monotonic clock) is read afresh at every admission. Every figure below is STATED, and the cell's bound is
+  # ENFORCED: run_cell runs the whole cell under timeout, so its bound is a worst case (the kill grace beside it); what
+  # ended a cell that did not finish is NOT said (ruling 285-24 (B)): its code and its limit are.
+  reserve_secs=120    # teardown and the summary, kept back from every start
+  kill_secs=5         # timeout's grace after TERM, before KILL
+  remove_secs=60      # the bounded removal of a cell's agent after it (the wiring's)
+  extra_secs=120      # what a cell's unit runs beside its waits: its spawn and its commands (the wiring's)
+  # entry_age: MILLISECONDS since the container's first process started, from /proc/1/stat's start time (clock ticks
+  # since boot) and /proc/uptime, the kernel's monotonic clock, in their own units, subtracted before any rounding
+  # (ruling 285-23 (2)); fails when either cannot be read.
+  entry_age() { node -e 'const f=require("node:fs");const s=f.readFileSync("/proc/1/stat","utf8");const t=Number(s.slice(s.lastIndexOf(")")+2).split(" ")[19]);const u=f.readFileSync("/proc/uptime","utf8").split(" ")[0];if(!/^\d+\.\d+$/u.test(u))process.exit(1);const k=Number(require("node:child_process").execFileSync("getconf",["CLK_TCK"],{encoding:"utf8"}));const [w,c]=u.split(".");const up=BigInt(w)*1000n+BigInt(c.padEnd(3,"0").slice(0,3));const st=BigInt(t)*1000n/BigInt(k);const a=up-st;if(a<0n)process.exit(1);process.stdout.write(String(a));'; }
+  # budget_init: the lifetime (a whole number above the reserve, else FAIL and nothing starts) and the origin.
+  budget_init() {
+    local l=${TMM_LIVE_LIFETIME_S:-} a
+    [[ $l =~ ^[1-9][0-9]*$ ]] && [ "$l" -gt "$reserve_secs" ] || { bad "the lifetime could not be read"; return 1; }
+    a=$(entry_age) || { bad "the container's age could not be read"; return 1; }
+    [[ $a =~ ^[0-9]+$ ]] || { bad "the container's age could not be read"; return 1; }
+    LIFETIME=$l
+    say "the budget: lifetime ${LIFETIME} s from the container's start; $((a / 1000)) s gone when the check began; a cell starts only if its bound, ${kill_secs} s of grace, ${remove_secs} s for its agent's removal and ${reserve_secs} s for teardown and the summary fit what is left"
+  }
+  # Seconds left of the lifetime, by the container's ONE clock read afresh (ruling 285-22 (3): no wall clock that a
+  # step could move backwards): LEFT, or 1 when the age could not be read.
+  left() { local a; a=$(entry_age) || return 1; [[ $a =~ ^[0-9]+$ ]] || return 1; LEFT_MS=$((LIFETIME * 1000 - a)); LEFT=$((LEFT_MS / 1000)); AGE_NOW=$a; }
+  # bound_secs <road> <flagged>: the cell's enforced bound, the sum of the stated deadlines on its longest path: the
+  # typing program's limit, the first attempt's wait, then the longer of (the prompt row's wait and the turn's end) and
+  # the pace; with the extra Enter: the quiet window, the Enter's typing, the second window and the prompt row's wait;
+  # and the unit's own allowance. The product-typed road's figures come with its cell (the wiring): none here.
+  bound_secs() {
+    local w after=$((first_secs + turn_secs))
+    [ "$after" -ge "$pace_secs" ] || after=$pace_secs
+    case $1 in paste|keys) w=$((type_secs + first_secs + after + extra_secs)) ;; *) return 1 ;; esac
+    [ "$2" = yes ] && w=$((w + enter_secs + type_secs + enter_secs + first_secs))
+    echo "$w"
+  }
+  PLAN_COUNT=0
+  # plan_cell <backend> <length> <shape> <paste|keys|product> <yes|no>: cell N, its number its tag.
+  plan_cell() { PLAN_COUNT=$((${PLAN_COUNT:-0} + 1)); echo "plan $PLAN_COUNT $*" >> "$cells"; say "ledger: planned $PLAN_COUNT: $1 $2 $3 $4$([ "$5" = yes ] && printf ', flagged for the extra Enter')"; }
+  plan_skip() { echo "skip $*" >> "$cells"; say "ledger: skipped by design: $*"; }
+  # run_cell <N> <function> [args...]: the planned cell N through <function> (its first attempt and, when flagged, its
+  # extra Enter), in a child under timeout of its bound. Its records sit between 'ledger <N> start' and its closing
+  # ledger lines, which state what the child appended and how it ENDED ('ledger <N> exit <R>': 0, or its own code);
+  # the close checks the claims against the records themselves (ruling 285-22 (1)).
+  run_cell() {
+    local id=$1 fn=$2 b road flag w need r=0 at firsts enters cls t0 got; shift 2
+    got=$(grep "^plan $id " "$cells") || { bad "the ledger: no planned cell $id"; return 0; }
+    read -r _ _ b _ _ road flag <<<"$got"
+    echo "ledger $id start" >> "$cells"
+    w=$(bound_secs "$road" "$flag") || { not_measured "$b" "not started: no bound is declared for its road $road"; echo "ledger $id not-started" >> "$cells"; return 0; }
+    need=$((w + kill_secs + remove_secs + reserve_secs))
+    left || { not_measured "$b" "not started: the container's age could not be read"; echo "ledger $id not-started" >> "$cells"; return 0; }
+    if [ "$LEFT_MS" -lt $((need * 1000)) ]; then
+      not_measured "$b" "not started: it needs $need s (its bound $w s, ${kill_secs} s of grace, ${remove_secs} s for its agent's removal, ${reserve_secs} s kept back) and $LEFT s are left of the lifetime"
+      echo "ledger $id not-started" >> "$cells"; return 0
+    fi
+    # The child writes into ITS OWN file (ruling 285-23 (1)): everything in it is this cell's, by construction; it is
+    # framed into the cells' file when the child has ended, and removed; a write after that recreates it, and the close
+    # names it ('late').
+    local own="$cells.$id" end
+    : > "$own"
+    # The child gets the functions and the figures it reads; its tag is the plan number.
+    export -f $(compgen -A function)
+    export session tap helper first_secs turn_secs enter_secs type_secs pace_secs cfg
+    # The child runs with the check's own shell options (the reviewer's (b)): a name it misses ends it by the shell's error.
+    # The child writes its CLOSING record only after the cell's function returned with success (ruling 285-22 (2)).
+    cells=$own n=$((id - 1)) timeout --kill-after="${kill_secs}s" "${w}s" bash -euo pipefail -c '"$@"; echo "ledger '"$id"' done" >> "$cells"' _ "$fn" "$@" || r=$?
+    firsts=$(grep -c '^\(cell\|not-measured\) ' "$own" || true)
+    enters=$(grep -c '^enter ' "$own" || true)
+    # How the cell ENDED (ruling 285-24 (B): NO CAUSE IS PRINTED): finished only when the child ended with success AND
+    # wrote its closing record; otherwise the line says two facts and no reading of them, its code and its limit, and its
+    # claim line's end ('code-R') fails the close by name (the reviewer's note 469).
+    if [ "$r" = 0 ] && grep -qx "ledger $id done" "$own"; then end=finished
+    else end="code $r"; say "$b: cell $id ended with $r; its limit $w s"; fi
+    cls=measured; grep -q '^not-measured ' "$own" && cls=not-measured
+    cat "$own" >> "$cells"; rm -f "$own"
+    # ONE claim line closes the frame: what the runner counted and how the cell ended.
+    echo "ledger $id claim $firsts $cls $enters ${end/ /-}" >> "$cells"
+  }
+  # close_run: the run's close: first every cell's own file that exists again (a write after its frame was closed) is
+  # named in the cells' file as 'late <N>', then the comparator's close reads the whole file.
+  close_run() { local f; for f in "$cells".*; do [ -e "$f" ] && echo "late ${f##*.}" >> "$cells"; done; node /work/le/long-echo.mjs close "$cells"; }

@@ -347,6 +347,51 @@ export function end(text) {
   const fail = c.prefix + c.split + c.other + c.twice + c.unsettled + not + empty + lateBad > 0;
   return { fail, line: `${fail ? 'FAIL' : 'PASS'}: cells ${cells.length}: whole ${c.whole}, whole canon ${c.canon}, whole twice or more ${c.twice}, prefix ${c.prefix}, split ${c.split}, other ${c.other}, whole not settled ${c.unsettled}, the tap holds no prompt ${c.none}, the tap holds prompts without the line ${c.without}, door refused ${refused}; late prompts ${lates.length}, of which not whole ${lateBad}; not measured ${not}, of which a tap the tool could not read ${unreadable}; backends with no whole cell ${empty}` };
 }
+/** STEP B's CLOSE (rulings 285-21 (1), 285-23 (1)(a), 285-24 (A)): EVERY line of the cells' file parsed WHOLE against
+ * a closed form; ANY line that is none of them fails the close, an EMPTY line included (only the file's own last line
+ * ending is not a line). The forms: 'plan <N> <backend> <length> <one|many> <product|paste|keys> <yes|no>'; 'skip
+ * <why>'; 'late <N>'; 'ledger <N> start|done|not-started'; 'ledger <N> claim <K> <measured|not-measured> <K>
+ * <finished|code-R>'; 'cell <backend> <rest>' and 'not-measured <backend> <rest>' (a non-empty rest, never parsed);
+ * 'enter <backend> <NN> <none|late|receipt|unmeasured>'. THEN ONE BOUND, called that: per backend, the number of
+ * first-attempt records (measured or not measured) EQUALS the number of planned cells. Each line acts alone, with no
+ * order and no state: a not-measured record fails the run; a claim whose end is not 'finished' fails it by name ('cell
+ * N ended with exit R', note 469); a late write fails it; a second skip of one reason fails it; a not-started line is
+ * counted; plan, cell and enter lines are counted; start and done are admitted. NOT CHECKED (the cap, ruling 285-24 (A)): the order of records,
+ * duplicates of a ledger claim, whether a flagged cell has its decision (the decision's own printed line is its
+ * evidence). */
+const FORMS = [
+  /^plan [1-9]\d* [a-z]+ [1-9]\d* (one|many) (product|paste|keys) (yes|no)$/u,
+  /^skip \S.*$/u,
+  /^late \S+$/u,
+  /^ledger [1-9]\d* (start|done|not-started)$/u,
+  /^ledger [1-9]\d* claim \d+ (measured|not-measured) \d+ (finished|code-\d+)$/u,
+  /^(cell|not-measured) [a-z]+ \S.*$/u,
+  /^enter [a-z]+ \d\d (none|late|receipt|unmeasured)$/u,
+];
+export function close(text) {
+  const bad = [];
+  const lines = text.endsWith('\n') ? text.slice(0, -1).split('\n') : text.split('\n');
+  const planned = new Map(); const firsts = new Map(); const skips = [];
+  let measured = 0; let not = 0; let decisions = 0; let unstarted = 0;
+  for (const l of text === '' ? [] : lines) {
+    if (!FORMS.some((re) => re.test(l))) { bad.push(`an invalid line ${JSON.stringify(l.slice(0, 60))}`); continue; }
+    const w = l.split(' ');
+    if (w[0] === 'plan') planned.set(w[2], (planned.get(w[2]) ?? 0) + 1);
+    else if (w[0] === 'skip') { if (skips.includes(l)) bad.push('a skip declared twice'); skips.push(l); }
+    else if (w[0] === 'late') bad.push(`cell ${w[1]} wrote records after its frame was closed`);
+    else if (w[0] === 'cell' || w[0] === 'not-measured') { firsts.set(w[1], (firsts.get(w[1]) ?? 0) + 1); if (w[0] === 'cell') measured += 1; else not += 1; }
+    else if (w[0] === 'enter') decisions += 1;
+    else if (w[2] === 'not-started') unstarted += 1;
+    else if (w[2] === 'claim' && w[6] !== 'finished') bad.push(`cell ${w[1]} ended with exit ${w[6].slice(5)}`);
+  }
+  for (const b of new Set([...planned.keys(), ...firsts.keys()])) {
+    const p = planned.get(b) ?? 0; const f = firsts.get(b) ?? 0;
+    if (p !== f) bad.push(`the bound: ${b} has ${f} first-attempt records for ${p} planned cells`);
+  }
+  const P = [...planned.values()].reduce((x, y) => x + y, 0);
+  const fail = bad.length > 0 || not > 0 || P === 0;
+  return { fail, bad, line: `${fail ? 'FAIL' : 'PASS'}: planned ${P}, not started by the budget ${unstarted}, first-attempt records ${measured + not} (measured ${measured}, not measured ${not}), skipped by design ${skips.length}, extra Enter decision lines ${decisions}; the bound: per backend the first-attempt records equal the planned cells; not checked: their order, duplicate ledger claims, a flagged cell's decision${bad.length ? `; the ledger: ${bad.join('; ')}` : ''}` };
+}
 /** The window's prompt rows since the point that are of the line by the one predicate, oldest first. */
 export function promptRows(conn, session, win, since, marker) {
   return conn.prepare("SELECT id, text FROM activity WHERE session = ? AND win = ? AND kind = 'prompt' AND id > ? ORDER BY id").all(session, win, since).filter((r) => typeof r.text === 'string' && ofLine(r.text, marker));
@@ -436,6 +481,10 @@ if (mode === 'body') {
 } else if (mode === 'count') {
   // count <tap dir> <text> <backend>
   process.stdout.write(String(tapped(a, c).prompts.filter((t) => t.includes(b)).length));
+} else if (mode === 'close') {
+  const r = close(readFileSync(a, 'utf8'));
+  process.stdout.write(`${r.line}\n`);
+  process.exit(r.fail ? 1 : 0);
 } else if (mode === 'end') {
   const r = end(readFileSync(a, 'utf8'));
   process.stdout.write(`${r.line}\n`);

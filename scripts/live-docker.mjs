@@ -244,6 +244,9 @@ export function liveRunArgs({ image, env, need = [], check, stage = [], turns = 
   // Board #283 (ruling 283-4 (H)): the check runs under a HARD LIFETIME inside the container: coreutils' timeout as
   // the entry, TERM at the limit, KILL after the grace, so the entry script ends whatever it traps; the container ends
   // when its first process does, taking the gateway, tmux and the agents with it, and --rm removes it.
+  // Board #285 (ruling 285-21 (3)): the same lifetime by name, the ONE copy a check's time budget reads, for the checks
+  // that keep one (step B's two, wired with their bodies) and no other.
+  if (BUDGETED.has(check)) args.push('-e', `TMM_LIVE_LIFETIME_S=${LIFETIME_S}`);
   args.push('--entrypoint', 'timeout', image, `--kill-after=${KILL_GRACE_S}s`, `${LIFETIME_S}s`, ENTRY, check);
   return { args, missing: need.filter((n) => !set(n)) };
 }
@@ -403,6 +406,8 @@ export const ENTRY = 'live-check';
  * restore-evidence, took 1,287 s for the whole runner (#224, 2026-12-11, image build included); twice that, rounded
  * up to the next quarter hour: 2,700 s. kiro-v3 was not timed tonight; its steps carry their own deadlines. */
 export const LIFETIME_S = 2700;
+/** Board #285 (ruling 285-21): the checks whose cells start only when their bound fits the lifetime (step B's). */
+export const BUDGETED = new Set(['long-echo-ends', 'long-echo-roads']);
 /** timeout's grace between its TERM and its KILL. */
 export const KILL_GRACE_S = 30;
 /** The docker CLIENT is a helper too (283-4 (S2)): past the lifetime, the grace and a margin it is ended. */

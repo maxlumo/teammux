@@ -734,3 +734,132 @@ test('(4) every read of the activity table is of the session, but the point (#28
   assert.equal(scoped.length, 4, reads.join('\n'));
   assert.equal(reads.length, point.length + scoped.length, `a read of the table outside the rule: ${reads.filter((q) => !point.includes(q) && !scoped.includes(q)).join('\n')}`);
 });
+
+// Rulings 285-21, 285-22: THE LEDGER AND THE TIME BUDGET, on the tool's own printed lines and its own close. The clock
+// is the row's: the container's age is AGE, which the row moves (entry_age reads it afresh at every admission, as the
+// run reads /proc); the lifetime is given by the road the run uses (TMM_LIVE_LIFETIME_S). The cells are stand-ins that
+// write records as a cell does ('cell ...' or 'not-measured ...', and for a flagged one 'enter <backend> <tag> <word>').
+const ledger = async (body: string, lifetime: string | null = '2700', age = '40', outer = 60) => {
+  const dir = mkdtempSync(join(tmpdir(), 'le285-ledger-'));
+  try {
+    const le = join(dir, 'le');
+    mkdirSync(le);
+    heredoc(lib, 'long-echo.mjs', le);
+    const shell = ['ok', 'again', 'say', 'not_measured', 'verdict_line'].map((n) => fn(lib, n)).join('\n')
+      + '\n' + ['entry_age', 'budget_init', 'left', 'bound_secs', 'plan_cell', 'plan_skip', 'run_cell', 'close_run'].map((n) => fn(ends, n)).join('\n');
+    const figures = ['first_secs', 'type_secs', 'turn_secs', 'enter_secs', 'reserve_secs', 'kill_secs', 'remove_secs', 'extra_secs'].map((v) => (new RegExp(`^  ${v}=\\d+`, 'mu').exec(ends) ?? [''])[0].trim()).join('; ');
+    const script = `set -euo pipefail
+cells=${le}/cells; : > "$cells"; cfg=${dir}; session=s1; tap=${dir}; helper=${dir}; again_store=0; again_room=0; pace_secs=300; ${figures}
+codex() { echo "codex-cli 0.166.0"; }
+${shell.replaceAll('/work/le/', `${le}/`)}
+echo $((${age} * 1000)) > ${join(dir, 'age')}; entry_age() { cat ${join(dir, 'age')}; }; age() { echo $(($(cat ${join(dir, 'age')}) + $1 * 1000)) > ${join(dir, 'age')}; }
+${body}
+node ${join(le, 'long-echo.mjs')} close "$cells" || echo "close exit $?"`;
+    // An outer bound of the row's own, so a cell runner without its timeout turns the row RED instead of hanging it.
+    const r = await run('timeout', [String(outer), 'bash', '-c', script], lifetime === null ? {} : { TMM_LIVE_LIFETIME_S: lifetime });
+    return { lines: r.out.trim().split('\n'), err: r.err };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+};
+// A stand-in cell: <its first record> [<its extra Enter word>]; its tag is the plan number.
+const standIn = `cell() { n=$((n + 1)); local tag; tag=$(printf '%02d' "$n"); [ "$1" = whole ] && echo "cell codex whole; x" >> "$cells"; [ "$1" = prefix ] && echo "cell codex prefix 3 of 9 last word 0; x" >> "$cells"; [ "$1" = twice ] && { echo "cell codex whole; x" >> "$cells"; echo "cell codex whole; x" >> "$cells"; }; [ "$1" = lost ] && not_measured codex "the store could not be read after its 1500 one line"; [ -n "\${2:-}" ] && echo "enter codex $tag $2" >> "$cells"; return 0; }`;
+const P = (s: string) => `live-check: long-echo: ${s}`;
+const closeOf = (lines: string[]) => lines.find((l) => /^(PASS|FAIL): planned/u.test(l)) ?? '';
+
+test('(4) the ledger: every line parsed whole, one bound per backend, the lines that act alone (#285)', async () => {
+  {
+    // A measured prefix and a flagged cell with its decision: PASS (step A's failure on a prefix is not inherited).
+    const { lines, err } = await ledger(`budget_init\nplan_skip "kiro: its real CLI needs the owner's key"\nplan_cell codex 8192 one paste no\nplan_cell codex 8192 one paste yes\n${standIn}\nrun_cell 1 cell prefix\nrun_cell 2 cell whole none`);
+    assert.deepEqual(lines.slice(1), [
+      P("ledger: skipped by design: kiro: its real CLI needs the owner's key"), P('ledger: planned 1: codex 8192 one paste'), P('ledger: planned 2: codex 8192 one paste, flagged for the extra Enter'),
+      'PASS: planned 2, not started by the budget 0, first-attempt records 2 (measured 2, not measured 0), skipped by design 1, extra Enter decision lines 1; the bound: per backend the first-attempt records equal the planned cells; not checked: their order, duplicate ledger claims, a flagged cell\'s decision',
+    ], err);
+    assert.match(lines[0], /^live-check: long-echo: the budget: lifetime 2700 s from the container's start; 40 s gone when the check began; /u);
+  }
+  // THE BOUND both ways, per backend (ruling 285-24 (A)); an unparseable line; an EMPTY line at validator's three places
+  // (inside a frame, before it, after its end). Mutants: the bound unchecked; empty lines filtered before the forms.
+  const one = 'plan_cell codex 1500 one paste no';
+  for (const [body, why] of [
+    [`${one}\nrun_cell 1 cell twice`, 'the bound: codex has 2 first-attempt records for 1 planned cells'],
+    [`${one}\nplan_cell claude 1500 one paste no\nrun_cell 1 cell whole`, 'the bound: claude has 0 first-attempt records for 1 planned cells'],
+    [`${one}\nrun_cell 1 cell whole\necho "cell claude whole; x" >> "$cells"`, 'the bound: claude has 1 first-attempt records for 0 planned cells'],
+    [`${one}\nrun_cell 1 cell whole\necho "cell codex" >> "$cells"`, 'an invalid line "cell codex"'],
+    [`${one}\nrun_cell 1 cell whole\necho "enter codex 01 none extra" >> "$cells"`, 'an invalid line "enter codex 01 none extra"'],
+    [`${one}\nodd() { echo "cell codex whole; x" >> "$cells"; echo >> "$cells"; }\nrun_cell 1 odd`, 'an invalid line ""'],
+    [`echo >> "$cells"\n${one}\nrun_cell 1 cell whole`, 'an invalid line ""'],
+    [`${one}\nrun_cell 1 cell whole\necho >> "$cells"`, 'an invalid line ""'],
+    [`plan_skip kiro\nplan_skip kiro\n${one}\nrun_cell 1 cell whole`, 'a skip declared twice'],
+    // A cell that ended other than finished: its claim fails by name, whatever records stand beside it.
+    [`${one}\nodd() { echo "cell codex whole; x" >> "$cells"; exit 73; }\nrun_cell 1 odd`, 'cell 1 ended with exit 73'],
+    [`${one}\nodd() { echo "cell codex whole; x" >> "$cells"; exit 0; }\nrun_cell 1 odd`, 'cell 1 ended with exit 0'],
+  ] as [string, string][]) {
+    const { lines, err } = await ledger(`budget_init\n${standIn}\n${body}`);
+    const c = closeOf(lines);
+    assert.ok(c.startsWith('FAIL: ') && c.includes('; the ledger: ') && c.includes(why) && lines.at(-1) === 'close exit 1', `${why}: ${lines.join('\n')} ${err}`);
+  }
+  {
+    // The end's two facts and no reading (ruling 285-24 (B)): its code and its limit, never what ended it.
+    const { lines } = await ledger(`budget_init\n${standIn}\nplan_cell codex 1500 one paste no\nodd() { echo "cell codex whole; x" >> "$cells"; exit 124; }\nrun_cell 1 odd`);
+    const flg = (new RegExp('^  first_secs=(\\d+)', 'mu').exec(ends) ?? [])[1];
+    assert.ok(lines.some((l) => /^live-check: long-echo: codex: cell 1 ended with 124; its limit \d+ s$/u.test(l)) && !lines.some((l) => /ran out|limit ended/u.test(l)), `${lines.join('\n')} ${flg}`);
+  }
+  {
+    // A write into a cell's own file after its frame was closed is named by the run's close.
+    const { lines } = await ledger(`budget_init\n${standIn}\nplan_cell codex 1500 one paste no\nrun_cell 1 cell whole\necho "cell codex whole; x" >> "$cells.1"\nclose_run || echo "close_run exit $?"`);
+    assert.ok(lines.some((l) => l.startsWith('FAIL: ') && l.includes('cell 1 wrote records after its frame was closed')) && lines.includes('close_run exit 1'), lines.join('\n'));
+  }
+  {
+    // A not-measured cell fails the close; a name not given to the child ends it (no first record: the bound says so).
+    const lost = await ledger(`budget_init\n${standIn}\nplan_cell codex 1500 one paste no\nrun_cell 1 cell lost`);
+    assert.ok(closeOf(lost.lines).startsWith('FAIL: planned 1, not started by the budget 0, first-attempt records 1 (measured 0, not measured 1)'), lost.lines.join('\n'));
+    const unset = await ledger(`budget_init\nplan_cell codex 1500 one paste no\nodd() { echo "$not_given" > /dev/null; echo "cell codex whole; x" >> "$cells"; }\nrun_cell 1 odd`);
+    assert.ok(closeOf(unset.lines).includes('the bound: codex has 0 first-attempt records for 1 planned cells') && closeOf(unset.lines).includes('cell 1 ended with exit 1'), unset.lines.join('\n'));
+  }
+});
+
+test('(4) the budget: the runner\'s lifetime read once, the container\'s one clock read at every admission, a cell started only when its enforced bound fits (#285)', async () => {
+  const fig = (v: string) => Number((new RegExp(`^  ${v}=(\\d+)`, 'mu').exec(ends) ?? [])[1]);
+  const after = Math.max(fig('first_secs') + fig('turn_secs'), 300);
+  const tool = fig('type_secs') + fig('first_secs') + after + fig('extra_secs');
+  const flagged = tool + 2 * fig('enter_secs') + fig('type_secs') + fig('first_secs');
+  const fixed = fig('kill_secs') + fig('remove_secs') + fig('reserve_secs');
+  {
+    const { lines } = await ledger('bound_secs paste no; bound_secs keys yes; bound_secs product no || echo "no bound"');
+    assert.deepEqual(lines.slice(0, 3), [String(tool), String(flagged), 'no bound']);
+  }
+  for (const life of [null, 'x', '0', String(fig('reserve_secs'))]) {
+    const { lines } = await ledger(`budget_init || { echo "nothing starts"; exit 0; }\necho started`, life);
+    assert.deepEqual(lines, ['live-check: long-echo: FAIL (the lifetime could not be read)', 'nothing starts'], String(life));
+  }
+  // EXACT equality fits; one second later the flagged cell does not, by name with what it NEEDS; the next, smaller one
+  // still starts. The container was 40 s old; the row ages it T s after the first cell.
+  const life = 2700; const t = life - 40 - (flagged + fixed);
+  for (const [take, want] of [[t, 'PASS: planned 3, not started by the budget 0,'], [t + 1, 'FAIL: planned 3, not started by the budget 1,']] as [number, string][]) {
+    const { lines, err } = await ledger(`budget_init\n${standIn}\nplan_cell codex 8192 one paste no\nplan_cell codex 8192 one paste yes\nplan_cell codex 8192 one paste no\nrun_cell 1 cell whole\nage ${take}\nrun_cell 2 cell whole none\nrun_cell 3 cell whole`, String(life));
+    assert.ok(closeOf(lines).startsWith(want), `${lines.join('\n')} ${err}`);
+    if (take === t + 1) assert.ok(lines.includes(P(`codex (codex-cli 0.166.0): not-measured not started: it needs ${flagged + fixed} s (its bound ${flagged} s, ${fig('kill_secs')} s of grace, ${fig('remove_secs')} s for its agent's removal, ${fig('reserve_secs')} s kept back) and ${life - 40 - take} s are left of the lifetime`)), lines.join('\n'));
+  }
+  {
+    // The clock cannot step: SECONDS set back after aging the container gives nothing back. Mutant: SECONDS in left().
+    const { lines } = await ledger(`budget_init\n${standIn}\nplan_cell codex 8192 one paste yes\nage ${t + 1}\nSECONDS=0\nrun_cell 1 cell whole none`, String(life));
+    assert.ok(closeOf(lines).startsWith('FAIL: planned 1, not started by the budget 1,'), lines.join('\n'));
+  }
+  {
+    // The bound is ENFORCED: a cell that never ends is ended at its bound (the row's real second; the figures made small),
+    // and the line says its code and its limit, nothing about what ended it. Mutant: no timeout (RED in the outer bound).
+    const { lines, err } = await ledger(`budget_init\nfirst_secs=0; type_secs=0; turn_secs=0; pace_secs=0; enter_secs=0; extra_secs=1\nplan_cell codex 1500 one paste no\nhang() { node -e 'setInterval(() => {}, 1000)'; }\nrun_cell 1 hang`);
+    assert.ok(lines.includes(P('codex: cell 1 ended with 124; its limit 1 s')), `${lines.join('\n')} ${err}`);
+    assert.ok(closeOf(lines).includes('the bound: codex has 0 first-attempt records for 1 planned cells') && closeOf(lines).includes('cell 1 ended with exit 124'), lines.join('\n'));
+  }
+  {
+    // A road with no declared bound never starts.
+    const { lines } = await ledger(`budget_init\nplan_cell codex 1500 one product no\nhalf() { :; }\nrun_cell 1 half`);
+    assert.ok(lines.includes(P('codex (codex-cli 0.166.0): not-measured not started: no bound is declared for its road product')), lines.join('\n'));
+  }
+  {
+    // The container's age, read from /proc where the row runs (the isolated runner: a container with its own PID 1).
+    const r = await run('bash', ['-c', `${fn(ends, 'entry_age')}\nentry_age`]);
+    assert.match(r.out, /^\d+$/u); assert.equal(r.code, 0);
+  }
+});

@@ -13,7 +13,7 @@ import test from 'node:test';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { spawn as spawnChild, spawnSync } from 'node:child_process';
 import { FIELDS, TEMPLATES, grammar, stepNames } from '../docker/live/kiro-export.mjs';
-import { catalogueName, hostChanges, hostSnapshot, liveRunArgs, mountArg, stagedCatalogues, stagedCredentials, stagedKiro, unmountable, CREDENTIALS_PREFIX, ENTRY, KILL_GRACE_S, LIFETIME_S, CLIENT_DEADLINE_MS, LINE_CAP, NUMBER_DIGITS, exitLine, lineFilter, prefixOf, runFiltered, scriptsOf, sharedState, vocabulary } from './live-docker.mjs';
+import { catalogueName, hostChanges, hostSnapshot, liveRunArgs, mountArg, stagedCatalogues, stagedCredentials, stagedKiro, unmountable, CREDENTIALS_PREFIX, ENTRY, KILL_GRACE_S, LIFETIME_S, BUDGETED, CLIENT_DEADLINE_MS, LINE_CAP, NUMBER_DIGITS, exitLine, lineFilter, prefixOf, runFiltered, scriptsOf, sharedState, vocabulary } from './live-docker.mjs';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 
@@ -92,6 +92,8 @@ test('docker run gets each allow-listed credential by NAME only, never its value
   // Board #224: EVERY -e argument, exactly: the three names, and the passed NAMES once for the entrypoint's login
   // profile; no value of any kind (the reviewer's early read: one assertion over all of them).
   assert.deepEqual(args.filter((a, i) => args[i - 1] === '-e').sort(), ['ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL', 'TMM_LIVE_CREDENTIAL_NAMES=UST_API_KEY,ANTHROPIC_BASE_URL,ANTHROPIC_AUTH_TOKEN', 'UST_API_KEY']);
+  // Board #285 (ruling 285-21 (3)): step B's checks get the lifetime by name, the one copy; no other check does.
+  for (const check of BUDGETED) assert.ok(liveRunArgs({ image: 'i', env: {}, check }).args.includes(`TMM_LIVE_LIFETIME_S=${LIFETIME_S}`), check);
   assert.ok(!args.some((a) => a.startsWith('-v') || a.startsWith('--mount') || a.startsWith('--volume')), 'nothing of the host is mounted without a stage list');
   // #283 (H): the image is followed by the hard lifetime's arguments, then the entry and the check.
   assert.ok(args.includes('--rm') && args.at(-5) === 'tmm-live:test' && args.at(-2) === 'live-check' && args.at(-1) === 'smoke');
