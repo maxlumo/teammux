@@ -21,6 +21,9 @@ mod tmux_socket_pin_tests;
 /// Board #285: long-echo's tap against the product's own helper.
 #[cfg(all(test, unix))]
 mod long_echo_tap_tests;
+/// Board #285: long-echo's store query and readers against the product's own open store.
+#[cfg(all(test, unix))]
+mod long_echo_store_tests;
 pub mod server;
 pub mod backends;
 pub mod shell;

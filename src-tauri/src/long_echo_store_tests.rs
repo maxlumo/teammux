@@ -1,0 +1,155 @@
+//! Board #285, step B (1), ruling 285-9 with its precisions (notes 187, 188): long-echo's store query and its store
+//! readers run against the PRODUCT'S store, the one file the product writes. The hook's road
+//! (`agent_notifications` -> `telemetry::record_prompt_outcome`) writes through the process-wide handle, opened once by
+//! `Store::open` (the server's migrations, WAL mode) on `TMM_STATE_DB`, which `use_test_store` points at a FILE named
+//! state.db; that handle is never closed, so it is open while every node reader of the tool runs, as the gateway's is
+//! in the rig. Every row is written by a product function: the prompt rows by `record_prompt_outcome` (so their `via`
+//! and stored text are READ back, measured), the owed line by `record_delivery`, the unconfirmed warn by the product's
+//! own sweep (`sweep_deliveries`, after the turn ends and the row is backdated as delivery.rs's tests do), the
+//! undelivered warn by `record_undelivered` with the door's own refusal sentence (`tmux::WriteFailed::TooLong`'s text;
+//! its two figures are the row's: the product's constant is in a private module). Then the comparator's verdict mode (its exact query, the heredoc of
+//! `docker/live/long-echo-lib.sh`) and every store reader of the tool, cut out of that file, run against the file, and
+//! the row asserts the TOOL'S OWN lines. node is a need: without it the row fails by name. No server, no tmux.
+use crate::projects::telemetry::{backdate_deliveries_for_test, forget_process_state, record_delivery, record_notification_at, record_prompt_outcome, record_undelivered, sweep_deliveries};
+
+fn lib() -> String {
+    std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../docker/live/long-echo-lib.sh")).expect("long-echo-lib.sh")
+}
+
+/// One function of the shell file as it stands: a one-line definition, or its lines up to its closing brace.
+fn function(block: &str, name: &str) -> String {
+    let head = format!("  {name}() {{");
+    if let Some(one) = block.lines().find(|l| l.starts_with(&head) && l.trim_end().ends_with('}')) {
+        return one.to_string();
+    }
+    let start = block.find(&format!("{head}\n")).unwrap_or_else(|| panic!("{name}()"));
+    let end = start + block[start..].find("\n  }\n").unwrap_or_else(|| panic!("{name}'s end")) + "\n  }\n".len();
+    block[start..end].to_string()
+}
+
+/// A child of the row, asked three things in this order (ruling 285-10): can it be started (a runner without the
+/// program fails here by name, never skips), how did it end (anything but success fails the row with the program's
+/// name, its exit and its stderr, before a byte of its output is read as evidence), what did it print (its stdout, and
+/// its stderr to say beside a failed assertion). Every child this row starts is expected to END WITH SUCCESS; where
+/// the tool answers a failed read with a word, the word is on stdout and the exit is still zero (said at the call).
+fn run(program: &str, mut cmd: std::process::Command) -> (String, String) {
+    let out = cmd.output().unwrap_or_else(|e| panic!("this row needs {program} on PATH (the tool's readers are node programs run by bash): {e}"));
+    let err = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(out.status.success(), "{program} did not end with success ({}): {err}", out.status);
+    (String::from_utf8(out.stdout).unwrap(), err)
+}
+
+#[test]
+fn long_echos_query_and_store_readers_read_the_rows_the_product_wrote_in_its_own_open_store() {
+    crate::projects::tests::use_test_store();
+    // The durable log is written in a test only on a thread that opts in (telemetry's PERSIST_IN_TEST, as the
+    // delivery rows do); the guard turns it off again however the row ends.
+    struct Persisting;
+    impl Drop for Persisting {
+        fn drop(&mut self) {
+            crate::projects::telemetry::PERSIST_IN_TEST.with(|p| p.set(false));
+        }
+    }
+    crate::projects::telemetry::PERSIST_IN_TEST.with(|p| p.set(true));
+    let _persisting = Persisting;
+    let db = std::path::PathBuf::from(std::env::var_os("TMM_STATE_DB").expect("the test store's path"));
+    assert_eq!(db.file_name().and_then(|n| n.to_str()), Some("state.db"), "the tool's readers open \"$cfg/state.db\"");
+    let cfg = db.parent().unwrap().to_path_buf();
+    let session = format!("le285-{}", uuid::Uuid::new_v4());
+    // The window names are this row's own: the query and the readers select by window name only.
+    let tag = uuid::Uuid::new_v4().simple().to_string();
+    let (win, other, owed) = (format!("lecodex{}", &tag[..8]), format!("leother{}", &tag[8..16]), format!("leowed{}", &tag[16..24]));
+    let marker = "LE279-codex-1500-one-t02";
+    let line = format!("@{win} {marker} reply with the single word ok");
+    let prompt = format!("[tmm chat 2026-12-12 23:30] human: {line}");
+    // Two prompts no row of the product holds, as a tool types them: 1,500 characters with the full-width at sign
+    // (its stored text is cut at 1,024 and an ellipsis), and exactly 1,024 (stored whole).
+    let long = format!("a line typed by a tool \u{ff20}lecodex {}", "w ".repeat(734));
+    let edge = format!("an edge line {}", "e".repeat(1011));
+    assert_eq!((long.chars().count(), edge.chars().count()), (1500, 1024));
+    let notice = "<task-notification>\n<status>completed</status>\n<summary>Background command \"ls\" completed (exit code 0)</summary>\n</task-notification>";
+    let shown = "Background command \"ls\" completed (exit code 0)";
+
+    let before = record_prompt_outcome(&session, &win, "before the point", None, None).row.expect("a row before the point");
+    // After the point: the product's own line (typed, then its echo), the two tool lines, the CLI's own, another
+    // window's prompt, an undelivered line; and in a third window a line left owed and reported unconfirmed.
+    record_delivery(&session, &win, &prompt, "m-le285");
+    assert!(record_prompt_outcome(&session, &win, &prompt, None, None).acked, "the echo settles the product's line");
+    assert!(!record_prompt_outcome(&session, &win, &long, None, None).acked, "no row of the product holds a tool's line");
+    assert!(!record_prompt_outcome(&session, &win, &edge, None, None).acked);
+    record_prompt_outcome(&session, &win, notice, Some(shown), None);
+    record_prompt_outcome(&session, &other, "another window", None, None);
+    // The owed line's window: its one turn fact is an end 60 s ago (the sweep's clock starts at a turn's end, and a
+    // window with no fact of its own is not reported); the line is typed and backdated 50 s, past the product's 45 s,
+    // so the product's own sweep reports it.
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    record_notification_at(&session, &owed, "completed", secs - 60);
+    record_delivery(&session, &owed, &format!("{marker} still owed"), "m-le285-owed");
+    backdate_deliveries_for_test(&session, 50);
+    sweep_deliveries(&session, &|_| Ok(None));
+    // The door's own refusal sentence (its words); the two figures are this row's (ruling 285-9, note 192).
+    let refused = crate::tmux::WriteFailed::TooLong { bytes: 16_400, limit: 16_364 }.text();
+    record_undelivered(&session, &win, &format!("{marker} refused"), &refused);
+
+    // MEASURED, read from the FILE (the ring the feed reads holds no row ids): the via and the stored text of each
+    // prompt row of the window, the session's warn rows, and the newest row id, by this row's own query.
+    let mut read = std::process::Command::new("node");
+    read.args(["--no-warnings", "-e", r#"const {DatabaseSync}=require("node:sqlite");const d=new DatabaseSync(process.argv[1],{readOnly:true});
+const rows=d.prepare("SELECT via, text FROM activity WHERE win = ? AND kind = 'prompt' ORDER BY id").all(process.argv[2]).map((r)=>[r.via,r.text]);
+const warns=d.prepare("SELECT text FROM activity WHERE session = ? AND kind = 'warn' ORDER BY id").all(process.argv[3]).map((r)=>r.text);
+process.stdout.write(JSON.stringify({rows,warns,max:d.prepare("SELECT max(id) AS n FROM activity").get().n}));"#]).arg(&db).arg(&win).arg(&session);
+    // The row's own query: it ends with zero, or run() fails the row.
+    let (text, err) = run("node", read);
+    let stored: serde_json::Value = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{e}: {err}"));
+    let cut = format!("{}\u{2026}", long.chars().take(1024).collect::<String>());
+    let want = [("local", "before the point"), ("app", prompt.as_str()), ("local", cut.as_str()), ("local", edge.as_str()), ("cli", shown)];
+    assert_eq!(stored["rows"], serde_json::json!(want.map(|(v, t)| [v, t])), "the via and the stored text of each prompt row");
+    let warns: Vec<&str> = stored["warns"].as_array().unwrap().iter().map(|w| w.as_str().unwrap()).collect();
+    assert_eq!(warns.len(), 2, "one undelivered and one unconfirmed warn: {warns:?}");
+    assert!(warns.iter().any(|w| w.starts_with("undelivered (too long to type as one line") && w.contains(marker)) && warns.iter().any(|w| w.starts_with("unconfirmed") && w.contains(marker)), "{warns:?}");
+    let max = stored["max"].as_i64().unwrap();
+
+    // The verdict mode as the driver calls it, against the product's file, the product's handle open.
+    let block = lib();
+    let dir = crate::config::test_scratch("le285-store");
+    let snap = dir.join("snap");
+    std::fs::create_dir_all(&snap).unwrap();
+    let js = &block[block.find("<<'JS'\n").unwrap() + "<<'JS'\n".len()..block.find("\nJS\n").unwrap()];
+    let comparator = dir.join("long-echo.mjs");
+    std::fs::write(&comparator, js).unwrap();
+    let body = dir.join(format!("{marker}.line"));
+    std::fs::write(&body, &line).unwrap();
+    for (i, p) in [prompt.as_str(), long.as_str(), edge.as_str(), notice].iter().enumerate() {
+        std::fs::write(snap.join(format!("{i}.json")), serde_json::json!({ "hook_event_name": "UserPromptSubmit", "prompt": p }).to_string()).unwrap();
+    }
+    let mut verdict = std::process::Command::new("node");
+    verdict.arg(&comparator).arg("verdict").arg(&snap).arg(&body).args([marker, "02", "settled"]).arg(&db).arg(&win).arg(before.to_string()).arg("codex");
+    // The verdict mode ends with zero whatever its word, a 'not-measured' one included (its first bad-column control
+    // is that word on stdout); a non-zero end is the comparator failing, and run() fails the row on it.
+    let (said, err) = run("node", verdict);
+    assert_eq!(said, "whole; prompts of another line 0; prompts without a word of the check 3; the bounded cross-check agrees: texts 3, the CLI's own by count 1", "{err}");
+
+    // Every store reader of the tool, as the tool runs it: its status, and the point's count.
+    let readers = ["num", "pending", "owed", "warned", "point", "settled", "line_settled", "reported_as", "said", "done_or_said"].map(|n| function(&block, n)).join("\n");
+    let script = format!(
+        "{readers}\nagain_store=0\nfor q in \"settled $W\" \"line_settled $W $M\" \"reported_as $W undelivered $M\" \"reported_as $W unconfirmed $M\" \"settled $O\" \"line_settled $O $M\" \"line_settled $O not-owed\" \"reported_as $O unconfirmed $M\" \"reported_as $O undelivered $M\" \"said $O $M\" \"done_or_said $O $M\" \"num point\"; do r=0; $q || r=$?; q=${{q//$W/w}}; echo \"${{q//$O/o}} $r\"; done; echo \"point $NUM\""
+    );
+    let mut ask = std::process::Command::new("bash");
+    ask.arg("-c").arg(script).env("cfg", &cfg).env("W", &win).env("O", &owed).env("M", marker);
+    // Each reader's STATUS (0 the fact holds, 1 it does not, 2 the read failed) is its answer: the loop records it on
+    // its own line and goes on, and the script ends on its last print, so it ends with zero; a non-zero end is the
+    // script failing, and run() fails the row on it.
+    let (statuses, err) = run("bash", ask);
+    let _ = std::fs::remove_dir_all(&dir);
+    // The shared test process: this row's rows are under its own session and window names, which no other row reads;
+    // it deletes no row (none of another row's, and its own stay as the product wrote them) and forgets only its own
+    // session's in-memory state.
+    forget_process_state(&session);
+    assert_eq!(
+        statuses,
+        format!(
+            "settled w 0\nline_settled w {marker} 0\nreported_as w undelivered {marker} 0\nreported_as w unconfirmed {marker} 1\nsettled o 1\nline_settled o {marker} 1\nline_settled o not-owed 0\nreported_as o unconfirmed {marker} 0\nreported_as o undelivered {marker} 1\nsaid o {marker} 0\ndone_or_said o {marker} 0\nnum point 0\npoint {max}\n"
+        ),
+        "{err}"
+    );
+}
