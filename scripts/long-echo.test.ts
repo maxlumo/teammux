@@ -247,8 +247,8 @@ test('(2) the tool types through the product\'s paste_text and send_keys RPCs on
  * CLI submits with no key, at that step of the row's clock (`at`) or during that read of the room (`room`), `frag` its
  * tag-only words, `other` a person's prompt of no cell, `junk` a payload the tool cannot read, `noRow` the tap only; `dropAuth`: the stand-in closes on that
  * connection's auth; `ghost`: with the submit, the product also stores a prompt row the tap does not hold). */
-type Plant = { at?: number; room?: number; frag?: boolean; junk?: boolean; noRow?: boolean; other?: boolean };
-type Cli = { others?: Record<string, string>; dropAuth?: number; ghost?: boolean; echoAt?: number; refuse?: boolean; mode?: string[]; room?: string | string[]; noRow?: boolean; dies?: boolean; end?: string; endWin?: string; endFirst?: boolean; after?: string[]; stub?: { line: string; code: number; plan?: string }; during?: boolean; door?: Record<number, Door>; plant?: Plant; fragAt?: number };
+type Plant = { at?: number; room?: number; frag?: boolean; junk?: boolean; noRow?: boolean; other?: boolean; otherSession?: boolean };
+type Cli = { foreign?: string[]; otherSession?: boolean; others?: Record<string, string>; dropAuth?: number; ghost?: boolean; echoAt?: number; refuse?: boolean; mode?: string[]; room?: string | string[]; noRow?: boolean; dies?: boolean; end?: string; endWin?: string; endFirst?: boolean; after?: string[]; stub?: { line: string; code: number; plan?: string }; during?: boolean; door?: Record<number, Door>; plant?: Plant; fragAt?: number };
 /** ONE tool-typed cell as the driver runs it (tool_cell, and with `extra` the extra Enter after it, cut out of
  * long-echo-b.sh, over the lib's own readers, wait, pace and print lines), the real typing program against the
  * stand-in gateway. THE CLOCK IS THE ROW'S: SECONDS is an ordinary variable and the shell's sleep a function that steps
@@ -268,7 +268,7 @@ const drive = async (cli: Cli, road: string, extra = false) => {
     writeFileSync(helper, 'x # long-echo tap\n');
     const { DatabaseSync } = await import('node:sqlite');
     const db = new DatabaseSync(join(dir, 'state.db'));
-    db.exec('CREATE TABLE activity (id INTEGER PRIMARY KEY, win TEXT, kind TEXT, text TEXT, via TEXT)');
+    db.exec("CREATE TABLE activity (id INTEGER PRIMARY KEY, session TEXT NOT NULL DEFAULT 's1', win TEXT, kind TEXT, text TEXT, via TEXT)");
     db.close();
     let typed = ''; let enters = 0;
     const submit = () => {
@@ -280,9 +280,12 @@ const drive = async (cli: Cli, road: string, extra = false) => {
       const c = [...typed];
       const end = () => { if (cli.end) st.prepare('INSERT INTO activity (win, kind, text, via) VALUES (?, ?, ?, ?)').run(cli.endWin ?? 'lecodex2', 'notif', cli.end, ''); };
       if (cli.endFirst) end();
-      st.prepare('INSERT INTO activity (win, kind, text, via) VALUES (?, ?, ?, ?)').run('lecodex2', 'prompt', c.length > 1024 ? `${c.slice(0, 1024).join('')}\u2026` : typed, 'local');
+      // `otherSession`: the product's row is of ANOTHER session's window of the same name (ruling 285-19 (2)).
+      st.prepare('INSERT INTO activity (session, win, kind, text, via) VALUES (?, ?, ?, ?, ?)').run(cli.otherSession ? 's2' : 's1', 'lecodex2', 'prompt', c.length > 1024 ? `${c.slice(0, 1024).join('')}\u2026` : typed, 'local');
       if (cli.ghost) st.prepare('INSERT INTO activity (win, kind, text, via) VALUES (?, ?, ?, ?)').run('lecodex2', 'prompt', 'a person typed this', 'local');
       if (!cli.endFirst) end();
+      // `foreign`: rows of ANOTHER session's window of the same name, after the line's (an end word, or 'prompt').
+      for (const x of cli.foreign ?? []) st.prepare('INSERT INTO activity (session, win, kind, text, via) VALUES (?, ?, ?, ?, ?)').run('s2', 'lecodex2', x === 'prompt' ? 'prompt' : 'notif', x === 'prompt' ? 'a prompt of another session' : x, '');
       for (const [k, x] of (cli.after ?? []).entries()) {
         if (x !== 'prompt') { st.prepare('INSERT INTO activity (win, kind, text, via) VALUES (?, ?, ?, ?)').run('lecodex2', 'notif', x, ''); continue; }
         // A later prompt of the window (the CLI's own, say): its hook's payload in the tap, its row in the store.
@@ -314,7 +317,7 @@ const at = ${JSON.stringify(join(tap, 'plant.json'))};
 if (${pl.junk === true}) { fs.writeFileSync(at, '{"prompt": '); process.exit(0); }
 let t = ${pl.other === true} ? 'a person typed this' : fs.readFileSync(${JSON.stringify(join(le, 'typed'))}, 'utf8'); if (${pl.frag === true}) t = t.slice(t.indexOf(' t01n')); const c = [...t];
 fs.writeFileSync(at, JSON.stringify({ hook_event_name: 'UserPromptSubmit', prompt: t }));
-if (!${pl.noRow === true}) new DatabaseSync(${JSON.stringify(join(dir, 'state.db'))}).prepare('INSERT INTO activity (win, kind, text, via) VALUES (?, ?, ?, ?)').run('lecodex2', 'prompt', c.length > 1024 ? c.slice(0, 1024).join('') + '\\u2026' : t, 'local');`);
+if (!${pl.noRow === true}) new DatabaseSync(${JSON.stringify(join(dir, 'state.db'))}).prepare('INSERT INTO activity (session, win, kind, text, via) VALUES (?, ?, ?, ?, ?)').run(${JSON.stringify(pl.otherSession ? 's2' : 's1')}, 'lecodex2', 'prompt', c.length > 1024 ? c.slice(0, 1024).join('') + '\\u2026' : t, 'local');`);
     const plant = (when: string) => (pl ? `[ ${when} ] && node ${join(dir, 'plant.js')};` : '');
     const modes = cli.mode ?? ['0'];
     writeFileSync(join(dir, 'modes'), `${modes.join('\n')}\n`);
@@ -323,7 +326,7 @@ if (!${pl.noRow === true}) new DatabaseSync(${JSON.stringify(join(dir, 'state.db
     const shell = ['ok', 'num', 'idle', 'await', 'again', 'say', 'pace', 'gone', 'point', 'tapped', 'not_measured', 'verdict_line', 'prompt_rows', 'prompt_row', 'turn_end_word', 'turn_ended'].map((n) => fn(lib, n)).join('\n')
       + '\n' + ['tool_type', 'road_words', 'pane_fit', 'seen', 'tool_cell', 'look', 'others', 'sighted', 'extra_enter'].map((n) => fn(ends, n)).join('\n');
     const pre = `set -euo pipefail
-cfg=${dir}; helper=${helper}; tap=${tap}; cells=${le}/cells; : > "$cells"; n=0; pace_secs=3; first_secs=3; turn_secs=3; enter_secs=3; type_secs=${cli.door && Object.values(cli.door).includes('silent') ? '0.5' : '60'}
+cfg=${dir}; helper=${helper}; tap=${tap}; cells=${le}/cells; : > "$cells"; n=0; session=s1; pace_secs=3; first_secs=3; turn_secs=3; enter_secs=3; type_secs=${cli.door && Object.values(cli.door).includes('silent') ? '0.5' : '60'}
 unset SECONDS; SECONDS=0; sleep() { SECONDS=$((SECONDS + 1)); ${plant(`$SECONDS = ${pl?.at ?? -1}`)} :; }
 echo 0 > ${join(dir, 'reads')}
 tmm() { ${cli.during ? `[ -e ${join(dir, 'during.done')} ] || { : > ${join(dir, 'during.done')}; node ${join(dir, 'during.js')}; };` : ''} local k m; k=$(($(cat ${join(dir, 'reads')}) + 1)); echo "$k" > ${join(dir, 'reads')}; ${plant(`$k = ${pl?.room ?? -1}`)} m=$(head -n1 ${join(dir, 'rooms')}); [ "$(wc -l < ${join(dir, 'rooms')})" -gt 1 ] && sed -i 1d ${join(dir, 'rooms')}; [ "$m" != fail ] || return 1; local me="{\\"name\\":\\"lecodex2\\",\\"state\\":\\"$m\\"}"; [ "$m" != absent ] || me='{"name":"lecodex20","state":"idle"}'; local panes="\\"panes\\":\\"ok\\","; case $m in inconclusive) panes="\\"panes\\":\\"failed\\"," ;; sessionabsent) panes="\\"panes\\":\\"absent\\"," ;; nopanes) panes="" ;; esac; case $m in inconclusive|sessionabsent|nopanes) me='{"name":"lecodex2","state":"idle"}' ;; esac; echo "{$panes\\"agents\\":[${Object.entries(cli.others ?? {}).map(([n, st]) => `{\\"name\\":\\"${n}\\",\\"state\\":\\"${st}\\"},`).join('')}$me]}"; }; codex() { echo "codex-cli 0.166.0"; }
@@ -392,6 +395,16 @@ test('(2) a tool-typed cell prints the road\'s words, the one judge\'s word with
     ], err);
   }
   {
+    // Ruling 285-19 (2), note 389: the product's prompt row of the line in ANOTHER session's window of the same name is
+    // not this cell's: not measured by the same name as no row at all. Mutant: a reader by the window name alone.
+    const { lines, err } = await drive({ echoAt: 1, otherSession: true }, 'paste');
+    assert.deepEqual(lines, [
+      "live-check: long-echo: timed out after 3s: lecodex2's 1500 paste line's prompt row",
+      'live-check: long-echo: codex (codex-cli 0.166.0): not-measured the product recorded no prompt of the line after its 1500 paste line',
+      'file not-measured codex the product recorded no prompt of the line after its 1500 paste line|',
+    ], err);
+  }
+  {
     // Ruling 285-11 (2): a typing program that ends with no line is not a refusal.
     const { lines, err } = await drive({ dies: true }, 'paste');
     assert.deepEqual(lines.slice(0, 1), ['live-check: long-echo: codex (codex-cli 0.166.0): not-measured the typing program ended without its line (exit 1) in its 1500 paste line'], err);
@@ -406,6 +419,10 @@ test('(2) a tool-typed cell prints the road\'s words, the one judge\'s word with
     [{ echoAt: 1, end: 'completed', endFirst: true }, 'not ended at the final read', 1, true], // an end OLDER than the prompt row
     [{ echoAt: 1, end: 'completed', endWin: 'leother' }, 'not ended at the final read', 1, true], // another window's end
     [{ echoAt: 1, end: 'permission_required' }, 'not ended at the final read', 1, true], // an ask is not an end
+    // Ruling 285-19 (2), the turn's newest fact of THIS session (validator's and the reviewer's P2 at d1bbef4a): another
+    // session's end in the same-named window ends nothing here; its later prompt reopens nothing here.
+    [{ echoAt: 1, foreign: ['completed'] }, 'not ended at the final read', 1, true],
+    [{ echoAt: 1, end: 'completed', foreign: ['prompt'] }, 'completed', 1, false],
   ] as [Cli, string, number, boolean][]) {
     const { lines, err } = await drive(cli, 'paste');
     assert.deepEqual(lines, [...(timed ? [timedEnd] : []), line(paste, 'whole', 1, turn(end)), `file cell codex whole; ${tail}; ${agrees(1)}; its turn after the prompt: ${end}|`], `${JSON.stringify(cli)} ${err}`);
@@ -513,6 +530,8 @@ test('(3) the extra Enter: eligibility said positively, the three reads right be
     [{ dropAuth: 2 }, `no extra Enter: the door was not reached; ${q}`, no, 'none', [first, none, quiet]],
     // A sight in the quiet window: the read's time, the judge's word after the product's row, and no key.
     [{ plant: { at: 5 } }, 'no extra Enter: a prompt of the line first seen 5 s since the first typing reply, with no key: whole', no, 'late', [first, none]],
+    // A sight whose product row is of ANOTHER session's window of the same name (ruling 285-19 (2)): no row of this line.
+    [{ plant: { at: 5, otherSession: true } }, 'no extra Enter: a prompt of the line first seen 5 s since the first typing reply, with no key: the product recorded no prompt of the line', no, 'late', [first, none]],
     // A TAGGED FRAGMENT in the quiet window is a prompt of the line (ruling 285-15 (1)). Mutant: the marker-only count.
     [{ plant: { at: 5, frag: true } }, 'no extra Enter: a prompt of the line first seen 5 s since the first typing reply, with no key: other suffix', no, 'late', [first, none]],
     // A payload the tool cannot read in the quiet window is not 'no prompt'. Mutant: the count mode's 0 for it.
@@ -585,4 +604,131 @@ test('(3) the room\'s idle reads exactly the product\'s five agent states (#285)
   const panes = hub.slice(at, hub.indexOf('\n    };', at));
   assert.deepEqual([...new Set([...panes.matchAll(/"(ok|absent|failed)"/gu)].map((m) => m[1]))].sort(), ['absent', 'failed', 'ok'], panes);
   assert.ok(fn(lib, 'idle').includes('j.panes !== "ok") process.exit(2)'), 'the rows are trusted only on panes ok');
+});
+
+// Ruling 285-17 (6) as confirmed (notes 344, 346): THE SETTLEMENT WORD is a total table over the four facts of one
+// message: a pending row x the receipt x an unconfirmed report x the undelivered report (none | the size sentence |
+// another reason). The rows are GENERATED from the product of the dimensions, their count asserted, and each tuple's
+// word is its literal from the confirmed table (no tuple falls to a default). 'NM' marks a not-measured word.
+test('(4) the settlement word: the 24 tuples of the four store facts, each its confirmed word or conflicts (#285)', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'le285-table-'));
+  try {
+    const mod = await import(heredoc(lib, 'long-echo.mjs', dir));
+    const door = 'door refused: its command is 16400 bytes; the limit 16364';
+    const pr = 'a pending row beside a receipt'; const pu = 'a pending row beside an undelivered report'; const ru = 'a receipt and an undelivered report';
+    // The fourth conflict is named wherever it holds (leader's answer, note 382): rows 5, 11, 17 and 23.
+    const uz = 'an unconfirmed report beside a size refusal';
+    const table: Record<string, string | string[]> = {
+      'n n n none': 'NM no pending row, no receipt, no report', 'n n n size': door, 'n n n other': 'reported undelivered: another reason',
+      'n n y none': 'reported unconfirmed; no pending row', 'n n y size': [uz], 'n n y other': 'reported unconfirmed and undelivered: another reason (no order inferred)',
+      'n y n none': 'receipt read', 'n y n size': [ru], 'n y n other': [ru],
+      'n y y none': 'receipt read; reported unconfirmed beside it (a late echo)', 'n y y size': [ru, uz], 'n y y other': [ru],
+      'y n n none': 'NM a pending row and no outcome', 'y n n size': [pu], 'y n n other': [pu],
+      'y n y none': 'reported unconfirmed, its row still pending', 'y n y size': [pu, uz], 'y n y other': [pu],
+      'y y n none': [pr], 'y y n size': [pr, pu, ru], 'y y n other': [pr, pu, ru],
+      'y y y none': [pr], 'y y y size': [pr, pu, ru, uz], 'y y y other': [pr, pu, ru],
+    };
+    let rows = 0;
+    for (const p of [false, true]) for (const r of [false, true]) for (const u of [false, true]) for (const d of ['none', 'size', 'other']) {
+      const key = `${p ? 'y' : 'n'} ${r ? 'y' : 'n'} ${u ? 'y' : 'n'} ${d}`;
+      const s = mod.settlement({ pending: p, receipt: r, unconfirmed: u, undelivered: d === 'size' ? { kind: d, n: '16400', l: '16364' } : { kind: d } });
+      const want = table[key];
+      assert.ok(want !== undefined, `the table holds ${key}`);
+      if (Array.isArray(want)) assert.deepEqual([s.conflicts, s.word, s.measured], [want, null, false], key);
+      else assert.deepEqual([s.conflicts, s.word, s.measured], [[], want.replace(/^NM /u, ''), !want.startsWith('NM ')], key);
+      rows += 1;
+    }
+    assert.equal(rows, 2 * 2 * 2 * 3);
+    assert.equal(Object.keys(table).length, rows, 'every tuple has its word');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// Ruling 285-17 (4), (9), note 338: the facts are of ONE message and fail closed. Over a store shaped as the product's
+// (the columns the facts read), the comparator's outcome mode, as the wait asks it: the receipt already present at the
+// first read with no pending row ever seen is an outcome; malformed refs are unread, never 'no receipt'; another
+// message whose id holds this one's as a prefix or a suffix is not this one's; the same message in another window is
+// not this window's; an unconfirmed warn is tied by its refs, a refusal by the cell's marker as a whole token.
+test('(4) the store facts read one message exactly: refs by the product\'s contract, ids equal, window and marker scoped (#285)', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'le285-facts-'));
+  try {
+    const file = heredoc(lib, 'long-echo.mjs', dir);
+    const { DatabaseSync } = await import('node:sqlite');
+    let made = 0;
+    const make = (rows: [string, string, string, string][], pending: [string, string][] = []) => {
+      made += 1;
+      const db = join(dir, `${made}.db`);
+      const d = new DatabaseSync(db);
+      d.exec("CREATE TABLE activity (id INTEGER PRIMARY KEY, session TEXT, win TEXT, kind TEXT, text TEXT, via TEXT NOT NULL DEFAULT '', deliveries TEXT NOT NULL DEFAULT ''); CREATE TABLE deliveries (id INTEGER PRIMARY KEY, session TEXT, win TEXT, msg_id TEXT)");
+      for (const [win, kind, text, refs] of rows) d.prepare('INSERT INTO activity (session, win, kind, text, deliveries) VALUES (?, ?, ?, ?, ?)').run('s1', win, kind, text, refs);
+      for (const [win, msg] of pending) d.prepare('INSERT INTO deliveries (session, win, msg_id) VALUES (?, ?, ?)').run('s1', win, msg);
+      d.close();
+      return db;
+    };
+    const ask = async (db: string, msg = 'm-7', marker = 'LE279-codex-16384-one-t03') => (await run(process.execPath, [file, 'outcome', db, 's1', 'lecodex', '0', msg, marker])).out.trim();
+    const ref = (msg: string) => JSON.stringify([{ id: 1, msg }]);
+    const line = 'LE279-codex-16384-one-t03 reply with the single word ok';
+    assert.equal(await ask(make([['lecodex', 'prompt', line, ref('m-7')]])), 'receipt', 'a receipt with no pending row ever seen is an outcome');
+    assert.equal(await ask(make([], [['lecodex', 'm-7']])), 'pending');
+    assert.equal(await ask(make([])), 'none');
+    for (const bad of ['[{"id":1,"msg":7}]', ' ', '{"id":1}', '[{"msg":"m-7"}]', 'not json', '[{"id":1.5,"msg":"m-7"}]']) {
+      assert.equal(await ask(make([['lecodex', 'prompt', line, bad]])), 'unread', `malformed refs ${bad}: unread, never 'no receipt'`);
+    }
+    assert.equal(await ask(make([['lecodex', 'prompt', line, ref('m-70')], ['lecodex', 'prompt', line, ref('xm-7')]])), 'none', 'ids that hold this one as a prefix or a suffix are not it');
+    assert.equal(await ask(make([['leother', 'prompt', line, ref('m-7')]], [['leother', 'm-7']])), 'none', 'the same message in another window');
+    assert.equal(await ask(make([['lecodex', 'warn', `unconfirmed: ${line}`, ref('m-7')]])), 'report', 'an unconfirmed report by its refs');
+    assert.equal(await ask(make([['lecodex', 'warn', `unconfirmed: ${line}`, ref('m-8')]])), 'none', 'another message\'s unconfirmed report');
+    const refusal = (m: string) => `undelivered (too long to type as one line: its command is 16400 bytes; the limit is 16364): [tmm chat 2026-12-13 04:00] human: @lecodex ${m} reply`;
+    assert.equal(await ask(make([['lecodex', 'warn', refusal('LE279-codex-16384-one-t03'), '']])), 'report', 'the refusal by the cell\'s marker');
+    assert.equal(await ask(make([['lecodex', 'warn', refusal('LE279-codex-16384-one-t031'), ''], ['lecodex', 'warn', refusal('LE279-codex-16384-one-t04'), '']])), 'none', 'another cell\'s marker');
+    // Anchored: the sentence is matched from the row's start through its closing bracket, never searched in the text.
+    assert.equal(await ask(make([['lecodex', 'warn', `unconfirmed: x ${refusal('LE279-codex-16384-one-t03')}`, '']])), 'none', 'a sentence inside another row\'s text');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// Ruling 285-19 (3): post posts only the cell's own line: a line's file it cannot read (or an empty one) posts NOTHING
+// and says so (2); an answer that is not one JSON object with a non-empty id is 1; the id is read from the answer.
+test('(4) post sends only a line it read, and takes the message id from the post\'s own answer (#285)', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'le285-post-'));
+  try {
+    const calls = join(dir, 'calls');
+    const ask = async (file: string, answer: string, code = 0) => (await run('bash', ['-c', `${fn(lib, 'post')}
+tmm() { echo "$*" >> ${calls}; printf '%s' ${JSON.stringify(answer)}; return ${code}; }
+r=0; MSG=; post lecodex ${file} || r=$?; echo "$r $MSG"; wc -l < ${calls} 2>/dev/null || echo 0`])).out.trim().split('\n').map((l) => l.trim());
+    const line = join(dir, 'line');
+    writeFileSync(line, 'LE279-codex-1500-one-t01 reply');
+    assert.deepEqual(await ask(line, '{"id":"m-1","seq":3}'), ['0 m-1', '1']);
+    assert.ok(readFileSync(calls, 'utf8').includes('@lecodex LE279-codex-1500-one-t01 reply'), 'the line as read');
+    rmSync(calls);
+    assert.deepEqual(await ask(join(dir, 'missing'), '{"id":"m-1"}'), ['2', '0'], 'no file: nothing posted');
+    writeFileSync(join(dir, 'empty'), '');
+    assert.deepEqual(await ask(join(dir, 'empty'), '{"id":"m-1"}'), ['2', '0'], 'an empty file: nothing posted');
+    for (const [answer, code] of [['{"id":""}', 0], ['{"seq":3}', 0], ['{"id":"m-1"} trailing', 0], ['[]', 0]] as [string, number][]) {
+      rmSync(calls, { force: true });
+      assert.deepEqual(await ask(line, answer, code), ['1', '1'], `${answer} exit ${code}`);
+    }
+    rmSync(calls, { force: true });
+    assert.deepEqual(await ask(line, '{"id":"m-1"}', 1), ['3', '1'], 'the post failed: its answer is not read');
+    // Each status its own words on the cell's line (ruling 285-19 (3)).
+    const words = (await run('bash', ['-c', `${fn(lib, 'posted')}\nfor r in 2 3 1; do posted $r; done`])).out;
+    assert.equal(words, 'the body could not be read, so nothing was posted\nthe post failed\nthe post answered no id\n');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// Ruling 285-20 (1), note 397: EVERY statement of the lib that reads the activity table names the session, counted
+// from the file, with its ONE exception by name: the point's (the table's newest id, right without a scope: an id
+// above the whole table's newest is above the session's). Four scoped statements (the store's facts, promptRows,
+// turnWord's newest row, the witness's rows) and the point.
+test('(4) every read of the activity table is of the session, but the point (#285)', () => {
+  const reads = [...lib.matchAll(/"[^"\n]*\bFROM activity\b[^"\n]*"/gu)].map((m) => m[0]);
+  const point = reads.filter((q) => q.startsWith('"SELECT coalesce(max(id), 0) AS n FROM activity"'));
+  const scoped = reads.filter((q) => /\bWHERE session = \? AND win = \? AND\b/u.test(q));
+  assert.equal(point.length, 1, 'the point, the one exception');
+  assert.equal(scoped.length, 4, reads.join('\n'));
+  assert.equal(reads.length, point.length + scoped.length, `a read of the table outside the rule: ${reads.filter((q) => !point.includes(q) && !scoped.includes(q)).join('\n')}`);
 });

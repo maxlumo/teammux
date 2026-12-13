@@ -120,9 +120,14 @@ fn long_echos_query_and_store_readers_read_the_rows_the_product_wrote_in_its_own
     record_delivery(&session, &owed, &format!("{marker} still owed"), "m-le285-owed");
     backdate_deliveries_for_test(&session, 50);
     sweep_deliveries(&session, &|_| Ok(None));
-    // The door's own refusal sentence (its words); the two figures are this row's (ruling 285-9, note 192).
+    // The door's own refusal sentence (its words); the two figures are this row's (ruling 285-9, note 192). Ruling
+    // 285-17 (5): in a window of its own, after a point, for ANOTHER cell's marker (t03): the tool's facts read it by
+    // that marker, and a refusal holding another cell's marker is not this cell's.
+    let refwin = format!("lerefused{}", &last[16..24]);
+    let refused_marker = "LE279-codex-16384-one-t03";
+    let refused_since = record_prompt_outcome(&session, &refwin, "before the refusal", None, None).row.expect("a row before the refusal");
     let refused = crate::tmux::WriteFailed::TooLong { bytes: 16_400, limit: 16_364 }.text();
-    record_undelivered(&session, &win, &format!("{marker} refused"), &refused);
+    record_undelivered(&session, &refwin, &format!("{refused_marker} refused"), &refused);
 
     // MEASURED, read from the FILE (the ring the feed reads holds no row ids): the via and the stored text of each
     // prompt row of the window, the session's warn rows, and the newest row id, by this row's own query.
@@ -139,7 +144,7 @@ process.stdout.write(JSON.stringify({rows,warns,max:d.prepare("SELECT max(id) AS
     assert_eq!(stored["rows"], serde_json::json!(want.map(|(v, t)| [v, t])), "the via and the stored text of each prompt row");
     let warns: Vec<&str> = stored["warns"].as_array().unwrap().iter().map(|w| w.as_str().unwrap()).collect();
     assert_eq!(warns.len(), 2, "one undelivered and one unconfirmed warn: {warns:?}");
-    assert!(warns.iter().any(|w| w.starts_with("undelivered (too long to type as one line") && w.contains(marker)) && warns.iter().any(|w| w.starts_with("unconfirmed") && w.contains(marker)), "{warns:?}");
+    assert!(warns.iter().any(|w| w.starts_with("undelivered (too long to type as one line") && w.contains(refused_marker)) && warns.iter().any(|w| w.starts_with("unconfirmed") && w.contains(marker)), "{warns:?}");
     let max = stored["max"].as_i64().unwrap();
 
     // The verdict mode as the driver calls it, against the product's file, the product's handle open.
@@ -156,23 +161,39 @@ process.stdout.write(JSON.stringify({rows,warns,max:d.prepare("SELECT max(id) AS
         std::fs::write(snap.join(format!("{i}.json")), serde_json::json!({ "hook_event_name": "UserPromptSubmit", "prompt": p }).to_string()).unwrap();
     }
     let mut verdict = std::process::Command::new("node");
-    verdict.arg(&comparator).arg("verdict").arg(&snap).arg(&body).args([marker, "02", "settled"]).arg(&db).arg(&win).arg(before.to_string()).arg("codex");
+    verdict.arg(&comparator).arg("verdict").arg(&snap).arg(&body).args([marker, "02", "msg:m-le285"]).arg(&db).arg(&win).arg(before.to_string()).args(["codex", session.as_str()]);
     // The verdict mode ends with zero whatever its word, a 'not-measured' one included (its first bad-column control
     // is that word on stdout); a non-zero end is the comparator failing, and run() fails the row on it.
     let (said, err) = run("node", verdict);
-    assert_eq!(said, "whole; prompts of another line 0; prompts without a word of the check 3; the bounded cross-check agrees: texts 3, the CLI's own by count 1", "{err}");
+    // Ruling 285-17 (4): the receipt is the message id the product wrote in the prompt row's refs.
+    assert_eq!(said, "whole; prompts of another line 0; prompts without a word of the check 3; the bounded cross-check agrees: texts 3, the CLI's own by count 1; pending no; receipt yes; unconfirmed no; undelivered none; receipt read", "{err}");
+    // Ruling 285-17 (5): the product's own refusal row, read by the tool with both of ITS figures; and the same window
+    // asked for this cell's marker (t02): another cell's refusal is not this cell's, so no fact of the message at all.
+    let empty = dir.join("empty-snap");
+    std::fs::create_dir_all(&empty).unwrap();
+    let refused_body = dir.join(format!("{refused_marker}.line"));
+    std::fs::write(&refused_body, format!("{refused_marker} refused")).unwrap();
+    for (m, t, f, want) in [
+        (refused_marker, "03", &refused_body, "the tap holds no prompt; prompts of another line 0; prompts without a word of the check 0; the bounded cross-check agrees: texts 0, the CLI's own by count 0; pending no; receipt no; unconfirmed no; undelivered door refused 16400 16364; door refused: its command is 16400 bytes; the limit 16364"),
+        (marker, "02", &body, "not-measured no pending row, no receipt, no report; pending no; receipt no; unconfirmed no; undelivered none"),
+    ] {
+        let mut ask = std::process::Command::new("node");
+        ask.arg(&comparator).arg("verdict").arg(&empty).arg(f).args([m, t, "msg:m-le285-refused"]).arg(&db).arg(&refwin).arg(refused_since.to_string()).args(["codex", session.as_str()]);
+        let (got, err) = run("node", ask);
+        assert_eq!(got, want, "{err}");
+    }
 
     // Every store reader of the tool, as the tool runs it: its status, and the point's count.
     // The comparator's own path in the container is /work/le/; here it is this row's scratch copy.
-    let readers = ["num", "pending", "owed", "warned", "point", "settled", "line_settled", "reported_as", "said", "done_or_said", "prompt_rows", "prompt_row", "turn_end_word", "turn_ended"]
+    let readers = ["num", "point", "outcome_of", "prompt_rows", "prompt_row", "turn_end_word", "turn_ended"]
         .map(|n| function(&block, n))
         .join("\n")
         .replace("/work/le/", &format!("{}/", dir.display()));
     let script = format!(
-        "{readers}\nagain_store=0\nfor q in \"settled $W\" \"line_settled $W $M\" \"reported_as $W undelivered $M\" \"reported_as $W unconfirmed $M\" \"settled $O\" \"line_settled $O $M\" \"line_settled $O not-owed\" \"reported_as $O unconfirmed $M\" \"reported_as $O undelivered $M\" \"said $O $M\" \"done_or_said $O $M\" \"prompt_row $W $S $M\" \"prompt_row $O $S $M\" \"turn_ended $W $S $M\" \"turn_ended $F $S $M\" \"turn_ended $I $S $M\" \"turn_ended $L $S $M\" \"turn_ended $A $S $M\" \"turn_ended $R $S $M\" \"turn_ended $T $S $M\" \"num point\"; do r=0; END=; $q || r=$?; out=; for x in $q; do case $x in \"$W\") x=w ;; \"$O\") x=o ;; \"$F\") x=f ;; \"$I\") x=i ;; \"$L\") x=l ;; \"$A\") x=a ;; \"$R\") x=r ;; \"$T\") x=t ;; \"$S\") x=s ;; esac; out=\"$out $x\"; done; echo \"${{out# }} $r${{END:+ $END}}\"; done; echo \"point $NUM\""
+        "{readers}\nagain_store=0\nsession=$SESSION\nfor q in \"outcome_of $W $S m-le285 $M\" \"outcome_of $W $S m-other $M\" \"outcome_of $O $S m-le285-owed $M\" \"outcome_of $O $S m-le285 $M\" \"outcome_of $RW $RS m-x $RM\" \"outcome_of $RW $RS m-x $M\" \"prompt_row $W $S $M\" \"prompt_row $O $S $M\" \"turn_ended $W $S $M\" \"turn_ended $F $S $M\" \"turn_ended $I $S $M\" \"turn_ended $L $S $M\" \"turn_ended $A $S $M\" \"turn_ended $R $S $M\" \"turn_ended $T $S $M\" \"num point\"; do r=0; END=; LAST=; $q || r=$?; out=; for x in $q; do case $x in \"$W\") x=w ;; \"$O\") x=o ;; \"$RW\") x=rw ;; \"$RS\") x=rs ;; \"$RM\") x=rm ;; \"$F\") x=f ;; \"$I\") x=i ;; \"$L\") x=l ;; \"$A\") x=a ;; \"$R\") x=r ;; \"$T\") x=t ;; \"$S\") x=s ;; esac; out=\"$out $x\"; done; echo \"${{out# }} $r${{END:+ $END}}${{LAST:+ $LAST}}\"; done; echo \"point $NUM\""
     );
     let mut ask = std::process::Command::new("bash");
-    ask.arg("-c").arg(script).env("cfg", &cfg).env("W", &win).env("O", &owed).env("F", &failed).env("I", &stopped).env("L", &old).env("A", &again).env("R", &reclosed).env("T", &twice).env("S", before.to_string()).env("M", marker);
+    ask.arg("-c").arg(script).env("cfg", &cfg).env("W", &win).env("O", &owed).env("F", &failed).env("I", &stopped).env("L", &old).env("A", &again).env("R", &reclosed).env("T", &twice).env("S", before.to_string()).env("M", marker).env("SESSION", &session).env("RW", &refwin).env("RS", refused_since.to_string()).env("RM", refused_marker);
     // Each reader's STATUS (0 the fact holds, 1 it does not, 2 the read failed) is its answer: the loop records it on
     // its own line and goes on, and the script ends on its last print, so it ends with zero; a non-zero end is the
     // script failing, and run() fails the row on it.
@@ -188,7 +209,7 @@ process.stdout.write(JSON.stringify({rows,warns,max:d.prepare("SELECT max(id) AS
     record_prompt_outcome(&session, &late_win, &tool_line, None, None);
     record_notification(&session, &late_win, "completed");
     let mut seen_end = std::process::Command::new("node");
-    seen_end.arg(&comparator).arg("turn").arg(&db).arg(&late_win).arg(tool_since.to_string()).arg(tool_marker);
+    seen_end.arg(&comparator).arg("turn").arg(&db).arg(&session).arg(&late_win).arg(tool_since.to_string()).arg(tool_marker);
     assert_eq!(run("node", seen_end).0, "completed\n", "the reader sees the end before the later prompt");
     record_prompt_outcome(&session, &late_win, notice, Some(shown), None);
     let late_snap = dir.join("late-snap");
@@ -199,7 +220,7 @@ process.stdout.write(JSON.stringify({rows,warns,max:d.prepare("SELECT max(id) AS
     let tool_body = dir.join(format!("{tool_marker}.tool"));
     std::fs::write(&tool_body, &tool_line).unwrap();
     let mut late = std::process::Command::new("node");
-    late.arg(&comparator).arg("verdict").arg(&late_snap).arg(&tool_body).args([tool_marker, "05", "tool"]).arg(&db).arg(&late_win).arg(tool_since.to_string()).arg("codex");
+    late.arg(&comparator).arg("verdict").arg(&late_snap).arg(&tool_body).args([tool_marker, "05", "tool"]).arg(&db).arg(&late_win).arg(tool_since.to_string()).args(["codex", session.as_str()]);
     let (late_said, late_err) = run("node", late);
     assert_eq!(
         late_said,
@@ -214,7 +235,7 @@ process.stdout.write(JSON.stringify({rows,warns,max:d.prepare("SELECT max(id) AS
     assert_eq!(
         statuses,
         format!(
-            "settled w 0\nline_settled w {marker} 0\nreported_as w undelivered {marker} 0\nreported_as w unconfirmed {marker} 1\nsettled o 1\nline_settled o {marker} 1\nline_settled o not-owed 0\nreported_as o unconfirmed {marker} 0\nreported_as o undelivered {marker} 1\nsaid o {marker} 0\ndone_or_said o {marker} 0\nprompt_row w s {marker} 0\nprompt_row o s {marker} 1\nturn_ended w s {marker} 0 completed\nturn_ended f s {marker} 0 failed\nturn_ended i s {marker} 0 interrupted\nturn_ended l s {marker} 1 not ended\nturn_ended a s {marker} 1 not ended\nturn_ended r s {marker} 0 completed\nturn_ended t s {marker} 0 completed\nnum point 0\npoint {max}\n"
+            "outcome_of w s m-le285 {marker} 0 receipt\noutcome_of w s m-other {marker} 1 none\noutcome_of o s m-le285-owed {marker} 0 report\noutcome_of o s m-le285 {marker} 1 none\noutcome_of rw rs m-x rm 0 report\noutcome_of rw rs m-x {marker} 1 none\nprompt_row w s {marker} 0\nprompt_row o s {marker} 1\nturn_ended w s {marker} 0 completed\nturn_ended f s {marker} 0 failed\nturn_ended i s {marker} 0 interrupted\nturn_ended l s {marker} 1 not ended\nturn_ended a s {marker} 1 not ended\nturn_ended r s {marker} 0 completed\nturn_ended t s {marker} 0 completed\nnum point 0\npoint {max}\n"
         ),
         "{err}"
     );

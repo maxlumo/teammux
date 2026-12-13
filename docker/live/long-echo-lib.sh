@@ -1,20 +1,18 @@
   # Board #285 (ruling 285-6 (a)): the readers, the comparator and the print lines of long-echo, moved out of
   # long-echo.sh byte for byte; long-echo.sh reads this file where they were.
   ok() { echo "live-check: long-echo: $1"; }; bad() { echo "live-check: long-echo: FAIL ($1)"; rc=1; }
-  pending() { node --no-warnings -e 'const {DatabaseSync}=require("node:sqlite");const d=new DatabaseSync(process.argv[1],{readOnly:true});console.log(d.prepare("SELECT count(*) AS n FROM deliveries WHERE win = ?").get(process.argv[2]).n)' "$cfg/state.db" "$1"; }
   # EVERY reader of the store or the room (rulings 285-3 (2), 285-4) answers its OWN status, apart from its payload, and
   # nothing is carried in a flag: 0 read and the fact holds, 1 read and it does not, 2 the read failed. `num` takes a
-  # reader's output only when it succeeded and printed a count. The readers: pending, owed, warned, the point before a
-  # send, idle's agent list, the tap's count, and the verdict's rows (caught in the comparator).
+  # reader's output only when it succeeded and printed a count. The readers: the point before a send, the message's
+  # outcome (outcome_of), idle's agent list, the tap's count, and the verdict's facts (caught in the comparator).
   num() { local v; v=$("$@") || return 2; case $v in ''|*[!0-9]*) return 2 ;; esac; NUM=$v; }
-  settled() { num pending "$1" || return 2; [ "$NUM" = 0 ]; }
   # idle <agent>: the product's structured answer (tmm agent list's JSON), the agent's NAME compared exactly (ruling
   # 285-16 (3): a pattern over the printed list matched another agent's name suffix): 0 its state is idle, 1 it is
   # another of the product's five states (telemetry's derive: running, waiting, idle; projects/exited.rs: starting,
   # exited; a row in scripts/long-echo.test.ts holds this list equal to the product's), 2 the read failed, the
   # answer is not the list, the product says its own observation is not conclusive (hub_rpc.rs roster_with: 'panes'
   # is 'ok' only then; 'failed' or 'absent' means its rows are no reading), the agent is not in it exactly once, or its
-  # state is no word of the four.
+  # state is no word of the five.
   idle() { local l; l=$(tmm agent list --project live --output json) || return 2; node -e 'let j; let a; try { j = JSON.parse(require("node:fs").readFileSync(0, "utf8")); a = j.agents; } catch { process.exit(2); } if (j === null || typeof j !== "object" || j.panes !== "ok") process.exit(2); const m = Array.isArray(a) ? a.filter((x) => x !== null && typeof x === "object" && x.name === process.argv[1]) : []; if (m.length !== 1 || !["running", "waiting", "idle", "starting", "exited"].includes(m[0].state)) process.exit(2); process.exit(m[0].state === "idle" ? 0 : 1);' "$1" <<<"$l"; }
   gpane() { tmux list-panes -a -F '#{pane_id} #{window_name}' | awk -v w="$1" '$2==w{print $1; exit}'; }
   settled_screen() { local a b; a=$(tmux capture-pane -p -t "$(gpane "$1")" 2>/dev/null); sleep 1; b=$(tmux capture-pane -p -t "$(gpane "$1")" 2>/dev/null); [ -n "$a" ] && [ "$a" = "$b" ]; }
@@ -44,11 +42,6 @@
   gone() { if [ "$1" = 2 ]; then echo "the $2 could not be read"; else echo "$3"; fi; }
   # A pane is ONE word of a closed set, never its text (ruling 258-3 (P2)), as in ctx-echo.
   pane_class() { if grep -qiE 'api key|apikeyhelper|missing environment variable|not set in the login'; then echo no-credential; else echo no-echo; fi; }
-  # The store, read only, per LINE (its marker): a row of an earlier line still pending must not answer for this one.
-  owed() { node --no-warnings -e 'const {DatabaseSync}=require("node:sqlite");const d=new DatabaseSync(process.argv[1],{readOnly:true});console.log(d.prepare("SELECT count(*) AS n FROM deliveries WHERE win = ? AND instr(line, ?) > 0").get(process.argv[2],process.argv[3]).n)' "$cfg/state.db" "$1" "$2"; }
-  line_settled() { num owed "$1" "$2" || return 2; [ "$NUM" = 0 ]; }
-  warned() { node --no-warnings -e 'const {DatabaseSync}=require("node:sqlite");const d=new DatabaseSync(process.argv[1],{readOnly:true});console.log(d.prepare("SELECT count(*) AS n FROM activity WHERE win = ? AND kind = ? AND substr(text, 1, length(?)) = ? AND instr(text, ?) > 0").get(process.argv[2],"warn",process.argv[3],process.argv[3],process.argv[4]).n)' "$cfg/state.db" "$1" "$2" "$3"; }
-  reported_as() { num warned "$1" "$2" "$3" || return 2; [ "$NUM" != 0 ]; }
   # Board #285, ruling 285-11 (1) as made exact: 'idle after its prompt' is an ORDERED FACT IN THE STORE, never the
   # room's word (the product persists a row before it sets the window's live state the room's idle is derived from).
   # The line's prompt row: a prompt row of the window newer than the point whose stored text is of the line by the
@@ -58,20 +51,27 @@
   # (telemetry.rs notification()), failed (record_provider_failure) or interrupted (record_interrupt); a notice of any
   # other text is not an end. THE WINDOW'S NEWEST TURN FACT decides (ruling 285-12 (1)): the comparator's turnWord, the
   # ONE definition, which its verdict mode also reads inside the witness's own read transaction (ruling 285-13 (1)).
-  prompt_rows() { node --no-warnings /work/le/long-echo.mjs rows "$cfg/state.db" "$1" "$2" "$3"; }
+  prompt_rows() { node --no-warnings /work/le/long-echo.mjs rows "$cfg/state.db" "$session" "$1" "$2" "$3"; }
   prompt_row() { num prompt_rows "$1" "$2" "$3" || return 2; [ "$NUM" != 0 ]; }
-  turn_end_word() { node /work/le/long-echo.mjs turn "$cfg/state.db" "$1" "$2" "$3"; }
+  turn_end_word() { node /work/le/long-echo.mjs turn "$cfg/state.db" "$session" "$1" "$2" "$3"; }
+  # Board #285, ruling 285-17: a product-typed line's facts in the store are of ITS MESSAGE, read by the id the post
+  # answered (post), never decided from an absence. outcome_of <win> <since> <message id> <marker>: 0 an OUTCOME (its
+  # exact receipt or a report of it; LAST says which: receipt | report), 1 none yet (LAST: pending, a pending row and no
+  # outcome; none, no fact of the message), 2 the read failed. One read transaction, the comparator's storeFacts.
+  outcome_of() { local v; v=$(node /work/le/long-echo.mjs outcome "$cfg/state.db" "$session" "$1" "$2" "$3" "$4") || return 2; case $v in receipt|report) LAST=$v; return 0 ;; pending|none) LAST=$v; return 1 ;; *) return 2 ;; esac; }
+  # post <agent> <file>: the line posted to the agent through the room; MSG the message id from the post's OWN answer
+  # (ruling 285-17 (1): the command ended with success, its whole stdout parses, and it holds a non-empty id string;
+  # stderr is not read). 2 when the body could not be read or is empty: then NOTHING is posted (a line that is not the
+  # cell's is never sent); 3 when the post failed; 1 when its answer gave no id.
+  post() { local body out; body=$(cat "$2") || return 2; [ -n "$body" ] || return 2; out=$(tmm send --project live --output json "@$1 $body" 2>/dev/null) || return 3; MSG=$(node -e 'let j; try { j = JSON.parse(require("node:fs").readFileSync(0, "utf8")); } catch { process.exit(1); } if (j === null || typeof j !== "object" || typeof j.id !== "string" || j.id === "") process.exit(1); process.stdout.write(j.id);' <<<"$out") || return 1; }
+  # post's status as the cell's words (ruling 285-19 (3)), each apart: the body not read (nothing posted), the post
+  # failed, the post answered no id.
+  posted() { case $1 in 2) echo "the body could not be read, so nothing was posted" ;; 3) echo "the post failed" ;; *) echo "the post answered no id" ;; esac; }
+  # The live project's session, the scope of every fact of the store (the rows are the session's and the window's).
+  live_session() { node --no-warnings -e 'const {DatabaseSync}=require("node:sqlite");const d=new DatabaseSync(process.argv[1],{readOnly:true});const r=d.prepare("SELECT session FROM projects WHERE name = ?").all("live");if(r.length!==1||!r[0].session)process.exit(1);process.stdout.write(r[0].session)' "$cfg/state.db"; }
   # turn_ended <win> <since> <marker>: 0 the window's newest turn fact is an end newer than the line's prompt row (END
   # its word), 1 it is not ('not ended'), 2 the read failed. The word is one of the three or the read is not taken.
   turn_ended() { local v; v=$(turn_end_word "$1" "$2" "$3") || return 2; case $v in completed|failed|interrupted) END=$v; return 0 ;; "") END="not ended"; return 1 ;; *) return 2 ;; esac; }
-  # A poll of several reads (the reviewer's precision on 285-4): one read that gave the outcome ends it; else, when any
-  # of its reads failed, the poll is not read (2), since the outcome could have been in that read; else nothing (1).
-  # A read of the poll that failed before the one that gave the outcome was asked again: counted (285-4 (2) (a)).
-  said() { local a=0 b=0; reported_as "$1" unconfirmed "$2" || a=$?; [ $a = 0 ] && return 0; reported_as "$1" undelivered "$2" || b=$?; if [ $b = 0 ]; then [ $a != 2 ] || again_store=$((again_store + 1)); return 0; fi; [ $a = 2 ] || [ $b = 2 ] && return 2; return 1; }
-  # Settled, or said (unconfirmed, or undelivered: the door could not type it), whichever comes first.
-  done_or_said() { local a=0 b=0; line_settled "$1" "$2" || a=$?; [ $a = 0 ] && return 0; said "$1" "$2" || b=$?; if [ $b = 0 ]; then [ $a != 2 ] || again_store=$((again_store + 1)); return 0; fi; [ $a = 2 ] || [ $b = 2 ] && return 2; return 1; }
-  # One fact of a cell's line, from a read made for it (285-4 (3)): FACT yes or no, or 2 when its read failed.
-  fact() { local r=0; "$@" || r=$?; [ $r = 2 ] && return 2; if [ $r = 0 ]; then FACT=yes; else FACT=no; fi; }
   point() { node --no-warnings -e 'const {DatabaseSync}=require("node:sqlite");const d=new DatabaseSync(process.argv[1],{readOnly:true});console.log(d.prepare("SELECT coalesce(max(id), 0) AS n FROM activity").get().n)' "$cfg/state.db"; }
   helper="$cfg/agent-notifications/tmux-mobile-agent-notify"
   tap=/work/le-tap; mkdir -p "$tap" /work/le
@@ -233,29 +233,101 @@ export function witness(payloads, rows, backend) {
   if (left.length !== cli) return `not-measured witness: ${left.length} tapped prompts for ${cli} rows the CLI submitted itself, of ${rows.length} rows`;
   return `the bounded cross-check agrees: texts ${ours.length}, the CLI's own by count ${cli}`;
 }
-/** A cell's line from its tap: not measured when any payload could not be read, else the verdict. */
-// THE AGREEMENT of the tap and the product's outcome for the row, both read after the final pace (ruling 279-5 (b)):
-// whole and settled is the measured good case; whole and NOT settled is the forward side failing (its own word, the run
-// fails); no prompt of the line in the tap and SETTLED is not measured (the tap missed what the receipt saw); no prompt
-// of the line and REPORTED is counted, resting on the product's report (main's receipt settles any echo that holds the
-// line or is held in it, so a report says it was handed neither). <outcome>: settled | reported | both | none.
-export function cell(dir, body, marker, tag, outcome, backend, lines = new Map(), rows = null) {
+/** An activity row's delivery refs by the product's own contract (telemetry.rs delivery_refs, ruling 285-17 (4)):
+ * exactly '' is no refs (the writer's spelling of none); anything else must decode as the JSON array of DeliveryRef (an
+ * object with an integer id, a string msg when present, an integer behind when present; other members are ignored, as
+ * serde ignores them); what does not is UNREAD (null), never 'no refs'. */
+export function refsOf(text) {
+  if (text === '') return [];
+  let v;
+  try { v = JSON.parse(text); } catch { return null; }
+  const one = (r) => r !== null && typeof r === 'object' && !Array.isArray(r) && Number.isSafeInteger(r.id)
+    && (!Object.hasOwn(r, 'msg') || typeof r.msg === 'string') && (!Object.hasOwn(r, 'behind') || Number.isSafeInteger(r.behind));
+  return Array.isArray(v) && v.every(one) ? v : null;
+}
+// The product's feed row for an undelivered line (telemetry.rs: 'undelivered (<reason>): <the line, cut at 160>'),
+// matched from the row's START through its closing bracket; the size sentence is WriteFailed::TooLong's own text.
+const UNDELIVERED = /^undelivered \((.*?)\): /su;
+const SIZE = /^too long to type as one line: its command is (\d+) bytes; the limit is (\d+)$/u;
+/** The marker as a whole token: another cell's marker that begins with it is not it. */
+const holds = (t, marker) => /^[A-Za-z0-9-]+$/u.test(marker) && new RegExp(`(^|[^A-Za-z0-9-])${marker}($|[^A-Za-z0-9-])`, 'u').test(t);
+/** THE FOUR FACTS of one message (ruling 285-17 (3), (4), note 338), read on `conn` inside the caller's ONE read
+ * transaction, all of the session's window since the point: P a pending row of the message id; R its exact receipt (a
+ * prompt row whose refs hold a ref with msg EQUAL to the id); U an unconfirmed report (a warn row 'unconfirmed: ...'
+ * whose refs hold the id); D the undelivered report, tied BY MARKER (the feed row carries no refs: a named limit):
+ * none | size (its two figures) | other. A row whose refs do not decode makes the facts UNREAD. */
+export function storeFacts(conn, session, win, since, msg, marker) {
+  const pending = conn.prepare('SELECT count(*) AS n FROM deliveries WHERE session = ? AND win = ? AND msg_id = ?').get(session, win, msg).n > 0;
+  const rows = conn.prepare("SELECT kind, text, deliveries FROM activity WHERE session = ? AND win = ? AND id > ? AND kind IN ('prompt', 'warn') ORDER BY id").all(session, win, since);
+  const f = { pending, receipt: false, unconfirmed: false, undelivered: { kind: 'none' } };
+  for (const r of rows) {
+    const refs = refsOf(r.deliveries);
+    if (refs === null) return { unread: 'the delivery refs of a row' };
+    const ours = refs.some((x) => x.msg === msg);
+    if (r.kind === 'prompt') { f.receipt ||= ours; continue; }
+    if (r.text.startsWith('unconfirmed: ') && ours) f.unconfirmed = true;
+    const u = UNDELIVERED.exec(r.text);
+    if (u && holds(r.text.slice(u[0].length), marker)) {
+      const z = SIZE.exec(u[1]);
+      if (z) f.undelivered = { kind: 'size', n: z[1], l: z[2] };
+      else if (f.undelivered.kind === 'none') f.undelivered = { kind: 'other' };
+    }
+  }
+  return f;
+}
+const yn = (x) => (x ? 'yes' : 'no');
+/** The four facts as printed, apart, before the word. */
+export const factsLine = (f) => `pending ${yn(f.pending)}; receipt ${yn(f.receipt)}; unconfirmed ${yn(f.unconfirmed)}; undelivered ${f.undelivered.kind === 'size' ? `door refused ${f.undelivered.n} ${f.undelivered.l}` : f.undelivered.kind === 'other' ? 'another reason' : 'none'}`;
+/** THE SETTLEMENT WORD, a total table over the four facts (ruling 285-17 (6) as confirmed, notes 344, 346): the
+ * conflicts that hold, each by name in a fixed order, or the word and whether it is measured. */
+export function settlement(f) {
+  const size = f.undelivered.kind === 'size'; const und = f.undelivered.kind !== 'none';
+  const conflicts = [
+    f.pending && f.receipt && 'a pending row beside a receipt',
+    f.pending && und && 'a pending row beside an undelivered report',
+    f.receipt && und && 'a receipt and an undelivered report',
+    f.unconfirmed && size && 'an unconfirmed report beside a size refusal',
+  ].filter(Boolean);
+  if (conflicts.length > 0) return { conflicts, word: null, measured: false };
+  const door = size ? `door refused: its command is ${f.undelivered.n} bytes; the limit ${f.undelivered.l}` : '';
+  const word = f.receipt ? (f.unconfirmed ? 'receipt read; reported unconfirmed beside it (a late echo)' : 'receipt read')
+    : f.pending ? (f.unconfirmed ? 'reported unconfirmed, its row still pending' : 'a pending row and no outcome')
+      : f.unconfirmed ? (und ? 'reported unconfirmed and undelivered: another reason (no order inferred)' : 'reported unconfirmed; no pending row')
+        : size ? door : und ? 'reported undelivered: another reason' : 'no pending row, no receipt, no report';
+  return { conflicts, word, measured: !['a pending row and no outcome', 'no pending row, no receipt, no report'].includes(word) };
+}
+/** A cell's line from its tap and, for a product-typed line, the four store facts of its message (ruling 285-17 (7)):
+ * not measured when a payload could not be read or the witness disagrees. PRECEDENCE, written once: an unread fact; then
+ * EVERY conflict that holds, named, the store's and the tap's ('refused and the tap holds a prompt of the line': a size
+ * refusal with a prompt of the line in the tap, whether or not a receipt exists), with the facts; then a not-measured
+ * store word; then, with the RECEIPT, the judge's word stands ('whole' is settled) and a tap with no prompt of the line
+ * is 'tap-missed: receipt read and the tap holds no prompt of its line'; without it, a whole word is '<word> not
+ * settled' (it fails the end, 285-2 (4)) and the tap's other words stay. `store`: 'tool' for a tool-typed line (no store
+ * word), else the facts. */
+export function cell(dir, body, marker, tag, store, backend, lines = new Map(), rows = null) {
   const { prompts, payloads, otherText, unreadable } = tapped(dir, backend);
-  if (unreadable > 0) return `not-measured unreadable ${unreadable} payloads`;
+  // The tap's own unread state is FIRST, by name (note 389 (B)): the tap's conflict cannot be decided either way; the
+  // store's four facts are printed beside it, so a size refusal read in the store is not lost from the line.
+  if (unreadable > 0) return `not-measured unreadable ${unreadable} payloads${store !== 'tool' && !store.unread ? `; ${factsLine(store)}` : ''}`;
   const w = rows ? witness(payloads, rows, backend) : null;
-  if (w?.startsWith('not-measured')) return w;
-  // A TOOL-TYPED cell (outcome 'tool', ruling 285-6 (6)): no stamp, no delivery row, no settled column; what its tap
-  // holds is its fact, the empty tap included ('whole in the tap; idle at the pace' is the driver's to say).
-  const tool = outcome === 'tool';
+  const unwitnessed = w?.startsWith('not-measured') ?? false;
+  // A TOOL-TYPED cell (ruling 285-6 (6)): no stamp, no delivery row, no store word; what its tap holds is its fact.
+  const tool = store === 'tool';
   const v = `${verdict(prompts, body, marker, tag, lines, !tool)}${otherText ? `; other events with text ${otherText}` : ''}${w ? `; ${w}` : ''}`;
-  if (tool) return v;
+  if (tool) return unwitnessed ? w : v;
+  if (store.unread) return `not-measured the store could not be read: ${store.unread}`;
+  const s = settlement(store); const facts = factsLine(store);
   const word = v.split(';')[0];
-  const settled = outcome === 'settled' || outcome === 'both';
-  if (word.startsWith('the tap holds')) {
-    if (settled) return 'not-measured tap-missed: the row was settled and the tap holds no prompt of its line';
-    if (outcome !== 'reported') return 'not-measured no-outcome';
-  } else if (word.startsWith('whole') && !settled) return v.replace(word, `${word} not settled`);
-  return v;
+  const inTap = !word.startsWith('the tap holds');
+  const names = [...s.conflicts, ...(store.undelivered.kind === 'size' && inTap ? ['refused and the tap holds a prompt of the line'] : [])];
+  // Every conflict is named before anything else that is not measured, a witness that disagrees included (ruling 285-19
+  // (1)): both facts are printed, the tap's whole verdict (its judge's word, the witness's words) and the store's facts.
+  if (names.length > 0) return `not-measured conflict: ${names.join(' and ')}; ${v}; ${facts}`;
+  // A disagreeing witness with no conflict: its sentence, the four facts beside it (ruling 285-20 (2)).
+  if (unwitnessed) return `${w}; ${facts}`;
+  if (!s.measured) return `not-measured ${s.word}; ${facts}`;
+  if (store.receipt) return inTap ? `${v}; ${facts}; ${s.word}` : `not-measured tap-missed: receipt read and the tap holds no prompt of its line; ${facts}`;
+  return `${word.startsWith('whole') ? v.replace(word, `${word} not settled`) : v}; ${facts}; ${s.word}`;
 }
 /** The run's end from the cells' file (one line each: 'backend <b>', 'cell <b> <verdict...>', 'not-measured <b> <why>'):
  * FAIL on any prefix, split, other, whole twice or more, not measured, or a backend with no whole cell; else PASS.
@@ -273,26 +345,28 @@ export function end(text) {
     none: count((v) => v === 'the tap holds no prompt'), without: count((v) => /^the tap holds \d+ prompts without the line$/u.test(v)),
     unsettled: count((v) => v.endsWith(' not settled')),
   };
+  // A size refusal is a MEASURED product outcome (ruling 285-17 (8)): counted under its own word; it fails nothing.
+  const refused = lines.filter((l) => l.startsWith('cell ') && l.includes('; door refused: its command is ')).length;
   // A whole cell is whole AND settled (ruling 285-2 (4)): 'whole canon … not settled' is not one.
   const empty = backends.filter((b) => !cells.some((x) => x.b === b && (x.v === 'whole' || (x.v.startsWith('whole canon') && !x.v.endsWith(' not settled'))))).length;
   // A late prompt's own verdict (285-2 (5)) counts as any cell's would: only 'whole' passes.
   const lates = lines.filter((l) => l.startsWith('cell ')).flatMap((l) => l.split('; ').filter((x) => x.startsWith('late cell ')).map((x) => x.split(' ').slice(3).join(' ')));
   const lateBad = lates.filter((w) => !w.startsWith('whole') || /^whole \d+ times/u.test(w)).length;
   const fail = c.prefix + c.split + c.other + c.twice + c.unsettled + not + empty + lateBad > 0;
-  return { fail, line: `${fail ? 'FAIL' : 'PASS'}: cells ${cells.length}: whole ${c.whole}, whole canon ${c.canon}, whole twice or more ${c.twice}, prefix ${c.prefix}, split ${c.split}, other ${c.other}, whole not settled ${c.unsettled}, the tap holds no prompt ${c.none}, the tap holds prompts without the line ${c.without}; late prompts ${lates.length}, of which not whole ${lateBad}; not measured ${not}, of which a tap the tool could not read ${unreadable}; backends with no whole cell ${empty}` };
+  return { fail, line: `${fail ? 'FAIL' : 'PASS'}: cells ${cells.length}: whole ${c.whole}, whole canon ${c.canon}, whole twice or more ${c.twice}, prefix ${c.prefix}, split ${c.split}, other ${c.other}, whole not settled ${c.unsettled}, the tap holds no prompt ${c.none}, the tap holds prompts without the line ${c.without}, door refused ${refused}; late prompts ${lates.length}, of which not whole ${lateBad}; not measured ${not}, of which a tap the tool could not read ${unreadable}; backends with no whole cell ${empty}` };
 }
 /** The window's prompt rows since the point that are of the line by the one predicate, oldest first. */
-export function promptRows(conn, win, since, marker) {
-  return conn.prepare("SELECT id, text FROM activity WHERE win = ? AND kind = 'prompt' AND id > ? ORDER BY id").all(win, since).filter((r) => typeof r.text === 'string' && ofLine(r.text, marker));
+export function promptRows(conn, session, win, since, marker) {
+  return conn.prepare("SELECT id, text FROM activity WHERE session = ? AND win = ? AND kind = 'prompt' AND id > ? ORDER BY id").all(session, win, since).filter((r) => typeof r.text === 'string' && ofLine(r.text, marker));
 }
 /** The window's NEWEST turn fact (ruling 285-12 (1)), read on an open connection `conn` (inside the caller's read
  * transaction when it has one): the word of an end (completed, failed, interrupted) when the newest of the window's
  * prompt rows and end rows since the point is that end and it is newer than the line's prompt row (the first prompt row
  * since the point holding the marker); '' when it is not; null when the store holds no prompt row of the line. */
-export function turnWord(conn, win, since, marker) {
-  const line = promptRows(conn, win, since, marker)[0]?.id ?? null;
+export function turnWord(conn, session, win, since, marker) {
+  const line = promptRows(conn, session, win, since, marker)[0]?.id ?? null;
   if (line === null) return null;
-  const last = conn.prepare("SELECT id, kind, text FROM activity WHERE win = ? AND id > ? AND (kind = 'prompt' OR (kind = 'notif' AND text IN ('completed', 'failed', 'interrupted'))) ORDER BY id DESC LIMIT 1").get(win, since);
+  const last = conn.prepare("SELECT id, kind, text FROM activity WHERE session = ? AND win = ? AND id > ? AND (kind = 'prompt' OR (kind = 'notif' AND text IN ('completed', 'failed', 'interrupted'))) ORDER BY id DESC LIMIT 1").get(session, win, since);
   return last && last.kind === 'notif' && last.id > line ? last.text : '';
 }
 const [mode, a, b, c, d] = process.argv.slice(2);
@@ -309,7 +383,7 @@ if (mode === 'body') {
   // prompt rows and the window's newest turn fact are read in ONE read transaction of one connection, so the two
   // cannot disagree about which rows existed; 'not ended at the final read' says what that one snapshot shows and
   // claims no duration (ruling 285-14): how long the cell looked is said only by its wait's own 'timed out' line.
-  const [outcome, db, win, since, backend] = process.argv.slice(7);
+  const [outcome, db, win, since, backend, session] = process.argv.slice(7);
   const dir = b.slice(0, b.lastIndexOf('/'));
   // A tool-typed cell's line is its '<marker>.tool' file: the bytes the tool sent, judged with no stamp.
   const lines = new Map(readdirSync(dir).flatMap((f) => {
@@ -319,27 +393,46 @@ if (mode === 'body') {
     return [[m[1], m[2] === 'tool' ? { tool: text } : text]];
   }));
   // A store that cannot be read is a cell not measured, by name (ruling 285-3 (2)), never a bare end.
-  let rows; let turn = null;
+  // A product-typed cell (outcome 'msg:<id>', ruling 285-17 (3)): the four facts of its message are read in the SAME
+  // transaction as the witness's rows, so the cell's words are one snapshot's.
+  let rows; let turn = null; let store = 'tool';
   try {
     const { DatabaseSync } = await import('node:sqlite');
     const conn = new DatabaseSync(db, { readOnly: true });
     conn.exec('BEGIN');
-    rows = conn.prepare("SELECT text, via FROM activity WHERE win = ? AND kind = 'prompt' AND id > ? ORDER BY id").all(win, Number(since));
-    if (outcome === 'tool') turn = turnWord(conn, win, Number(since), c);
+    // EVERY read of the activity table is of the SESSION and the window (ruling 285-19 (2), note 389): another
+    // session's window of the same name is not this cell's. No verdict is asked without a session.
+    if (!session) throw new Error('no session');
+    rows = conn.prepare("SELECT text, via FROM activity WHERE session = ? AND win = ? AND kind = 'prompt' AND id > ? ORDER BY id").all(session, win, Number(since));
+    if (outcome === 'tool') turn = turnWord(conn, session, win, Number(since), c);
+    else if (outcome.startsWith('msg:') && outcome.length > 4 && session) {
+      try { store = storeFacts(conn, session, win, Number(since), outcome.slice(4), c); } catch { store = { unread: 'the facts of the message' }; }
+    } else store = { unread: 'no message id was given' };
     conn.exec('COMMIT');
   } catch {
     rows = null;
   }
-  const v = rows ? cell(a, readFileSync(b, 'utf8'), c, d, outcome, backend, lines, rows) : 'not-measured witness: the prompt rows could not be read';
+  const v = rows ? cell(a, readFileSync(b, 'utf8'), c, d, store, backend, lines, rows) : 'not-measured witness: the prompt rows could not be read';
   process.stdout.write(turn === null || v.startsWith('not-measured') ? v : `${v}; its turn after the prompt: ${turn || 'not ended at the final read'}`);
 } else if (mode === 'turn') {
-  // turn <state.db> <window> <since> <marker>: the word turnWord gives, '' for none (the shell's turn_ended reads it).
+  // turn <state.db> <session> <window> <since> <marker>: the word turnWord gives, '' for none (the shell's turn_ended reads it).
   const { DatabaseSync } = await import('node:sqlite');
-  process.stdout.write(`${turnWord(new DatabaseSync(a, { readOnly: true }), b, Number(c), d) ?? ''}\n`);
+  process.stdout.write(`${turnWord(new DatabaseSync(a, { readOnly: true }), b, c, Number(d), process.argv[7]) ?? ''}\n`);
+} else if (mode === 'outcome') {
+  // outcome <state.db> <session> <window> <since> <message id> <marker>: 'receipt' | 'report' (an outcome), 'pending'
+  // | 'none' (none yet), 'unread' (ruling 285-17 (2): one wait ends only on an outcome; an absence never ends it).
+  const [id, mk] = process.argv.slice(7);
+  let f;
+  try {
+    const { DatabaseSync } = await import('node:sqlite');
+    const conn = new DatabaseSync(a, { readOnly: true });
+    conn.exec('BEGIN'); f = storeFacts(conn, b, c, Number(d), id, mk); conn.exec('COMMIT');
+  } catch { f = { unread: 'the store' }; }
+  process.stdout.write(`${f.unread ? 'unread' : f.receipt ? 'receipt' : f.unconfirmed || f.undelivered.kind !== 'none' ? 'report' : f.pending ? 'pending' : 'none'}\n`);
 } else if (mode === 'rows') {
-  // rows <state.db> <window> <since> <marker>: how many of the window's prompt rows since the point are of the line.
+  // rows <state.db> <session> <window> <since> <marker>: how many of the window's prompt rows since the point are of the line.
   const { DatabaseSync } = await import('node:sqlite');
-  process.stdout.write(`${promptRows(new DatabaseSync(a, { readOnly: true }), b, Number(c), d).length}\n`);
+  process.stdout.write(`${promptRows(new DatabaseSync(a, { readOnly: true }), b, c, Number(d), process.argv[7]).length}\n`);
 } else if (mode === 'line') {
   // line <tap dir> <marker> <tag> <backend>: 'yes' when the tap holds a prompt of the line by the one predicate, 'no N'
   // when it holds none (N: its prompts of anything else, ruling 285-16 (2)), 'unreadable N' when a payload could not be
@@ -389,11 +482,14 @@ if (mode === 'body') {
     ['backend a\ncell a whole; x\nnot-measured a unreadable 1 payloads in its 1500 one line\n', true], ['backend a\ncell a whole; x\nnot-measured a no-outcome after its 8192 one line\n', true],
     ['backend a\ncell a whole; x; late cell 6 whole\n', false], ['backend a\ncell a whole; x; late cell 6 prefix 3 of 9 last word 0\n', true],
     ['backend a\ncell a whole; x; late cell 6 other unknown-cell\n', true], ['backend a\ncell a whole; x\nnot-measured a snapshot in its 1500 one line\n', true],
-    ['backend a\ncell a whole; x\ncell a the tap holds no prompt; x; late cell 1 whole 2 times\n', true], ['backend a\ncell a whole; x\nnot-measured a the store could not be read in its 1500 one line\n', true],
+    ['backend a\ncell a whole; x\ncell a the tap holds no prompt; x; late cell 1 whole 2 times\n', true],
+    ['backend a\ncell a whole; x\ncell a the tap holds no prompt; x; door refused: its command is 16400 bytes; the limit 16364\n', false],
+    ['backend a\ncell a whole; x\nnot-measured a conflict: refused and the tap holds a prompt of the line; x\n', true], ['backend a\ncell a whole; x\nnot-measured a the store could not be read in its 1500 one line\n', true],
   ];
   for (const [text, fail] of ends) if (end(text).fail !== fail) { bad += 1; process.stdout.write(`end ${fail ? 'FAIL' : 'PASS'} differs\n`); }
   // Ruling 285-2 (4): an unsettled whole canon is no whole cell of its backend.
   if (!end('backend a\ncell a whole canon line-ends not settled; x\n').line.endsWith('backends with no whole cell 1')) { bad += 1; process.stdout.write('end no whole cell differs\n'); }
+  if (!end('backend a\ncell a whole; x\ncell a the tap holds no prompt; x; door refused: its command is 16400 bytes; the limit 16364\n').line.includes('door refused 1; ')) { bad += 1; process.stdout.write('end door refused count differs\n'); }
   if (!end('backend a\ncell a whole; x; late cell 6 prefix 3 of 9 last word 0\n').line.includes('late prompts 1, of which not whole 1')) { bad += 1; process.stdout.write('end late count differs\n'); }
   // Ruling 285-2 (1): the copy fails closed: a payload it cannot copy, a tap it cannot read, a copy that holds another file.
   const snaps = [[[], [], 'ok'], [['a.json', 'b.json'], [], 'ok'], [['x.json/'], [], 'not-measured snapshot'], [null, [], 'not-measured snapshot'], [['a.json'], ['old.json'], 'not-measured snapshot']];
@@ -419,39 +515,55 @@ if (mode === 'body') {
     [[sub('p one')], [{ text: 'p two', via: 'app' }], 'pi', 'not-measured witness: a prompt row the tap does not hold, of 1 rows and 1 tapped prompts'],
   ];
   for (const [payloads, rows, backend, want] of witnesses) { const got = witness(payloads, rows, backend); if (got !== want) { bad += 1; process.stdout.write(`witness ${want} differs\n`); } }
+  // Ruling 285-17: a product-typed cell's store is the four facts of its message. R its receipt; RU the receipt with an
+  // unconfirmed report (a late echo); U a report with the row still pending; Z no fact at all; S the size refusal.
+  const F = (pending, receipt, unconfirmed, kind = 'none') => ({ pending, receipt, unconfirmed, undelivered: kind === 'size' ? { kind, n: '16400', l: '16364' } : { kind } });
+  const R = F(false, true, false); const RU = F(false, true, true); const U = F(true, false, true); const Z = F(false, false, false); const S = F(false, false, false, 'size');
+  const said = (w, f) => `${w}; ${factsLine(f)}; ${settlement(f).word}`;
+  const missed = (f) => `not-measured tap-missed: receipt read and the tap holds no prompt of its line; ${factsLine(f)}`;
   // Ruling 279-4 (b), (c): a tap file the tool cannot read makes its cell not measured, whatever else the tap holds.
   const taps = [
-    [['{"prompt": "x" sk-INERT279'], 'not-measured unreadable 1 payloads'],
-    [[JSON.stringify({ prompt: [{ type: null, text: 'x' }] })], 'not-measured unreadable 1 payloads'],
-    [[JSON.stringify({ prompt: [{ type: 7, text: 'x' }] })], 'not-measured unreadable 1 payloads'],
-    [[JSON.stringify({ prompt: null })], 'not-measured unreadable 1 payloads'],
-    [[JSON.stringify({ prompt: { text: 'x' } }), JSON.stringify({ hook_event_name: 'UserPromptSubmit', prompt: `${s}${body}` })], 'not-measured unreadable 1 payloads'],
-    [[JSON.stringify({ hook_event_name: 'Stop' }), JSON.stringify({ hook_event_name: 'UserPromptSubmit', prompt: [{ type: 'text', text: `${s}${body}` }] })], tail('whole')],
-    [[JSON.stringify({ hook_event_name: 'UserPromptSubmit', prompt: [{ text: `${s}${body}` }] })], tail('whole')],
-    [[Buffer.from([0x7b, 0x22, 0x70, 0x72, 0x6f, 0x6d, 0x70, 0x74, 0x22, 0x3a, 0x22, 0xff, 0x22, 0x7d])], 'not-measured unreadable 1 payloads'],
-    // The table of four (279-5 (b)), and the outcome the wait cannot have left (none).
-    [[JSON.stringify({ hook_event_name: 'UserPromptSubmit', prompt: `${s}${body}` })], tail('whole'), 'settled'], [[JSON.stringify({ hook_event_name: 'UserPromptSubmit', prompt: `${s}${body}` })], tail('whole'), 'both'],
-    [[JSON.stringify({ hook_event_name: 'UserPromptSubmit', prompt: `${s}${body}` })], tail('whole not settled'), 'reported'],
-    [[], 'not-measured tap-missed: the row was settled and the tap holds no prompt of its line', 'settled'],
-    [[JSON.stringify({ hook_event_name: 'Stop' })], 'not-measured tap-missed: the row was settled and the tap holds no prompt of its line', 'both'],
-    [[], tail('the tap holds no prompt'), 'reported'], [[JSON.stringify({ hook_event_name: 'UserPromptSubmit', prompt: 'a person typed this' })], tail('the tap holds 1 prompts without the line').replace('check 0', 'check 1'), 'reported'],
-    [[], 'not-measured no-outcome', 'none'],
+    [['{"prompt": "x" sk-INERT279'], `not-measured unreadable 1 payloads; ${factsLine(R)}`],
+    [[JSON.stringify({ prompt: [{ type: null, text: 'x' }] })], `not-measured unreadable 1 payloads; ${factsLine(R)}`],
+    [[JSON.stringify({ prompt: [{ type: 7, text: 'x' }] })], `not-measured unreadable 1 payloads; ${factsLine(R)}`],
+    [[JSON.stringify({ prompt: null })], `not-measured unreadable 1 payloads; ${factsLine(R)}`],
+    [[JSON.stringify({ prompt: { text: 'x' } }), JSON.stringify({ hook_event_name: 'UserPromptSubmit', prompt: `${s}${body}` })], `not-measured unreadable 1 payloads; ${factsLine(R)}`],
+    [[JSON.stringify({ hook_event_name: 'Stop' }), JSON.stringify({ hook_event_name: 'UserPromptSubmit', prompt: [{ type: 'text', text: `${s}${body}` }] })], said(tail('whole'), R)],
+    [[JSON.stringify({ hook_event_name: 'UserPromptSubmit', prompt: [{ text: `${s}${body}` }] })], said(tail('whole'), R)],
+    [[Buffer.from([0x7b, 0x22, 0x70, 0x72, 0x6f, 0x6d, 0x70, 0x74, 0x22, 0x3a, 0x22, 0xff, 0x22, 0x7d])], `not-measured unreadable 1 payloads; ${factsLine(R)}`],
+    // The tap beside the store (ruling 285-17 (7)), each row of step A's table named with what replaces it: settled ->
+    // the receipt R; both -> the receipt with an unconfirmed report RU (a late echo); reported -> U; none -> Z.
+    [[JSON.stringify({ hook_event_name: 'UserPromptSubmit', prompt: `${s}${body}` })], said(tail('whole'), R), R], [[JSON.stringify({ hook_event_name: 'UserPromptSubmit', prompt: `${s}${body}` })], said(tail('whole'), RU), RU],
+    [[JSON.stringify({ hook_event_name: 'UserPromptSubmit', prompt: `${s}${body}` })], said(tail('whole not settled'), U), U],
+    [[], missed(R), R], [[JSON.stringify({ hook_event_name: 'Stop' })], missed(RU), RU],
+    [[], said(tail('the tap holds no prompt'), U), U], [[JSON.stringify({ hook_event_name: 'UserPromptSubmit', prompt: 'a person typed this' })], said(tail('the tap holds 1 prompts without the line').replace('check 0', 'check 1'), U), U],
+    [[], `not-measured no pending row, no receipt, no report; ${factsLine(Z)}`, Z],
+    // The size refusal: measured beside a tap with no prompt of the line; a conflict by name beside one that holds it,
+    // with any store conflict beside it (ruling 285-17 (7), note 346).
+    [[], said(tail('the tap holds no prompt'), S), S],
+    [[JSON.stringify({ hook_event_name: 'UserPromptSubmit', prompt: `${s}${body}` })], `not-measured conflict: refused and the tap holds a prompt of the line; ${tail('whole')}; ${factsLine(S)}`, S],
+    [[JSON.stringify({ hook_event_name: 'UserPromptSubmit', prompt: `${s}${body}` })], `not-measured conflict: a receipt and an undelivered report and refused and the tap holds a prompt of the line; ${tail('whole')}; ${factsLine(F(false, true, false, 'size'))}`, F(false, true, false, 'size')],
+    [[], `not-measured the store could not be read: the delivery refs of a row`, { unread: 'the delivery refs of a row' }],
     // Ruling 285-3 (1): the line in a Stop payload only is no prompt (the product never hands it to the receipt), counted
     // on its own; beside the same line in a submit payload, the submit is whole and the Stop is counted.
-    [[JSON.stringify({ hook_event_name: 'Stop', prompt: `${s}${body}` })], `${tail('the tap holds no prompt')}; other events with text 1`, 'reported'],
-    [[JSON.stringify({ hook_event_name: 'Stop', prompt: `${s}${body}` })], 'not-measured tap-missed: the row was settled and the tap holds no prompt of its line', 'settled'],
-    [[JSON.stringify({ hook_event_name: 'UserPromptSubmit', prompt: `${s}${body}` }), JSON.stringify({ hook_event_name: 'Stop', prompt: `${s}${body}` })], `${tail('whole')}; other events with text 1`, 'settled'],
+    [[JSON.stringify({ hook_event_name: 'Stop', prompt: `${s}${body}` })], said(`${tail('the tap holds no prompt')}; other events with text 1`, U), U],
+    [[JSON.stringify({ hook_event_name: 'Stop', prompt: `${s}${body}` })], missed(R), R],
+    [[JSON.stringify({ hook_event_name: 'UserPromptSubmit', prompt: `${s}${body}` }), JSON.stringify({ hook_event_name: 'Stop', prompt: `${s}${body}` })], said(`${tail('whole')}; other events with text 1`, R), R],
     // Ruling 285-3 (4): one earlier cell's whole line arriving twice during a later cell is a repeat.
-    [[JSON.stringify({ hook_event_name: 'UserPromptSubmit', prompt: late }), JSON.stringify({ hook_event_name: 'UserPromptSubmit', prompt: late })], 'the tap holds no prompt; prompts of another line 2; prompts without a word of the check 0; late cell 6 whole 2 times', 'reported'],
+    [[JSON.stringify({ hook_event_name: 'UserPromptSubmit', prompt: late }), JSON.stringify({ hook_event_name: 'UserPromptSubmit', prompt: late })], said('the tap holds no prompt; prompts of another line 2; prompts without a word of the check 0; late cell 6 whole 2 times', U), U],
   ];
   {
     const d = mkdtempSync(`${tmpdir()}/le285-`);
     writeFileSync(`${d}/0.json`, JSON.stringify(sub(`${s}${body}`)));
-    const agrees = cell(d, body, 'LE279-self-test-1-one-t07', '07', 'settled', 'codex', lines, [{ text: `${s}${body}`, via: 'app' }]);
-    const differs = cell(d, body, 'LE279-self-test-1-one-t07', '07', 'settled', 'codex', lines, []);
+    const agrees = cell(d, body, 'LE279-self-test-1-one-t07', '07', R, 'codex', lines, [{ text: `${s}${body}`, via: 'app' }]);
+    const differs = cell(d, body, 'LE279-self-test-1-one-t07', '07', R, 'codex', lines, []);
+    const shadowed = cell(d, body, 'LE279-self-test-1-one-t07', '07', S, 'codex', lines, []);
     rmSync(d, { recursive: true, force: true });
-    if (agrees !== `${tail('whole')}; the bounded cross-check agrees: texts 1, the CLI's own by count 0`) { bad += 1; process.stdout.write('cell witness agrees differs\n'); }
-    if (differs !== 'not-measured witness: 1 tapped prompts for 0 rows the CLI submitted itself, of 0 rows') { bad += 1; process.stdout.write('cell witness differs differs\n'); }
+    if (agrees !== said(`${tail('whole')}; the bounded cross-check agrees: texts 1, the CLI's own by count 0`, R)) { bad += 1; process.stdout.write('cell witness agrees differs\n'); }
+    if (differs !== `not-measured witness: 1 tapped prompts for 0 rows the CLI submitted itself, of 0 rows; ${factsLine(R)}`) { bad += 1; process.stdout.write('cell witness differs differs\n'); }
+    // Ruling 285-19 (1): a witness that disagrees never shadows a conflict: the size refusal beside a prompt of the line
+    // is named, with the tap's whole verdict (the judge's word and the witness's words) and the store's facts.
+    if (shadowed !== `not-measured conflict: refused and the tap holds a prompt of the line; ${tail('whole')}; not-measured witness: 1 tapped prompts for 0 rows the CLI submitted itself, of 0 rows; ${factsLine(S)}`) { bad += 1; process.stdout.write('cell conflict beside the witness differs\n'); }
   }
   // Ruling 285-6 (6): a TOOL-TYPED cell, judged with no stamp against the bytes the tool sent; no settled column, and
   // an empty tap is its fact, never 'no-outcome'; a late tool line is judged with no stamp too.
@@ -473,10 +585,10 @@ if (mode === 'body') {
       if (got !== want || /INERT|sk-/u.test(got)) { bad += 1; process.stdout.write(`tool ${want} differs\n`); }
     }
   }
-  for (const [files, want, outcome = 'settled'] of taps) {
+  for (const [files, want, store = R] of taps) {
     const d = mkdtempSync(`${tmpdir()}/le279-`);
     files.forEach((f, i) => writeFileSync(`${d}/${i}.json`, f));
-    const got = cell(d, body, 'LE279-self-test-1-one-t07', '07', outcome, 'codex', lines);
+    const got = cell(d, body, 'LE279-self-test-1-one-t07', '07', store, 'codex', lines);
     rmSync(d, { recursive: true, force: true });
     if (got !== want || /INERT|sk-/u.test(got)) { bad += 1; process.stdout.write(`tap ${want} differs\n`); }
   }

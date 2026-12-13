@@ -211,7 +211,7 @@ JS
     tapped || { not_measured "$b" "no-tap after its $len $road line"; return 0; }
     snap="/work/le/$marker.tap"
     [ "$(node /work/le/long-echo.mjs snapshot "$tap" "$snap")" = ok ] || { not_measured "$b" "snapshot in its $len $road line"; return 0; }
-    v=$(node /work/le/long-echo.mjs verdict "$snap" "/work/le/$marker.tool" "$marker" "$tag" tool "$cfg/state.db" "$w" "$since" "$b") || { not_measured "$b" "the comparator failed in its $len $road line"; return 0; }
+    v=$(node /work/le/long-echo.mjs verdict "$snap" "/work/le/$marker.tool" "$marker" "$tag" tool "$cfg/state.db" "$w" "$since" "$b" "$session") || { not_measured "$b" "the comparator failed in its $len $road line"; return 0; }
     case "$v" in not-measured\ *) not_measured "$b" "${v#not-measured } in its $len $road line"; return 0 ;; esac
     echo "cell $b $v" >> "$cells"
     say "$b $len $words: body $real characters: $v; $after"
@@ -249,7 +249,7 @@ JS
     r=0; await "$first_secs" "$w's prompt row of the line after the sight in the $3 window" store prompt_row "$w" "$SINCE" "$marker" || r=$?
     case $r in 0) ;; 1) JUDGED="the product recorded no prompt of the line"; return 0 ;; *) JUDGED="the store could not be read for the product's prompt row of the line"; return 0 ;; esac
     [ "$(node /work/le/long-echo.mjs snapshot "$tap" "$snap")" = ok ] || { JUDGED="not judged: the tap's snapshot failed"; return 0; }
-    v=$(node /work/le/long-echo.mjs verdict "$snap" "/work/le/$marker.tool" "$marker" "$tag" tool "$cfg/state.db" "$w" "$SINCE" "$b") || { JUDGED="not judged: the comparator failed"; return 0; }
+    v=$(node /work/le/long-echo.mjs verdict "$snap" "/work/le/$marker.tool" "$marker" "$tag" tool "$cfg/state.db" "$w" "$SINCE" "$b" "$session") || { JUDGED="not judged: the comparator failed"; return 0; }
     case "$v" in not-measured\ *) JUDGED="not judged: ${v#not-measured }" ;; *) JUDGED=${v%%;*} ;; esac
   }
   # extra_enter <backend> <agent> <%pane> <length> <road>, right after tool_cell for the same cell.

@@ -1400,15 +1400,20 @@ test('long-echo prints one closed verdict per line, each figure its own token, a
       const prompt = `[tmm chat 2026-12-12 06:30] human: ${line}`;
       writeFileSync(join(le, 'tap', '0.json'), JSON.stringify({ hook_event_name: 'UserPromptSubmit', prompt }));
       const db = new DatabaseSync(join(le, 'state.db'));
-      db.exec("CREATE TABLE activity (id INTEGER PRIMARY KEY, win TEXT, kind TEXT, text TEXT, via TEXT)");
+      // Ruling 285-17: the product's columns the store's facts read (the session, the refs) and its deliveries table; the
+      // line's prompt row carries its receipt (the message m1), and a later warn reports m1 unconfirmed by its refs.
+      db.exec("CREATE TABLE activity (id INTEGER PRIMARY KEY, session TEXT NOT NULL DEFAULT 's1', win TEXT, kind TEXT, text TEXT, via TEXT, deliveries TEXT NOT NULL DEFAULT ''); CREATE TABLE deliveries (id INTEGER PRIMARY KEY, session TEXT, win TEXT, msg_id TEXT)");
       db.prepare('INSERT INTO activity (id, win, kind, text, via) VALUES (?, ?, ?, ?, ?)').run(4, 'lecodex', 'prompt', 'before the point', 'local');
-      db.prepare('INSERT INTO activity (id, win, kind, text, via) VALUES (?, ?, ?, ?, ?)').run(7, 'lecodex', 'prompt', prompt, 'app');
+      db.prepare('INSERT INTO activity (id, win, kind, text, via, deliveries) VALUES (?, ?, ?, ?, ?, ?)').run(7, 'lecodex', 'prompt', prompt, 'app', '[{"id":1,"msg":"m1"}]');
+      db.prepare('INSERT INTO activity (id, win, kind, text, via, deliveries) VALUES (?, ?, ?, ?, ?, ?)').run(8, 'lecodex', 'warn', `unconfirmed: ${line}`, '', '[{"id":1,"msg":"m1"}]');
+      // Ruling 285-19 (2): another session's prompt in a window of the same name is not this cell's witness row.
+      db.prepare('INSERT INTO activity (id, session, win, kind, text, via) VALUES (?, ?, ?, ?, ?, ?)').run(9, 's2', 'lecodex', 'prompt', 'another session', 'local');
       db.close();
       const mode = (...args: string[]) => spawnSync(process.execPath, [file, ...args], { encoding: 'utf8' }).stdout;
       assert.equal(mode('snapshot', join(le, 'tap'), join(le, 'snap')), 'ok');
-      const args = (since: string) => ['verdict', join(le, 'snap'), join(le, `${own}.line`), own, '02', 'settled', join(le, 'state.db'), 'lecodex', since, 'codex'];
-      assert.equal(mode(...args('5')), "whole; prompts of another line 0; prompts without a word of the check 0; the bounded cross-check agrees: texts 1, the CLI's own by count 0");
-      assert.equal(mode(...args('0')), 'not-measured witness: a prompt row the tap does not hold, of 2 rows and 1 tapped prompts', 'a row before the point is not this cell\'s');
+      const args = (since: string) => ['verdict', join(le, 'snap'), join(le, `${own}.line`), own, '02', 'msg:m1', join(le, 'state.db'), 'lecodex', since, 'codex', 's1'];
+      assert.equal(mode(...args('5')), "whole; prompts of another line 0; prompts without a word of the check 0; the bounded cross-check agrees: texts 1, the CLI's own by count 0; pending no; receipt yes; unconfirmed yes; undelivered none; receipt read; reported unconfirmed beside it (a late echo)");
+      assert.equal(mode(...args('0')), 'not-measured witness: a prompt row the tap does not hold, of 2 rows and 1 tapped prompts; pending no; receipt yes; unconfirmed yes; undelivered none', 'a row before the point is not this cell\'s');
       const unread = [...args('5')]; unread[6] = join(le, 'no-such.db');
       assert.equal(mode(...unread), 'not-measured witness: the prompt rows could not be read', 'a store it cannot read: not measured, by name');
       // Ruling 285-3 (2): validator's fixture, a state.db that is not a database.
@@ -1418,10 +1423,10 @@ test('long-echo prints one closed verdict per line, each figure its own token, a
       // Ruling 285-3 (1): the line in a Stop payload only is no prompt; it is counted on its own word.
       mkdirSync(join(le, 'stop'));
       writeFileSync(join(le, 'stop', '0.json'), JSON.stringify({ hook_event_name: 'Stop', prompt }));
-      const stop = [...args('5')]; stop[1] = join(le, 'stop'); stop[5] = 'reported';
-      assert.equal(mode(...stop), 'not-measured witness: a prompt row the tap does not hold, of 1 rows and 0 tapped prompts', 'the row is not the Stop payload\'s');
+      const stop = [...args('5')]; stop[1] = join(le, 'stop');
+      assert.equal(mode(...stop), 'not-measured witness: a prompt row the tap does not hold, of 1 rows and 0 tapped prompts; pending no; receipt yes; unconfirmed yes; undelivered none', 'the row is not the Stop payload\'s');
       const none = [...stop]; none[8] = '7';
-      assert.equal(mode(...none), 'the tap holds no prompt; prompts of another line 0; prompts without a word of the check 0; other events with text 1; the bounded cross-check agrees: texts 0, the CLI\'s own by count 0');
+      assert.equal(mode(...none), 'the tap holds no prompt; prompts of another line 0; prompts without a word of the check 0; other events with text 1; the bounded cross-check agrees: texts 0, the CLI\'s own by count 0; pending no; receipt no; unconfirmed yes; undelivered none; reported unconfirmed; no pending row');
       // Rulings 285-3 (2), 285-4: EVERY reader of the store, cut out of the file and run on a state.db that is not a
       // database, answers 2 (its read failed): never settled, reported or a count. On a real store each reads its rows.
       const fn = (name: string) => {
@@ -1431,64 +1436,60 @@ test('long-echo prints one closed verdict per line, each figure its own token, a
         assert.ok(at >= 0, name);
         return block.slice(at, block.indexOf('\n  }\n', at) + 4);
       };
-      const readers = ['num', 'pending', 'owed', 'warned', 'point', 'settled', 'line_settled', 'reported_as', 'said', 'done_or_said'].map(fn).join('\n');
-      const ask = (store: string) => spawnSync('bash', ['-c', `cfg=${store}\nagain_store=0\n${readers}\nfor q in "settled lecodex" "line_settled lecodex m" "said lecodex m" "reported_as lecodex unconfirmed m" "num point" "done_or_said lecodex m"; do r=0; $q || r=$?; echo "$q $r"; done`], { encoding: 'utf8' }).stdout;
+      const readers = ['num', 'point', 'outcome_of'].map(fn).join('\n').replaceAll('/work/le/long-echo.mjs', file);
+      const ask = (store: string) => spawnSync('bash', ['-c', `cfg=${store}\nsession=s1\nagain_store=0\n${readers}\nfor q in "outcome_of lecodex 0 m1 ${own}" "outcome_of lecodex 7 m1 ${own}" "outcome_of lecodex 8 m1 ${own}" "num point"; do r=0; LAST=; $q || r=$?; echo "\${q%% *} $r $LAST"; done`], { encoding: 'utf8' }).stdout;
       mkdirSync(join(le, 'badcfg')); writeFileSync(join(le, 'badcfg', 'state.db'), 'not a database');
-      assert.equal(ask(join(le, 'badcfg')), 'settled lecodex 2\nline_settled lecodex m 2\nsaid lecodex m 2\nreported_as lecodex unconfirmed m 2\nnum point 2\ndone_or_said lecodex m 2\n', 'a store it cannot read');
-      const good = new DatabaseSync(join(le, 'state.db'));
-      good.exec('CREATE TABLE deliveries (win TEXT, line TEXT)');
-      good.close();
-      assert.equal(ask(le), 'settled lecodex 0\nline_settled lecodex m 0\nsaid lecodex m 1\nreported_as lecodex unconfirmed m 1\nnum point 0\ndone_or_said lecodex m 0\n', 'a store it reads');
+      assert.equal(ask(join(le, 'badcfg')), 'outcome_of 2 \noutcome_of 2 \noutcome_of 2 \nnum 2 \n', 'a store it cannot read');
+      // A store it reads: the receipt, then (after it) the report, then nothing of the message: none.
+      assert.equal(ask(le), 'outcome_of 0 receipt\noutcome_of 0 report\noutcome_of 1 none\nnum 0 \n', 'a store it reads');
       // Ruling 285-4: a wait's end names its LAST poll; a failed poll a later one replaced is counted, never a reason.
       // The real await, pace, the poll and fact, cut out of the file, over stand-in readers that answer from a list
       // ('x' a failed read; the last answer repeats). THE CLOCK IS THE ROW'S (#285 note 129): the wait's deadline is far
       // (1000) and its 'sleep' is a function of its own shell that steps SECONDS by 400, so a wait to its deadline makes
       // EXACTLY four polls (at 0, 400, 800, 1200 s) and a deadline of 0 exactly one. SECONDS is unset first, so it is a
       // plain variable that never ticks (an assigned special SECONDS goes on counting the wall clock: validator's jump).
-      const waits = ['await', 'again', 'say', 'num', 'line_settled', 'reported_as', 'said', 'done_or_said', 'idle', 'pace', 'gone', 'fact'].map(fn).join('\n');
+      const waits = ['await', 'again', 'say', 'num', 'idle', 'pace', 'gone'].map(fn).join('\n');
       const stand = (answers: Record<string, string>, run: string) => {
         const d = mkdtempSync(join(dir, 'w285-'));
         for (const [k, v] of Object.entries(answers)) writeFileSync(join(d, k), `${v}\n`);
         const pre = `D=${d}; ok() { echo "ok $1"; }; again_store=0; again_room=0; pace_secs=1000
 unset SECONDS; SECONDS=0; sleep() { SECONDS=$((SECONDS + 400)); }
 next() { local a; a=$(head -n1 "$D/$1"); [ "$(wc -l < "$D/$1")" -gt 1 ] && sed -i 1d "$D/$1"; [ "$a" = x ] && return 1; echo "$a"; }
-owed() { next owed; }; warned() { next "warned-$2"; }; tmm() { local a; a=$(next room) || return 1; echo "{\\"panes\\":\\"ok\\",\\"agents\\":[{\\"name\\":\\"lecodex\\",\\"state\\":\\"$a\\"}]}"; }`;
+outcome_of() { local v; v=$(next outcome) || return 2; case $v in receipt|report) LAST=$v; return 0 ;; *) LAST=$v; return 1 ;; esac; }; tmm() { local a; a=$(next room) || return 1; echo "{\\"panes\\":\\"ok\\",\\"agents\\":[{\\"name\\":\\"lecodex\\",\\"state\\":\\"$a\\"}]}"; }`;
         return spawnSync('bash', ['-c', `set -euo pipefail\n${pre}\n${waits}\n${run}`], { encoding: 'utf8' }).stdout.split('\n').filter((l) => l && !l.startsWith('ok ')).join('\n');
       };
-      const cell = 'r=0; await "$T" "the line" store done_or_said lecodex m || r=$?; echo "$r $again_store $again_room$(again)"';
+      const cell = 'r=0; await "$T" "the line" store outcome_of lecodex 0 m mk || r=$?; echo "$r $again_store $again_room$(again)"';
       // A read that fails once and then reads until a true timeout: no outcome, the count 1.
-      assert.equal(stand({ owed: 'x\n1', 'warned-unconfirmed': '0', 'warned-undelivered': '0' }, `T=1000; ${cell}`), '1 1 0; store reads asked again 1');
+      assert.equal(stand({ outcome: 'x\npending' }, `T=1000; ${cell}`), '1 1 0; store reads asked again 1');
       // The same answers when the first poll is the last (deadline 0, the state of note 126's red): could not be read, none replaced.
-      assert.equal(stand({ owed: 'x\n1', 'warned-unconfirmed': '0', 'warned-undelivered': '0' }, `T=0; ${cell}`), '2 0 0');
+      assert.equal(stand({ outcome: 'x\npending' }, `T=0; ${cell}`), '2 0 0');
       // Ruling 285-8: the stand-in's own prelude makes SECONDS an ordinary variable: a letter assigned to it reads back
       // as the letter (bash's special SECONDS would make it a number), so nothing but the stand-in's sleep moves it.
       assert.equal(stand({}, 'SECONDS=x; echo "$SECONDS"'), 'x');
-      // The last poll: the row reads 'not settled' and a report read fails: could not be read, never 'no outcome'.
-      assert.equal(stand({ owed: '1', 'warned-unconfirmed': 'x', 'warned-undelivered': '0' }, `T=0; ${cell}`), '2 0 0');
-      // A store failure early, then healthy: the outcome plus the count.
-      assert.equal(stand({ owed: 'x\n0', 'warned-unconfirmed': '0', 'warned-undelivered': '0' }, `T=1000; ${cell}`), '0 1 0; store reads asked again 1');
-      // The row unread, a report read that gives the outcome: the outcome, and the failed read counted.
-      assert.equal(stand({ owed: 'x', 'warned-unconfirmed': '1', 'warned-undelivered': '0' }, `T=0; ${cell}`), '0 1 0; store reads asked again 1');
-      // said's own arm: the first report kind fails, the second gives the outcome: the outcome, the failed read counted.
-      assert.equal(stand({ owed: '1', 'warned-unconfirmed': 'x', 'warned-undelivered': '1' }, `T=0; ${cell}`), '0 1 0; store reads asked again 1');
+      // A store failure early, then the receipt: the outcome plus the count. A pending row is no outcome: the wait goes on
+      // to the receipt (ruling 285-17 (2)).
+      assert.equal(stand({ outcome: 'x\nreceipt' }, `T=1000; ${cell}`), '0 1 0; store reads asked again 1');
+      assert.equal(stand({ outcome: 'pending\npending\nreport' }, `T=1000; ${cell}`), '0 0 0');
       // THE TOOL'S OWN LINES (ruling 285-5): the driver's wait for the outcome and its pace, cut out of the file (their
       // 400 s deadline made the row's far 1000 s), with its own not_measured, over the stand-ins: every ending carries
       // this stage's count, printed; the cells' file keeps the word alone. (At 391b691e this row asserted a line the TEST composed from gone
       // and again, so it passed while the tool printed no count on a not-measured line.)
-      const from = block.indexOf('      r=0; await 400 ');
+      const from = block.indexOf('      LAST=""; r=0; await 400 ');
       const driverEnds = block.slice(from, block.indexOf('\n', block.indexOf('      if [ $r != 0 ]; then not_measured "$b" "$(gone $r room not-idle)', from)) + 1);
-      assert.equal(driverEnds.split('\n').filter((l) => l && !l.trim().startsWith('#')).length, 4, driverEnds);
+      assert.equal(driverEnds.split('\n').filter((l) => l && !l.trim().startsWith('#')).length, 7, driverEnds);
       const nm = ['not_measured', 'verdict_line'].map(fn).join('\n');
-      const printed = (answers: Record<string, string>) => stand(answers, `cells=$D/cells; : > "$cells"; ok() { echo "line $1"; }; codex() { echo v; }\n${nm}\nb=codex; w=lecodex; marker=m; len=1500; shape=one\nfor _ in 1; do\n${driverEnds.replace('await 400 ', 'await 1000 ')}done\necho "file $(cat "$cells")"`)
+      const printed = (answers: Record<string, string>) => stand(answers, `cells=$D/cells; : > "$cells"; ok() { echo "line $1"; }; codex() { echo v; }\n${nm}\nb=codex; w=lecodex; marker=m; len=1500; shape=one; since=0; MSG=m\nfor _ in 1; do\n${driverEnds.replace('await 400 ', 'await 1000 ')}done\necho "file $(cat "$cells")"`)
         .split('\n').filter((l) => !l.startsWith('line timed out')).join(' | ');
       // The true timeout after one replaced poll: no-outcome, with the count 1.
-      assert.equal(printed({ owed: 'x\n1', 'warned-unconfirmed': '0', 'warned-undelivered': '0' }), 'line codex (v): not-measured no-outcome after its 1500 one line; store reads asked again 1 | file not-measured codex no-outcome after its 1500 one line');
+      assert.equal(printed({ outcome: 'x\npending' }), 'line codex (v): not-measured a pending row and no outcome after its 1500 one line; store reads asked again 1 | file not-measured codex a pending row and no outcome after its 1500 one line');
+      // Ruling 285-17 (2): at the deadline the last read names what there was: no fact of the message at all.
+      assert.equal(printed({ outcome: 'none' }), 'line codex (v): not-measured no fact of the message in the store after its 1500 one line | file not-measured codex no fact of the message in the store after its 1500 one line');
       // The busy room after a store failure: not-idle, with the store's count, never the room's.
-      assert.equal(printed({ owed: 'x\n0', 'warned-unconfirmed': '0', 'warned-undelivered': '0', room: 'running' }), 'line codex (v): not-measured not-idle after its 1500 one line; store reads asked again 1 | file not-measured codex not-idle after its 1500 one line');
+      assert.equal(printed({ outcome: 'x\nreceipt', room: 'running' }), 'line codex (v): not-measured not-idle after its 1500 one line; store reads asked again 1 | file not-measured codex not-idle after its 1500 one line');
       // The last poll unread (the row 'not settled', a report read failing): could not be read, with the three polls before it.
-      assert.match(printed({ owed: '1', 'warned-unconfirmed': 'x', 'warned-undelivered': '0' }), /^line codex \(v\): not-measured the store could not be read after its 1500 one line; store reads asked again 3 \| file not-measured codex the store could not be read after its 1500 one line$/u);
+      assert.match(printed({ outcome: 'x' }), /^line codex \(v\): not-measured the store could not be read after its 1500 one line; store reads asked again 3 \| file not-measured codex the store could not be read after its 1500 one line$/u);
       // The await's own 'timed out' line goes through the one place too.
-      assert.match(stand({ owed: 'x\n1', 'warned-unconfirmed': '0', 'warned-undelivered': '0' }, `ok() { echo "line $1"; }\nT=1000; ${cell} >/dev/null`), /^line timed out after 1000s: the line; store reads asked again 1$/u);
+      assert.match(stand({ outcome: 'x\npending' }, `ok() { echo "line $1"; }\nT=1000; ${cell} >/dev/null`), /^line timed out after 1000s: the line; store reads asked again 1$/u);
       // The counts start at the TOP of each backend's turn and each cell (the reviewer's (i)): a cell with a count, then a
       // cell that ends before its send: its line carries none.
       const loop = block.slice(block.indexOf('  for b in codex'), block.indexOf('\n  done\n', block.indexOf('  for b in codex')));
@@ -1501,13 +1502,10 @@ owed() { next owed; }; warned() { next "warned-$2"; }; tmm() { local a; a=$(next
       assert.ok(fn('verdict_line').includes(' say "') && fn('not_measured').includes('verdict_line') && fn('await').includes('say "timed out'), 'verdict_line, not_measured and the wait print through say');
       // A store failure early and a room that reads busy to the deadline: 'not idle', never 'the room could not be read'.
       const pace = 'r=0; pace lecodex || r=$?; echo "$r $again_store $again_room $(gone $r room not-idle)$(again)"';
-      assert.equal(stand({ owed: 'x\n0', 'warned-unconfirmed': '0', 'warned-undelivered': '0', room: 'running' }, `T=1000; ${cell} >/dev/null; ${pace}`), '1 1 0 not-idle; store reads asked again 1');
+      assert.equal(stand({ outcome: 'x\nreceipt', room: 'running' }, `T=1000; ${cell} >/dev/null; ${pace}`), '1 1 0 not-idle; store reads asked again 1');
       // A room failure, then ready: the cell goes on with the count; one that fails on its last poll: the room.
       assert.equal(stand({ room: 'x\nidle' }, pace), '0 0 1 not-idle; room reads asked again 1');
       assert.equal(stand({ room: 'x' }, `pace_secs=0; ${pace}`), '2 0 0 the room could not be read');
-      // A failure of a final read: not measured by name; a healthy one: its fact, and no new word.
-      assert.equal(stand({ owed: 'x' }, 'r=0; fact line_settled lecodex m || r=$?; echo "$r"'), '2');
-      assert.equal(stand({ owed: '0', 'warned-unconfirmed': '0', 'warned-undelivered': '0' }, 'fact line_settled lecodex m; echo "$FACT$(again)"'), 'yes');
       // Ruling 285-3 (2): no other assignment from a command in the driver can end the check bare: every one outside a
       // function (where a failure is the function's answer) answers its failure on its own line, but the tag's printf.
       const driver = block.slice(0, block.indexOf("<<'JS'\n")) + block.slice(block.indexOf('\nJS\n'));
@@ -1556,7 +1554,9 @@ owed() { next owed; }; warned() { next "warned-$2"; }; tmm() { local a; a=$(next
       'live-check: long-echo: claude 1500 one: body 1500 characters: whole; prompts of another line 2; prompts without a word of the check 0; late cell 6 whole 2 times; other events with text 1; the bounded cross-check agrees: texts 1, the CLI\'s own by count 0; settled yes; unconfirmed report no; undelivered no',
       "live-check: long-echo: the tap's path holds a character it does not support",
       // Ruling 285-4 (4): a failed poll a later one replaced, said by its count on the cell's or the control's line.
-      'live-check: long-echo: codex 1500 one: body 1500 characters: whole; prompts of another line 0; prompts without a word of the check 0; the bounded cross-check agrees: texts 1, the CLI\'s own by count 0; settled yes; unconfirmed report no; undelivered no; store reads asked again 1; room reads asked again 2',
+      'live-check: long-echo: codex 1500 one: body 1500 characters: whole; prompts of another line 0; prompts without a word of the check 0; the bounded cross-check agrees: texts 1, the CLI\'s own by count 0; pending no; receipt yes; unconfirmed no; undelivered none; receipt read; store reads asked again 1; room reads asked again 2',
+      'live-check: long-echo: codex 16384 one: body 16384 characters: the tap holds no prompt; prompts of another line 0; prompts without a word of the check 0; the bounded cross-check agrees: texts 0, the CLI\'s own by count 0; pending no; receipt no; unconfirmed no; undelivered door refused 16483 16364; door refused: its command is 16483 bytes; the limit 16364',
+      'live-check: long-echo: codex (codex-cli 0.166.0): not-measured conflict: a receipt and an undelivered report and refused and the tap holds a prompt of the line; pending no; receipt yes; unconfirmed no; undelivered door refused 16483 16364 in its 16384 one line',
       'live-check: long-echo: codex (codex-cli 0.166.0): measured, the control line reached the tap; room reads asked again 1',
       'live-check: long-echo: codex (codex-cli 0.166.0): not-measured the tap could not be read',
     ];
@@ -1572,9 +1572,10 @@ owed() { next owed; }; warned() { next "warned-$2"; }; tmm() { local a; a=$(next
   const shell = block.slice(0, block.indexOf("<<'JS'\n")) + block.slice(block.indexOf('\nJS\n'));
   for (const l of shell.split('\n').filter((x) => /not.measured \$|not_measured/u.test(x) && !x.trim().startsWith('#'))) assert.ok(/not_measured "\$b"|not_measured\(\) \{/u.test(l), l);
   // Ruling 279-4 (a): the wait for a cell's outcome fails into a not-measured of its own word, never on to a verdict.
-  assert.ok(/r=0; await 400 [^\n]* store done_or_said "\$w" "\$marker" \|\| r=\$\?\n\s*if \[ \$r != 0 \]; then not_measured "\$b" "\$\(gone \$r store no-outcome\) after its \$len \$shape line"; break; fi/u.test(shell), 'no outcome: not measured, by its last poll');
+  // Ruling 285-17 (2): ONE wait for the message's outcome, its deadline named by its last read, then the cell ends.
+  assert.ok(/LAST=""; r=0; await 400 [^\n]* store outcome_of "\$w" "\$since" "\$MSG" "\$marker" \|\| r=\$\?\n\s*if \[ \$r != 0 \]; then\n\s*case \$r:\$LAST in 2:\*\) r="the store could not be read" ;; \*:pending\) r="a pending row and no outcome" ;; \*\) r="no fact of the message in the store" ;; esac\n\s*not_measured "\$b" "\$r after its \$len \$shape line"; break\n\s*fi/u.test(shell), 'no outcome: not measured, by its last poll');
   assert.ok(!/\bunread\b/u.test(shell), 'no flag carries a read across reads or stages (285-4 (1))');
-  assert.ok(!/done_or_said \|\| true/u.test(shell), 'that wait is not swallowed');
+  assert.ok(!/outcome_of [^\n]*\|\| true/u.test(shell), 'that wait is not swallowed');
   assert.ok(/result=\$\(node \/work\/le\/long-echo\.mjs end "\$cells"\) \|\| rc=1/u.test(shell) && /\n  exit \$rc\n/u.test(shell), 'the end decides the exit');
   // Board #285, ruling 285-2 (1), (3): the tap's copy fails closed through the comparator's own snapshot (no copy whose
   // failure is swallowed), and every cell's verdict is read with the window's prompt rows since a point taken BEFORE
@@ -1583,13 +1584,12 @@ owed() { next owed; }; warned() { next "warned-$2"; }; tmm() { local a; a=$(next
   // Ruling 285-3 (2): no reader's OUTPUT is compared bare (a failed read printed nothing); the cell's last reads end
   // in its own not-measured line when any failed.
   assert.ok(!/\[ "\$\((pending|owed|warned|point)\b|"\$\(node [^)]*long-echo\.mjs count/u.test(shell), 'no bare comparison of a reader\'s output (the snapshot\'s is to ok: a failed one is not ok)');
-  for (const f of ['fact line_settled "$w" "$marker"', 'fact reported_as "$w" unconfirmed "$marker"', 'fact reported_as "$w" undelivered "$marker"']) {
-    assert.ok(shell.includes(`${f} || { not_measured "$b" "the store could not be read in its $len $shape line"; continue; }`), `the last read answers its failure: ${f}`);
-  }
+  // Ruling 285-17 (3): the absence readers are gone whole; the store's facts are the verdict's one transaction.
+  for (const gone of ['line_settled', 'reported_as', 'done_or_said', 'said', 'fact', 'settled', 'pending', 'owed', 'warned']) assert.ok(!new RegExp(`^\\s*${gone}\\(\\) \\{`, 'mu').test(shell), `${gone} is gone`);
   assert.ok(/\[ "\$\(node \/work\/le\/long-echo\.mjs snapshot "\$tap" "\$snap"\)" = ok \] \|\| \{ not_measured "\$b" "snapshot in its \$len \$shape line"; continue; \}/u.test(shell), 'the copy fails closed');
-  const send = shell.indexOf('tmm send --project live "@$w $(cat');
+  const send = shell.indexOf('post "$w" "/work/le/$marker.sent"');
   assert.ok(send > 0 && shell.lastIndexOf('num point ||', send) > shell.lastIndexOf('for cell in', send), 'the point is taken in the cell, before its send');
-  assert.ok(/long-echo\.mjs verdict "\$snap" "\/work\/le\/\$marker\.line" "\$marker" "\$tag" "\$outcome" "\$cfg\/state\.db" "\$w" "\$since" "\$b"\)/u.test(shell), 'the verdict reads the witness');
+  assert.ok(/long-echo\.mjs verdict "\$snap" "\/work\/le\/\$marker\.line" "\$marker" "\$tag" "msg:\$MSG" "\$cfg\/state\.db" "\$w" "\$since" "\$b" "\$session"\)/u.test(shell), 'the verdict reads the witness and the message\'s facts');
   const nm = shell.split('\n').find((l) => /^\s*not_measured\(\) \{/u.test(l));
   assert.ok(nm && nm.includes('>> "$cells"'), 'every not-measured is a line of the cells file');
   const pace = block.split('\n').find((l) => /^\s*pace\(\) \{/u.test(l));

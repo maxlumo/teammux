@@ -27,11 +27,18 @@
     if [ $r != 0 ]; then not_measured "$b" "$(gone $r room not-ready)"; tmm agent remove "$w" --project live >/dev/null || true; continue; fi
     put_tap || { not_measured "$b" no-tap; tmm agent remove "$w" --project live >/dev/null || true; continue; }
     rm -f "$tap"/*.json
-    ctl="LE279-CTRL-$b reply with the single word ok"
-    tmm send --project live "@$w $ctl" >/dev/null
-    r=0; await 120 "$w's control line settled" store settled "$w" || r=$?
-    if [ $r != 0 ]; then
-      if [ $r = 2 ]; then not_measured "$b" "the store could not be read"; else not_measured "$b" "$(tmux capture-pane -p -t "$(gpane "$w")" 2>/dev/null | pane_class)"; fi
+    # The scope of the store's facts (ruling 285-17 (4)): the live project's session, read once a backend.
+    session=$(live_session) || { not_measured "$b" "the live project's session could not be read"; tmm agent remove "$w" --project live >/dev/null || true; continue; }
+    num point || { not_measured "$b" "the store could not be read before its control line"; tmm agent remove "$w" --project live >/dev/null || true; continue; }
+    since=$NUM
+    # The control line takes the cells' road (ruling 285-17 (1)): the message id from the post's own answer, then its
+    # exact receipt; a report of it, or no outcome, is not 'reached'.
+    printf 'LE279-CTRL-%s reply with the single word ok' "$b" > /work/le/ctl
+    r=0; post "$w" /work/le/ctl || r=$?
+    if [ $r != 0 ]; then not_measured "$b" "$(posted $r) for its control line"; tmm agent remove "$w" --project live >/dev/null || true; continue; fi
+    LAST=""; r=0; await 120 "$w's control line's receipt" store outcome_of "$w" "$since" "$MSG" "LE279-CTRL-$b" || r=$?
+    if [ $r != 0 ] || [ "$LAST" != receipt ]; then
+      if [ $r = 2 ]; then not_measured "$b" "the store could not be read"; elif [ $r = 0 ]; then not_measured "$b" "the control line was reported, with no receipt"; else not_measured "$b" "$(tmux capture-pane -p -t "$(gpane "$w")" 2>/dev/null | pane_class)"; fi
       tmm agent remove "$w" --project live >/dev/null || true; continue
     fi
     r=0; pace "$w" || r=$?
@@ -61,29 +68,28 @@
       # The witness reads the window's prompt rows written after this point (285-2 (3)).
       num point || { not_measured "$b" "the store could not be read before its $len $shape line"; continue; }
       since=$NUM
-      tmm send --project live "@$w $(cat "/work/le/$marker.sent")" >/dev/null
-      # Neither at the deadline: the product has said nothing about the row, so nothing is known of the hook (279-4 (a)).
-      r=0; await 400 "$w's $len $shape line settled or reported" store done_or_said "$w" "$marker" || r=$?
-      if [ $r != 0 ]; then not_measured "$b" "$(gone $r store no-outcome) after its $len $shape line"; break; fi
+      r=0; post "$w" "/work/le/$marker.sent" || r=$?
+      if [ $r != 0 ]; then not_measured "$b" "$(posted $r) for its $len $shape line"; break; fi
+      # ONE wait, ending only on an OUTCOME of this message (ruling 285-17 (2)): its exact receipt or a report of it; a
+      # pending row keeps it waiting and an absence never ends it. At its deadline the last read names what there was.
+      LAST=""; r=0; await 400 "$w's $len $shape line's receipt or report" store outcome_of "$w" "$since" "$MSG" "$marker" || r=$?
+      if [ $r != 0 ]; then
+        case $r:$LAST in 2:*) r="the store could not be read" ;; *:pending) r="a pending row and no outcome" ;; *) r="no fact of the message in the store" ;; esac
+        not_measured "$b" "$r after its $len $shape line"; break
+      fi
       # The pace after a cell decides what the NEXT cell is typed into (279-3 (11)): a CLI still busy ends its backend.
       r=0; pace "$w" || r=$?
       if [ $r != 0 ]; then not_measured "$b" "$(gone $r room not-idle) after its $len $shape line"; break; fi
       tapped || { not_measured "$b" "no-tap after its $len $shape line"; break; }
-      # Both facts after the final pace, the TAP FIRST (a copy), then the product's outcome for the row (279-5 (b)): a
-      # prompt that lands between the two reads can only make the cell not measured or a FAIL, never a pass.
-      # The copy fails closed (285-2 (1)): it holds exactly the tap's payloads, or the cell is not measured.
+      # Both after the final pace, the TAP FIRST (a copy), then the store's facts of the message in ONE read transaction
+      # with the witness (ruling 285-17 (3)): a prompt that lands between them can only make the cell not measured or
+      # a FAIL, never a pass. The copy fails closed (285-2 (1)): it holds exactly the tap's payloads, or not measured.
       snap="/work/le/$marker.tap"
       [ "$(node /work/le/long-echo.mjs snapshot "$tap" "$snap")" = ok ] || { not_measured "$b" "snapshot in its $len $shape line"; continue; }
-      # Each printed fact rests on its own read, made anew here (285-4 (3)); a failed one: the cell is not measured.
-      fact line_settled "$w" "$marker" || { not_measured "$b" "the store could not be read in its $len $shape line"; continue; }; got=$FACT
-      fact reported_as "$w" unconfirmed "$marker" || { not_measured "$b" "the store could not be read in its $len $shape line"; continue; }; rep=$FACT
-      fact reported_as "$w" undelivered "$marker" || { not_measured "$b" "the store could not be read in its $len $shape line"; continue; }; und=$FACT
-      outcome=none; [ $rep = yes ] || [ $und = yes ] && outcome=reported
-      [ $got = yes ] && { [ $outcome = reported ] && outcome=both || outcome=settled; }
-      v=$(node /work/le/long-echo.mjs verdict "$snap" "/work/le/$marker.line" "$marker" "$tag" "$outcome" "$cfg/state.db" "$w" "$since" "$b") || { not_measured "$b" "the comparator failed in its $len $shape line"; continue; }
+      v=$(node /work/le/long-echo.mjs verdict "$snap" "/work/le/$marker.line" "$marker" "$tag" "msg:$MSG" "$cfg/state.db" "$w" "$since" "$b" "$session") || { not_measured "$b" "the comparator failed in its $len $shape line"; continue; }
       case "$v" in not-measured\ *) not_measured "$b" "${v#not-measured } in its $len $shape line"; continue ;; esac
       echo "cell $b $v" >> "$cells"
-      say "$b $len $shape: body $real characters: $v; settled $got; unconfirmed report $rep; undelivered $und"
+      say "$b $len $shape: body $real characters: $v"
     done
     tmm agent remove "$w" --project live >/dev/null || true
   done
