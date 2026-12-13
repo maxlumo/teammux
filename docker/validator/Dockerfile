@@ -108,6 +108,7 @@ COPY docker/live/live-check.sh /usr/local/bin/live-check
 COPY docker/live/kiro-v3.sh docker/live/kiro-export.mjs /usr/local/lib/teammux-live/
 COPY docker/live/long-echo.sh /usr/local/lib/teammux-live/
 COPY docker/live/long-echo-lib.sh /usr/local/lib/teammux-live/
+COPY docker/live/long-echo-b.sh /usr/local/lib/teammux-live/
 COPY docker/live/agent-idle.sh /usr/local/lib/teammux-live/
 COPY docker/live/restore-evidence.sh /usr/local/lib/teammux-live/
 USER tmm

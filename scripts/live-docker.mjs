@@ -218,7 +218,7 @@ export function mountArg({ src, dest, configs }) {
 /** `docker run` arguments for one live check: `-e NAME` (name only: Docker copies the value from
  * this process's environment) for each allow-listed name that is set, nothing of the host mounted,
  * removed at exit. `missing`: the `need`ed names that are unset or empty. */
-export function liveRunArgs({ image, env, need = [], check, stage = [], turns = false }) {
+export function liveRunArgs({ image, env, need = [], check, stage = [], turns = false, part }) {
   const set = (n) => typeof env[n] === 'string' && env[n] !== '';
   // Board #283: the daemon keeps no copy of the container's output (its json log is the second sink).
   const args = ['run', '--rm', '--init', '--log-driver', 'none', '--name', `tmm-live-${process.pid}`];
@@ -247,6 +247,9 @@ export function liveRunArgs({ image, env, need = [], check, stage = [], turns = 
   // Board #285 (ruling 285-21 (3)): the same lifetime by name, the ONE copy a check's time budget reads, for the checks
   // that keep one (step B's two, wired with their bodies) and no other.
   if (BUDGETED.has(check)) args.push('-e', `TMM_LIVE_LIFETIME_S=${LIFETIME_S}`);
+  // Ruling 285-25: the PART of the plan a run takes, the runner's second argument, by name, to those checks alone; the
+  // check reads it once and ends by name when it is not one of its plan's parts (partRefusal refuses it for any other).
+  if (BUDGETED.has(check) && part !== undefined) args.push('-e', `TMM_LIVE_PART=${part}`);
   args.push('--entrypoint', 'timeout', image, `--kill-after=${KILL_GRACE_S}s`, `${LIFETIME_S}s`, ENTRY, check);
   return { args, missing: need.filter((n) => !set(n)) };
 }
@@ -380,6 +383,8 @@ export function scriptsOf(check) {
   // Board #281: restore-evidence's body likewise.
   // Board #291: the one reader of an agent's idle, agent-idle.sh, likewise (moved out of long-echo-lib.sh).
   const base = ['docker/live/live-check.sh', 'docker/live/long-echo.sh', 'docker/live/long-echo-lib.sh', 'docker/live/agent-idle.sh', 'docker/live/restore-evidence.sh'];
+  // Board #285 step B (5): step B's two checks also print from long-echo-b.sh; no other check's vocabulary gains it.
+  if (BUDGETED.has(check)) return [...base, 'docker/live/long-echo-b.sh'];
   return check === 'kiro-v3' ? [...base, 'docker/live/kiro-v3.sh', 'docker/live/kiro-export.mjs'] : base;
 }
 
@@ -408,6 +413,15 @@ export const ENTRY = 'live-check';
 export const LIFETIME_S = 2700;
 /** Board #285 (ruling 285-21): the checks whose cells start only when their bound fits the lifetime (step B's). */
 export const BUDGETED = new Set(['long-echo-ends', 'long-echo-roads']);
+/** Ruling 285-26 (2): each budgeted check's parts, the closed set of strings '1' to Q (a row holds Q equal to its plan's). */
+export const PARTS = { 'long-echo-ends': 2, 'long-echo-roads': 4 };
+/** Rulings 285-25 (i), 285-26 (2): the part is EXACTLY one of its check's strings '1' to Q, and a check that is not budgeted
+ * takes none; anything else is refused by name before the build. null: the part is right. */
+export const partRefusal = (check, part) => {
+  if (!BUDGETED.has(check)) return part === undefined ? null : `[live] a part is taken only by ${[...BUDGETED].join(' and ')}: '${check}' was given one; nothing was started`;
+  const words = Array.from({ length: PARTS[check] }, (_, i) => String(i + 1));
+  return words.includes(part) ? null : `[live] '${check}' takes one part of its plan, exactly one of ${words.join(', ')}; ${part === undefined ? 'none was given' : 'that was not one'}; nothing was started`;
+};
 /** timeout's grace between its TERM and its KILL. */
 export const KILL_GRACE_S = 30;
 /** The docker CLIENT is a helper too (283-4 (S2)): past the lifetime, the grace and a margin it is ended. */
@@ -772,14 +786,24 @@ export function imageOf(text) {
 }
 
 /** What each check needs to run its turns (the in-container script skips a turn without them). */
-const NEED = { 'kiro-v3': ['KIRO_API_KEY'], 'kiro-help': [], smoke: [], 'codex-models': [], 'codex-provider': [], 'codex-start': [], 'write-guard': [], 'ctx-echo': [], 'long-echo': ['UST_API_KEY'], pi: [], 'pi-tools': [], asks: [], 'pi-paste': [], 'pi-start': [], 'dsh-tools': [], 'omp-tools': [], 'omp-resume': ['UST_API_KEY'], 'restore-evidence': ['UST_API_KEY'], 'restore-pi': ['UST_API_KEY'], 'codex-limit': [], 'codex-picker': [], page: [] };
+const NEED = { 'kiro-v3': ['KIRO_API_KEY'], 'kiro-help': [], smoke: [], 'codex-models': [], 'codex-provider': [], 'codex-start': [], 'write-guard': [], 'ctx-echo': [], 'long-echo': ['UST_API_KEY'], 'long-echo-ends': ['UST_API_KEY'], 'long-echo-roads': ['UST_API_KEY'], pi: [], 'pi-tools': [], asks: [], 'pi-paste': [], 'pi-start': [], 'dsh-tools': [], 'omp-tools': [], 'omp-resume': ['UST_API_KEY'], 'restore-evidence': ['UST_API_KEY'], 'restore-pi': ['UST_API_KEY'], 'codex-limit': [], 'codex-picker': [], page: [] };
+
+/** The runner's arguments (rulings 285-25, 285-26 (2)): its one flag is --turns; every other argument is a POSITION,
+ * the check and then its part, so a part that starts with '-' is a part, never dropped as an unknown flag (validator's
+ * measurement), and any argument beyond them is refused by name. `refused`: the line that refuses them, or null. */
+export function positions(args) {
+  const [check = 'smoke', part, ...more] = args.filter((a) => a !== '--turns');
+  if (!Object.hasOwn(NEED, check)) return { check, part, refused: `[live] unknown check '${check}' (known: ${Object.keys(NEED).join(', ')})` };
+  if (more.length) return { check, part, refused: `[live] one check and at most one part are taken; ${more.length} more arguments were given; nothing was started` };
+  return { check, part, refused: partRefusal(check, part) };
+}
 
 async function main(args) {
   const { spawn, spawnSync } = await import('node:child_process');
   const { homedir, tmpdir } = await import('node:os');
   const { fileURLToPath } = await import('node:url');
-  const check = args.find((a) => !a.startsWith('-')) ?? 'smoke';
-  if (!Object.hasOwn(NEED, check)) { console.error(`[live] unknown check '${check}' (known: ${Object.keys(NEED).join(', ')})`); return 2; }
+  const { check, part, refused } = positions(args);
+  if (refused) { console.error(refused); return 2; }
   const repo = fileURLToPath(new URL('..', import.meta.url));
   const home = homedir();
   const before = hostSnapshot(home);
@@ -812,7 +836,7 @@ async function main(args) {
   else if (image) console.log(`[live] image ${image.slice(0, 19)} (the id the build wrote; untagged)`);
   let code = built.status === 0 && image ? 0 : 1;
   if (code === 0) {
-    const { args: runArgs, missing } = liveRunArgs({ image, env: process.env, need: NEED[check], check, stage, turns: args.includes('--turns') });
+    const { args: runArgs, missing } = liveRunArgs({ image, env: process.env, need: NEED[check], check, stage, turns: args.includes('--turns'), part });
     console.log(`[live] staged read-only: ${stage.length ? stage.map((s) => s.src.replace(home, '~')).join(', ') : 'none'}`);
     const catalogues = stage.filter((s) => s.dest.startsWith('codex-catalog/'));
     console.log(`[live] staged codex catalogue: ${catalogues.length ? catalogues.map((s) => `${s.configs.map((c) => c.replace(home, '~')).join(' and ')} -> ${s.src.replace(home, '~')} (as ${s.dest})`).join('; ') : 'none named (codex lists its own)'}`);

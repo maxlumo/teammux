@@ -24,7 +24,7 @@
     tmm registry save --name "$w" --backend "$b" $extra --system "Live check agent. Answer in one short line." >/dev/null
     if ! tmm spawn "$w" --project live >/dev/null 2>&1; then not_measured "$b" did-not-start; continue; fi
     r=0; await 120 "$w ready" room agent_ready "$w" || r=$?
-    if [ $r != 0 ]; then not_measured "$b" "$(gone $r room not-ready)"; tmm agent remove "$w" --project live >/dev/null || true; continue; fi
+    if [ $r != 0 ]; then not_measured "$b" "not ready: $(ready_said)"; tmm agent remove "$w" --project live >/dev/null || true; continue; fi
     control_line "$b" "$w"
     if [ "$CTRL" != reached ]; then tmm agent remove "$w" --project live >/dev/null || true; continue; fi
     # The pane read, printed after the control line (ruling 281-5): pi and omp only; it decides nothing.

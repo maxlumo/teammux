@@ -1,6 +1,10 @@
+  # EVERY FIGURE at the top of this file and of long-echo-b.sh is EXPORTED WHERE IT IS DEFINED (#285 step B (5), ruling
+  # 285-26 (1)): run_cell's child is a new shell that reads only what is exported, so no figure is defined without it
+  # (a source row holds the rule; a row runs the real child on every road with no export added).
   # Board #285 (ruling 285-6 (a)): the readers, the comparator and the print lines of long-echo, moved out of
   # long-echo.sh byte for byte; long-echo.sh reads this file where they were.
-  ok() { echo "live-check: long-echo: $1"; }; bad() { echo "live-check: long-echo: FAIL ($1)"; rc=1; }
+  # The check's own prefix (#285 step B (5)): the filter passes only lines that begin with the check's own.
+  ok() { echo "live-check: $check: $1"; }; bad() { echo "live-check: $check: FAIL ($1)"; rc=1; }
   # EVERY reader of the store or the room (rulings 285-3 (2), 285-4) answers its OWN status, apart from its payload, and
   # nothing is carried in a flag: 0 read and the fact holds, 1 read and it does not, 2 the read failed. `num` takes a
   # reader's output only when it succeeded and printed a count. The readers: the point before a send, the message's
@@ -9,13 +13,13 @@
   # await <seconds> <what> <store|room|tap> <poll...> (ruling 285-4 (2)): 0 when a poll found the fact; at the deadline the
   # status of the LAST poll: 1 it read and found nothing, 2 its read failed. A failed poll that a later poll replaced is
   # neither an outcome nor a reason: it is counted in again_store, again_room or again_tap, which the cell's line says.
-  again_store=0; again_room=0
+  export again_store=0 again_room=0
   await() {
     local t=$1 what=$2 kind=$3 r; shift 3; local end=$((SECONDS + t))
     while :; do
       r=0; "$@" || r=$?
       [ $r = 0 ] && return 0
-      [ $SECONDS -ge $end ] && { say "timed out after ${t}s: $what"; return $r; }
+      [ $SECONDS -ge $end ] && { say "timed out after ${t} s: $what"; return $r; }
       if [ $r = 2 ]; then case $kind in store) again_store=$((again_store + 1)) ;; tap) again_tap=$((${again_tap:-0} + 1)) ;; *) again_room=$((again_room + 1)) ;; esac; fi
       sleep 0.5
     done
@@ -25,7 +29,7 @@
   # out, each carries this stage's count of failed polls that a later poll replaced (285-4 (4)).
   say() { ok "$1$(again)"; }
   # Idle again, or not at its deadline: every verdict is for an idle, ready CLI, so a CLI still busy stops its backend.
-  pace_secs=300
+  export pace_secs=300
   pace() { await "$pace_secs" "$1 idle" room idle "$1"; }
   # A reader's status as a word for a cell's line: 'room' or 'store' when its read failed, else the fact's own word.
   gone() { if [ "$1" = 2 ]; then echo "the $2 could not be read"; else echo "$3"; fi; }
@@ -62,13 +66,13 @@
   # its word), 1 it is not ('not ended'), 2 the read failed. The word is one of the three or the read is not taken.
   turn_ended() { local v; v=$(turn_end_word "$1" "$2" "$3") || return 2; case $v in completed|failed|interrupted) END=$v; return 0 ;; "") END="not ended"; return 1 ;; *) return 2 ;; esac; }
   point() { node --no-warnings -e 'const {DatabaseSync}=require("node:sqlite");const d=new DatabaseSync(process.argv[1],{readOnly:true});console.log(d.prepare("SELECT coalesce(max(id), 0) AS n FROM activity").get().n)' "$cfg/state.db"; }
-  helper="$cfg/agent-notifications/tmux-mobile-agent-notify"
-  tap=/work/le-tap; mkdir -p "$tap" /work/le
+  export helper="$cfg/agent-notifications/tmux-mobile-agent-notify"
+  export tap=/work/le-tap; mkdir -p "$tap" /work/le
   tapped() { grep -q '# long-echo tap$' "$helper"; }
   put_tap() {
     tapped && return 0
     # The path enters the helper in double quotes and sed's replacement raw: a character either would read is refused.
-    case "$tap" in *[\|\&\\\"\$\`]*|*$'\n'*) echo "live-check: long-echo: the tap's path holds a character it does not support"; return 1 ;; esac
+    case "$tap" in *[\|\&\\\"\$\`]*|*$'\n'*) bad "the tap's path holds a character it does not support"; return 1 ;; esac
     # shellcheck disable=SC2016 # the line is the helper's own text, expanded when the helper runs
     sed -i 's|^IFS= read -r payload \|\| true$|&\n[ -n "$payload" ] \&\& printf "%s\\n" "$payload" > "'"$tap"'"/"$now-$$".json # long-echo tap|' "$helper"
     tapped
@@ -346,7 +350,7 @@ export function end(text) {
 }
 /** STEP B's CLOSE (rulings 285-21 (1), 285-23 (1)(a), 285-24 (A)): EVERY line of the cells' file parsed WHOLE against
  * a closed form; ANY line that is none of them fails the close, an EMPTY line included (only the file's own last line
- * ending is not a line). The forms: 'plan <N> <backend> <length> <one|many> <product|paste|keys> <yes|no>'; 'skip
+ * ending is not a line). The forms: 'plan <N> <backend> <length> <one|many> <product|under|paste|keys> <yes|no>'; 'skip
  * <why>'; 'late <N>'; 'ledger <N> start|done|not-started'; 'ledger <N> claim <K> <measured|not-measured> <K>
  * <finished|code-R>'; 'cell <backend> <rest>' and 'not-measured <backend> <rest>' (a non-empty rest, never parsed);
  * 'enter <backend> <NN> <none|late|receipt|unmeasured>'. THEN ONE BOUND, called that: per backend, the number of
@@ -357,7 +361,7 @@ export function end(text) {
  * duplicates of a ledger claim, whether a flagged cell has its decision (the decision's own printed line is its
  * evidence). */
 const FORMS = [
-  /^plan [1-9]\d* [a-z]+ [1-9]\d* (one|many) (product|paste|keys) (yes|no)$/u,
+  /^plan [1-9]\d* [a-z]+ [1-9]\d* (one|many) (product|under|paste|keys) (yes|no)$/u,
   /^skip \S.*$/u,
   /^late \S+$/u,
   /^ledger [1-9]\d* (start|done|not-started)$/u,
@@ -653,7 +657,7 @@ JS
     printf 'LE279-CTRL-%s reply with the single word ok' "$b" > /work/le/ctl
     r=0; post "$w" /work/le/ctl || r=$?
     if [ $r != 0 ]; then not_measured "$b" "$(posted $r) for its control line"; return 0; fi
-    LAST=""; r=0; await 120 "$w's control line's receipt" store outcome_of "$w" "$since" "$MSG" "LE279-CTRL-$b" || r=$?
+    LAST=""; r=0; await "$control_secs" "$w's control line's receipt" store outcome_of "$w" "$since" "$MSG" "LE279-CTRL-$b" || r=$?
     if [ $r != 0 ] || [ "$LAST" != receipt ]; then
       if [ $r = 2 ]; then not_measured "$b" "the store could not be read"; elif [ $r = 0 ]; then not_measured "$b" "the control line was reported, with no receipt"; else not_measured "$b" "$(screen_class "$w")"; fi
       return 0
@@ -673,11 +677,18 @@ JS
   # message, the pace, the tap first and then the facts in the verdict's one read transaction. CELL says what the caller
   # does next: 'next' (the next cell; a not-measured record of this one may stand), or 'end' (the backend ends: its
   # agent is no longer known to be idle, its tap, or its post). Run on its own line, as control_line.
+  # The wait of a product-typed cell for an outcome of its message, and the control line's for its receipt:
+  # figures named here (long-echo's own).
+  export outcome_secs=400
+  export control_secs=120
   product_cell() {
     local b=$1 w=$2 picker=$5 r
     CELL=next
     # This stage's counts start at the TOP of the cell, before anything that can end it (the reviewer's (i), 285-5).
     again_store=0; again_room=0
+    # The first attempt's facts the extra Enter reads (step B (5)): where its record starts in the cells' file, the
+    # room's pace (2 until read), the clock at the post's answer.
+    RECORD_AT=$(wc -c < "$cells"); IDLE=2; SENT=""
     len=$3; shape=$4; n=$((n + 1)); tag=$(printf '%02d' "$n")
     marker="LE279-$b-$len-$shape-t$tag"
     node /work/le/long-echo.mjs body "$marker" "$tag" "$len" "$shape" > "/work/le/$marker.sent"
@@ -692,9 +703,10 @@ JS
     since=$NUM
     r=0; post "$w" "/work/le/$marker.sent" || r=$?
     if [ $r != 0 ]; then not_measured "$b" "$(posted $r) for its $len $shape line"; CELL=end; return 0; fi
+    SENT=$SECONDS
     # ONE wait, ending only on an OUTCOME of this message (ruling 285-17 (2)): its exact receipt or a report of it; a
     # pending row keeps it waiting and an absence never ends it. At its deadline the last read names what there was.
-    LAST=""; r=0; await 400 "$w's $len $shape line's receipt or report" store outcome_of "$w" "$since" "$MSG" "$marker" || r=$?
+    LAST=""; r=0; await "$outcome_secs" "$w's $len $shape line's receipt or report" store outcome_of "$w" "$since" "$MSG" "$marker" || r=$?
     if [ $r != 0 ]; then
       case $r:$LAST in 2:*) r="the store could not be read" ;; *:pending) r="a pending row and no outcome" ;; *) r="no fact of the message in the store" ;; esac
       not_measured "$b" "$r after its $len $shape line"; CELL=end; return 0
@@ -702,6 +714,7 @@ JS
     # The pace after a cell decides what the NEXT cell is typed into (279-3 (11)): a CLI still busy ends its backend.
     r=0; pace "$w" || r=$?
     if [ $r != 0 ]; then not_measured "$b" "$(gone $r room not-idle) after its $len $shape line"; CELL=end; return 0; fi
+    IDLE=0
     tapped || { not_measured "$b" "no-tap after its $len $shape line"; CELL=end; return 0; }
     # Both after the final pace, the TAP FIRST (a copy), then the store's facts of the message in ONE read transaction
     # with the witness (ruling 285-17 (3)): a prompt that lands between them can only make the cell not measured or
@@ -717,4 +730,6 @@ JS
   # The count of failed polls a later poll replaced (285-4 (4)) is on EVERY printed line of a stage, a not-measured one
   # too, where it is printed; the cells' file, which the end parses, keeps the word alone.
   not_measured() { echo "not-measured $1 $2" >> "$cells"; verdict_line "$1" "not-measured $2"; }
-  verdict_line() { say "$1 ($($1 --version 2>&1 | head -1)): $2"; }
+  # The line names the BACKEND ALONE (#285 step B (5), ruling 285-29): no version command is run for it. A run's versions
+  # are the image's pins at its commit (281-5) and, for pi and omp, the pane read's printed line.
+  verdict_line() { say "$1: $2"; }

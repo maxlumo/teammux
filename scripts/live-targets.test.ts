@@ -137,9 +137,9 @@ test('#292: the inventory classes a checked binding, and turns a binding followe
 // tmux's exact session form, or the caller's argument. Literals from the parse's own output.
 test('#292: every tmux target under docker/live, by verb and class (final, delivery B1)', () => {
   assert.deepEqual(table(liveRows()), {
-    'capture-pane': { 'variable:gpane-checked': 22 },
+    'capture-pane': { 'variable:gpane-checked': 23 },
     display: { 'variable:gpane-checked': 1 },
-    'display-message': { argument: 1, 'variable:gpane-checked': 9 },
+    'display-message': { argument: 1, 'variable:gpane-checked': 11 },
     'kill-window': { 'variable:gpane-checked': 5 },
     'new-window': { 'session-exact': 4 },
     'resize-window': { 'variable:gpane-checked': 3 },

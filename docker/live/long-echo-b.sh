@@ -1,6 +1,6 @@
   # Board #285, step B (ruling 285-6 as amended, 285-9): the parts of the two measuring checks long-echo-ends and
   # long-echo-roads that long-echo.sh does not have. It is sourced AFTER long-echo-lib.sh (the readers, the comparator
-  # and the print lines are that file's) and adds functions only; the checks' bodies come with their wiring.
+  # and the print lines are that file's) and adds functions; step_b, at its end, is both checks' body (live-check.sh calls it).
   #
   # THE TOOL-TYPED MODE (ruling 285-6 (5), (6)): a line the TOOL types into the agent's pane through the product's own
   # RPCs over the rig's loopback WebSocket (as asks does): the paste by paste_text, or the same bytes by send_keys with
@@ -157,15 +157,15 @@ JS
   seen() { local v; v=$(node /work/le/long-echo.mjs line "$tap" "$1" "$2" "$3") || return 2; case $v in yes) return 0 ;; "no "[0-9]*) OTHERS=${v#no }; return 1 ;; *) return 2 ;; esac; }
   # How long a tool-typed line's first attempt waits for its prompt in the tap: a STATED figure, the product's own
   # unconfirmed window (45 s) and 15 s for the hook's write; no report ends it, since the product owes the line nothing.
-  first_secs=60
+  export first_secs=60
   # How long the typing program waits for the gateway in all, passed to it as an argument: a STATED figure.
-  type_secs=60
+  export type_secs=60
   # How long a cell LOOKS for its turn's end after the prompt (ruling 285-13 (1)): a STATED figure, twice the first
   # attempt's wait. Nothing rests on it (every cell runs on a fresh agent), and the word on the line is the final read's
   # (ruling 285-14: 'not ended at the final read' claims no duration); this figure is said only by the wait's own
   # 'timed out after N s' line, when the wait really ran to its deadline. A turn still running when its agent is
   # removed is the product's to handle and says nothing about the cell.
-  turn_secs=120
+  export turn_secs=120
   # tool_cell <backend> <agent> <%pane> <length> <paste|keys>: ONE tool-typed cell on an idle, ready agent whose pane
   # was pinned at its spawn. Its line, printed through say, is the first attempt's record; its line in the cells' file
   # is what the end reads. IT DECIDES NOTHING ABOUT THE AGENT (ruling 285-13 (1)): in step B's checks every cell runs on
@@ -234,7 +234,7 @@ JS
   # LAST SUCCESSFUL poll that found no prompt OF THE LINE (another prompt may be there), 'since the first typing reply';
   # 'first seen N s' is the read that saw it; 'no prompt of the line arrived within T' only when the second window's wait
   # ran to its deadline.
-  enter_secs=60
+  export enter_secs=60
   # Said once per run, before its first cell.
   enter_terms() { say "the extra Enter's window T is ${enter_secs} s (a guess: no run has printed a late arrival's delay yet); 0.5 s between polls of the tap; each figure is the shell's clock at a read, counted from the reply of an RPC it saw (the first typing reply, the extra Enter reply), never from a key or an arrival"; }
   # One poll of a window: seen, keeping the clock at its last successful no-prompt read (QUIET_AT) and at the read that
@@ -249,12 +249,16 @@ JS
     r=0; await "$first_secs" "$w's prompt row of the line after the sight in the $3 window" store prompt_row "$w" "$SINCE" "$marker" || r=$?
     case $r in 0) ;; 1) JUDGED="the product recorded no prompt of the line"; return 0 ;; *) JUDGED="the store could not be read for the product's prompt row of the line"; return 0 ;; esac
     [ "$(node /work/le/long-echo.mjs snapshot "$tap" "$snap")" = ok ] || { JUDGED="not judged: the tap's snapshot failed"; return 0; }
-    v=$(node /work/le/long-echo.mjs verdict "$snap" "/work/le/$marker.tool" "$marker" "$tag" tool "$cfg/state.db" "$w" "$SINCE" "$b" "$session") || { JUDGED="not judged: the comparator failed"; return 0; }
+    v=$(node /work/le/long-echo.mjs verdict "$snap" "$BODY_FILE" "$marker" "$tag" "$OUTCOME" "$cfg/state.db" "$w" "$SINCE" "$b" "$session") || { JUDGED="not judged: the comparator failed"; return 0; }
     case "$v" in not-measured\ *) JUDGED="not judged: ${v#not-measured }" ;; *) JUDGED=${v%%;*} ;; esac
   }
-  # extra_enter <backend> <agent> <%pane> <length> <road>, right after tool_cell for the same cell.
+  # extra_enter <backend> <agent> <%pane> <length> <road or shape> <edge> <body file> <outcome>, right after the cell
+  # (tool_cell: 'the first typing reply', <marker>.tool, tool; product_cell: "the post's answer", <marker>.line,
+  # msg:<id>). ONE PREDICATE for every road (ruling 285-25): the record was read, the product did not refuse the line,
+  # the tap holds no prompt of the line; a product cell's store word must be one of the two unconfirmed words, whole.
   extra_enter() {
-    local b=$1 w=$2 p=$3 len=$4 road=$5 rec why="" r head="$1 $4 $5" quiet word
+    local b=$1 w=$2 p=$3 len=$4 road=$5 rec why="" r head="$1 $4 $5" quiet word st
+    EDGE=$6; BODY_FILE=$7; OUTCOME=$8
     # Its own record (ruling 285-16 (5)): the asked-again counts start at zero here, never the first attempt's.
     again_store=0; again_room=0; again_tap=0
     SINCE=$since; SEEN_AT=""; QUIET_AT=""; QUIET_OTHERS=0
@@ -263,7 +267,17 @@ JS
       "cell $b "*) case "${rec#cell "$b" }" in
           "the tap holds no prompt;"*|"the tap holds "*" prompts without the line;"*) ;;
           *) why="the tap holds a prompt of the line" ;;
-        esac ;;
+        esac
+        # The store's word of a product cell: its record's last segment after the four facts (none for a tool cell).
+        if [ -z "$why" ] && [ "$OUTCOME" != tool ]; then
+          st=${rec%$'\n'}
+          case "$st" in
+            *"; undelivered door refused "*) why="the product refused the line at its door" ;;
+            *"; reported unconfirmed, its row still pending"|*"; reported unconfirmed; no pending row") ;;
+            *"; undelivered "*) st=${st#*; undelivered }; why="the store said ${st#*; }" ;;
+            *) why="the store's word could not be read" ;;
+          esac
+        fi ;;
       "not-measured $b "*) why="the first attempt was not measured: ${rec#not-measured "$b" }" ;;
       *) why="the first attempt left no record" ;;
     esac
@@ -274,7 +288,7 @@ JS
     r=0; await "$enter_secs" "$w's $len $road line, no key" tap look "$b" || r=$?
     [ $r = 2 ] && { echo "enter $b $tag none" >> "$cells"; say "$head: no extra Enter: the tap could not be read in the quiet window"; return 0; }
     if [ $r = 1 ]; then
-      quiet="no prompt of the line in the tap $((QUIET_AT - SENT)) s since the first typing reply$(others)"
+      quiet="no prompt of the line in the tap $((QUIET_AT - SENT)) s since $EDGE$(others)"
       # Right before the one key, in this order: the pane, the room, LAST the tap.
       r=0; pane_fit "$p" "$w" || r=$?
       case $r in 0) ;; 1) why="the pane is not the agent's or is in a mode after the quiet window" ;; *) why="the pane could not be read after the quiet window" ;; esac
@@ -283,7 +297,7 @@ JS
       if [ -n "$why" ]; then echo "enter $b $tag none" >> "$cells"; say "$head: no extra Enter: $why; $quiet"; return 0; fi
     fi
     if [ $r = 0 ]; then
-      word="a prompt of the line first seen $((SEEN_AT - SENT)) s since the first typing reply, with no key"
+      word="a prompt of the line first seen $((SEEN_AT - SENT)) s since $EDGE, with no key"
       sighted "$b" "$w" quiet
       echo "enter $b $tag late" >> "$cells"
       say "$head: no extra Enter: $word: $JUDGED"
@@ -317,10 +331,10 @@ JS
   # kernel's monotonic clock) is read afresh at every admission. Every figure below is STATED, and the cell's bound is
   # ENFORCED: run_cell runs the whole cell under timeout, so its bound is a worst case (the kill grace beside it); what
   # ended a cell that did not finish is NOT said (ruling 285-24 (B)): its code and its limit are.
-  reserve_secs=120    # teardown and the summary, kept back from every start
-  kill_secs=5         # timeout's grace after TERM, before KILL
-  remove_secs=60      # the bounded removal of a cell's agent after it (the wiring's)
-  extra_secs=120      # what a cell's unit runs beside its waits: its spawn and its commands (the wiring's)
+  export reserve_secs=120    # teardown and the summary, kept back from every start
+  export kill_secs=5         # timeout's grace after TERM, before KILL
+  export remove_secs=60      # the bounded removal of a cell's agent after it (the wiring's)
+  export extra_secs=120      # what a cell's unit runs beside its waits: its spawn and its commands (the wiring's)
   # entry_age: MILLISECONDS since the container's first process started, from /proc/1/stat's start time (clock ticks
   # since boot) and /proc/uptime, the kernel's monotonic clock, in their own units, subtracted before any rounding
   # (ruling 285-23 (2)); fails when either cannot be read.
@@ -332,40 +346,43 @@ JS
     a=$(entry_age) || { bad "the container's age could not be read"; return 1; }
     [[ $a =~ ^[0-9]+$ ]] || { bad "the container's age could not be read"; return 1; }
     LIFETIME=$l
-    say "the budget: lifetime ${LIFETIME} s from the container's start; $((a / 1000)) s gone when the check began; a cell starts only if its bound, ${kill_secs} s of grace, ${remove_secs} s for its agent's removal and ${reserve_secs} s for teardown and the summary fit what is left"
+    say "the budget: lifetime ${LIFETIME} s from the container's start; $((a / 1000)) s gone when the check began; a cell starts only if its bound, ${kill_secs} s of grace, $((remove_secs + kill_secs)) s for its agent's removal with its grace and ${reserve_secs} s for teardown and the summary fit what is left"
   }
   # Seconds left of the lifetime, by the container's ONE clock read afresh (ruling 285-22 (3): no wall clock that a
   # step could move backwards): LEFT, or 1 when the age could not be read.
-  left() { local a; a=$(entry_age) || return 1; [[ $a =~ ^[0-9]+$ ]] || return 1; LEFT_MS=$((LIFETIME * 1000 - a)); LEFT=$((LEFT_MS / 1000)); AGE_NOW=$a; }
+  left() { local a; a=$(entry_age) || return 1; [[ $a =~ ^[0-9]+$ ]] || return 1; LEFT_MS=$((LIFETIME * 1000 - a)); LEFT=$((LEFT_MS / 1000)); }
   # bound_secs <road> <flagged>: the cell's enforced bound, the sum of the stated deadlines on its longest path: the
   # typing program's limit, the first attempt's wait, then the longer of (the prompt row's wait and the turn's end) and
   # the pace; with the extra Enter: the quiet window, the Enter's typing, the second window and the prompt row's wait;
-  # and the unit's own allowance. The product-typed road's figures come with its cell (the wiring): none here.
+  # and the unit's own allowance. The product-typed road (product, and the door's under-bound candidate, under): the
+  # outcome's wait, the pace and the allowance. EVERY road adds the fresh agent's (fresh): its ready, its control line's
+  # receipt and its pace.
   bound_secs() {
     local w after=$((first_secs + turn_secs))
     [ "$after" -ge "$pace_secs" ] || after=$pace_secs
-    case $1 in paste|keys) w=$((type_secs + first_secs + after + extra_secs)) ;; *) return 1 ;; esac
+    case $1 in paste|keys) w=$((type_secs + first_secs + after + extra_secs)) ;; product|under) w=$((outcome_secs + pace_secs + extra_secs)) ;; *) return 1 ;; esac
     [ "$2" = yes ] && w=$((w + enter_secs + type_secs + enter_secs + first_secs))
-    echo "$w"
+    echo "$((w + ready_secs + control_secs + pace_secs))"
   }
-  PLAN_COUNT=0
-  # plan_cell <backend> <length> <shape> <paste|keys|product> <yes|no>: cell N, its number its tag.
-  plan_cell() { PLAN_COUNT=$((${PLAN_COUNT:-0} + 1)); echo "plan $PLAN_COUNT $*" >> "$cells"; say "ledger: planned $PLAN_COUNT: $1 $2 $3 $4$([ "$5" = yes ] && printf ', flagged for the extra Enter')"; }
+  # plan_cell <N> <backend> <length> <shape> <product|under|paste|keys> <yes|no>: cell N, its number its tag: the
+  # number of its line in the check's whole plan, whichever part runs it (ruling 285-25, the parts' (ii)).
+  # An under-bound cell's figure is the BOUND its candidate is sized under; its body's size is on the cell's own line.
+  plan_cell() { local f=$3; [ "$5" != under ] || f="the bound $3 (its body sized at the cell)"; echo "plan $*" >> "$cells"; say "ledger: planned $1: $2 $f $4 $5$([ "$6" = yes ] && printf ', flagged for the extra Enter')"; }
   plan_skip() { echo "skip $*" >> "$cells"; say "ledger: skipped by design: $*"; }
   # run_cell <N> <function> [args...]: the planned cell N through <function> (its first attempt and, when flagged, its
   # extra Enter), in a child under timeout of its bound. Its records sit between 'ledger <N> start' and its closing
   # ledger lines, which state what the child appended and how it ENDED ('ledger <N> exit <R>': 0, or its own code);
   # the close checks the claims against the records themselves (ruling 285-22 (1)).
   run_cell() {
-    local id=$1 fn=$2 b road flag w need r=0 at firsts enters cls t0 got; shift 2
+    local id=$1 fn=$2 b road flag w need r=0 rr=0 firsts enters cls got; shift 2
     got=$(grep "^plan $id " "$cells") || { bad "the ledger: no planned cell $id"; return 0; }
     read -r _ _ b _ _ road flag <<<"$got"
     echo "ledger $id start" >> "$cells"
     w=$(bound_secs "$road" "$flag") || { not_measured "$b" "not started: no bound is declared for its road $road"; echo "ledger $id not-started" >> "$cells"; return 0; }
-    need=$((w + kill_secs + remove_secs + reserve_secs))
+    need=$((w + kill_secs + remove_secs + kill_secs + reserve_secs))
     left || { not_measured "$b" "not started: the container's age could not be read"; echo "ledger $id not-started" >> "$cells"; return 0; }
     if [ "$LEFT_MS" -lt $((need * 1000)) ]; then
-      not_measured "$b" "not started: it needs $need s (its bound $w s, ${kill_secs} s of grace, ${remove_secs} s for its agent's removal, ${reserve_secs} s kept back) and $LEFT s are left of the lifetime"
+      not_measured "$b" "not started: it needs $need s (its bound $w s, ${kill_secs} s of grace, $((remove_secs + kill_secs)) s for its agent's removal with its grace, ${reserve_secs} s kept back) and $LEFT s are left of the lifetime"
       echo "ledger $id not-started" >> "$cells"; return 0
     fi
     # The child writes into ITS OWN file (ruling 285-23 (1)): everything in it is this cell's, by construction; it is
@@ -375,7 +392,9 @@ JS
     : > "$own"
     # The child gets the functions and the figures it reads; its tag is the plan number.
     export -f $(compgen -A function)
-    export session tap helper first_secs turn_secs enter_secs type_secs pace_secs cfg
+    # The figures are exported where they are defined (the lib's rule); these are live-check.sh's own names. The
+    # session is the child's: control_line reads it in the cell.
+    export check cfg
     # The child runs with the check's own shell options (the reviewer's (b)): a name it misses ends it by the shell's error.
     # The child writes its CLOSING record only after the cell's function returned with success (ruling 285-22 (2)).
     cells=$own n=$((id - 1)) timeout --kill-after="${kill_secs}s" "${w}s" bash -euo pipefail -c '"$@"; echo "ledger '"$id"' done" >> "$cells"' _ "$fn" "$@" || r=$?
@@ -390,7 +409,137 @@ JS
     cat "$own" >> "$cells"; rm -f "$own"
     # ONE claim line closes the frame: what the runner counted and how the cell ended.
     echo "ledger $id claim $firsts $cls $enters ${end/ /-}" >> "$cells"
+    # THE REMOVAL (ruling 285-25 (4)): by the parent, exactly when the cell's child was launched (a killed child cannot
+    # remove its agent), under its own timeout and grace. One that does not end 0 prints its code and its limit, no
+    # cause; the run goes on, and its exit is the close's status OR this (REMOVAL_FAILED).
+    timeout --kill-after="${kill_secs}s" "${remove_secs}s" tmm agent remove "$(agent_name "$b" "$id")" --project live >/dev/null 2>&1 || rr=$?
+    [ "$rr" = 0 ] || { say "agent $(agent_name "$b" "$id"): its removal ended with $rr; its limit ${remove_secs} s"; REMOVAL_FAILED=1; }
   }
+  # The fresh agent's name for plan cell N: one per cell, never reused in a run (the plan's numbers are distinct).
+  agent_name() { printf 'le-%s-%02d' "$1" "$2"; }
   # close_run: the run's close: first every cell's own file that exists again (a write after its frame was closed) is
   # named in the cells' file as 'late <N>', then the comparator's close reads the whole file.
   close_run() { local f; for f in "$cells".*; do [ -e "$f" ] && echo "late ${f##*.}" >> "$cells"; done; node /work/le/long-echo.mjs close "$cells"; }
+  # THE FRESH AGENT (rulings 285-13 (1), 285-25): every cell of step B's checks runs on its own agent, made inside
+  # the cell's unit (run_cell's child) and removed by the parent after it. Its identity, positively: its managed home
+  # ABSENT before the spawn and present after; ready by the one gate (agent_ready; its failure says the gate's word);
+  # its control line's EXACT receipt (control_line, which also reads the live project's session for this cell); its
+  # pane bound by the one lookup (gpane: zero or not; its reason is the one sayer's, pane_said). FRESH ok | lost; W its
+  # name, P its pane.
+  export ready_secs=120
+  fresh() {
+    local b=$1 h r
+    FRESH=lost; W=$(agent_name "$b" "$2"); P=""
+    again_store=0; again_room=0; again_tap=0
+    h="/work/live/.tmm/agents/$W"
+    [ ! -e "$h" ] || { not_measured "$b" "its home was there before its spawn"; return 0; }
+    tmm registry save --name "$W" --backend "$b" --system "Live check agent. Answer in one short line." >/dev/null || { not_measured "$b" "its definition could not be saved"; return 0; }
+    tmm spawn "$W" --project live >/dev/null 2>&1 || { not_measured "$b" did-not-start; return 0; }
+    r=0; await "$ready_secs" "$W ready" room agent_ready "$W" || r=$?
+    [ $r = 0 ] || { not_measured "$b" "not ready: $(ready_said)"; return 0; }
+    [ -d "$h" ] || { not_measured "$b" "its home is not there after its spawn"; return 0; }
+    control_line "$b" "$W"
+    [ "$CTRL" = reached ] || return 0
+    P=$(gpane "$W") || { r=$?; not_measured "$b" "$(pane_said "$r")"; return 0; }
+    [ "$b" != codex ] || burst_line "$h"
+    FRESH=ok
+  }
+  # Per codex agent (ruling 285-6 (1)), read from the launch script in its home, deciding nothing.
+  burst_line() { local r=0 v; grep -qF 'tui.disable_paste_burst=true' "$1/launch-$W.sh" 2>/dev/null || r=$?; case $r in 0) v=yes ;; 1) v=no ;; *) v="could not be read" ;; esac; say "$W: the launch line holds the paste-burst switch: $v"; }
+  # The screen fact (ruling 285-6, taken whole from validator): POSITIVE ONLY, read once after the cell through the one
+  # pane id, a capture's own status before its bytes; no decision rests on it. Seen means a WHOLE token of THIS cell:
+  # its marker, or a filler word t<tag>n<5 digits>, with no letter, digit or hyphen beside it (note 107's rule).
+  viewport() {
+    local s v
+    if ! s=$(tmux capture-pane -p -t "$P" 2>/dev/null); then v="viewport unreadable"
+    elif grep -qE "(^|[^A-Za-z0-9-])(${marker}|t${tag}n[0-9]{5})([^A-Za-z0-9-]|$)" <<<"$s"; then v="tag seen in final viewport"
+    else v="not seen in final viewport"; fi
+    say "$1: the screen: $v"
+  }
+  # THE DOOR'S UNDER-BOUND CANDIDATE (ruling 285-25; note 494): sized from the command's overhead MEASURED in the run of
+  # 2026-12-13 (agent-status.md: the product's N minus the body's characters) and the terms that vary BY SOURCE
+  # (tmux/write.rs: the guarded command holds the server pid, the pane id three times and the pane pid; the name stands
+  # once in the typed line; context_field.rs: ' ctx N%' is 7 to 9 bytes and absent for dsh), each READ at the cell, and
+  # a stated slack. It is a candidate below the bound, PREDICTED, never an edge: no threshold is established by it.
+  export door_limit=16364
+  export door_slack=16
+  door_overhead() { case $1 in codex|claude) echo 269 ;; omp) echo 268 ;; dsh) echo 260 ;; *) return 1 ;; esac; }
+  under_size() {
+    local b=$1 o f=9 spid ppid win nm pn pd
+    o=$(door_overhead "$b") || return 1
+    [ "$b" != dsh ] || f=0
+    spid=$(tmux display-message -p '#{pid}' 2>/dev/null) && [[ $spid =~ ^[1-9][0-9]*$ ]] || return 1
+    ppid=$(tmux display-message -p -t "$P" '#{pane_pid}' 2>/dev/null) && [[ $ppid =~ ^[1-9][0-9]*$ ]] || return 1
+    win=$(tmux display-message -p -t "$P" '#{window_index}' 2>/dev/null) && [[ $win =~ ^[0-9]+$ ]] || return 1
+    nm=$((${#W} - ${#b} - 2)); pn=$((3 * (${#P} - 2))); pd=$((${#spid} - 1 + ${#ppid} - 1))
+    UNDER_LEN=$((door_limit - o - f - nm - pn - pd - door_slack))
+    say "$b under-bound candidate: body $UNDER_LEN characters; predicted command $((door_limit - door_slack)) bytes against the limit $door_limit (the overhead $o measured in the run of 2026-12-13; margins: the context field $f, the name $nm, the pane ids $pn, the pids $pd, the slack $door_slack); read: the name ${#W} characters, the pane id $P, the server pid ${#spid} digits, the pane pid ${#ppid} digits, the window index $win (not a term: the guard writes the pane id); a candidate below the bound: no threshold is established"
+  }
+  # cell_unit <backend> <length> <shape> <road> <flagged>: ONE planned cell, in run_cell's child: its fresh agent, the
+  # cell by its road, its extra Enter when flagged (the one predicate decides; a decision line either way), the screen.
+  cell_unit() {
+    local b=$1 len=$2 shape=$3 road=$4 flag=$5 picker=no
+    case $b in codex|omp|pi) picker=yes ;; esac
+    fresh "$b" "$((n + 1))"
+    [ "$FRESH" = ok ] || return 0
+    case $road in
+      product|under)
+        if [ "$road" = under ]; then
+          under_size "$b" || { not_measured "$b" "the under-bound candidate could not be sized: a width could not be read"; return 0; }
+          len=$UNDER_LEN
+        fi
+        product_cell "$b" "$W" "$len" "$shape" "$picker"
+        if [ "$flag" = yes ]; then extra_enter "$b" "$W" "$P" "$len" "$shape" "the post's answer" "/work/le/$marker.line" "msg:$MSG"; fi ;;
+      *)
+        tool_cell "$b" "$W" "$P" "$len" "$road"
+        if [ "$flag" = yes ]; then extra_enter "$b" "$W" "$P" "$len" "$road" "the first typing reply" "/work/le/$marker.tool" tool; fi ;;
+    esac
+    viewport "$b $len"
+  }
+  # THE PLANS, as data (rulings 285-6 as amended, 285-13, 285-25 with the parts' additions): '<backend> <length> <shape>
+  # <road> <flagged> <part>', a cell's number its line's. The parts are the leader's at the re-pricing; until then one
+  # part a backend.
+  ends_plan() {
+    printf '%s\n' "codex 1500 one product yes 1" "codex 8192 one product yes 1" "codex 8192 one product yes 1" "codex 16384 one product yes 1" "codex 16364 one under yes 1" \
+      "omp 1500 many product yes 2" "omp 16384 many product yes 2" "omp 16384 many product yes 2" "omp 16384 one product yes 2" "omp 16364 one under yes 2"
+  }
+  roads_plan() {
+    printf '%s\n' "codex 8192 one paste yes 1" "codex 16384 one paste yes 1" "codex 65536 one paste yes 1" "codex 16384 one keys yes 1" "codex 65536 one keys yes 1" \
+      "claude 16384 one paste yes 2" "claude 65536 one paste yes 2" "claude 16384 one keys yes 2" "claude 65536 one keys yes 2" "claude 16384 one product yes 2" "claude 16364 one under yes 2" \
+      "omp 16384 one paste yes 3" "omp 65536 one paste yes 3" "omp 16384 one keys yes 3" "omp 65536 one keys yes 3" \
+      "dsh 16384 one paste yes 4" "dsh 65536 one paste yes 4" "dsh 16384 one keys yes 4" "dsh 65536 one keys yes 4" "dsh 16384 one product yes 4" "dsh 16364 one under yes 4"
+  }
+  # step_b <plan function> <skip...>: THE CHECK. The part (TMM_LIVE_PART, the runner's second argument, by name) is read
+  # ONCE, before anything starts: digits and one of the plan's parts, else the check ends by name. Only that part's cells
+  # are planned and run; the close and a failed removal decide the exit.
+  step_b() {
+    local plan=$1 q p parts id=0 k=0 b len shape road flag part res r=0 sk; shift
+    q=$($plan | awk 'END { print $6 }')
+    p=${TMM_LIVE_PART:-}
+    # The part is a CLOSED SET OF STRINGS (ruling 285-26 (2)): exactly one of the plan's own part words, never arithmetic.
+    # Compared as a STRING to each of the plan's part words, so a part holding a line end is no part (the reviewer's read of round 1).
+    parts=$($plan | awk '{ print $6 }'); local w ok=no
+    for w in $parts; do [ "$w" != "$p" ] || ok=yes; done
+    if [ "$ok" != yes ]; then bad "the part could not be read: one of 1 to $q is the runner's second argument"; exit 1; fi
+    k=$($plan | awk -v p="$p" '$6 == p' | wc -l)
+    say "part $p of $q: $k cells"
+    [ -f "$HOME/.codex/config.toml" ] || { echo "live-check: $check: skipped: ~/.codex/config.toml not staged"; exit 2; }
+    omp_user
+    case "$(node /work/le/long-echo.mjs self-test)" in
+      "self-test ok") ok "self-test: every verdict word and the run's end come out of the comparator for their inert cases, with none of their text" ;;
+      *) bad "the comparator's self-test"; exit 1 ;;
+    esac
+    cells=/work/le/cells; : > "$cells"
+    budget_init || exit 1
+    say "the CLI's own record is not read"
+    enter_terms
+    for sk in "$@"; do plan_skip "$sk"; done
+    # The plan is read on its own descriptor, so nothing a cell runs can read its lines from standard input.
+    while read -r b len shape road flag part <&3; do id=$((id + 1)); if [ "$part" = "$p" ]; then plan_cell "$id" "$b" "$len" "$shape" "$road" "$flag"; fi; done 3< <($plan)
+    id=0
+    while read -r b len shape road flag part <&3; do id=$((id + 1)); if [ "$part" = "$p" ]; then run_cell "$id" cell_unit "$b" "$len" "$shape" "$road" "$flag"; fi; done 3< <($plan)
+    res=$(close_run) || r=1
+    echo "live-check: $check: $res"
+    [ "${REMOVAL_FAILED:-0}" = 0 ] || r=1
+    exit $r
+  }

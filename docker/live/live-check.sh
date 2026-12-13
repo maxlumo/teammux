@@ -49,6 +49,10 @@
 #                      each figure its own token; never the line, the hook's text or a pane. Every verdict is for an
 #                      IDLE, READY CLI. Not measured (said): a line pasted while a CLI starts, in a picker or busy;
 #                      kiro (the owner's key), kimi and grok (not installed).
+#   live-check long-echo-ends, long-echo-roads  board #285 step B: one part of each check's plan a run
+#                      (the second argument of the run), every cell on a fresh agent: run 1 the ends
+#                      of codex and omp through the product, run 2 the paste and keys lines typed by the tool,
+#                      both with the door's cells; not gates (long-echo-b.sh's step_b).
 #   live-check pi      board #71: a managed pi agent end to end. The rig writes ~/.pi/agent
 #                      in the owner's provider shape (ust anthropic-messages + ust-openai
 #                      openai-responses, apiKey $UST_API_KEY; orchestrator, #71 note 6); nothing of
@@ -138,7 +142,7 @@ set -euo pipefail
 # act on that host's real server. It runs only inside its image, which carries the marker.
 [ -e /etc/teammux-live-rig ] || { echo "live-check: refused: it runs only inside the Docker live rig (no /etc/teammux-live-rig here); run it with pnpm run test:live:docker" >&2; exit 2; }
 check="${1:-smoke}"
-case "$check" in smoke|codex-models|codex-provider|codex-start|write-guard|ctx-echo|long-echo|pi|pi-tools|asks|pi-paste|pi-start|dsh-tools|omp-tools|omp-resume|restore-evidence|restore-pi|codex-limit|codex-picker|page|kiro-v3|kiro-help) ;; *) echo "live-check: unknown check '$check' (known: smoke, codex-models, codex-provider, codex-start, write-guard, ctx-echo, long-echo, pi, pi-tools, asks, pi-paste, pi-start, dsh-tools, omp-tools, omp-resume, restore-evidence, restore-pi, codex-limit, codex-picker, page, kiro-v3, kiro-help)" >&2; exit 2 ;; esac
+case "$check" in smoke|codex-models|codex-provider|codex-start|write-guard|ctx-echo|long-echo|long-echo-ends|long-echo-roads|pi|pi-tools|asks|pi-paste|pi-start|dsh-tools|omp-tools|omp-resume|restore-evidence|restore-pi|codex-limit|codex-picker|page|kiro-v3|kiro-help) ;; *) echo "live-check: unknown check '$check' (known: smoke, codex-models, codex-provider, codex-start, write-guard, ctx-echo, long-echo, long-echo-ends, long-echo-roads, pi, pi-tools, asks, pi-paste, pi-start, dsh-tools, omp-tools, omp-resume, restore-evidence, restore-pi, codex-limit, codex-picker, page, kiro-v3, kiro-help)" >&2; exit 2 ;; esac
 
 cfg="$HOME/.config/teammux"
 mkdir -p "$cfg" /work/live
@@ -262,7 +266,7 @@ fi
 # Each CLI answers for itself at its pinned version (round 1: omp needs its Bun runtime).
 [ "$check" = kiro-v3 ] || for c in claude codex omp bun pi dsh; do printf 'live-check: %s --version: %s\n' "$c" "$($c --version 2>&1 | head -1)"; done
 
-if [ "$check" = dsh-tools ] || [ "$check" = write-guard ] || [ "$check" = ctx-echo ] || [ "$check" = long-echo ]; then
+if [ "$check" = dsh-tools ] || [ "$check" = write-guard ] || [ "$check" = ctx-echo ] || [ "$check" = long-echo ] || [ "$check" = long-echo-roads ]; then
   # The stand-in answers the n-th Messages request with step n of the script: a tool_use block per
   # call (two blocks in one message = two calls in one step), then the text done-87. It starts
   # before the gateway, so every pane the gateway's tmux opens inherits the fake key and its URL.
@@ -296,7 +300,7 @@ const srv = createServer((req, res) => {
 srv.listen(0, '127.0.0.1', () => writeFileSync('/work/stand-in.port', String(srv.address().port)));
 JS
   # write-guard (#117) needs only text answers for dsh: no tool steps.
-  steps=""; [ "$check" = write-guard ] || [ "$check" = ctx-echo ] || [ "$check" = long-echo ] && steps=none
+  steps=""; [ "$check" = write-guard ] || [ "$check" = ctx-echo ] || [ "$check" = long-echo ] || [ "$check" = long-echo-roads ] && steps=none
   STAND_IN_STEPS=$steps node /work/stand-in.mjs & for _ in $(seq 1 50); do [ -s /work/stand-in.port ] && break; sleep 0.1; done
   export DEEPSEEK_API_KEY=not-a-key DEEPSEEK_BASE_URL="http://127.0.0.1:$(cat /work/stand-in.port)"
   login_export DEEPSEEK_API_KEY DEEPSEEK_BASE_URL
@@ -1599,6 +1603,14 @@ fi
 
 if [ "$check" = long-echo ]; then
   . /usr/local/lib/teammux-live/long-echo.sh
+fi
+
+# Board #285 step B (5): the two checks of step B, each one part of its plan a run (long-echo-b.sh's step_b).
+if [ "$check" = long-echo-ends ] || [ "$check" = long-echo-roads ]; then
+  . /usr/local/lib/teammux-live/long-echo-lib.sh
+  . /usr/local/lib/teammux-live/long-echo-b.sh
+  if [ "$check" = long-echo-ends ]; then step_b ends_plan "claude, pi and dsh: run 1 is codex's and omp's ends (ruling 285-6 (2))"
+  else step_b roads_plan "pi: every pi line is pasted by the product, and #279 measured it whole at 16384 and 65536"; fi
 fi
 
 if [ "$check" = codex-limit ]; then
