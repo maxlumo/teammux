@@ -18,7 +18,7 @@ const fn = (text: string, name: string) => {
   assert.ok(one?.trimEnd().endsWith('}'), name);
   return one;
 };
-const NAMES = ['agent_state', 'state_is', 'idle', 'state_wait', 'state_said', 'gpane', 'settled_screen', 'agent_ready', 'screen_class', 'ready_said'];
+const NAMES = ['agent_state', 'state_is', 'idle', 'state_wait', 'state_said', 'gpane', 'pane_said', 'settled_screen', 'agent_ready', 'screen_class', 'ready_said'];
 const defsOf = (text: string) => NAMES.map((n) => fn(text, n)).join('\n');
 
 /** An agent list answer: `panes` (null: the field missing) and the agents. */
@@ -171,7 +171,7 @@ test('#291: the kiro report\'s state words are agent_state\'s five and could not
 test('#291: agent_ready takes a screen as settled only from two successful equal captures; a failed capture is said apart', () => {
   for (const check of ['the file']) {
     const local = '';
-    const ready = (tmux: string, panes = "echo '%1 lomp'") => {
+    const ready = (tmux: string, panes = "echo '%1 1'") => {
       const dir = mkdtempSync(join(tmpdir(), 'scr291-'));
       try {
         writeFileSync(join(dir, 'tmux'), `#!/bin/bash\ncase $1 in list-panes) ${panes} ;; capture-pane) k=$(cat ${dir}/c 2>/dev/null || echo 0); echo $((k + 1)) > ${dir}/c; ${tmux} ;; esac\n`); chmodSync(join(dir, 'tmux'), 0o755);
@@ -183,12 +183,12 @@ test('#291: agent_ready takes a screen as settled only from two successful equal
     assert.equal(ready("printf 'part'; exit 73"), '1 idle, its screen could not be read', `${check}: equal partial bytes, each capture ending 73`);
     assert.equal(ready('exit 73'), '1 idle, its screen could not be read', `${check}: no bytes, ending 73`);
     // validator-2, note 67: the agent's own pane, found first; any capture of another pane is no reading of it.
-    assert.equal(ready("echo 'kiro ready'", "echo '%9 other'"), '1 idle, its pane was not found', `${check}: no pane of that window (an empty target would capture the current pane)`);
-    assert.equal(ready("echo 'kiro ready'", 'exit 1'), '1 idle, its pane was not found', `${check}: the pane list could not be read`);
-    assert.equal(ready("echo 'kiro ready'", "echo '%1 lomp'; exit 1"), '1 idle, its pane was not found', `${check}: the list ends 1 after a row that looks valid (its bytes dropped)`);
-    assert.equal(ready("echo 'kiro ready'", "echo '%1 lomp'; echo '%2 lomp'"), '1 idle, its pane was not found', `${check}: the name twice`);
-    assert.equal(ready("echo 'kiro ready'", "echo '%1 alias-lomp'"), '1 idle, its pane was not found', `${check}: only a window whose name ends with the agent's`);
-    assert.equal(ready("echo 'kiro ready'", "echo 'x lomp'"), '1 idle, its pane was not found', `${check}: an id that is not %N`);
+    // Board #292 (ruling 292-1 (D)): gpane's codes stop here; each not-identified pane is 1 with gpane's word.
+    assert.equal(ready("echo 'kiro ready'", "echo '%9 0'"), '1 idle, its pane was not found', `${check}: no pane of that window (an empty target would capture the current pane)`);
+    assert.equal(ready("echo 'kiro ready'", 'exit 1'), '1 idle, the pane list could not be read', `${check}: the pane list could not be read`);
+    assert.equal(ready("echo 'kiro ready'", "echo '%1 1'; exit 1"), '1 idle, the pane list could not be read', `${check}: the list ends 1 after a row that looks valid (its bytes dropped)`);
+    assert.equal(ready("echo 'kiro ready'", "echo '%1 1'; echo '%2 1'"), '1 idle, its name did not identify exactly one pane', `${check}: the name twice`);
+    assert.equal(ready("echo 'kiro ready'", "echo 'x 1'"), '1 idle, the pane list could not be read', `${check}: an id that is not %N`);
     // Ruling 291-4 (2), note 62: 2 ONLY when the agent's state could not be read; every other not-ready is 1.
     const dir0 = mkdtempSync(join(tmpdir(), 'scr291s-'));
     try {
@@ -200,16 +200,16 @@ test('#291: agent_ready takes a screen as settled only from two successful equal
     const old = defsOf(file.replaceAll(' 2>/dev/null) || { READY_AT=noscreen; return 1; }', ' 2>/dev/null)'));
     assert.notEqual(old, defsOf(file), `${check}: the mutant changes the text`);
     // Mutant: the pane not looked up first (as at 1dfef165): the empty target's capture answers for the agent.
-    const noPane = defsOf(file.replace('p=$(gpane "$1") || { READY_AT=nopane; return 1; }; ', '').replaceAll('-t "$p"', '-t "$(gpane "$1")"'));
+    const noPane = defsOf(file.replace('p=$(gpane "$1") || { READY_AT=pane$?; return 1; }; ', '').replaceAll('-t "$p"', '-t "$(gpane "$1")"'));
     assert.notEqual(noPane, defsOf(file), `${check}: the pane mutant changes the text`);
     const dirP = mkdtempSync(join(tmpdir(), 'scr291p-'));
     try {
-      writeFileSync(join(dirP, 'tmux'), "#!/bin/bash\ncase $1 in list-panes) echo '%9 other' ;; capture-pane) echo 'kiro ready' ;; esac\n"); chmodSync(join(dirP, 'tmux'), 0o755);
+      writeFileSync(join(dirP, 'tmux'), "#!/bin/bash\ncase $1 in list-panes) echo '%9 0' ;; capture-pane) echo 'kiro ready' ;; esac\n"); chmodSync(join(dirP, 'tmux'), 0o755);
       assert.equal(run(noPane, [answer([['lomp', 'idle']])], `export PATH="${dirP}:$PATH"; r=0; agent_ready lomp || r=$?; echo $r`).split('\n')[0], '0', `${check}: the pane mutant is ready on another pane (the row above catches it)`);
     } finally { rmSync(dirP, { recursive: true, force: true }); }
     const dir = mkdtempSync(join(tmpdir(), 'scr291m-'));
     try {
-      writeFileSync(join(dir, 'tmux'), `#!/bin/bash\ncase $1 in list-panes) echo '%1 lomp' ;; capture-pane) printf 'part'; exit 73 ;; esac\n`); chmodSync(join(dir, 'tmux'), 0o755);
+      writeFileSync(join(dir, 'tmux'), `#!/bin/bash\ncase $1 in list-panes) echo '%1 1' ;; capture-pane) printf 'part'; exit 73 ;; esac\n`); chmodSync(join(dir, 'tmux'), 0o755);
       assert.equal(run(old, [answer([['lomp', 'idle']])], `export PATH="${dir}:$PATH"; r=0; agent_ready lomp || r=$?; echo $r`).split('\n')[0], '0', `${check}: the mutant takes failed captures as ready (the row above catches it)`);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   }
@@ -237,37 +237,73 @@ test('#291: no wait is called bare', () => {
   assert.ok(calls >= 10, `the waits were found (${calls})`);
 });
 
-// Ruling 291-5: gpane answers ONE pane id (%N) or fails; the gate resolves it ONCE per poll and both captures are
-// asked of that id (the stand-in tmux records each capture's own target).
-test('#291: gpane answers one pane id or fails; both captures of a poll are of that one id', () => {
-  const g = (panes: string) => {
-    const dir = mkdtempSync(join(tmpdir(), 'gp291-'));
-    try {
-      writeFileSync(join(dir, 'tmux'), `#!/bin/bash\ncase $1 in list-panes) ${panes} ;; esac\n`); chmodSync(join(dir, 'tmux'), 0o755);
-      return run(defsOf(file), [answer([])], `export PATH="${dir}:$PATH"; r=0; p=$(gpane lomp) || r=$?; echo "$r [$p]"`).split('\n')[0];
-    } finally { rmSync(dir, { recursive: true, force: true }); }
-  };
-  assert.equal(g("echo '%7 lomp'; echo '%8 other'"), '0 [%7]', 'one window of that name');
-  assert.equal(g("echo '%8 other'"), '1 []', 'the name absent, one unrelated pane');
-  assert.equal(g("echo '%7 lomp'; echo '%9 lomp'"), '1 []', 'the name twice');
-  assert.equal(g("echo '%7 lomp'; exit 1"), '1 []', 'the list ends 1 after a row that looks valid');
-  assert.equal(g("echo '%7 alias-lomp'; echo '%8 lomp2'"), '1 []', 'names that end or begin with it');
-  assert.equal(g("echo 'x lomp'"), '1 []', 'an id that is not %N');
+// Ruling 291-5, as rebuilt by board #292 (rulings 292-1, 292-2): gpane answers ONE pane id (%N) or a code; tmux does
+// the comparing (its behaviour is validator-2's isolated measurement on tmux 3.2a and 3.5a, board #292 note 23, never a
+// row here); these rows hold OUR lines over a stand-in tmux that prints the rows it is given and records its argv.
+// The gate resolves the id ONCE per poll and both captures are asked of that id.
+// THE MEASURED FORMAT TEXT for live/lomp (board #292 note 23, compared WHOLE: an edit of the expression turns this red
+// and goes back to a measurement on both versions).
+const MEASURED = '#{pane_id} #{&&:#{==:#{session_name},live},#{==:#{window_name},lomp}}';
+const gp = (panes: string, script = 'r=0; p=$(gpane lomp) || r=$?; echo "$r [$p] $(pane_said $r)"', defs = defsOf(file)) => {
+  const dir = mkdtempSync(join(tmpdir(), 'gp292-'));
+  try {
+    writeFileSync(join(dir, 'tmux'), `#!/bin/bash\nprintf '%s\\n' "$@" > ${dir}/argv\n[ "$1" = -S ] && shift 2\ncase $1 in list-panes) ${panes} ;; esac\n`); chmodSync(join(dir, 'tmux'), 0o755);
+    const out = run(defs, [answer([])], `export PATH="${dir}:$PATH"; ${script}`).split('\n')[0];
+    let argv: string[] | null = null;
+    try { argv = readFileSync(join(dir, 'argv'), 'utf8').replace(/\n$/u, '').split('\n'); } catch { argv = null; }
+    return { out, argv };
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+};
+test('#291/#292: gpane answers one pane id or a code by tmux\'s own verdict rows; both captures of a poll are of that one id', () => {
+  const g = (panes: string) => gp(panes).out;
+  assert.equal(g("echo '%7 1'; echo '%8 0'"), '0 [%7] its pane was not looked up', 'exactly one row says 1');
+  assert.equal(g("echo '%8 0'"), '1 [] its pane was not found', 'every row read and said 0, one unrelated pane');
+  assert.equal(g("echo '%7 1'; echo '%9 1'"), '3 [] its name did not identify exactly one pane', 'two rows say 1 (the name twice, or a split window)');
+  assert.equal(g("echo '%7 1'; exit 1"), '2 [] the pane list could not be read', 'the list ends 1 after a row that looks valid');
+  assert.equal(g(':'), '2 [] the pane list could not be read', 'the list printed nothing and ended 0: no row is no reading');
+  assert.equal(g("echo '%7 '"), '2 [] the pane list could not be read', 'a row with no verdict (a whole expression tmux could not expand, measured)');
+  assert.equal(g("echo '%7 1'; echo 'x 0'"), '2 [] the pane list could not be read', 'a row whose id is not %N');
+  assert.equal(g("echo '%7 1 lomp'"), '2 [] the pane list could not be read', 'a row with more than the verdict');
+  assert.equal(g("echo '%7 2'"), '2 [] the pane list could not be read', 'a verdict that is not 0 or 1');
+  // Ruling 292-3 (5), measured by validator-2: the list's bytes WHOLE, its end included.
+  assert.equal(g("echo '%7 1'; echo"), '2 [] the pane list could not be read', 'a valid row, then an empty row at the end');
+  assert.equal(g("echo '%7 1'; echo; echo"), '2 [] the pane list could not be read', 'a valid row, then two empty rows');
+  assert.equal(g("echo '%8 0'; echo; echo '%7 1'"), '2 [] the pane list could not be read', 'an empty row between two');
+  assert.equal(g("printf '%s' '%7 1'"), '2 [] the pane list could not be read', 'a last row with no line end');
+  // The argv: the measured text WHOLE, as ONE argument; the caller's socket first when given, none otherwise.
+  assert.deepEqual(gp("echo '%7 1'").argv, ['list-panes', '-a', '-F', MEASURED], 'the default server, the measured text');
+  assert.deepEqual(gp("echo '%7 1'", 'p=$(gpane lomp /work/tmm-220/sock); echo "$p"').argv, ['-S', '/work/tmm-220/sock', 'list-panes', '-a', '-F', MEASURED], 'the caller\'s socket');
+  // Ruling 292-3 (3): a socket argument given EMPTY is its own outcome, nothing asked, never the default server.
+  const empty = gp("echo '%7 1'", 'r=0; p=$(gpane lomp "") || r=$?; echo "$r [$p] $(pane_said $r)"');
+  assert.equal(empty.out, '5 [] its socket was given empty, nothing was asked', 'an empty socket argument');
+  assert.equal(empty.argv, null, 'nothing asked for an empty socket argument');
+  // The asked name, held before any call: refused names ask nothing (no argv recorded) and answer 4.
+  for (const bad of ['lo mp', 'lomp}', 'lo,mp', '#{pane_id}', 'l\u00f6mp', '']) {
+    const r = gp("echo '%7 1'", `r=0; p=$(gpane '${bad}') || r=$?; echo "$r [$p] $(pane_said $r)"`);
+    assert.equal(r.out, '4 [] its name was refused before any lookup', `refused: '${bad}'`);
+    assert.equal(r.argv, null, `nothing asked for '${bad}'`);
+  }
+  for (const ok of ['st-fg', 'ps10', 'le-codex-01', 'g_x', '07']) assert.equal(gp("echo '%7 1'", `p=$(gpane ${ok}); echo "$p"`).out, '%7', `accepted: ${ok}`);
   const dir = mkdtempSync(join(tmpdir(), 'gp291c-'));
   try {
-    writeFileSync(join(dir, 'tmux'), `#!/bin/bash\ncase $1 in list-panes) echo '%7 lomp' ;; capture-pane) echo "$*" >> ${dir}/asked; echo 'kiro ready' ;; esac\n`); chmodSync(join(dir, 'tmux'), 0o755);
+    writeFileSync(join(dir, 'tmux'), `#!/bin/bash\ncase $1 in list-panes) echo '%7 1' ;; capture-pane) echo "$*" >> ${dir}/asked; echo 'kiro ready' ;; esac\n`); chmodSync(join(dir, 'tmux'), 0o755);
     assert.equal(run(defsOf(file), [answer([['lomp', 'idle']])], `export PATH="${dir}:$PATH"; agent_ready lomp; echo $?`).split('\n')[0], '0');
     assert.deepEqual(readFileSync(join(dir, 'asked'), 'utf8').trim().split('\n'), ['capture-pane -p -t %7', 'capture-pane -p -t %7'], 'both captures asked of the one id');
   } finally { rmSync(dir, { recursive: true, force: true }); }
-  // Mutants, each caught by a row above: two matches taken (the first), the list's end ignored.
-  for (const [name, from, to, plant] of [['two matches taken (the count and the id form, its two guards)', 'END{exit n==1?0:1}\') || return 1; [[ $p =~ ^%[0-9]+$ ]] || return 1;', 'END{exit 0}\') || return 1;', "echo '%7 lomp'; echo '%9 lomp'"], ['the list\'s end ignored', "2>/dev/null) || return 1; p=", '2>/dev/null) || true; p=', "echo '%7 lomp'; exit 1"]] as const) {
+  // Mutants, each caught by a row above (its name, the text it replaces, the plant, what the row wants).
+  const MUTANTS: [string, string, string, string, string][] = [
+    ['the first verdict 1 taken (the count not held)', '[ $n = 1 ] && { printf \'%s\' "$id"; return 0; }; [ $n = 0 ] && return 1; return 3;', '[ $n -ge 1 ] && { printf \'%s\' "$id"; return 0; }; return 1;', "echo '%7 1'; echo '%9 1'", '3'],
+    ['the list\'s end ignored', 'printf .; exit $r) || return 2;', 'printf .; exit 0) || return 2;', "echo '%7 1'; exit 1", '2'],
+    ['the bytes not checked whole (the substitution drops the end)', '; r=$?; printf .; exit $r) || return 2; l=${l%.}; [[ $l == *$\'\\n\' ]] || return 2; l=${l%$\'\\n\'};', ') || return 2;', "echo '%7 1'; echo", '2'],
+    ['an empty socket taken as the default server', '[ $# -lt 2 ] || [ -n "$2" ] || return 5; ', '', "echo '%7 1'", '5'],
+    ['a row with no verdict read as 0', '[[ $r =~ ^(%[0-9]+)\\ ([01])$ ]] || return 2;', '[[ $r =~ ^(%[0-9]+)\\ ?([01]?)$ ]] || return 2;', "echo '%7 '", '2'],
+    ['the asked name not held', '[[ $1 =~ ^[A-Za-z0-9_-]+$ ]] || return 4;', '', "echo '%7 1'", '4'],
+  ];
+  for (const [name, from, to, plant, want] of MUTANTS) {
     assert.ok(file.includes(from), name);
-    const defs = defsOf(file.replace(from, to));
-    const d = mkdtempSync(join(tmpdir(), 'gp291m-'));
-    try {
-      writeFileSync(join(d, 'tmux'), `#!/bin/bash\ncase $1 in list-panes) ${plant} ;; esac\n`); chmodSync(join(d, 'tmux'), 0o755);
-      assert.notEqual(run(defs, [answer([])], `export PATH="${d}:$PATH"; r=0; p=$(gpane lomp) || r=$?; echo "$r"`).split('\n')[0], '1', `mutant '${name}' answers success`);
-    } finally { rmSync(d, { recursive: true, force: true }); }
+    const script = name.startsWith('the asked') ? 'r=0; p=$(gpane \'lo mp\') || r=$?; echo "$r"' : name.startsWith('an empty socket') ? 'r=0; p=$(gpane lomp "") || r=$?; echo "$r"' : 'r=0; p=$(gpane lomp) || r=$?; echo "$r"';
+    assert.equal(gp(plant, script).out, want, `the row for: ${name}`);
+    assert.notEqual(gp(plant, script, defsOf(file.replace(from, to))).out, want, `mutant '${name}' passes its row`);
   }
 });
 
@@ -281,7 +317,7 @@ test('#291: no tmux call takes a target from gpane inside an argument', () => {
       if (/^\s*#/u.test(l)) return;
       assert.doesNotMatch(l, /-t "\$\(gpane/u, `${name}:${i + 1}: a target from gpane inside an argument`);
       assert.doesNotMatch(l, /capture-pane [^;]*-t "\$p"( 2>\/dev\/null)? \| ?pane_class/u, `${name}:${i + 1}: a capture piped on without its status`);
-      binds += (l.match(/p=\$\(gpane "\$[0-9a-z]+"\)/gu) ?? []).length;
+      binds += (l.match(/\bp=\$\(gpane "\$[0-9a-z]+"\)/gu) ?? []).length;
     });
   }
   assert.equal(binds, 4, 'the four bind the id first: settled_screen, screen_class (ctx-echo\'s and long-echo\'s control-line word), slash_answered, the /cost screen');
@@ -293,7 +329,7 @@ test('#291: slash_answered answers yes only from a capture that succeeded, of th
   const at = live.indexOf('if [ "$check" = write-guard ]; then');
   const block = live.slice(at, live.indexOf('\nfi\n', at));
   const local = ['slash_counts', 'slash_answered'].map((n) => fn(block, n)).join('\n');
-  const ask = (capture: string, panes = "echo '%7 gclaude'") => {
+  const ask = (capture: string, panes = "echo '%7 1'") => {
     const dir = mkdtempSync(join(tmpdir(), 'sl291-'));
     try {
       writeFileSync(join(dir, 'tmux'), `#!/bin/bash\ncase $1 in list-panes) ${panes} ;; capture-pane) ${capture} ;; esac\n`); chmodSync(join(dir, 'tmux'), 0o755);
@@ -303,11 +339,11 @@ test('#291: slash_answered answers yes only from a capture that succeeded, of th
   const cost = "printf '> /cost\\n  write ($0.1053)\\n'";
   assert.equal(ask(cost), '0', 'answered, on a capture that succeeded');
   assert.equal(ask(`${cost}; exit 73`), '1', 'the same bytes from a capture that ended 73: no');
-  assert.equal(ask(cost, "echo '%9 other'"), '1', 'its pane not found: no capture, no');
+  assert.equal(ask(cost, "echo '%9 0'"), '1', 'its pane not found: no capture, no');
 });
 
 test('#291: screen_class reads the word only from the one pane and a capture that succeeded', () => {
-  const sc = (capture: string, panes = "echo '%7 lomp'") => {
+  const sc = (capture: string, panes = "echo '%7 1'") => {
     const dir = mkdtempSync(join(tmpdir(), 'sc291-'));
     try {
       writeFileSync(join(dir, 'tmux'), `#!/bin/bash\ncase $1 in list-panes) ${panes} ;; capture-pane) ${capture} ;; esac\n`); chmodSync(join(dir, 'tmux'), 0o755);
@@ -316,5 +352,6 @@ test('#291: screen_class reads the word only from the one pane and a capture tha
   };
   assert.equal(sc("echo 'No API key'"), 'no-credential', 'the caller\'s word for a screen read');
   assert.equal(sc("echo 'No API key'; exit 73"), 'its screen could not be read', 'the same bytes from a capture that ended 73');
-  assert.equal(sc("echo 'No API key'", "echo '%9 other'"), 'its pane was not found', 'no pane of that name: no capture');
+  assert.equal(sc("echo 'No API key'", "echo '%9 0'"), 'its pane was not found', 'no pane of that name: no capture');
+  assert.equal(sc("echo 'No API key'", 'exit 1'), 'the pane list could not be read', 'the list not read: gpane\'s word, no capture');
 });

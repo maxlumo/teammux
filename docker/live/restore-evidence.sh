@@ -3,7 +3,9 @@
   omp_user
   say() { echo "live-check: restore-evidence: $*"; }
   inbox="$cfg/agent-notifications/inbox"
-  pane() { T list-panes -a -F '#{pane_id} #{window_name}' | awk -v w="$1" '$2==w{print $1; exit}'; }
+  # Every pane of this check is found by the ONE lookup (agent-idle.sh's gpane, board #292) on this check's own socket,
+  # "$S", and its id is used only through T or tmux -S "${S:?}" on that socket. An id names a pane only while its
+  # server lives: after a restart, a relaunch or an ended window it is looked up again, never reused.
   wait_idle() { state_wait "$1" idle "${2:-180}" 2; }
   answered() { local end=$((SECONDS + 240)); until tmm log --project live --limit 60 | grep -q "] $1: $2" || [ $SECONDS -ge $end ]; do sleep 2; done; tmm log --project live --limit 60 | grep -q "] $1: $2"; }
   slot() { node --no-warnings -e 'const {DatabaseSync}=require("node:sqlite");const d=new DatabaseSync(process.argv[1],{readOnly:true});console.log(d.prepare("SELECT agent_session_id AS id FROM slots WHERE window_name=?").get(process.argv[2])?.id ?? "")' "$cfg/state.db" "$1"; }
@@ -111,7 +113,7 @@ open(out, "w").write(word.sub(lambda m: new, text))' "$@"
   judge() {
     local n=$1 b=$2 id=$3 p ppid tp q rc words="" w
     if [ "$b" = pi ]; then echo "not judged from its arguments: the process hides them"; return; fi
-    p=$(pane "$n"); ppid=$(T display-message -p -t "$p" '#{pane_pid}' 2>/dev/null); tp=$(ps -o tpgid= -p "$ppid" | tr -d ' ')
+    p=$(gpane "$n" "$S") || { echo "from the process: $(pane_said $?)"; return; }; ppid=$(T display-message -p -t "$p" '#{pane_pid}' 2>/dev/null); tp=$(ps -o tpgid= -p "$ppid" | tr -d ' ')
     for q in $(ps -axo pid=,pgid= | awk -v g="$tp" '$2==g{print $1}'); do
       args_into "$b" process < <(head -c -1 "/proc/$q/cmdline" 2>/dev/null) || continue
       w=$(args_form "$b" "$id" "${ARGS[@]}")
@@ -199,9 +201,10 @@ ARGV
   # TWO facts (ruling 280-3 (R5) as amended, note 30): (i) the pane's own process is STILL the pane's shell, by its
   # executable (the image's one shell, tmux's default-shell resolved; never a name a program can set), and (ii) its
   # terminal's foreground group is that process's own group.
-  # A pane that no longer exists is its own word, 'the pane is gone', never a pass (note 33).
+  # A pane that no longer exists is its own word, 'the pane is gone', never a pass (note 33); a pane the lookup could
+  # not identify otherwise is gpane's word (board #292).
   shell_state() {
-    local p ppid; p=$(pane "$1"); [ -n "$p" ] || { echo "the pane is gone"; return; }
+    local p ppid r; p=$(gpane "$1" "$S") || { r=$?; if [ "$r" = 1 ]; then echo "the pane is gone"; else pane_said "$r"; fi; return; }
     ppid=$(T display-message -p -t "$p" '#{pane_pid}' 2>/dev/null); [ -n "$ppid" ] && [ -e "/proc/$ppid" ] || { echo "the pane is gone"; return; }
     # Both paths READ, non-empty and absolute, before they are compared (280-4 (2); the reviewer's note 52 (b)).
     local exe sh; exe=$(readlink "/proc/$ppid/exe" 2>/dev/null); sh=$(readlink -f "$(T show -gv default-shell 2>/dev/null)" 2>/dev/null)
@@ -217,10 +220,14 @@ ARGV
   # program in the foreground fails by (ii); the shell replaced by 'exec' of another program fails by (i); a pane closed
   # before the verdict is gone.
   shell_selftest() {
-    local bad=0 w got want
-    for w in st-prompt st-fg st-exec st-gone; do T new-window -d -t live -n "$w"; done
-    T send-keys -t "$(pane st-fg)" 'sleep 300' Enter; T send-keys -t "$(pane st-exec)" 'exec sleep 300' Enter
-    tmux -S "${S:?}" kill-window -t "live:st-gone"
+    local bad=0 w got want p r
+    local fg ex gone
+    for w in st-prompt st-fg st-exec st-gone; do T new-window -d -t '=live:' -n "$w"; done
+    fg=$(gpane st-fg "$S") || { say "FAIL: shell self-test: st-fg: $(pane_said $?)"; return 1; }
+    ex=$(gpane st-exec "$S") || { say "FAIL: shell self-test: st-exec: $(pane_said $?)"; return 1; }
+    gone=$(gpane st-gone "$S") || { say "FAIL: shell self-test: st-gone: $(pane_said $?)"; return 1; }
+    T send-keys -t "$fg" 'sleep 300' Enter; T send-keys -t "$ex" 'exec sleep 300' Enter
+    tmux -S "${S:?}" kill-window -t "$gone" || { say "FAIL: shell self-test: st-gone was found and could not be ended"; return 1; }
     local end=$((SECONDS + 20))
     until [ "$(shell_state st-fg)" != "the shell" ] && [ "$(shell_state st-exec)" != "the shell" ] || [ $SECONDS -ge $end ]; do sleep 0.5; done
     while IFS='|' read -r w want; do
@@ -234,17 +241,21 @@ CTL
     # And a read that returns nothing: ps answering nothing for the prompt pane's process.
     got=$(ps() { :; }; shell_state st-prompt); [ "$got" = "the foreground could not be read" ] || { say "FAIL: shell self-test: an unread foreground is '$got'"; bad=1; }
     for w in st-prompt st-fg st-exec; do
-      tmux -S "${S:?}" kill-window -t "live:$w" 2>/dev/null || true
+      if p=$(gpane "$w" "$S"); then
+        tmux -S "${S:?}" kill-window -t "$p" || { say "FAIL: shell self-test: $w was found and could not be ended"; bad=1; }
+      elif r=$?; [ "$r" != 1 ]; then say "FAIL: shell self-test: $w not ended: $(pane_said "$r")"; bad=1; fi
     done
     return $bad
   }
 
   # The pane read, printed beside the image's pin, never a verdict (live-check.sh's pane_note, board #281): read in
   # this check's own socket.
-  pane_read() { pane_note "$1" "$2" "$3" "$(T display-message -p -t "$(pane "$1")" '#{pane_pid}' 2>/dev/null)"; }
+  # A pane not identified, or a pid read that failed, gives the note an empty pid: its line then says the read was
+  # not made (never an end of the check under set -e).
+  pane_read() { local p pid=""; if p=$(gpane "$1" "$S"); then pid=$(T display-message -p -t "$p" '#{pane_pid}' 2>/dev/null) || pid=""; fi; pane_note "$1" "$2" "$3" "$pid"; }
   gw_stop() { pkill -x server || true; for _ in $(seq 1 50); do pgrep -x server >/dev/null || break; sleep 0.2; done; ! pgrep -x server >/dev/null; }
   gw_start() { server >>"$HOME/server.log" 2>&1 & for _ in $(seq 1 100); do tmm project list >/dev/null 2>&1 && return 0; sleep 0.2; done; return 1; }
-  screen() { T capture-pane -p -t "$(pane "$1")" 2>/dev/null | grep -v '^\s*$' | tail -"${2:-4}" | tr '\n' '|'; }
+  screen() { local p; p=$(gpane "$1" "$S") || { pane_said $?; return 0; }; T capture-pane -p -t "$p" 2>/dev/null | grep -v '^\s*$' | tail -"${2:-4}" | tr '\n' '|'; }
   # Every envelope in the inbox for this launch's pane, one line each: what it is, judged by nobody.
   envelopes() { node --no-warnings -e '
     const fs=require("fs"),path=require("path");const [dir,pane,rec,launch]=process.argv.slice(1);
@@ -256,14 +267,18 @@ CTL
   files() { find "/work/live/.tmm/agents/$1" -newer "$2" -type f \( -name '*.jsonl' -o -name '*.json' \) 2>/dev/null | grep -v -e '/hooks' -e 'launch' | sed "s|/work/live/.tmm/agents/$1/||" | head -8 | tr '\n' ' '; }
   # One relaunch of $n's launch script with the conversation id $2, under a fresh TMM_LAUNCH.
   relaunch() {
-    local n=$1 id=$2 label=$3 H="/work/live/.tmm/agents/$1" L mark p end
+    local n=$1 id=$2 label=$3 H="/work/live/.tmm/agents/$1" L mark p end r
     L=$(cat /proc/sys/kernel/random/uuid); mark=$(mktemp); sleep 1
     local cnt; cnt=$(subst_id "$H/launch-$n.sh" "$rec" "$id" "$H/relaunch-$n.sh") || { fail "$B $label: the launch line does not hold the recorded id exactly once ($cnt)"; return; }
     say "$B $label: the launch line holds the recorded id once; it is replaced"
-    tmux -S "${S:?}" kill-window -t "live:$n" 2>/dev/null || true
+    # The old window is ended by its id; a lookup that could not decide leaves it and this relaunch does not start (a
+    # second window of the name would follow).
+    if p=$(gpane "$n" "$S"); then
+      tmux -S "${S:?}" kill-window -t "$p" || { fail "$B $label: its old window was found and could not be ended"; return; }
+    elif r=$?; [ "$r" != 1 ]; then fail "$B $label: its old window: $(pane_said "$r")"; return; fi
     rm -f "$inbox"/*.json
-    T new-window -d -t live -n "$n" -c /work/live
-    p=$(pane "$n")
+    T new-window -d -t '=live:' -n "$n" -c /work/live
+    p=$(gpane "$n" "$S") || { fail "$B $label: its new window: $(pane_said $?)"; return; }
     # codex: wide enough that the title item shows whole, so the frame proves the thread is titled.
     if [ "$B" = codex ]; then T resize-window -t "$p" -x 220 -y 50; fi
     T send-keys -t "$p" "export TMM_LAUNCH=$L; . $H/relaunch-$n.sh" Enter
@@ -313,10 +328,12 @@ CTL
   # Inert controls for the three reads that must have been made (leader, after the round-2 run): the executable read
   # answering nothing, a frozen id that cannot be read, omp's 'no refusal' on a screen that was not read.
   reads_selftest() {
-    local bad=0 got
-    T new-window -d -t live -n st-read
+    local bad=0 got p
+    T new-window -d -t '=live:' -n st-read
     got=$(readlink() { :; }; shell_state st-read); [ "$got" = "the shell could not be read" ] || { say "FAIL: reads self-test: an unread executable is '$got'"; bad=1; }
-    tmux -S "${S:?}" kill-window -t "live:st-read" 2>/dev/null || true
+    if p=$(gpane st-read "$S"); then
+      tmux -S "${S:?}" kill-window -t "$p" || { say "FAIL: reads self-test: st-read was found and could not be ended"; bad=1; }
+    else say "FAIL: reads self-test: st-read: $(pane_said $?)"; bad=1; fi
     (slot() { :; }; frozen any) && { say "FAIL: reads self-test: an empty slot read was taken for an id"; bad=1; }
     (slot() { echo ab-1; }; [ "$(frozen any)" = ab-1 ]) || { say "FAIL: reads self-test: a read id was not frozen"; bad=1; }
     omp_resumed "from the process: resume of the recorded id" "" && { say "FAIL: reads self-test: an unread screen was taken for no refusal"; bad=1; }
@@ -342,10 +359,11 @@ CTL
     say "$B: turn answered"
     if [ "$B" = codex ]; then
       # A TITLED thread (ruling 220-6, validator-2's /rename): its footer's title item then shows the title.
-      T resize-window -t "$(pane "$n")" -x 220 -y 50
+      p=$(gpane "$n" "$S") || { fail "codex: before /rename: $(pane_said $?)"; continue; }
+      T resize-window -t "$p" -x 220 -y 50
       tmm send --project live "@$n /rename Live Titled 220" >/dev/null
-      t_end=$((SECONDS + 60)); until T capture-pane -p -t "$(pane "$n")" | grep -q 'Live Titled 220' || [ $SECONDS -ge $t_end ]; do sleep 1; done
-      say "codex: titled: $(T capture-pane -p -t "$(pane "$n")" | grep -v '^\s*$' | tail -2 | head -1)"
+      t_end=$((SECONDS + 60)); until T capture-pane -p -t "$p" | grep -q 'Live Titled 220' || [ $SECONDS -ge $t_end ]; do sleep 1; done
+      say "codex: titled: $(T capture-pane -p -t "$p" | grep -v '^\s*$' | tail -2 | head -1)"
     fi
     pane_read "$n" "$B" "at its first launch"
     slot_holds "$n" || { fail "$B: the slot holds no id before the restart, nothing to resume"; continue; }
@@ -363,7 +381,9 @@ CTL
     gw_stop || say "the gateway did not stop"
     relaunch "$n" "$rec" "resume on the recorded id" rec
     relaunch "$n" "$(cat /proc/sys/kernel/random/uuid)" "resume on an id its home does not hold" unknown
-    tmux -S "${S:?}" kill-window -t "live:$n" 2>/dev/null || true
+    if p=$(gpane "$n" "$S"); then
+      tmux -S "${S:?}" kill-window -t "$p" || say "$B: its window was found and could not be ended"
+    elif r=$?; [ "$r" != 1 ]; then say "$B: its window not ended: $(pane_said "$r")"; fi
     gw_start || say "the gateway did not start"
   done; }
   measure r claude codex pi omp

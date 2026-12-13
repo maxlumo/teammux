@@ -22,20 +22,32 @@
   # agent_ready <agent>: ready to be typed into (a name of its own: three checks have a ready() of another fact): idle (agent_state), its start released (no start mark: the backend's own
   # ready edge where it has one), and its screen settled: two captures 1 s apart, BOTH ending with success and equal
   # (ruling 291-4 (2): a capture that ends non-zero is no reading, its bytes dropped, never a settled screen; both
-  # captures are of the agent's OWN pane, resolved ONCE per poll by gpane: no pane found is 'its pane was not found',
-  # never tmux's current pane by an empty target). READY_AT
+  # captures are of the agent's OWN pane, resolved ONCE per poll by gpane: a pane not identified is gpane's word (pane_said),
+  # never tmux's current pane by an empty target; gpane's codes stop here: it answers 1). READY_AT
   # says which of the three the last poll looked at last; 0 ready, 1 not, 2 the state could not be read.
-  # gpane <name>: the ONE pane id (%N) of the window with exactly that name, or a failure (ruling 291-5): the list
-  # failing (its bytes dropped), no such window, or two; never an empty answer with success.
-  gpane() { local l p; l=$(tmux list-panes -a -F '#{pane_id} #{window_name}' 2>/dev/null) || return 1; p=$(printf '%s\n' "$l" | awk -v w="$1" '$2==w{print $1; n++} END{exit n==1?0:1}') || return 1; [[ $p =~ ^%[0-9]+$ ]] || return 1; printf '%s' "$p"; }
-  settled_screen() { local p a b; p=$(gpane "$1") || { READY_AT=nopane; return 1; }; a=$(tmux capture-pane -p -t "$p" 2>/dev/null) || { READY_AT=noscreen; return 1; }; sleep 1; b=$(tmux capture-pane -p -t "$p" 2>/dev/null) || { READY_AT=noscreen; return 1; }; [ -n "$a" ] && [ "$a" = "$b" ]; }
+  # gpane <name> [<socket>]: the ONE pane id (%N) of the window with exactly that name in the rig's one session, live,
+  # on the caller's socket (none: the default server), by tmux's OWN comparison (ruling 292-2): one list of every pane,
+  # each row its id, a blank and tmux's answer to 'session name EQUAL live AND window name EQUAL <name>'; no name is
+  # ever printed or parsed here, so no name can forge a row. The format text is exactly the one validator-2 measured
+  # on tmux 3.2a and 3.5a (board #292 note 23); an edit of it is measured again on both before it lands. The asked
+  # name is held to ASCII letters, digits, '-' and '_' (the rig's rule, a subset of the product's) before any call.
+  # Answers: 0 and the id (exactly one row says 1); 1 its pane was not found (every row read and said 0); 2 the list
+  # could not be read (it ended non-zero, whatever it printed, or gave no row or a row that is not '%N 0' or '%N 1';
+  # every line the shell reads from the call's output is checked, the end included: a final dot keeps the shell from
+  # dropping trailing line ends, so an empty row at the end makes the list not read too; NAMED LIMIT: the substitution
+  # drops a NUL byte, so a row holding one is not seen as malformed; tmux prints each row as a C string, which
+  # cannot hold one, read from its source); 3 the name did not identify exactly one pane; 4 the name was refused, nothing asked; 5 a socket
+  # argument given EMPTY, nothing asked (never the default server). pane_said <code> words it.
+  gpane() { local LC_ALL=C l r id="" n=0; [[ $1 =~ ^[A-Za-z0-9_-]+$ ]] || return 4; [ $# -lt 2 ] || [ -n "$2" ] || return 5; l=$(tmux ${2:+-S "$2"} list-panes -a -F "#{pane_id} #{&&:#{==:#{session_name},live},#{==:#{window_name},$1}}" 2>/dev/null; r=$?; printf .; exit $r) || return 2; l=${l%.}; [[ $l == *$'\n' ]] || return 2; l=${l%$'\n'}; while IFS= read -r r; do [[ $r =~ ^(%[0-9]+)\ ([01])$ ]] || return 2; [ "${BASH_REMATCH[2]}" = 1 ] && { id=${BASH_REMATCH[1]}; n=$((n + 1)); }; done <<<"$l"; [ $n = 1 ] && { printf '%s' "$id"; return 0; }; [ $n = 0 ] && return 1; return 3; }
+  pane_said() { case $1 in 1) echo "its pane was not found" ;; 2) echo "the pane list could not be read" ;; 3) echo "its name did not identify exactly one pane" ;; 4) echo "its name was refused before any lookup" ;; 5) echo "its socket was given empty, nothing was asked" ;; *) echo "its pane was not looked up" ;; esac; }
+  settled_screen() { local p a b; p=$(gpane "$1") || { READY_AT=pane$?; return 1; }; a=$(tmux capture-pane -p -t "$p" 2>/dev/null) || { READY_AT=noscreen; return 1; }; sleep 1; b=$(tmux capture-pane -p -t "$p" 2>/dev/null) || { READY_AT=noscreen; return 1; }; [ -n "$a" ] && [ "$a" = "$b" ]; }
   agent_ready() { READY_AT=state; idle "$1" || return $?; READY_AT=mark; [ ! -e "/work/live/.tmm/agents/$1/starting" ] || return 1; READY_AT=screen; settled_screen "$1"; }
   # screen_class <agent>: the caller's pane_class word for the agent's own screen, read through the one checked pane
-  # id and a capture that succeeded; else 'its pane was not found' or 'its screen could not be read' (ruling 291-5).
-  screen_class() { local p s; p=$(gpane "$1") || { echo "its pane was not found"; return 0; }; s=$(tmux capture-pane -p -t "$p" 2>/dev/null) || { echo "its screen could not be read"; return 0; }; printf '%s\n' "$s" | pane_class; }
-  # ready_said: what the last poll of agent_ready looked at last (READY_AT: state, mark, screen, nopane when its pane
-  # was not found, or noscreen when a capture of the screen failed: a screen not read is not an unsettled one).
-  ready_said() { case ${READY_AT:-state} in mark) echo "idle, its start mark still present" ;; screen) echo "idle, its screen not settled" ;; noscreen) echo "idle, its screen could not be read" ;; nopane) echo "idle, its pane was not found" ;; *) state_said idle ;; esac; }
+  # id and a capture that succeeded; else gpane's word (pane_said) or 'its screen could not be read' (ruling 291-5).
+  screen_class() { local p s; p=$(gpane "$1") || { pane_said $?; return 0; }; s=$(tmux capture-pane -p -t "$p" 2>/dev/null) || { echo "its screen could not be read"; return 0; }; printf '%s\n' "$s" | pane_class; }
+  # ready_said: what the last poll of agent_ready looked at last (READY_AT: state, mark, screen, pane1 to pane4 when
+  # its pane was not identified (gpane's code, said by pane_said), or noscreen when a capture of the screen failed: a screen not read is not an unsettled one).
+  ready_said() { case ${READY_AT:-state} in mark) echo "idle, its start mark still present" ;; screen) echo "idle, its screen not settled" ;; noscreen) echo "idle, its screen could not be read" ;; pane[1-4]) echo "idle, $(pane_said "${READY_AT#pane}")" ;; *) state_said idle ;; esac; }
   # state_said <word>: what the LAST poll read, by name: '<word>', 'not <word>: <the product's word>', or 'its state
   # could not be read'; never a second read.
   state_said() { if [ -z "${STATE:-}" ]; then echo "its state could not be read"; elif [ "$STATE" = "$1" ]; then echo "$1"; else echo "not $1: $STATE"; fi; }

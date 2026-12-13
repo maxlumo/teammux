@@ -1247,27 +1247,56 @@ pnpm run test:live:docker codex-picker     # board #66: a delivery waits while c
   still present, the screen not settled, or `its screen could not be read`: a
   capture that ends non-zero is no reading, its bytes dropped; only two
   successful, equal captures are a settled screen, both of the ONE pane id the
-  poll resolved). `gpane` answers exactly one pane id (`%N`) for the exact window
-  name, or fails (the list failing, whatever it printed; no such window; two):
-  every caller binds the id first and reads its capture's own status before its
-  bytes, and says `its pane was not found` / `its screen could not be read`;
-  no tmux call takes a target from it inside an argument (ruling 291-5; the
-  local `pane()` lookups are #292's). NAMED LIMIT (ruling 291-6, closed by
-  #292): `gpane` compares the window name as awk's second field of the list's
-  `<id> <name>` line, so a window name holding a blank, or two number-like
-  names (`07` and `7`), could answer wrongly; no run meets it today, because
-  every window gpane is ASKED FOR is an agent's window, named by its check's
-  agent name, one lowercase word that is not a number (`lpi`, `lomp`, `lpt`, `lask`, `lcodex`, `ld87`,
-  `csq`, `gsteer`, `ps<N>`, `cs<N>`, and a prefix with the backend:
-  `g`, `x`, `pg`, `le`, `l`). The product's own name rule
-  (`agents::valid_name`) allows a name that starts with a digit and forbids
-  whitespace: so the number-looking case is reachable by a valid agent name
-  (the rig's checks use none), and the blank case is not reachable through an
-  agent's name, only through a window a person names by hand. The standalone
-  control windows the checks also make are never asked of gpane (by source):
-  omp-resume's `bare` is read by its target `live:bare`; restore-evidence's
-  `st-prompt`, `st-fg`, `st-exec`, `st-gone` and `st-read`, on its own socket,
-  through its local `pane()` lookup, which is #292's.
+  poll resolved). **Every pane under docker/live is found by ONE lookup**
+  (board #292, rulings 292-1 and 292-2): `gpane <name> [<socket>]` in
+  agent-idle.sh asks tmux on the caller's socket (none: the default server;
+  restore-evidence passes its own `$S`) for ONE list of every
+  pane, each row the pane id, a blank and tmux's OWN answer to "session name
+  equal `live` and window name equal `<name>`" (format
+  `#{pane_id} #{&&:#{==:#{session_name},live},#{==:#{window_name},<name>}}`):
+  no name is printed or parsed by us, so no name can forge a row. It answers 0
+  and the id when exactly one row says 1; 1 `its pane was not found` (every
+  row read and said 0); 2 `the pane list could not be read` (the list ended
+  non-zero, whatever it printed, or gave no row or a row that is not `%N 0` or
+  `%N 1`; every line the shell reads from the call's output is checked, the
+  end included: a guard character kept after the output stops the shell's
+  substitution from dropping an empty row at the end, and a last row with no
+  line end is a cut row); 3 `its name did not identify exactly one pane` (two windows of the
+  name, or a split window); 4 `its name was refused before any lookup`: the
+  asked name is held to ASCII letters, digits, `-` and `_` before any call (the
+  RIG's rule, a subset of the product's `agents::valid_name`, which admits
+  letters of any script); 5 `its socket was given empty, nothing was asked` (a
+  socket argument present and empty is never the default server). kiro-v3's
+  `kv3_pane` stays as a wrapper over this one lookup that turns its codes into
+  kiro's report words. `pane_said <code>` is the one sayer; callers test zero
+  or non-zero, and gpane's codes stop at its caller (agent_ready still answers 2
+  only when the state could not be read). The format text is exactly the one
+  validator-2 measured on tmux 3.2a (the isolated runner's) and 3.5a (the live
+  image's): a whole expression tmux cannot expand prints the id and no bit and
+  is unread; NAMED LIMIT, measured: an unknown field INSIDE the otherwise valid
+  comparison gives a legal 0 on every row and reads as not found, which is why
+  the only variable parts are the session word and the held name, the suite
+  compares the whole argument with the measured text, and any edit of the
+  expression is measured again on both versions before it lands. NAMED LIMIT
+  (ruling 292-4): the list passes through the shell's command substitution,
+  which drops a NUL byte before the check, so a row holding one is not seen
+  as malformed. A row of tmux's cannot hold one: `list-panes` builds each row
+  as a C string and prints it as one (cmd-list-panes.c at 3.2a and 3.5a; READ
+  FROM SOURCE, not measured), and this format prints a pane id and tmux's own
+  0 or 1, nothing a window or a session names. Every tmux
+  target is a pane id the lookup returned, bound and checked before its first
+  use (window verbs too: tmux takes a pane id as a window target, measured on
+  the issue), never a name tmux resolves itself (exact, then prefix, then
+  pattern); an id names a pane only while its server lives, so after a
+  kill-server, `restore --run`, `agent restart` or a relaunch it is looked up
+  again. THE ONE EXCEPTION: `new-window` takes tmux's exact session form
+  `-t '=live:'`, which means no prefix and no pattern, and no more. A kill after
+  a lookup that found the pane reads its own status. `scripts/live-targets.test.ts`
+  holds the inventory of every target by verb and class: LEXICAL, a text parse,
+  not a control-flow proof. OPEN until #292's next deliveries (B1, B2): the
+  read-only checks' local `pane()` and inline lookups, their by-name reads
+  (restore-pi's on `$S`, omp-resume's `live:bare`) and every capture's own
+  status; the inventory names each by class.
   NAMED LIMIT (ruling 291-7, closed by #292): write-guard's `/cost` wait
   (`slash_answered`) answers no when the pane was not found or its capture
   failed, but its FAIL line says only `timed out after 60 s: claude's /cost

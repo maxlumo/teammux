@@ -31,12 +31,11 @@ kv3_n=0
 kv3_failed=""
 rep() { echo "$*" >>"$out/report.grammar"; }
 
-# The pane of window $1, by tmux's own answer (its status read, never through a pipeline).
+# The pane of window $1 by the ONE lookup (agent-idle.sh's gpane, board #292): kv3_p its id; 1 no window has that name
+# (the 'before' phase skips it); 2 any other answer, said in kv3_why (never skipped).
 kv3_pane() {
-  local panes
-  panes=$(tmux list-panes -a -F '#{pane_id} #{window_name}') || { kv3_why="list-failed"; return 2; }
-  kv3_p=$(awk -v w="$1" '$2==w{print $1; exit}' <<<"$panes")
-  [ -n "$kv3_p" ]
+  local r
+  kv3_p=$(gpane "$1") || { r=$?; [ "$r" = 1 ] && return 1; case $r in 2) kv3_why="list-failed" ;; 3) kv3_why="two-panes $1" ;; *) kv3_why="refused-name $1" ;; esac; return 2; }
 }
 
 # Look at each named window ("-": none) and save its frame as frames/<label>-<window>.txt. $1 phase: "before" (a

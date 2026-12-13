@@ -80,7 +80,7 @@ export const FIELDS = {
  * the step list and `{agent}`, `{moment}` are the rig's own words. */
 export const TEMPLATES = [
   'mode (?:turns|no-turns)',
-  'step {num3} {name} (?:ok|not run|FAILED (?:exit {num3}|prompt-before {agent}|prompt-after {agent}|no-pane {agent}|capture-failed {agent}|list-failed|no-answer|poll-exit {num3}))',
+  'step {num3} {name} (?:ok|not run|FAILED (?:exit {num3}|prompt-before {agent}|prompt-after {agent}|no-pane {agent}|two-panes {agent}|refused-name {agent}|capture-failed {agent}|list-failed|no-answer|poll-exit {num3}))',
   'kiro-place (?:before|after) (?:dot-kiro|share-kiro-cli|config-kiro|aws) (?:present|absent)',
   'kiro-version (?:before|after-lk3|after) (?:{version}|unreadable|absent)',
   'step1-answer (?:ok|other|absent)',

@@ -364,11 +364,13 @@ echo "\${KV3_STEP:-unset} sed" >>"$KV3_ACTIONS"
 [ "\${KV3_FAIL:-}" = "\${KV3_STEP:-}:exit" ] && exit 3
 exec /usr/bin/sed "$@"
 `,
+  // The pane list as tmux answers gpane (board #292): the session's own first pane, then one row per spawned window,
+  // each with tmux's verdict for the asked name.
   // A pane's frame: a prompt AFTER the action ('prompt'), or one already there BEFORE it ('preprompt').
   tmux: `#!/bin/bash
 echo "\${KV3_STEP:-unset} tmux $1" >>"$KV3_ACTIONS"
 case "$1" in
-  list-panes) [ -f "$KV3_PANES" ] && awk '{print "%" NR " " $1}' "$KV3_PANES" ;;
+  list-panes) w=""; [[ $* =~ window_name\\},([A-Za-z0-9_-]+) ]] && w=\${BASH_REMATCH[1]}; echo '%0 0'; [ -f "$KV3_PANES" ] && awk -v w="$w" '{print "%" NR " " ($1 == w ? 1 : 0)}' "$KV3_PANES" ;;
   capture-pane) case "\${KV3_FAIL:-}:\${KV3_PHASE:-}" in "\${KV3_STEP:-}:prompt:after"|"\${KV3_STEP:-}:preprompt:before") echo 'Sign in to continue' ;; *) echo 'kiro ready' ;; esac ;;
   display|resize-window) [ "\${KV3_FAIL:-}" = "\${KV3_STEP:-}:exit" ] && exit 3; echo 4242 ;;
 esac

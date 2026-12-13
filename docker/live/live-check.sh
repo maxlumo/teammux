@@ -1012,7 +1012,7 @@ if [ "$check" = omp-resume ]; then
   line=$(said "] lomp: [tmm] restarted lomp" | tail -1); ok "room: $line"
   case "$line" in *"fresh conversation: 01a20000 is not in its home, which holds none for this directory"*) ;; *) bad "the room did not say fresh for this directory" ;; esac
   mkdir -p /work/omp-empty/agent; cp "$O/models.yml" "$O/config.yml" /work/omp-empty/agent/
-  tmux new-window -d -t live -n bare -c /work/live "PI_CODING_AGENT_DIR=/work/omp-empty/agent omp --continue; echo EXITED-\$?; sleep 600"
+  tmux new-window -d -t '=live:' -n bare -c /work/live "PI_CODING_AGENT_DIR=/work/omp-empty/agent omp --continue; echo EXITED-\$?; sleep 600"
   sleep 20; ok "measured: bare 'omp --continue' in a home with no conversation: $(tmux capture-pane -p -t live:bare | grep -v '^\s*$' | tail -3 | tr '\n' '|')"
   [ $rc = 0 ] && echo "live-check: omp-resume: PASS"
   exit $rc
@@ -1118,20 +1118,21 @@ if [ "$check" = omp-tools ]; then
   # Board #72: a managed omp's own tools (plan, ask, goal, out) are off by default and on by
   # the definition's switch, read from omp's own /tools list ('* name' active, '- name' not).
   rc=0
-  pid() { tmux list-panes -a -F '#{pane_id} #{window_name}' | awk '$2=="lomp"{print $1; exit}'; }
-  # omp's /tools is a scrolling table (│ │ name │ description); every page is read, then closed.
+  # omp's /tools is a scrolling table (│ │ name │ description); every page is read, then closed. lomp's pane is
+  # found by the ONE lookup (gpane, board #292) before anything is typed, once per list (a restart makes a new pane).
   tools() {
+    local pn; pn=$(gpane lomp) || { echo "live-check: omp-tools: FAIL (/tools: $(pane_said $?))" >&2; return 1; }
     tmm send --project live "@lomp /tools" >/dev/null; sleep 6
-    for _ in $(seq 1 25); do tmux capture-pane -p -t "$(pid)" || true; tmux send-keys -t "$(pid)" PageDown; sleep 0.4; done \
+    for _ in $(seq 1 25); do tmux capture-pane -p -t "$pn" || true; tmux send-keys -t "$pn" PageDown; sleep 0.4; done \
       | sed -n 's/^[[:space:]]*│ │ \([a-z_][a-z0-9_]*\)[[:space:]]*│.*/\1/p' | sort -u
-    tmux send-keys -t "$(pid)" Escape
+    tmux send-keys -t "$pn" Escape
   }
   has() { printf '%s\n' "$1" | grep -qx "$2"; }
   tmm registry save --name lomp --backend omp --system "Live check agent." >/dev/null
   tmm spawn lomp --project live >/dev/null
   sleep 25
   echo "live-check: omp-tools: config.yml (default): $(tr '\n' ' ' < /work/live/.tmm/agents/lomp/config.yml)"
-  off=$(tools); echo "live-check: omp-tools: /tools with the switch off: $(printf '%s ' $off)"
+  off=$(tools) || { r=$?; rc=1; echo "live-check: omp-tools: FAIL (/tools with the switch off ended $r)"; }; echo "live-check: omp-tools: /tools with the switch off: $(printf '%s ' $off)"
   pane_note lomp omp "after its tool list"
   for t in ask goal; do if has "$off" "$t"; then echo "live-check: omp-tools: FAIL ($t active with the switch off)"; rc=1; fi; done
   if ! has "$off" read; then echo "live-check: omp-tools: FAIL (no tool list read)"; rc=1; echo "    panes: $(tmux list-panes -a -F '#{pane_id} #{window_name} #{pane_current_command}' | tr '\n' ';')"; tmm log --project live --limit 6 | sed 's/^/    /'; fi
@@ -1139,7 +1140,7 @@ if [ "$check" = omp-tools ]; then
   tmm agent restart lomp --project live >/dev/null
   sleep 25
   echo "live-check: omp-tools: config.yml (on): $(tr '\n' ' ' < /work/live/.tmm/agents/lomp/config.yml 2>/dev/null || echo absent)"
-  on=$(tools); echo "live-check: omp-tools: /tools with the switch on: $(printf '%s ' $on)"
+  on=$(tools) || { r=$?; rc=1; echo "live-check: omp-tools: FAIL (/tools with the switch on ended $r)"; }; echo "live-check: omp-tools: /tools with the switch on: $(printf '%s ' $on)"
   pane_note lomp omp "after the restart's tool list"
   if ! has "$on" ask; then echo "live-check: omp-tools: FAIL (ask not active with the switch on)"; rc=1; fi
   if [ $rc = 0 ]; then echo "live-check: omp-tools: PASS"; fi
@@ -1358,7 +1359,9 @@ if [ "$check" = write-guard ]; then
       # line the echo cannot match (a dollar amount of the cost breakdown).
       tmm send --project live "@$w /cost" >/dev/null
       until_ok 60 "claude's /cost answer" slash_answered "/cost" "$w" || true
-      if ! p=$(gpane "$w"); then bad "claude: /cost: its pane was not found"
+      # gpane's own word for a pane it did not identify (board #292), read from this one lookup.
+      if p=$(gpane "$w"); then gr=0; else gr=$?; fi
+      if [ "$gr" != 0 ]; then bad "claude: /cost: $(pane_said "$gr")"
       elif ! shown=$(tmux capture-pane -p -S -300 -t "$p"); then bad "claude: /cost: its screen could not be read"
       else
         echo "live-check: write-guard: --- $w after /cost:"; printf '%s\n' "$shown" | grep -v '^\s*$' | tail -12 | sed 's/^/    |/'
@@ -1420,8 +1423,8 @@ if [ "$check" = ctx-echo ]; then
   # Why a window took no line, as ONE word of a closed set the check chooses (ruling 258-3 (P2)): the pane's text
   # on stdin is classified and never printed. 'no-credential' only for a CLI's own words about a missing key or
   # variable; 'no-echo' for any other pane. Pinned by scripts/live-docker.test.ts with inert text. The word is
-  # given by screen_class (agent-idle.sh, #291): when the pane is not read, it is 'its pane was not found' or 'its
-  # screen could not be read' instead.
+  # given by screen_class (agent-idle.sh, #291): when the pane is not read, it is gpane's word for a pane it did not
+  # identify (pane_said, board #292) or 'its screen could not be read' instead.
   pane_class() { if grep -qiE 'api key|apikeyhelper|missing environment variable|not set in the login'; then echo no-credential; else echo no-echo; fi; }
   case "$(printf 'Error: No API key found for ust. CTX-SELFTEST-PANE\n' | pane_class)/$(printf 'the model said CTX-SELFTEST-PANE\n' | pane_class)" in
     no-credential/no-echo) ok "self-test: a pane is reported as a word of the closed set, never its text" ;;
@@ -1557,7 +1560,8 @@ if [ "$check" = codex-picker ]; then
   tmm registry save --name lcodex --backend codex --system "Live check agent. Answer in one short line." >/dev/null
   tmm spawn lcodex --project live >/dev/null
   sleep 20
-  pane=$(tmux list-panes -a -F '#{pane_id} #{window_name}' | awk '$2=="lcodex"{print $1; exit}')
+  # lcodex's pane by the ONE lookup (gpane, board #292), before the first key; no key is typed without it.
+  pane=$(gpane lcodex) || { echo "live-check: codex-picker: FAIL (lcodex: $(pane_said $?))"; exit 1; }
   shot() { echo "live-check: codex-picker: --- screen: $1"; tmux capture-pane -p -t "$pane" | sed 's/^/    |/'; }
   shot "idle composer"
   # The menus a person can open: the slash list, then each menu's bottom furniture (round 1:

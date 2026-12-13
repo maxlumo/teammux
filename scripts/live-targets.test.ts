@@ -1,0 +1,260 @@
+// Board #292 (ruling 292-1): THE INVENTORY of every tmux target under docker/live: each -t target of a tmux call (the
+// plain `tmux`, `command tmux` and the #220 checks' `T` forms), by verb and by the class of what it comes from. It is
+// LEXICAL (a text parse, nothing run): a target built some other way (eval, an array) is not seen, and a binding is
+// judged by its own line, never by control flow. Its classes:
+// - session-exact: tmux's exact session form '=live:' (the one stated exception to ids, development.md § live rig);
+//   session: a bare session name (tmux resolves it by exact name, then prefix, then pattern);
+// - by-name: 'live:<name>' (tmux's own resolution, prefix and pattern included);
+// - lookup-in-argument: a $( ) inside the target (gpane, a local pane()/pid(), or an inline list-panes);
+// - argument: "$1" (the caller's);
+// - variable: the NEAREST preceding assignment of the variable in its file decides: 'gpane-checked' when it is a gpane
+//   binding whose failure branch on that line LEAVES ('|| return', '|| exit', or '|| {' ... return, exit, continue or
+//   break later on the line), a use chained by && on the binding's own line, or an 'if v=$(gpane' / 'if ! v=$(gpane' test ('|| true' and '|| :' are not checks; which
+//   branch of the if uses it is NOT read); 'local' or 'inline' lookups with a [ -n ] test on their line or the next
+//   ('empty-checked': the first of two taken) or with none ('unchecked'); so a checked binding overwritten before its
+//   use is no longer checked. 'stale' (ruling 292-1 (C)): a line that ends or restarts what an id names (kill-server,
+//   tmm project restore --run, tmm agent restart, a relaunch call) lies between the binding and the use: an id names a
+//   pane only while its server lives. Lexical, so a loop that restarts AFTER a use in its own body is not seen.
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { chmodSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import test from 'node:test';
+
+const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
+const liveDir = join(repoRoot, 'docker/live');
+
+/** One shell word starting at s[i]: quotes, and $( ) nested inside them. */
+function word(s: string, i: number) {
+  let j = i;
+  let depth = 0;
+  let q = '';
+  while (j < s.length) {
+    const c = s[j];
+    if (q === "'") { if (c === "'") q = ''; j++; continue; }
+    if (c === '\\') { j += 2; continue; }
+    if (c === '$' && s[j + 1] === '(') { depth++; j += 2; continue; }
+    if (depth > 0) {
+      if (c === '(') depth++;
+      else if (c === ')') depth--;
+      else if (c === "'") { const k = s.indexOf("'", j + 1); j = k < 0 ? s.length : k + 1; continue; }
+      j++;
+      continue;
+    }
+    if (q === '"') { if (c === '"') q = ''; j++; continue; }
+    if (c === '"' || c === "'") { q = c; j++; continue; }
+    if (/[\s;|&)]/u.test(c)) break;
+    j++;
+  }
+  return s.slice(i, j);
+}
+
+/** A line that ends or restarts what a bound id names. */
+const RESET = /\bkill-server\b|\btmm project restore --run\b|\btmm agent restart\b|(?:^|[;&|]\s*|^\s*)relaunch "/u;
+/** The class of target `w` on line k of `lines`. */
+function classify(w: string, lines: string[], k: number) {
+  if (/^(['"])=live:\1$/u.test(w)) return 'session-exact';
+  if (w === 'live') return 'session';
+  if (/^"?live:/u.test(w)) return 'by-name';
+  if (w.includes('$(')) {
+    if (/\$\(gpane\b/u.test(w)) return 'lookup-in-argument:gpane';
+    if (/\$\((pane|pid)\b/u.test(w)) return 'lookup-in-argument:local';
+    return 'lookup-in-argument:inline';
+  }
+  if (w === '"$1"') return 'argument';
+  const v = /^"\$\{?(\w+)\}?"$/u.exec(w);
+  if (!v) return `other:${w}`;
+  const name = v[1];
+  const asg = new RegExp(`(?:^|[\\s;(!])${name}=`, 'u');
+  for (let j = k; j >= 0; j--) {
+    const l = lines[j];
+    if (/^\s*#/u.test(l)) continue;
+    if (!asg.test(l)) { if (j < k && RESET.test(l)) return 'variable:stale'; continue; }
+    // On the use's own line only an assignment BEFORE the call counts.
+    const from = l.search(asg);
+    const rest = l.slice(from);
+    if (j === k && !rest.includes(`$${name}`)) continue;
+    if (new RegExp(`\\bif !? ?${name}=\\$\\(gpane\\b`, 'u').test(l)) return 'variable:gpane-checked';
+    if (new RegExp(`^.?${name}=\\$\\(gpane\\b`, 'u').test(rest)) {
+      // A use chained by && on the binding's own line runs only on success.
+      if (j === k && new RegExp(`^[^;]*?\\)\\s*&&[^;]*\\$${name}\\b`, 'u').test(rest)) return 'variable:gpane-checked';
+      const branch = /^[^;]*?\)\s*\|\|\s*(.*)$/u.exec(rest);
+      const leaves = branch && (/^(return|exit)\b/u.test(branch[1]) || /^\{.*\b(return|exit|continue|break)\b/u.test(branch[1]));
+      return leaves ? 'variable:gpane-checked' : 'variable:gpane-unchecked';
+    }
+    const src = new RegExp(`^.?${name}=\\$\\((pane|pid)\\b`, 'u').test(rest) ? 'local' : 'inline';
+    const empty = new RegExp(`\\[ -n "\\$${name}" \\]`, 'u').test(`${l}\n${lines[j + 1] ?? ''}`);
+    return empty ? `variable:${src}-empty-checked` : `variable:${src}-unchecked`;
+  }
+  return `variable:no-assignment(${name})`;
+}
+
+type Row = { file: string; line: number; verb: string; target: string; cls: string };
+/** Every -t target of a tmux call in `text` (comment lines skipped). */
+export function targets(file: string, text: string): Row[] {
+  const lines = text.split('\n');
+  const rows: Row[] = [];
+  lines.forEach((l, k) => {
+    if (/^\s*#/u.test(l)) return;
+    const re = /(?:\bcommand tmux|\btmux|(?<![\w$-])T)\s+(?:-S\s+"[^"]*"\s+)?([a-z][a-z-]+)/gu;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(l))) {
+      const rest = l.slice(m.index + m[0].length);
+      const t = /^((?:[^;|&"']|"[^"]*"|'[^']*')*?)\s-t\s+/u.exec(rest);
+      if (!t) continue;
+      const target = word(rest, t[0].length);
+      rows.push({ file, line: k + 1, verb: m[1], target, cls: classify(target, lines, k) });
+    }
+  });
+  return rows;
+}
+/** verb -> class -> count. */
+const table = (rows: Row[]) => {
+  const t: Record<string, Record<string, number>> = {};
+  for (const r of rows) { t[r.verb] ??= {}; t[r.verb][r.cls] = (t[r.verb][r.cls] ?? 0) + 1; }
+  return t;
+};
+const liveRows = () => readdirSync(liveDir).filter((f) => f.endsWith('.sh')).sort().flatMap((f) => targets(f, readFileSync(join(liveDir, f), 'utf8')));
+
+test('#292: the inventory classes a checked binding, and turns a binding followed by || true or one overwritten unchecked', () => {
+  const cls = (text: string) => targets('plant.sh', text).map((r) => r.cls);
+  assert.deepEqual(cls('pn=$(gpane lomp) || { say "FAIL: $(pane_said $?)"; return 1; }\ntmux send-keys -t "$pn" Enter'), ['variable:gpane-checked']);
+  assert.deepEqual(cls('if ! pn=$(gpane lomp); then bad x\nelse tmux capture-pane -p -t "$pn"; fi'), ['variable:gpane-checked']);
+  assert.deepEqual(cls('pn=$(gpane lomp) || true\ntmux send-keys -t "$pn" Enter'), ['variable:gpane-unchecked'], 'a binding followed by || true');
+  assert.deepEqual(cls('pn=$(gpane lomp) || :\ntmux send-keys -t "$pn" Enter'), ['variable:gpane-unchecked'], 'a binding followed by || :');
+  assert.deepEqual(cls('pn=$(gpane lomp) || { exit 1; }\npn=$(other)\ntmux send-keys -t "$pn" Enter'), ['variable:inline-unchecked'], 'a checked binding overwritten');
+  assert.deepEqual(cls('if pn=$(gpane lomp "$S"); then\n  tmux -S "${S:?}" kill-window -t "$pn"\nfi'), ['variable:gpane-checked']);
+  assert.deepEqual(cls('pn=$(gpane lomp) && tmux send-keys -t "$pn" Enter'), ['variable:gpane-checked'], 'a use chained by && on the binding line');
+  assert.deepEqual(cls('pn=$(gpane lomp); tmux send-keys -t "$pn" Enter'), ['variable:gpane-unchecked'], 'a use after ; is not chained');
+  assert.deepEqual(cls('pn=$(gpane lomp) || exit 1\ntmm agent restart lomp --project live\ntmux send-keys -t "$pn" Enter'), ['variable:stale'], 'an id used after a restart of what it names');
+  assert.deepEqual(cls('pn=$(gpane lomp) || exit 1\ntmux -S "${S:?}" kill-server\npn=$(gpane lomp) || exit 1\ntmux send-keys -t "$pn" Enter'), ['variable:gpane-checked'], 'looked up again after the server ended');
+  assert.deepEqual(cls("T new-window -d -t live -n x; T new-window -d -t '=live:' -n y; tmux -S \"${S:?}\" kill-window -t \"live:x\""), ['session', 'session-exact', 'by-name']);
+});
+
+// The inventory on the tree as it stands: delivery A of #292 (the lookup and every acting site). Literals from the
+// parse's own output; the rows still left for B1 are named by class.
+test('#292: every tmux target under docker/live, by verb and class (delivery A)', () => {
+  assert.deepEqual(table(liveRows()), {
+    'capture-pane': { 'by-name': 4, 'lookup-in-argument:inline': 2, 'lookup-in-argument:local': 17, 'variable:gpane-checked': 18, 'variable:inline-unchecked': 4, 'variable:local-empty-checked': 4 },
+    display: { 'variable:gpane-checked': 1 },
+    'display-message': { argument: 1, 'by-name': 2, 'variable:gpane-checked': 4 },
+    'kill-window': { 'variable:gpane-checked': 5 },
+    'new-window': { 'session-exact': 4 },
+    'resize-window': { 'variable:gpane-checked': 3 },
+    'send-keys': { 'variable:gpane-checked': 19 },
+  });
+});
+
+// Every ACTING verb (one that types, resizes or ends) takes only a checked pane id (ruling 292-1 (c)).
+test('#292: every send-keys, resize-window and kill-window target is a checked gpane binding', () => {
+  for (const r of liveRows().filter((x) => ['send-keys', 'resize-window', 'kill-window'].includes(x.verb))) {
+    assert.equal(r.cls, 'variable:gpane-checked', `${r.file}:${r.line} ${r.verb} -t ${r.target}`);
+  }
+});
+
+// RULING 292-1: the ACTING functions issue NO send-keys, resize-window or kill-window when the lookup did not answer
+// one pane. Each function is taken from its file as it stands and run over a stand-in tmux that answers the pane list
+// with the plant (tmux's verdict rows: the comparing itself is tmux's, measured on the issue) and logs every other
+// call; a found pane is the control that the log counts at all.
+const PLANTS: [string, string][] = [
+  ['not found (every row said 0)', "echo '%1 0'"],
+  ['the list could not be read', "echo '%1 1'; exit 1"],
+  ['not exactly one pane', "echo '%1 1'; echo '%2 1'"],
+  ['a valid row then an empty row at the end (ruling 292-3 (5))', "echo '%1 1'; echo"],
+];
+const FOUND = "echo '%1 1'";
+/** The function `name` of `text`: its one line, or its lines up to the closing brace at its own indent. */
+function fnOf(text: string, name: string) {
+  const lines = text.split('\n');
+  const at = lines.findIndex((l) => new RegExp(`^\\s*${name}\\(\\) \\{`, 'u').test(l));
+  assert.ok(at >= 0, name);
+  if (lines[at].trimEnd().endsWith('}')) return lines[at];
+  const indent = /^\s*/u.exec(lines[at])![0];
+  const end = lines.findIndex((l, i) => i > at && l === `${indent}}`);
+  assert.ok(end > at, `${name}: its closing brace`);
+  return lines.slice(at, end + 1).join('\n');
+}
+const idle = readFileSync(join(liveDir, 'agent-idle.sh'), 'utf8');
+const lookup = ['gpane', 'pane_said'].map((n) => fnOf(idle, n)).join('\n');
+/** Runs `script` after `defs` over the stand-in tmux; answers the acting calls the stand-in logged. */
+function acts(defs: string, panes: string, script: string, extra = '') {
+  const dir = mkdtempSync(join(tmpdir(), 'act292-'));
+  try {
+    writeFileSync(join(dir, 'tmux'), `#!/bin/bash\n[ "$1" = -S ] && shift 2\ncase $1 in list-panes) ${panes} ;; ${extra} *) echo "$1" >> ${dir}/log ;; esac\n`);
+    writeFileSync(join(dir, 'tmm'), '#!/bin/bash\nexit 0\n');
+    for (const f of ['tmux', 'tmm']) chmodSync(join(dir, f), 0o755);
+    const r = spawnSync('bash', ['-c', `set -uo pipefail\nunset SECONDS; SECONDS=0\nsleep() { SECONDS=$((SECONDS + 400)); }\nS=${dir}/sock; T() { command tmux -S "$S" "$@"; }\nsay() { echo "say: $*"; }; fail() { echo "fail: $*"; }\n${lookup}\n${defs}\n${script}`], { encoding: 'utf8', env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, HOME: dir, TMPDIR: dir } });
+    let log: string[] = [];
+    try { log = readFileSync(join(dir, 'log'), 'utf8').trim().split('\n'); } catch { log = []; }
+    return { n: log.filter((v) => ['send-keys', 'resize-window', 'kill-window'].includes(v)).length, out: r.stdout + r.stderr };
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}
+test('#292: no key, resize or kill is issued by an acting function when the lookup did not answer one pane', () => {
+  const re = readFileSync(join(liveDir, 'restore-evidence.sh'), 'utf8');
+  const kv3 = readFileSync(join(liveDir, 'kiro-v3.sh'), 'utf8');
+  const live = readFileSync(join(liveDir, 'live-check.sh'), 'utf8');
+  const omp = live.slice(live.indexOf('if [ "$check" = omp-tools ]; then'));
+  const cases: [string, string, string][] = [
+    ['restore-evidence shell_selftest', ['shell_state', 'shell_selftest'].map((n) => fnOf(re, n)).join('\n'), 'shell_selftest'],
+    ['restore-evidence relaunch', fnOf(re, 'relaunch').replace(/\n/u, '\n    subst_id() { echo 1; }; files() { :; }; envelopes() { :; }; screen() { :; }\n'), 'inbox=$TMPDIR; B=codex; rec=r1; relaunch rco r2 "a relaunch" rec'],
+    ['restore-evidence reads_selftest', ['shell_state', 'frozen', 'omp_resumed', 'reads_selftest'].map((n) => fnOf(re, n)).join('\n'), 'slot() { :; }; reads_selftest'],
+    ['kiro-v3 kv3_resize', ['kv3_pane', 'kv3_resize'].map((n) => fnOf(kv3, n)).join('\n'), 'kv3_resize 120'],
+    ['omp-tools tools', fnOf(omp, 'tools'), 'tools'],
+  ];
+  for (const [name, defs, script] of cases) {
+    assert.ok(acts(defs, FOUND, script).n > 0, `${name}: a found pane is acted on (the log counts)`);
+    for (const [plant, panes] of PLANTS) assert.equal(acts(defs, panes, script).n, 0, `${name}: ${plant}: no acting call`);
+  }
+  // Mutants: the binding's failure branch not leaving (as '|| true'): the same plant then types or resizes.
+  const MUTANTS: [string, string, string, string][] = [
+    ['omp-tools tools', fnOf(omp, 'tools'), 'pn=$(gpane lomp) || { echo "live-check: omp-tools: FAIL (/tools: $(pane_said $?))" >&2; return 1; }', 'pn=$(gpane lomp) || true'],
+    ['restore-evidence relaunch', fnOf(re, 'relaunch'), 'p=$(gpane "$n" "$S") || { fail "$B $label: its new window: $(pane_said $?)"; return; }', 'p=$(gpane "$n" "$S") || true'],
+    ['kiro-v3 kv3_resize', ['kv3_pane', 'kv3_resize'].map((n) => fnOf(kv3, n)).join('\n'), 'kv3_resize() { kv3_pane lk3 && tmux', 'kv3_resize() { kv3_pane lk3; tmux'],
+  ];
+  for (const [name, defs, from, to] of MUTANTS) {
+    assert.ok(defs.includes(from), `${name}: the mutant's text`);
+    const script = cases.find((c) => c[0] === name)![2];
+    assert.ok(acts(defs.replace(from, to), PLANTS[0][1], script.replace('relaunch rco', 'subst_id() { echo 1; }; relaunch rco')).n > 0, `mutant of ${name}: an unchecked binding acts on a pane not found`);
+  }
+  // A refused name (gpane's 4) where the name is the caller's argument.
+  assert.equal(acts(fnOf(re, 'relaunch'), FOUND, 'inbox=$TMPDIR; B=codex; rec=r1; subst_id() { echo 1; }; relaunch "r co" r2 "a relaunch" rec').n, 0, 'relaunch: a refused name: no acting call');
+  // codex-picker's block: its binding exits before the first key (an inline block, held by its text).
+  const picker = live.slice(live.indexOf('if [ "$check" = codex-picker ]; then'));
+  const bind = picker.indexOf('pane=$(gpane lcodex) || { echo "live-check: codex-picker: FAIL (lcodex: $(pane_said $?))"; exit 1; }');
+  assert.ok(bind > 0 && bind < picker.indexOf('send-keys'), 'codex-picker binds lcodex, or exits, before its first key');
+});
+
+// The reviewer's read of A (P2): restore-evidence's pane_read runs as a statement under the check's set -e; a pid read
+// that fails after the pane was found gives the note an empty pid and the check goes on (mutant: the && form, which
+// ends the check with no line).
+test('#292: pane_read survives a failed pid read under set -e, and says no pid', () => {
+  const re = readFileSync(join(liveDir, 'restore-evidence.sh'), 'utf8');
+  const defs = fnOf(re, 'pane_read');
+  // Measured by validator-2: the read printed a pid and ended 73; the partial pid is dropped, the note still printed.
+  const failing = 'display-message) echo 123; exit 73 ;;';
+  const script = 'set -e; pane_note() { echo "note [$4]"; }; pane_read rpi pi "after the restart"; echo "went on"';
+  assert.match(acts(defs, FOUND, script, failing).out, /^note \[\]\nwent on\n$/u, 'the pid read failed: an empty pid, and the check goes on');
+  assert.match(acts(defs, FOUND, script, "display-message) echo 4242 ;;").out, /^note \[4242\]\nwent on\n$/u, 'the pid read');
+  assert.match(acts(defs, "echo '%1 0'", script, failing).out, /^note \[\]\nwent on\n$/u, 'no pane: an empty pid');
+  const from = 'if p=$(gpane "$1" "$S"); then pid=$(T display-message -p -t "$p" \'#{pane_pid}\' 2>/dev/null) || pid=""; fi;';
+  assert.ok(defs.includes(from), 'the mutant\'s text');
+  const mutant = defs.replace(from, 'p=$(gpane "$1" "$S") && pid=$(T display-message -p -t "$p" \'#{pane_pid}\' 2>/dev/null);');
+  assert.doesNotMatch(acts(mutant, FOUND, script, failing).out, /went on/u, 'mutant: the && form ends the check with no line');
+});
+
+// Ruling 292-3 (2): any non-zero end of omp-tools' tools() has a FAIL line saying what ended and its code (no cause);
+// the caller's two lines run over a stand-in tools (mutant: '|| rc=1', which fails the check with no line).
+test('#292: omp-tools says a non-zero end of /tools by its code', () => {
+  const live = readFileSync(join(liveDir, 'live-check.sh'), 'utf8');
+  const lines = live.split('\n').filter((l) => /^ {2}(off|on)=\$\(tools\) /u.test(l));
+  assert.equal(lines.length, 2, 'the two calls');
+  for (const line of lines) {
+    const run = (body: string, code: string) => spawnSync('bash', ['-c', `set -euo pipefail\nrc=0; printf() { :; }\ntools() { ${code}; }\n${body}\necho "rc=$rc"`], { encoding: 'utf8' }).stdout;
+    const w = /^ {2}(off|on)=/u.exec(line)![1];
+    assert.equal(run(line, 'echo read; return 5'), `live-check: omp-tools: FAIL (/tools with the switch ${w} ended 5)\nlive-check: omp-tools: /tools with the switch ${w}: \nrc=1\n`, `${w}: ended 5`);
+    assert.equal(run(line, 'echo read'), `live-check: omp-tools: /tools with the switch ${w}: \nrc=0\n`, `${w}: ended 0`);
+    assert.doesNotMatch(run(line.replace(/\|\| \{[^}]*\}/u, '|| rc=1'), 'return 5'), /FAIL/u, `mutant of ${w}: no line`);
+  }
+});

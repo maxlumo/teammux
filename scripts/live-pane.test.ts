@@ -233,7 +233,8 @@ test('281-4 the version is read only from the CLI\'s own process and package, as
     assert.doesNotMatch(block, /pane_note [^\n]*\|\|/u, `${check}: the read's line decides nothing`);
   }
   const ev = readFileSync(join(repoRoot, 'docker/live/restore-evidence.sh'), 'utf8');
-  assert.match(ev, /pane_read\(\) \{ pane_note "\$1" "\$2" "\$3" "\$\(T display-message -p -t "\$\(pane "\$1"\)" '#\{pane_pid\}' 2>\/dev\/null\)"; \}/u, 'the #220 wrapper reads in its own socket');
+  // Board #292: its pane by the ONE lookup on its own socket; a pane not identified, or a failed pid read, gives no pid.
+  assert.match(ev, /pane_read\(\) \{ local p pid=""; if p=\$\(gpane "\$1" "\$S"\); then pid=\$\(T display-message -p -t "\$p" '#\{pane_pid\}' 2>\/dev\/null\) \|\| pid=""; fi; pane_note "\$1" "\$2" "\$3" "\$pid"; \}/u, 'the #220 wrapper reads in its own socket');
   assert.doesNotMatch(ev, /pane_proves/u, 'the wrapper no longer says proves');
   const le = readFileSync(join(repoRoot, 'docker/live/long-echo.sh'), 'utf8');
   assert.deepEqual(le.match(/^ *pane_note [^\n]*$/gmu)?.map((l) => l.trim()), ['pane_note "$w" "$b" "after its control line"'], 'long-echo: one read, bare');
