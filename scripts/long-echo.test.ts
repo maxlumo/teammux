@@ -865,3 +865,97 @@ test('(4) the budget: the runner\'s lifetime read once, the container\'s one clo
     assert.match(r.out, /^\d+$/u); assert.equal(r.code, 0);
   }
 });
+
+// Board #285 step B (5) (a), ruling 285-25 (1): long-echo.sh's control line and cell are the lib's control_line and
+// product_cell, a REFACTOR (the loop's continue and break become what each function says next: CTRL, CELL). This row
+// runs long-echo.sh's WHOLE body under set -euo pipefail, as live-check.sh does, over stand-in readers that answer from
+// queues (the last answer repeats; the clock is the row's: 'sleep' steps SECONDS by 400), and holds, per lane, the
+// check's exit, the backends' measured records, the agents removed and each not-measured record in order. The
+// expected values are those the body printed BEFORE the refactor (main 03a2f029), byte-equal there and after on all
+// eleven lanes; a failing command with no handler (the body's generator, the control line's file) still ends the check.
+const STAND = [
+  "unset SECONDS; SECONDS=0",
+  "sleep() { SECONDS=$((SECONDS + 400)); }",
+  "# q <name> <default>: the next answer of a queue (the last one repeats).",
+  "q() { local f=\"$SD/$1\" l; if [ -s \"$f\" ]; then l=$(head -1 \"$f\"); if [ \"$(wc -l < \"$f\")\" -gt 1 ]; then sed -i 1d \"$f\"; fi; else l=$2; fi; printf '%s' \"$l\"; }",
+  "ans() { local a; a=$(q \"$1\" \"$2\"); A_OUT=@{a#* }; [ \"$A_OUT\" != \"$a\" ] || A_OUT=\"\"; return \"@{a%% *}\"; }",
+  "tmm() { case $1 in registry) return 0 ;; spawn) ans spawn 0; return $? ;; agent) echo \"remove $3\" >> \"$SD/log\"; return 0 ;; *) echo \"unexpected tmm $*\" >> \"$SD/log\"; return 9 ;; esac; }",
+  "agent_ready() { ans ready 0; }",
+  "put_tap() { echo \"put_tap\" >> \"$SD/log\"; ans put_tap 0; }",
+  "tapped() { ans tapped 0; }",
+  "live_session() { ans session \"0 s1\" || return $?; printf '%s' \"$A_OUT\"; }",
+  "point() { ans point \"0 5\" || return $?; printf '%s' \"$A_OUT\"; }",
+  "post() { echo \"post $1 $(head -c 40 \"$2\")\" >> \"$SD/log\"; ans post 0 || return $?; MSG=m1; }",
+  "outcome_of() { ans outcome \"0 receipt\"; local r=$?; LAST=$A_OUT; return $r; }",
+  "pace() { ans pace 0; }",
+  "pane_note() { echo \"pane_note $*\" >> \"$SD/log\"; }",
+  "screen_class() { echo no-echo; }",
+  "for c in codex claude pi omp dsh; do eval \"$c() { echo '$c 9.9.9'; }\"; done",
+  "node() {",
+  "  if [ \"$1\" = \"$LEJS\" ]; then",
+  "    case $2 in",
+  "      count) ans count \"0 1\" || return $?; printf '%s' \"$A_OUT\" ;;",
+  "      snapshot) ans snapshot \"0 ok\" || return $?; printf '%s' \"$A_OUT\" ;;",
+  "      verdict) ans verdict \"0 x\" || return $?; printf '%s' \"$A_OUT\" ;;",
+  "      body) ans body 0 || return $?; command node \"$@\" ;;",
+  "      *) command node \"$@\" ;;",
+  "    esac",
+  "  elif [ \"$1\" = -e ] && [[ $2 == *'[...require'* ]]; then ans length 0 || return $?; command node \"$@\"",
+  "  else command node \"$@\"; fi",
+  "}",
+].join('\n').replaceAll('@{', '${');
+const WHOLE = ['whole', 'prompts of another line 0', 'prompts without a word of the check 0', "the bounded cross-check agrees: texts 1, the CLI's own by count 0", 'pending no', 'receipt yes', 'unconfirmed no', 'undelivered none', 'receipt read'].join('; ');
+const NOPROMPT = ['the tap holds no prompt', 'prompts of another line 0', 'prompts without a word of the check 0', "the bounded cross-check agrees: texts 0, the CLI's own by count 0", 'pending yes', 'receipt no', 'unconfirmed yes', 'undelivered none', 'reported unconfirmed, its row still pending'].join('; ');
+const W = `0 ${WHOLE}`;
+const LANES: Record<string, [Record<string, string[]>, number, string, string, string[]]> = {
+  all_whole: [{ verdict: [W] }, 0, 'codex 7, claude 7, pi 7, omp 7, dsh 7', 'codex claude pi omp dsh', []],
+  next_cell: [{ snapshot: ['0 ok', '0 bad', '0 ok'], verdict: [W, '0 not-measured witness: the prompt rows could not be read', '1 ', `0 ${NOPROMPT}`, W] }, 1, 'codex 4, claude 7, pi 7, omp 7, dsh 7', 'codex claude pi omp dsh',
+    ['codex snapshot in its 1500 many line', 'codex witness: the prompt rows could not be read in its 8192 one line', 'codex the comparator failed in its 16384 one line']],
+  end_backend: [{ post: '0 0 3 0 0 0 0 0 0 0 0 0 1 0 2 0'.split(' '), outcome: ['0 receipt', '0 receipt', '0 receipt', '1 pending', '0 receipt', '1 none', '0 receipt', '2 ', '0 receipt'], pace: '0 0 0 0 0 0 1 0 2 0'.split(' '), tapped: '0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0'.split(' '), verdict: [W] }, 1, 'codex 1, claude 3, omp 1', 'codex claude pi omp dsh',
+    ['codex the post failed for its 1500 many line', 'claude not-idle after its 16384 one line', 'pi the room could not be read after its 1500 one line', 'omp the post answered no id for its 1500 many line', 'dsh the body could not be read, so nothing was posted for its 1500 one line']],
+  control: [{ spawn: ['1', '0'], ready: ['1', '2', '0'], put_tap: ['0', '0', '1', '0'], session: ['0 s1', '1 ', '0 s1'], point: ['0 5', '0 x', '0 5'], verdict: [W] }, 1, 'pi 6', 'claude pi omp dsh',
+    ['codex did-not-start', 'claude the room could not be read', 'pi the store could not be read before its 1500 one line', "omp the live project's session could not be read", 'dsh no-tap']],
+  control2: [{ post: ['2', '1', '0'], outcome: ['0 report', '1 none', '2 ', '0 receipt'], verdict: [W] }, 1, 'dsh 7', 'codex claude pi omp dsh',
+    ['codex the body could not be read, so nothing was posted for its control line', 'claude the post answered no id for its control line', 'pi the control line was reported, with no receipt', 'omp the store could not be read']],
+  control3: [{ pace: ['1', '2', '0'], count: ['0 0', '1 ', '0 1'], verdict: [W] }, 1, 'dsh 7', 'codex claude pi omp dsh', ['codex not-idle', 'claude the room could not be read', 'pi no-tap', 'omp the tap could not be read']],
+  body_fails: [{ body: ['0', '0', '1', '0'], verdict: [W] }, 1, 'codex 2', '', []],
+  outcomes: [{ outcome: ['0 receipt', '1 pending', '1 pending', '0 receipt', '1 none', '1 none', '0 receipt', '2 ', '2 ', '0 report', '0 receipt'], verdict: [W] }, 1, 'dsh 7', 'codex claude pi omp dsh',
+    ['codex a pending row and no outcome after its 1500 one line', 'claude no fact of the message in the store after its 1500 one line', 'pi the store could not be read after its 1500 one line', 'omp the control line was reported, with no receipt']],
+  taps: [{ tapped: '1 0 1 0 0 0 0 0'.split(' '), verdict: [W] }, 1, 'pi 7, omp 7, dsh 7', 'codex claude pi omp dsh', ['codex no-tap before its 1500 one line', 'claude no-tap after its 1500 one line']],
+  length_fails: [{ length: ['0', '1', '0'], verdict: [W] }, 1, 'codex 6, claude 7, pi 7, omp 7, dsh 7', 'codex claude pi omp dsh', ['codex the body could not be read in its 1500 many line']],
+  // A directory planted where the control line's file goes: its printf fails with no handler and ends the check, as
+  // set -e did in the loop (control_line run inside if or || would go on: the reviewer's and validator's mutant).
+  ctl_blocked: [{ _dir: ['ctl'], verdict: [W] }, 1, '', '', []],
+};
+test('(5a) long-echo.sh through the lib\'s control_line and product_cell: every lane\'s exit, records and removals as before the refactor (#285)', async () => {
+  const body = readFileSync(join(repoRoot, 'docker/live/long-echo.sh'), 'utf8');
+  const source = '. /usr/local/lib/teammux-live/long-echo-lib.sh';
+  assert.ok(body.includes(source));
+  for (const [lane, [queues, status, measured, removed, unmeasured]] of Object.entries(LANES)) {
+    const d = mkdtempSync(join(tmpdir(), 'le5a-'));
+    try {
+      const sd = join(d, 'sd'); mkdirSync(sd); mkdirSync(join(d, 'home', '.codex'), { recursive: true });
+      writeFileSync(join(d, 'home', '.codex', 'config.toml'), 'x\n');
+      for (const [k, v] of Object.entries(queues)) if (k === '_dir') for (const p of v) mkdirSync(join(d, 'le', p), { recursive: true }); else writeFileSync(join(sd, k), `${v.join('\n')}\n`);
+      const rw = (t: string) => t.replaceAll('/work/le-tap', join(d, 'tap')).replaceAll('/work/le', join(d, 'le'));
+      writeFileSync(join(d, 'lib.sh'), rw(lib));
+      writeFileSync(join(d, 'stand.sh'), STAND);
+      writeFileSync(join(d, 'body.sh'), rw(body).replace(source, `. ${join(d, 'lib.sh')}; . ${join(d, 'stand.sh')}`));
+      writeFileSync(join(d, 'idle.sh'), idleSh);
+      const driver = ['set -euo pipefail', 'pi_user() { :; }; omp_user() { :; }', `cfg=${join(d, 'cfg')}`, 'mkdir -p "$cfg"', `. ${join(d, 'idle.sh')}`, `SD=${sd}`, `LEJS=${join(d, 'le', 'long-echo.mjs')}`, `. ${join(d, 'body.sh')}`].join('\n');
+      const r = await run('bash', ['-c', driver], { HOME: join(d, 'home') });
+      assert.equal(r.code, status, `${lane}: the check's exit`);
+      const lines = readFileSync(join(d, 'le', 'cells'), 'utf8').split('\n').filter(Boolean);
+      const count = new Map<string, number>();
+      for (const l of lines) { const m = /^cell (\S+) /u.exec(l); if (m) count.set(m[1], (count.get(m[1]) ?? 0) + 1); }
+      assert.equal([...count].map(([b, k]) => `${b} ${k}`).join(', '), measured, `${lane}: the measured records`);
+      assert.deepEqual(lines.filter((l) => l.startsWith('not-measured ')).map((l) => l.slice('not-measured '.length)), unmeasured, `${lane}: the not-measured records`);
+      let log = '';
+      try { log = readFileSync(join(sd, 'log'), 'utf8'); } catch { /* no write: nothing was removed */ }
+      assert.equal(log.split('\n').filter((l) => l.startsWith('remove ')).map((l) => l.slice('remove le'.length)).join(' '), removed, `${lane}: the agents removed`);
+      // Every not-measured record is printed by the one print line, and the end's word is the last line on a full run.
+      for (const u of unmeasured) assert.ok(r.out.includes(`: not-measured ${u.slice(u.indexOf(' ') + 1)}`), `${lane}: printed ${u}`);
+      if (lane !== 'body_fails' && lane !== 'ctl_blocked') assert.match(r.out.trimEnd().split('\n').at(-1) ?? '', status === 0 ? /^live-check: long-echo: PASS: / : /^live-check: long-echo: FAIL: /u);
+    } finally { rmSync(d, { recursive: true, force: true }); }
+  }
+});

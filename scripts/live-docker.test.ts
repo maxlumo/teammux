@@ -1480,11 +1480,11 @@ outcome_of() { local v; v=$(next outcome) || return 2; case $v in receipt|report
       // 400 s deadline made the row's far 1000 s), with its own not_measured, over the stand-ins: every ending carries
       // this stage's count, printed; the cells' file keeps the word alone. (At 391b691e this row asserted a line the TEST composed from gone
       // and again, so it passed while the tool printed no count on a not-measured line.)
-      const from = block.indexOf('      LAST=""; r=0; await 400 ');
-      const driverEnds = block.slice(from, block.indexOf('\n', block.indexOf('      if [ $r != 0 ]; then not_measured "$b" "$(gone $r room not-idle)', from)) + 1);
+      const from = block.indexOf('    LAST=""; r=0; await 400 ');
+      const driverEnds = block.slice(from, block.indexOf('\n', block.indexOf('    if [ $r != 0 ]; then not_measured "$b" "$(gone $r room not-idle)', from)) + 1);
       assert.equal(driverEnds.split('\n').filter((l) => l && !l.trim().startsWith('#')).length, 7, driverEnds);
       const nm = ['not_measured', 'verdict_line'].map(fn).join('\n');
-      const printed = (answers: Record<string, string>) => stand(answers, `cells=$D/cells; : > "$cells"; ok() { echo "line $1"; }; codex() { echo v; }\n${nm}\nb=codex; w=lecodex; marker=m; len=1500; shape=one; since=0; MSG=m\nfor _ in 1; do\n${driverEnds.replace('await 400 ', 'await 1000 ')}done\necho "file $(cat "$cells")"`)
+      const printed = (answers: Record<string, string>) => stand(answers, `cells=$D/cells; : > "$cells"; ok() { echo "line $1"; }; codex() { echo v; }\n${nm}\nb=codex; w=lecodex; marker=m; len=1500; shape=one; since=0; MSG=m\nf() {\n${driverEnds.replace('await 400 ', 'await 1000 ')}}\nf\necho "file $(cat "$cells")"`)
         .split('\n').filter((l) => !l.startsWith('line timed out')).join(' | ');
       // The true timeout after one replaced poll: no-outcome, with the count 1.
       assert.equal(printed({ outcome: 'x\npending' }), 'line codex (v): not-measured a pending row and no outcome after its 1500 one line; store reads asked again 1 | file not-measured codex a pending row and no outcome after its 1500 one line');
@@ -1501,8 +1501,8 @@ outcome_of() { local v; v=$(next outcome) || return 2; case $v in receipt|report
       const loop = block.slice(block.indexOf('  for b in codex'), block.indexOf('\n  done\n', block.indexOf('  for b in codex')));
       const firsts = (head: string) => loop.slice(loop.indexOf(head) + head.length).split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('#'))[0];
       assert.equal(firsts('for b in codex claude pi omp dsh; do\n'), 'again_store=0; again_room=0', 'the first statement of a backend\'s turn');
-      assert.equal(firsts('"65536 one" "65536 many"; do\n'), 'again_store=0; again_room=0', 'the first statement of a cell');
-      assert.equal(stand({}, `cells=$D/cells; ok() { echo "line $1"; }; codex() { echo v; }\n${nm}\nagain_store=3\n${firsts('"65536 one" "65536 many"; do\n')}\nnot_measured codex "no-tap before its 1500 one line"`), 'line codex (v): not-measured no-tap before its 1500 one line');
+      const top = block.slice(block.indexOf('  product_cell() {\n')).split('\n').slice(1).map((l) => l.trim()).filter((l) => l && !l.startsWith('#') && !l.startsWith('local ') && l !== 'CELL=next')[0]; assert.equal(top, 'again_store=0; again_room=0', 'the first statement of a cell, the lib\'s product_cell (#285 step B (5) (a)), after its locals and its CELL');
+      assert.equal(stand({}, `cells=$D/cells; ok() { echo "line $1"; }; codex() { echo v; }\n${nm}\nagain_store=3\n${top}\nnot_measured codex "no-tap before its 1500 one line"`), 'line codex (v): not-measured no-tap before its 1500 one line');
       // The one place, counted from the file: no line of a backend's turn is printed but through say.
       assert.ok(!/\bok "/u.test(loop), 'no ok in the loop');
       assert.ok(fn('verdict_line').includes(' say "') && fn('not_measured').includes('verdict_line') && fn('await').includes('say "timed out'), 'verdict_line, not_measured and the wait print through say');
@@ -1579,7 +1579,7 @@ outcome_of() { local v; v=$(next outcome) || return 2; case $v in receipt|report
   for (const l of shell.split('\n').filter((x) => /not.measured \$|not_measured/u.test(x) && !x.trim().startsWith('#'))) assert.ok(/not_measured "\$b"|not_measured\(\) \{/u.test(l), l);
   // Ruling 279-4 (a): the wait for a cell's outcome fails into a not-measured of its own word, never on to a verdict.
   // Ruling 285-17 (2): ONE wait for the message's outcome, its deadline named by its last read, then the cell ends.
-  assert.ok(/LAST=""; r=0; await 400 [^\n]* store outcome_of "\$w" "\$since" "\$MSG" "\$marker" \|\| r=\$\?\n\s*if \[ \$r != 0 \]; then\n\s*case \$r:\$LAST in 2:\*\) r="the store could not be read" ;; \*:pending\) r="a pending row and no outcome" ;; \*\) r="no fact of the message in the store" ;; esac\n\s*not_measured "\$b" "\$r after its \$len \$shape line"; break\n\s*fi/u.test(shell), 'no outcome: not measured, by its last poll');
+  assert.ok(/LAST=""; r=0; await 400 [^\n]* store outcome_of "\$w" "\$since" "\$MSG" "\$marker" \|\| r=\$\?\n\s*if \[ \$r != 0 \]; then\n\s*case \$r:\$LAST in 2:\*\) r="the store could not be read" ;; \*:pending\) r="a pending row and no outcome" ;; \*\) r="no fact of the message in the store" ;; esac\n\s*not_measured "\$b" "\$r after its \$len \$shape line"; CELL=end; return 0\n\s*fi/u.test(shell), 'no outcome: not measured, by its last poll');
   assert.ok(!/\bunread\b/u.test(shell), 'no flag carries a read across reads or stages (285-4 (1))');
   assert.ok(!/outcome_of [^\n]*\|\| true/u.test(shell), 'that wait is not swallowed');
   assert.ok(/result=\$\(node \/work\/le\/long-echo\.mjs end "\$cells"\) \|\| rc=1/u.test(shell) && /\n  exit \$rc\n/u.test(shell), 'the end decides the exit');
@@ -1592,9 +1592,9 @@ outcome_of() { local v; v=$(next outcome) || return 2; case $v in receipt|report
   assert.ok(!/\[ "\$\((pending|owed|warned|point)\b|"\$\(node [^)]*long-echo\.mjs count/u.test(shell), 'no bare comparison of a reader\'s output (the snapshot\'s is to ok: a failed one is not ok)');
   // Ruling 285-17 (3): the absence readers are gone whole; the store's facts are the verdict's one transaction.
   for (const gone of ['line_settled', 'reported_as', 'done_or_said', 'said', 'fact', 'settled', 'pending', 'owed', 'warned']) assert.ok(!new RegExp(`^\\s*${gone}\\(\\) \\{`, 'mu').test(shell), `${gone} is gone`);
-  assert.ok(/\[ "\$\(node \/work\/le\/long-echo\.mjs snapshot "\$tap" "\$snap"\)" = ok \] \|\| \{ not_measured "\$b" "snapshot in its \$len \$shape line"; continue; \}/u.test(shell), 'the copy fails closed');
+  assert.ok(/\[ "\$\(node \/work\/le\/long-echo\.mjs snapshot "\$tap" "\$snap"\)" = ok \] \|\| \{ not_measured "\$b" "snapshot in its \$len \$shape line"; return 0; \}/u.test(shell), 'the copy fails closed');
   const send = shell.indexOf('post "$w" "/work/le/$marker.sent"');
-  assert.ok(send > 0 && shell.lastIndexOf('num point ||', send) > shell.lastIndexOf('for cell in', send), 'the point is taken in the cell, before its send');
+  assert.ok(send > 0 && shell.lastIndexOf('num point ||', send) > shell.lastIndexOf('product_cell() {', send), 'the point is taken in the cell, before its send');
   assert.ok(/long-echo\.mjs verdict "\$snap" "\/work\/le\/\$marker\.line" "\$marker" "\$tag" "msg:\$MSG" "\$cfg\/state\.db" "\$w" "\$since" "\$b" "\$session"\)/u.test(shell), 'the verdict reads the witness and the message\'s facts');
   const nm = shell.split('\n').find((l) => /^\s*not_measured\(\) \{/u.test(l));
   assert.ok(nm && nm.includes('>> "$cells"'), 'every not-measured is a line of the cells file');
