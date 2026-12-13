@@ -52,7 +52,8 @@ test('the render tier is ONE process: every *.render.ts suite is collected by re
   // serves test:browser's built page to a real Chrome inside the isolated runner, never a render suite.
   // scripts/browser/noise.mjs (board #236) is node:http's too: the device-road page and its WebSocket.
   // scripts/browser/cross-origin.mjs (board #249) is node:http's and node:https's: the app origin and the gateway's door.
-  assert.deepEqual(creators, ['scripts/browser/agents-save.mjs', 'scripts/browser/cross-origin.mjs', 'scripts/browser/noise.mjs', 'scripts/vite-config.test.ts', 'src/lib/test/ssr.ts'], 'createServer( exists once for the render tier, in the helper (plus the watcher test and test:browser\'s page server)');
+  // scripts/long-echo.test.ts (board #285) is node:net's: a loopback stand-in of the gateway's socket for long-echo's typing program, inside the isolated runner, never a render suite.
+  assert.deepEqual(creators, ['scripts/browser/agents-save.mjs', 'scripts/browser/cross-origin.mjs', 'scripts/browser/noise.mjs', 'scripts/long-echo.test.ts', 'scripts/vite-config.test.ts', 'src/lib/test/ssr.ts'], 'createServer( exists once for the render tier, in the helper (plus the watcher test and test:browser\'s page server)');
   const strays = files('src', 'scripts').filter((f) => f.endsWith('.render.test.ts'));
   assert.deepEqual(strays, [], 'no component owns a render PROCESS of its own — a *.render.test.ts is a stray');
   const suites = files('src').filter((f) => f.endsWith('.render.ts'));

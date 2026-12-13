@@ -12,9 +12,9 @@
   gpane() { tmux list-panes -a -F '#{pane_id} #{window_name}' | awk -v w="$1" '$2==w{print $1; exit}'; }
   settled_screen() { local a b; a=$(tmux capture-pane -p -t "$(gpane "$1")" 2>/dev/null); sleep 1; b=$(tmux capture-pane -p -t "$(gpane "$1")" 2>/dev/null); [ -n "$a" ] && [ "$a" = "$b" ]; }
   ready() { idle "$1" || return $?; [ ! -e "/work/live/.tmm/agents/$1/starting" ] && settled_screen "$1"; }
-  # await <seconds> <what> <store|room> <poll...> (ruling 285-4 (2)): 0 when a poll found the fact; at the deadline the
+  # await <seconds> <what> <store|room|tap> <poll...> (ruling 285-4 (2)): 0 when a poll found the fact; at the deadline the
   # status of the LAST poll: 1 it read and found nothing, 2 its read failed. A failed poll that a later poll replaced is
-  # neither an outcome nor a reason: it is counted in again_store or again_room, which the cell's line says.
+  # neither an outcome nor a reason: it is counted in again_store, again_room or again_tap, which the cell's line says.
   again_store=0; again_room=0
   await() {
     local t=$1 what=$2 kind=$3 r; shift 3; local end=$((SECONDS + t))
@@ -22,11 +22,11 @@
       r=0; "$@" || r=$?
       [ $r = 0 ] && return 0
       [ $SECONDS -ge $end ] && { say "timed out after ${t}s: $what"; return $r; }
-      if [ $r = 2 ]; then if [ "$kind" = store ]; then again_store=$((again_store + 1)); else again_room=$((again_room + 1)); fi; fi
+      if [ $r = 2 ]; then case $kind in store) again_store=$((again_store + 1)) ;; tap) again_tap=$((${again_tap:-0} + 1)) ;; *) again_room=$((again_room + 1)) ;; esac; fi
       sleep 0.5
     done
   }
-  again() { local s=""; [ $again_store = 0 ] || s="$s; store reads asked again $again_store"; [ $again_room = 0 ] || s="$s; room reads asked again $again_room"; printf '%s' "$s"; }
+  again() { local s=""; [ $again_store = 0 ] || s="$s; store reads asked again $again_store"; [ $again_room = 0 ] || s="$s; room reads asked again $again_room"; [ "${again_tap:-0}" = 0 ] || s="$s; tap reads asked again $again_tap"; printf '%s' "$s"; }
   # THE ONE PLACE that prints a line of a backend's turn or of a cell (ruling 285-5): measured, not measured or timed
   # out, each carries this stage's count of failed polls that a later poll replaced (285-4 (4)).
   say() { ok "$1$(again)"; }
@@ -42,6 +42,20 @@
   line_settled() { num owed "$1" "$2" || return 2; [ "$NUM" = 0 ]; }
   warned() { node --no-warnings -e 'const {DatabaseSync}=require("node:sqlite");const d=new DatabaseSync(process.argv[1],{readOnly:true});console.log(d.prepare("SELECT count(*) AS n FROM activity WHERE win = ? AND kind = ? AND substr(text, 1, length(?)) = ? AND instr(text, ?) > 0").get(process.argv[2],"warn",process.argv[3],process.argv[3],process.argv[4]).n)' "$cfg/state.db" "$1" "$2" "$3"; }
   reported_as() { num warned "$1" "$2" "$3" || return 2; [ "$NUM" != 0 ]; }
+  # Board #285, ruling 285-11 (1) as made exact: 'idle after its prompt' is an ORDERED FACT IN THE STORE, never the
+  # room's word (the product persists a row before it sets the window's live state the room's idle is derived from).
+  # The line's prompt row: a prompt row of the window newer than the point whose stored text holds the marker (the
+  # text is the prompt cut at 1,024 characters; the marker is at its head). A turn's END, recognised POSITIVELY by the
+  # three words the product writes (ruling 285-11 (1), note 218): a 'notif' row of the window whose text is completed
+  # (telemetry.rs notification()), failed (record_provider_failure) or interrupted (record_interrupt); a notice of any
+  # other text is not an end. THE WINDOW'S NEWEST TURN FACT decides (ruling 285-12 (1)): the comparator's turnWord, the
+  # ONE definition, which its verdict mode also reads inside the witness's own read transaction (ruling 285-13 (1)).
+  prompt_rows() { node --no-warnings -e 'const {DatabaseSync}=require("node:sqlite");const d=new DatabaseSync(process.argv[1],{readOnly:true});console.log(d.prepare("SELECT count(*) AS n FROM activity WHERE win = ? AND kind = ? AND id > ? AND instr(text, ?) > 0").get(process.argv[2],"prompt",Number(process.argv[3]),process.argv[4]).n)' "$cfg/state.db" "$1" "$2" "$3"; }
+  prompt_row() { num prompt_rows "$1" "$2" "$3" || return 2; [ "$NUM" != 0 ]; }
+  turn_end_word() { node /work/le/long-echo.mjs turn "$cfg/state.db" "$1" "$2" "$3"; }
+  # turn_ended <win> <since> <marker>: 0 the window's newest turn fact is an end newer than the line's prompt row (END
+  # its word), 1 it is not ('not ended'), 2 the read failed. The word is one of the three or the read is not taken.
+  turn_ended() { local v; v=$(turn_end_word "$1" "$2" "$3") || return 2; case $v in completed|failed|interrupted) END=$v; return 0 ;; "") END="not ended"; return 1 ;; *) return 2 ;; esac; }
   # A poll of several reads (the reviewer's precision on 285-4): one read that gave the outcome ends it; else, when any
   # of its reads failed, the poll is not read (2), since the outcome could have been in that read; else nothing (1).
   # A read of the poll that failed before the one that gave the outcome was asked again: counted (285-4 (2) (a)).
@@ -92,10 +106,11 @@ const ANY_TAG = /t(\d\d)n\d{5}|LE279-[a-z]+-\d+-[a-z]+-t(\d\d)/gu;
 const tagsOf = (t) => new Set([...t.matchAll(ANY_TAG)].map((m) => m[1] ?? m[2]));
 const nums = (t, tag) => [...t.matchAll(new RegExp(`t${tag}n(\\d{5})`, 'gu'))].map((m) => Number(m[1]));
 const after = (t) => { const s = t.trimStart(); const m = head.exec(s); return m ? s.slice(m[0].length) : null; };
-/** One prompt that is this line's only piece, against the body. */
-function one(t, body, tag) {
+/** One prompt that is this line's only piece, against the body. A TOOL-TYPED line (ruling 285-6 (6)) has no stamp: its
+ * expected text is exactly the bytes the tool sent, so nothing is taken off its head (`stamped` false). */
+function one(t, body, tag, stamped = true) {
   const cb = canon(body);
-  const rest = after(t);
+  const rest = stamped ? after(t) : t.trimStart();
   if (rest === null) {
     const at = canon(t).indexOf(cb);
     return at < 0 ? 'other no-stamp' : `other wrapped before ${at} after ${canon(t).length - at - cb.length}`;
@@ -117,29 +132,35 @@ function one(t, body, tag) {
 }
 /** THE judge of one line's prompts (one or more), whoever calls it: a cell for its own prompts, and the late prompts
  * of one earlier cell together (ruling 285-3 (4): a late repeat is a repeat). */
-function judge(own, body, tag) {
-  if (own.length === 1) return one(own[0], body, tag);
-  const each = own.map((t) => one(t, body, tag));
+function judge(own, body, tag, stamped = true) {
+  if (own.length === 1) return one(own[0], body, tag, stamped);
+  const each = own.map((t) => one(t, body, tag, stamped));
   if (each.every((x) => x.startsWith('whole'))) return `whole ${own.length} times`;
   // A split: DIFFERENT parts of this line, in order, that together are the line (the first after its stamp).
   const ranges = own.map((t) => { const n = nums(t, tag); return n.length ? [Math.min(...n), Math.max(...n)] : null; });
   const apart = ranges.every((r, i) => r && (i === 0 || r[0] > ranges[i - 1][1]));
-  const joined = canon((after(own[0]) ?? own[0]) + own.slice(1).join(''));
+  const joined = canon(((stamped ? after(own[0]) : null) ?? own[0]) + own.slice(1).join(''));
   return apart && joined === canon(body) ? `split ${own.length} words ${ranges.map((r) => `${r[0]} to ${r[1]}`).join(' ')}` : `other ${own.length} prompts hold its words`;
 }
 /** The verdict of one cell: its own word, then the prompts of other lines and the stray ones, each its own count, then
  * the late prompts of each EARLIER cell judged together against THAT cell's line (285-2 (5), 285-3 (4)): 'late cell
- * <n> <word>'; a tag no line of this run carries is 'late cell <n> other unknown-cell'. `lines`: the run's lines, by tag. */
-export function verdict(prompts, body, marker, tag, lines = new Map()) {
+ * <n> <word>'; a tag no line of this run carries is 'late cell <n> other unknown-cell'. `lines`: the run's lines, by tag:
+ * a product-typed line as its text, a tool-typed one as { tool: <its bytes> } (judged with no stamp). */
+const lineOf = (v) => (typeof v === 'string' ? [v, true] : [v.tool, false]);
+export function verdict(prompts, body, marker, tag, lines = new Map(), stamped = true) {
   const own = prompts.filter((t) => t.includes(marker) || tagsOf(t).has(tag));
   const others = prompts.filter((t) => !own.includes(t) && tagsOf(t).size > 0);
   const foreign = others.length;
   const stray = prompts.length - own.length - foreign;
   // About the TAP, not the hook (ruling 279-5 (c)): whether a prompt reached the hook in a reported cell is not established.
-  const v = own.length > 0 ? judge(own, body, tag) : stray === 0 ? 'the tap holds no prompt' : `the tap holds ${stray} prompts without the line`;
+  const v = own.length > 0 ? judge(own, body, tag, stamped) : stray === 0 ? 'the tap holds no prompt' : `the tap holds ${stray} prompts without the line`;
   const groups = new Map();
   for (const t of others) for (const x of tagsOf(t)) if (x !== tag) groups.set(x, [...(groups.get(x) ?? []), t]);
-  const late = [...groups].sort(([x], [y]) => Number(x) - Number(y)).map(([x, g]) => `late cell ${Number(x)} ${lines.has(x) ? judge(g, lines.get(x), x) : 'other unknown-cell'}`);
+  const late = [...groups].sort(([x], [y]) => Number(x) - Number(y)).map(([x, g]) => {
+    if (!lines.has(x)) return `late cell ${Number(x)} other unknown-cell`;
+    const [text, st] = lineOf(lines.get(x));
+    return `late cell ${Number(x)} ${judge(g, text, x, st)}`;
+  });
   return `${v}; prompts of another line ${foreign}; prompts without a word of the check ${stray}${late.map((l) => `; ${l}`).join('')}`;
 }
 /** A PROMPT, for this tool, is what the product hands its receipt (ruling 285-3 (1)): a payload of the backend's
@@ -211,7 +232,11 @@ export function cell(dir, body, marker, tag, outcome, backend, lines = new Map()
   if (unreadable > 0) return `not-measured unreadable ${unreadable} payloads`;
   const w = rows ? witness(payloads, rows, backend) : null;
   if (w?.startsWith('not-measured')) return w;
-  const v = `${verdict(prompts, body, marker, tag, lines)}${otherText ? `; other events with text ${otherText}` : ''}${w ? `; ${w}` : ''}`;
+  // A TOOL-TYPED cell (outcome 'tool', ruling 285-6 (6)): no stamp, no delivery row, no settled column; what its tap
+  // holds is its fact, the empty tap included ('whole in the tap; idle at the pace' is the driver's to say).
+  const tool = outcome === 'tool';
+  const v = `${verdict(prompts, body, marker, tag, lines, !tool)}${otherText ? `; other events with text ${otherText}` : ''}${w ? `; ${w}` : ''}`;
+  if (tool) return v;
   const word = v.split(';')[0];
   const settled = outcome === 'settled' || outcome === 'both';
   if (word.startsWith('the tap holds')) {
@@ -244,6 +269,16 @@ export function end(text) {
   const fail = c.prefix + c.split + c.other + c.twice + c.unsettled + not + empty + lateBad > 0;
   return { fail, line: `${fail ? 'FAIL' : 'PASS'}: cells ${cells.length}: whole ${c.whole}, whole canon ${c.canon}, whole twice or more ${c.twice}, prefix ${c.prefix}, split ${c.split}, other ${c.other}, whole not settled ${c.unsettled}, the tap holds no prompt ${c.none}, the tap holds prompts without the line ${c.without}; late prompts ${lates.length}, of which not whole ${lateBad}; not measured ${not}, of which a tap the tool could not read ${unreadable}; backends with no whole cell ${empty}` };
 }
+/** The window's NEWEST turn fact (ruling 285-12 (1)), read on an open connection `conn` (inside the caller's read
+ * transaction when it has one): the word of an end (completed, failed, interrupted) when the newest of the window's
+ * prompt rows and end rows since the point is that end and it is newer than the line's prompt row (the first prompt row
+ * since the point holding the marker); '' when it is not; null when the store holds no prompt row of the line. */
+export function turnWord(conn, win, since, marker) {
+  const line = conn.prepare("SELECT min(id) AS id FROM activity WHERE win = ? AND kind = 'prompt' AND id > ? AND instr(text, ?) > 0").get(win, since, marker).id;
+  if (line === null) return null;
+  const last = conn.prepare("SELECT id, kind, text FROM activity WHERE win = ? AND id > ? AND (kind = 'prompt' OR (kind = 'notif' AND text IN ('completed', 'failed', 'interrupted'))) ORDER BY id DESC LIMIT 1").get(win, since);
+  return last && last.kind === 'notif' && last.id > line ? last.text : '';
+}
 const [mode, a, b, c, d] = process.argv.slice(2);
 if (mode === 'body') {
   // body <marker> <tag> <length> <shape>: exactly <length> characters of body (the address and the stamp come on top;
@@ -252,20 +287,39 @@ if (mode === 'body') {
   while (out.length < len) { k += 1; const w = `t${b}n${String(k).padStart(5, '0')}`; const sep = d === 'many' && col > 90 ? '\n' : ' '; col = sep === '\n' ? w.length : col + 1 + w.length; out += sep + w; }
   process.stdout.write(out.slice(0, len));
 } else if (mode === 'verdict') {
-  // verdict <tap dir> <body file> <marker> <tag> <outcome> <state.db> <window> <since> <backend>: the run's lines so
-  // far are the '<marker>.line' files beside the body file, by the tag their marker ends with.
+  // verdict <tap dir> <body file> <marker> <tag> <outcome> <state.db> <window> <since> <backend>: the run's
+  // lines so far are the '<marker>.line' and '<marker>.tool' files beside the body file, by the tag their marker ends
+  // with. For a tool-typed cell (outcome 'tool') the line also says its turn's end (ruling 285-13 (1)): the witness's
+  // prompt rows and the window's newest turn fact are read in ONE read transaction of one connection, so the two
+  // cannot disagree about which rows existed; 'not ended at the final read' says what that one snapshot shows and
+  // claims no duration (ruling 285-14): how long the cell looked is said only by its wait's own 'timed out' line.
   const [outcome, db, win, since, backend] = process.argv.slice(7);
   const dir = b.slice(0, b.lastIndexOf('/'));
-  const lines = new Map(readdirSync(dir).flatMap((f) => { const m = /-t(\d\d)\.line$/u.exec(f); return m ? [[m[1], readFileSync(`${dir}/${f}`, 'utf8')]] : []; }));
+  // A tool-typed cell's line is its '<marker>.tool' file: the bytes the tool sent, judged with no stamp.
+  const lines = new Map(readdirSync(dir).flatMap((f) => {
+    const m = /-t(\d\d)\.(line|tool)$/u.exec(f);
+    if (!m) return [];
+    const text = readFileSync(`${dir}/${f}`, 'utf8');
+    return [[m[1], m[2] === 'tool' ? { tool: text } : text]];
+  }));
   // A store that cannot be read is a cell not measured, by name (ruling 285-3 (2)), never a bare end.
-  let rows;
+  let rows; let turn = null;
   try {
     const { DatabaseSync } = await import('node:sqlite');
-    rows = new DatabaseSync(db, { readOnly: true }).prepare("SELECT text, via FROM activity WHERE win = ? AND kind = 'prompt' AND id > ? ORDER BY id").all(win, Number(since));
+    const conn = new DatabaseSync(db, { readOnly: true });
+    conn.exec('BEGIN');
+    rows = conn.prepare("SELECT text, via FROM activity WHERE win = ? AND kind = 'prompt' AND id > ? ORDER BY id").all(win, Number(since));
+    if (outcome === 'tool') turn = turnWord(conn, win, Number(since), c);
+    conn.exec('COMMIT');
   } catch {
     rows = null;
   }
-  process.stdout.write(rows ? cell(a, readFileSync(b, 'utf8'), c, d, outcome, backend, lines, rows) : 'not-measured witness: the prompt rows could not be read');
+  const v = rows ? cell(a, readFileSync(b, 'utf8'), c, d, outcome, backend, lines, rows) : 'not-measured witness: the prompt rows could not be read';
+  process.stdout.write(turn === null || v.startsWith('not-measured') ? v : `${v}; its turn after the prompt: ${turn || 'not ended at the final read'}`);
+} else if (mode === 'turn') {
+  // turn <state.db> <window> <since> <marker>: the word turnWord gives, '' for none (the shell's turn_ended reads it).
+  const { DatabaseSync } = await import('node:sqlite');
+  process.stdout.write(`${turnWord(new DatabaseSync(a, { readOnly: true }), b, Number(c), d) ?? ''}\n`);
 } else if (mode === 'snapshot') {
   process.stdout.write(snapshot(a, b));
 } else if (mode === 'count') {
@@ -372,6 +426,26 @@ if (mode === 'body') {
     rmSync(d, { recursive: true, force: true });
     if (agrees !== `${tail('whole')}; the bounded cross-check agrees: texts 1, the CLI's own by count 0`) { bad += 1; process.stdout.write('cell witness agrees differs\n'); }
     if (differs !== 'not-measured witness: 1 tapped prompts for 0 rows the CLI submitted itself, of 0 rows') { bad += 1; process.stdout.write('cell witness differs differs\n'); }
+  }
+  // Ruling 285-6 (6): a TOOL-TYPED cell, judged with no stamp against the bytes the tool sent; no settled column, and
+  // an empty tap is its fact, never 'no-outcome'; a late tool line is judged with no stamp too.
+  {
+    const lateTool = 'LE279-self-test-1-one-t06 t06n00001 t06n00002';
+    const toolLines = new Map([['06', { tool: lateTool }]]);
+    const tools = [
+      // A difference the judge forgives is SAID (ruling 285-11 (3)): a leading blank on a tool line is its own word.
+      [[body], tail('whole')], [[`${body}  `], tail('whole canon trailing-blank')], [[`\n ${body}`], tail('whole canon leading-blank')], [[`${s}${body}`], tail('other longer')],
+      [[body.slice(0, 50)], tail('prefix 46 of 73 last word 1')], [[], tail('the tap holds no prompt')],
+      [[lateTool], 'the tap holds no prompt; prompts of another line 1; prompts without a word of the check 0; late cell 6 whole'],
+      [[`${s}${lateTool}`], 'the tap holds no prompt; prompts of another line 1; prompts without a word of the check 0; late cell 6 other longer'],
+    ];
+    for (const [prompts, want] of tools) {
+      const d = mkdtempSync(`${tmpdir()}/le285-`);
+      prompts.forEach((p, i) => writeFileSync(`${d}/${i}.json`, JSON.stringify(sub(p))));
+      const got = cell(d, body, 'LE279-self-test-1-one-t07', '07', 'tool', 'codex', toolLines);
+      rmSync(d, { recursive: true, force: true });
+      if (got !== want || /INERT|sk-/u.test(got)) { bad += 1; process.stdout.write(`tool ${want} differs\n`); }
+    }
   }
   for (const [files, want, outcome = 'settled'] of taps) {
     const d = mkdtempSync(`${tmpdir()}/le279-`);

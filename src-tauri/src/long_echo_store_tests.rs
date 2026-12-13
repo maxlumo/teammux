@@ -10,7 +10,10 @@
 //! its two figures are the row's: the product's constant is in a private module). Then the comparator's verdict mode (its exact query, the heredoc of
 //! `docker/live/long-echo-lib.sh`) and every store reader of the tool, cut out of that file, run against the file, and
 //! the row asserts the TOOL'S OWN lines. node is a need: without it the row fails by name. No server, no tmux.
-use crate::projects::telemetry::{backdate_deliveries_for_test, forget_process_state, record_delivery, record_notification_at, record_prompt_outcome, record_undelivered, sweep_deliveries};
+use crate::projects::telemetry::{
+    backdate_deliveries_for_test, forget_process_state, record_delivery, record_interrupt, record_notification, record_notification_at, record_prompt_outcome, record_provider_failure, record_undelivered,
+    sweep_deliveries,
+};
 
 fn lib() -> String {
     std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../docker/live/long-echo-lib.sh")).expect("long-echo-lib.sh")
@@ -79,6 +82,36 @@ fn long_echos_query_and_store_readers_read_the_rows_the_product_wrote_in_its_own
     assert!(!record_prompt_outcome(&session, &win, &edge, None, None).acked);
     record_prompt_outcome(&session, &win, notice, Some(shown), None);
     record_prompt_outcome(&session, &other, "another window", None, None);
+    // Turn ends, by the product's own functions (ruling 285-11 (1), notes 214, 217, 218): in the prompts' window an ask
+    // (not an end) and then a completed end, both AFTER its prompts; a window whose line is followed by a failed end,
+    // one by an interrupted end; and one whose only end is OLDER than its line, with a completed end in ANOTHER window
+    // after that line.
+    let more = uuid::Uuid::new_v4().simple().to_string();
+    let (failed, stopped, old) = (format!("lefail{}", &more[..8]), format!("lestop{}", &more[8..16]), format!("leold{}", &more[16..24]));
+    record_notification(&session, &win, "permission_required");
+    record_notification(&session, &win, "completed");
+    record_prompt_outcome(&session, &failed, &format!("{marker} fails"), None, None);
+    record_provider_failure(&session, &failed, "the provider refused the turn");
+    record_prompt_outcome(&session, &stopped, &format!("{marker} stopped"), None, None);
+    record_interrupt(&session, &stopped);
+    record_notification(&session, &old, "completed");
+    record_prompt_outcome(&session, &old, &format!("{marker} after its end"), None, None);
+    record_notification(&session, &other, "completed");
+    // A window whose line's turn completed and then ANOTHER prompt opened a turn again (the CLI's own, by count).
+    let again = format!("leagain{}", &more[24..32]);
+    record_prompt_outcome(&session, &again, &format!("{marker} then more"), None, None);
+    record_notification(&session, &again, "completed");
+    record_prompt_outcome(&session, &again, notice, Some(shown), None);
+    // Ruling 285-12 (1): the window's NEWEST turn fact decides: a later prompt closed by a later end; two ends in a row.
+    let last = uuid::Uuid::new_v4().simple().to_string();
+    let (reclosed, twice) = (format!("lemore{}", &last[..8]), format!("letwice{}", &last[8..16]));
+    record_prompt_outcome(&session, &reclosed, &format!("{marker} and again"), None, None);
+    record_notification(&session, &reclosed, "completed");
+    record_prompt_outcome(&session, &reclosed, "a later prompt", None, None);
+    record_notification(&session, &reclosed, "completed");
+    record_prompt_outcome(&session, &twice, &format!("{marker} twice ended"), None, None);
+    record_provider_failure(&session, &twice, "the provider refused the turn");
+    record_notification(&session, &twice, "completed");
     // The owed line's window: its one turn fact is an end 60 s ago (the sweep's clock starts at a turn's end, and a
     // window with no fact of its own is not reported); the line is typed and backdated 50 s, past the product's 45 s,
     // so the product's own sweep reports it.
@@ -130,16 +163,49 @@ process.stdout.write(JSON.stringify({rows,warns,max:d.prepare("SELECT max(id) AS
     assert_eq!(said, "whole; prompts of another line 0; prompts without a word of the check 3; the bounded cross-check agrees: texts 3, the CLI's own by count 1", "{err}");
 
     // Every store reader of the tool, as the tool runs it: its status, and the point's count.
-    let readers = ["num", "pending", "owed", "warned", "point", "settled", "line_settled", "reported_as", "said", "done_or_said"].map(|n| function(&block, n)).join("\n");
+    // The comparator's own path in the container is /work/le/; here it is this row's scratch copy.
+    let readers = ["num", "pending", "owed", "warned", "point", "settled", "line_settled", "reported_as", "said", "done_or_said", "prompt_rows", "prompt_row", "turn_end_word", "turn_ended"]
+        .map(|n| function(&block, n))
+        .join("\n")
+        .replace("/work/le/", &format!("{}/", dir.display()));
     let script = format!(
-        "{readers}\nagain_store=0\nfor q in \"settled $W\" \"line_settled $W $M\" \"reported_as $W undelivered $M\" \"reported_as $W unconfirmed $M\" \"settled $O\" \"line_settled $O $M\" \"line_settled $O not-owed\" \"reported_as $O unconfirmed $M\" \"reported_as $O undelivered $M\" \"said $O $M\" \"done_or_said $O $M\" \"num point\"; do r=0; $q || r=$?; q=${{q//$W/w}}; echo \"${{q//$O/o}} $r\"; done; echo \"point $NUM\""
+        "{readers}\nagain_store=0\nfor q in \"settled $W\" \"line_settled $W $M\" \"reported_as $W undelivered $M\" \"reported_as $W unconfirmed $M\" \"settled $O\" \"line_settled $O $M\" \"line_settled $O not-owed\" \"reported_as $O unconfirmed $M\" \"reported_as $O undelivered $M\" \"said $O $M\" \"done_or_said $O $M\" \"prompt_row $W $S $M\" \"prompt_row $O $S $M\" \"turn_ended $W $S $M\" \"turn_ended $F $S $M\" \"turn_ended $I $S $M\" \"turn_ended $L $S $M\" \"turn_ended $A $S $M\" \"turn_ended $R $S $M\" \"turn_ended $T $S $M\" \"num point\"; do r=0; END=; $q || r=$?; out=; for x in $q; do case $x in \"$W\") x=w ;; \"$O\") x=o ;; \"$F\") x=f ;; \"$I\") x=i ;; \"$L\") x=l ;; \"$A\") x=a ;; \"$R\") x=r ;; \"$T\") x=t ;; \"$S\") x=s ;; esac; out=\"$out $x\"; done; echo \"${{out# }} $r${{END:+ $END}}\"; done; echo \"point $NUM\""
     );
     let mut ask = std::process::Command::new("bash");
-    ask.arg("-c").arg(script).env("cfg", &cfg).env("W", &win).env("O", &owed).env("M", marker);
+    ask.arg("-c").arg(script).env("cfg", &cfg).env("W", &win).env("O", &owed).env("F", &failed).env("I", &stopped).env("L", &old).env("A", &again).env("R", &reclosed).env("T", &twice).env("S", before.to_string()).env("M", marker);
     // Each reader's STATUS (0 the fact holds, 1 it does not, 2 the read failed) is its answer: the loop records it on
     // its own line and goes on, and the script ends on its last print, so it ends with zero; a non-zero end is the
     // script failing, and run() fails the row on it.
     let (statuses, err) = run("bash", ask);
+    // (After the readers' statuses, which name the point's count.) Ruling 285-13 (1), ONE SNAPSHOT, on the product's store: a tool-typed line whose turn the product ends; the tool's
+    // reader sees 'completed'; then the CLI's own prompt opens a turn again BEFORE the verdict. The verdict mode reads
+    // the witness's rows and the newest turn fact in one read transaction: its witness counts the later prompt AND its
+    // turn's word is 'not ended at the final read' (ruling 285-14: it claims no duration), never 'completed' beside it.
+    let late_win = format!("lelate{}", &last[16..24]);
+    let tool_marker = "LE279-codex-1500-paste-t05";
+    let tool_line = format!("{tool_marker} reply with the single word ok; the rest is numbered filler: t05n00001");
+    let tool_since = record_prompt_outcome(&session, &late_win, "before the late point", None, None).row.expect("a row before the point");
+    record_prompt_outcome(&session, &late_win, &tool_line, None, None);
+    record_notification(&session, &late_win, "completed");
+    let mut seen_end = std::process::Command::new("node");
+    seen_end.arg(&comparator).arg("turn").arg(&db).arg(&late_win).arg(tool_since.to_string()).arg(tool_marker);
+    assert_eq!(run("node", seen_end).0, "completed\n", "the reader sees the end before the later prompt");
+    record_prompt_outcome(&session, &late_win, notice, Some(shown), None);
+    let late_snap = dir.join("late-snap");
+    std::fs::create_dir_all(&late_snap).unwrap();
+    for (i, p) in [tool_line.as_str(), notice].iter().enumerate() {
+        std::fs::write(late_snap.join(format!("{i}.json")), serde_json::json!({ "hook_event_name": "UserPromptSubmit", "prompt": p }).to_string()).unwrap();
+    }
+    let tool_body = dir.join(format!("{tool_marker}.tool"));
+    std::fs::write(&tool_body, &tool_line).unwrap();
+    let mut late = std::process::Command::new("node");
+    late.arg(&comparator).arg("verdict").arg(&late_snap).arg(&tool_body).args([tool_marker, "05", "tool"]).arg(&db).arg(&late_win).arg(tool_since.to_string()).arg("codex");
+    let (late_said, late_err) = run("node", late);
+    assert_eq!(
+        late_said,
+        "whole; prompts of another line 0; prompts without a word of the check 1; the bounded cross-check agrees: texts 1, the CLI's own by count 1; its turn after the prompt: not ended at the final read",
+        "{late_err}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
     // The shared test process: this row's rows are under its own session and window names, which no other row reads;
     // it deletes no row (none of another row's, and its own stay as the product wrote them) and forgets only its own
@@ -148,7 +214,7 @@ process.stdout.write(JSON.stringify({rows,warns,max:d.prepare("SELECT max(id) AS
     assert_eq!(
         statuses,
         format!(
-            "settled w 0\nline_settled w {marker} 0\nreported_as w undelivered {marker} 0\nreported_as w unconfirmed {marker} 1\nsettled o 1\nline_settled o {marker} 1\nline_settled o not-owed 0\nreported_as o unconfirmed {marker} 0\nreported_as o undelivered {marker} 1\nsaid o {marker} 0\ndone_or_said o {marker} 0\nnum point 0\npoint {max}\n"
+            "settled w 0\nline_settled w {marker} 0\nreported_as w undelivered {marker} 0\nreported_as w unconfirmed {marker} 1\nsettled o 1\nline_settled o {marker} 1\nline_settled o not-owed 0\nreported_as o unconfirmed {marker} 0\nreported_as o undelivered {marker} 1\nsaid o {marker} 0\ndone_or_said o {marker} 0\nprompt_row w s {marker} 0\nprompt_row o s {marker} 1\nturn_ended w s {marker} 0 completed\nturn_ended f s {marker} 0 failed\nturn_ended i s {marker} 0 interrupted\nturn_ended l s {marker} 1 not ended\nturn_ended a s {marker} 1 not ended\nturn_ended r s {marker} 0 completed\nturn_ended t s {marker} 0 completed\nnum point 0\npoint {max}\n"
         ),
         "{err}"
     );
