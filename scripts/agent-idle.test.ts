@@ -18,7 +18,7 @@ const fn = (text: string, name: string) => {
   assert.ok(one?.trimEnd().endsWith('}'), name);
   return one;
 };
-const NAMES = ['agent_state', 'state_is', 'idle', 'state_wait', 'state_said', 'gpane', 'pane_said', 'screen_of', 'screen_said', 'capture_at', 'screen_at', 'wait_said', 'screen_word', 'settled_screen', 'agent_ready', 'screen_class', 'pane_cmd', 'ready_said'];
+const NAMES = ['agent_state', 'state_is', 'idle', 'state_wait', 'state_said', 'gpane', 'pane_said', 'screen_said', 'capture_at', 'screen_at', 'screen_tail', 'text_fact', 'slot_fact', 'screen_fact', 'wait_said', 'screen_word', 'settled_screen', 'agent_ready', 'screen_class', 'pane_cmd', 'ready_said'];
 const defsOf = (text: string) => NAMES.map((n) => fn(text, n)).join('\n');
 
 /** An agent list answer: `panes` (null: the field missing) and the agents. */
@@ -320,7 +320,7 @@ test('#291: no tmux call takes a target from gpane inside an argument', () => {
       binds += (l.match(/\bp=\$\(gpane "\$[0-9a-z]+"\)/gu) ?? []).length;
     });
   }
-  assert.equal(binds, 7, 'the seven bind the id first: settled_screen, screen_class (ctx-echo\'s and long-echo\'s control-line word), slash_answered, the /cost screen, screen_of, pane_note\'s pid (#292) and pane_cmd (#292 B2b)');
+  assert.equal(binds, 5, 'the five bind the id first: settled_screen, screen_class (ctx-echo\'s and long-echo\'s control-line word), pane_cmd (#292 B2b), pane_note\'s pid (#292) and the /cost screen; screen_at binds its own with its socket word, and screen_of is gone (#292 B2c)');
 });
 
 // Note 76 (validator-2, measured at 1dfef165): slash_answered reads its capture's own status before its bytes.
@@ -356,26 +356,6 @@ test('#291: screen_class reads the word only from the one pane and a capture tha
   assert.equal(sc("echo 'No API key'; exit 73"), 'its screen could not be read', 'the same bytes from a capture that ended 73');
   assert.equal(sc("echo 'No API key'", "echo '%9 0'"), 'its pane was not found', 'no pane of that name: no capture');
   assert.equal(sc("echo 'No API key'", 'exit 1'), 'the pane list could not be read', 'the list not read: gpane\'s word, no capture');
-});
-
-// Board #292 (B1): screen_of reads a named window's screen through the one lookup; a pane not identified captures
-// nothing and answers non-zero; a capture's own end is its answer; the caller's flags reach the capture of that id.
-test('#292: screen_of captures only the one pane gpane answered, with the caller\'s flags', () => {
-  const so = (panes: string, capture: string, call = 'screen_of lomp -S -200') => {
-    const dir = mkdtempSync(join(tmpdir(), 'so292-'));
-    try {
-      writeFileSync(join(dir, 'tmux'), `#!/bin/bash\ncase $1 in list-panes) ${panes} ;; capture-pane) echo "$*" >> ${dir}/asked; ${capture} ;; esac\n`); chmodSync(join(dir, 'tmux'), 0o755);
-      const out = run(defsOf(file), [answer([])], `export PATH="${dir}:$PATH"; r=0; s=$(${call}) || r=$?; echo "$r [$s]"`).split('\n')[0];
-      let asked: string[] = [];
-      try { asked = readFileSync(join(dir, 'asked'), 'utf8').trim().split('\n'); } catch { asked = []; }
-      return { out, asked };
-    } finally { rmSync(dir, { recursive: true, force: true }); }
-  };
-  assert.deepEqual(so("echo '%7 1'", "echo 'kiro ready'"), { out: '0 [kiro ready]', asked: ['capture-pane -p -S -200 -t %7'] });
-  assert.deepEqual(so("echo '%7 0'", "echo 'kiro ready'"), { out: '1 []', asked: [] }, 'not found: nothing captured');
-  assert.deepEqual(so("echo '%7 1'; exit 1", "echo 'kiro ready'"), { out: '1 []', asked: [] }, 'the list not read: nothing captured');
-  assert.deepEqual(so("echo '%7 1'; echo '%8 1'", "echo 'kiro ready'"), { out: '1 []', asked: [] }, 'not one pane: nothing captured');
-  assert.deepEqual(so("echo '%7 1'", "printf 'part'; exit 73"), { out: '73 [part]', asked: ['capture-pane -p -S -200 -t %7'] }, 'the capture\'s own end');
 });
 
 // Board #292 B2a (ruling 292-6 (2)): the ONE capture and the ONE named reader write a FIXED slot. Their first statement
@@ -416,6 +396,47 @@ test('#292: capture_at and screen_at fill the fixed slot only from a capture tha
   // The two word variables say the same words through the same sayer.
   for (const code of ['1', '2', '3', '4', '5']) assert.equal(run(defsOf(file), [answer([])], `READY_AT=pane${code}; a=$(ready_said); b=$(screen_said ${code}); [ "$a" = "idle, $b" ] && echo same`).split('\n')[0], 'same', `pane${code}`);
   assert.equal(run(defsOf(file), [answer([])], 'READY_AT=noscreen; [ "$(ready_said)" = "idle, $(screen_said 6)" ] && echo same').split('\n')[0], 'same', 'noscreen');
+});
+
+// Ruling 292-9, B2c: screen_at's socket word (capture_at's own) and the ONE display reader, screen_tail.
+test('#292 B2c: screen_at takes the socket as its own word; screen_tail prints a read screen\'s last lines, or one line of why', () => {
+  // The socket: on both the lookup and the capture, one argv word even with a blank; empty or missing asks nothing.
+  const sock = slotRun("echo '%7 1'", "echo 'kiro ready'", 'screen_at --socket "/work/a b" lomp -S -200');
+  assert.deepEqual(sock, { out: '0 [kiro ready] read', argv: ['-S /work/a b list-panes -a -F #{pane_id} #{&&:#{==:#{session_name},live},#{==:#{window_name},lomp}}', '-S /work/a b capture-pane -p -S -200 -t %7'] }, 'the socket on both calls; capture\'s own -S still the history');
+  for (const call of ['screen_at --socket "" lomp', 'screen_at --socket']) assert.deepEqual(slotRun("echo '%7 1'", "echo x", call), { out: '5 [] its socket was given empty, nothing was asked', argv: [] }, `${call}: nothing asked`);
+  // screen_tail: its stdout and stderr apart (the display's lines; the one prefixed line when it is not made), and the
+  // capture calls it made.
+  const tail = (capture: string, call: string, panes = "echo '%7 1'") => {
+    const dir = mkdtempSync(join(tmpdir(), 'tail292-'));
+    try {
+      writeFileSync(join(dir, 'tmux'), `#!/bin/bash\nprintf '%s\\n' "$*" >> ${dir}/argv\n[ "$1" = -S ] && shift 2\ncase $1 in list-panes) ${panes} ;; capture-pane) ${capture} ;; esac\n`); chmodSync(join(dir, 'tmux'), 0o755);
+      const r = spawnSync('bash', ['-c', `set -euo pipefail\ncheck=pi-start\n${defsOf(file)}\n${call}\necho "end $?"`], { encoding: 'utf8', env: { PATH: `${dir}:${process.env.PATH ?? ''}` } });
+      let argv: string[] = [];
+      try { argv = readFileSync(join(dir, 'argv'), 'utf8').trim().split('\n'); } catch { argv = []; }
+      return { out: r.stdout, err: r.stderr, captures: argv.filter((x) => x.includes('capture-pane')).length };
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  };
+  assert.deepEqual(tail("printf 'a\\n\\n  \\nb\\nc\\n\\n'", 'screen_tail 2 lomp'), { out: 'b|c|end 0\n', err: '', captures: 1 }, 'the last two non-blank lines, joined for one message');
+  assert.deepEqual(tail("printf '\\n  \\n'", 'screen_tail 3 lomp'), { out: '(its screen read, blank)|end 0\n', err: '', captures: 1 }, 'a screen read and all blank: one line');
+  assert.deepEqual(tail("printf 'part'; exit 73", 'screen_tail 3 lomp'), { out: '(its screen could not be read)|end 0\n', err: '', captures: 1 }, 'not read: its word, never the partial bytes');
+  assert.deepEqual(tail('echo x', 'screen_tail 3 --socket /work/s lomp', "echo '%7 0'"), { out: '(its pane was not found)|end 0\n', err: '', captures: 0 }, 'the name after the socket word');
+  // validator-2's round-1 finding: an all-digit count the trimming tool cannot use read a screen and said 'blank'.
+  for (const n of ['0', '-1', 'x', '"3 "', '""', '10000', '99999999999999999999']) {
+    assert.deepEqual(tail('echo screen', `screen_tail ${n} lomp`), { out: '(its line count was refused, nothing was asked)|end 0\n', err: '', captures: 0 }, `count ${n}: refused before any read`);
+  }
+  assert.equal(tail("printf 'a\\nb\\n'", 'screen_tail 9999 lomp').out, 'a|b|end 0\n', 'four digits: a count');
+  // The trim's own status is read: a tail that fails is 'could not be shown', never blank.
+  const broken = tail("printf 'a\\nb\\n'", 'tail() { return 1; }; screen_tail 2 lomp');
+  assert.deepEqual(broken, { out: '(its screen was read and could not be shown)|end 0\n', err: '', captures: 1 }, 'the trim failed');
+  // The selection apart from the trim: a selection that fails for another reason than choosing nothing is not blank.
+  assert.equal(tail("printf 'a\\n'", 'grep() { return 2; }; screen_tail 2 lomp').out, '(its screen was read and could not be shown)|end 0\n', 'the selection failed');
+  // The fact of a screen a check does not print: one prefixed line; a count of its own token; the word when not read.
+  assert.deepEqual(tail("printf 'a\\n\\n b\\n'", 'screen_fact "the agent\'s screen" lomp -S -60'), { out: "live-check: pi-start: the agent's screen: read, 2 non-blank lines, not shown\nend 0\n", err: '', captures: 1 });
+  assert.deepEqual(tail("printf 'part'; exit 73", 'screen_fact "the agent\'s screen" lomp'), { out: "live-check: pi-start: the agent's screen: not read: its screen could not be read\nend 0\n", err: '', captures: 1 }, 'not read: the word, never the partial bytes');
+  assert.equal(tail("printf '\\n'", 'screen_fact "the agent\'s screen" lomp').out, "live-check: pi-start: the agent's screen: read, 0 non-blank lines, not shown\nend 0\n", 'a read screen with none');
+  assert.equal(tail('echo x', 'text_fact "claude\'s screen" "$(printf \'a\\nb\\n\')"').out, "live-check: pi-start: claude's screen: read, 2 non-blank lines, not shown\nend 0\n");
+  // It always answers 0 under the check's options, whatever the read did.
+  for (const capture of ["echo x", "printf 'part'; exit 73"]) assert.match(tail(capture, 'screen_tail 3 lomp >/dev/null 2>&1; echo went-on').out, /went-on/u, 'it never ends the check');
 });
 
 // Ruling 292-6 (4), 291-7: a wait that reads a pane says on its FAIL line what its LAST poll read, in both directions
@@ -472,7 +493,7 @@ test('#292: a wait states an absence only from a screen it read; only the poll t
     const i = live.findIndex((l) => l.startsWith(`  ready() { screen_at ${name} `));
     assert.ok(i > 0, check);
     const loop = live.slice(i + 1).findIndex((l) => l.startsWith('  seen=1; for _ in $(seq 1 120); do ready && { seen=0; break; }'));
-    const text = [live[i], ...live.slice(i + 1, i + 2 + loop + 1)].filter((l) => !/^\s*#/u.test(l)).join('\n').replace(/screen_of [^|]*\| tail -5 \| sed 's\/\^\/    \/' \|\| true; /u, '');
+    const text = [live[i], ...live.slice(i + 1, i + 2 + loop + 1)].filter((l) => !/^\s*#/u.test(l)).join('\n');
     const script = text.split('\n').slice(1).join('\n').replace(/; exit 1; \}$/u, '; echo "exit 1"; }');
     const absence = check === 'dsh-tools' ? 'no dsh prompt in 60 s' : "pi's footer never painted in 60 s";
     assert.match(lastPoll(text.split('\n')[0], script, unread, read, 120), new RegExp(`FAIL \\(${absence.replace(/[.']/gu, '.')}\\)`, 'u'), `${check}: the last poll read the screen: the absence`);

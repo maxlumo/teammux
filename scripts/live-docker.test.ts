@@ -1367,9 +1367,10 @@ test('ctx-echo reports a pane as a word of a closed set and never prints its tex
   // Board #291: the screen read moved to agent-idle.sh, the one definition; it is read here with the block.
   const captures = `${block}\n${readFileSync(join(repoRoot, 'docker/live/agent-idle.sh'), 'utf8')}`.split('\n').filter((l) => l.includes('capture-pane'));
   assert.ok(captures.length >= 2);
-  // Board #292: screen_of's definition (agent-idle.sh) reads a screen for the checks that print one; no line here calls it.
-  for (const l of captures) assert.ok(/\| pane_class/u.test(l) || /settled_screen\(\)/u.test(l) || /^\s*(screen_of|capture_at)\(\) \{/u.test(l), l);
-  assert.ok(!block.split('\n').some((l) => !/^\s*#/u.test(l) && /\bscreen_of [^(]/u.test(l)), 'no check here prints a screen through screen_of');
+  // Board #292: capture_at's definition (agent-idle.sh) is the one capture the checks' readers go through; no line here
+  // prints a screen through the display reader (B2c: screen_of removed, screen_tail the one display reader).
+  for (const l of captures) assert.ok(/\| pane_class/u.test(l) || /settled_screen\(\)/u.test(l) || /^\s*capture_at\(\) \{/u.test(l), l);
+  assert.ok(!block.split('\n').some((l) => !/^\s*#/u.test(l) && /\bscreen_tail [^(]/u.test(l)), 'no check here prints a screen through screen_tail');
 });
 
 // Board #279 (ruling 279-1, M1): the long-echo report is CLOSED and passes #283's filter whole. Its comparator is run
@@ -1576,9 +1577,10 @@ outcome_of() { local v; v=$(next outcome) || return 2; case $v in receipt|report
   }
   const captures = block.split('\n').filter((l) => l.includes('capture-pane'));
   assert.ok(captures.length >= 2);
-  // Board #292: screen_of's definition (agent-idle.sh) reads a screen for the checks that print one; no line here calls it.
-  for (const l of captures) assert.ok(/\| pane_class/u.test(l) || /settled_screen\(\)/u.test(l) || /^\s*(screen_of|capture_at)\(\) \{/u.test(l), l);
-  assert.ok(!block.split('\n').some((l) => !/^\s*#/u.test(l) && /\bscreen_of [^(]/u.test(l)), 'no check here prints a screen through screen_of');
+  // Board #292: capture_at's definition (agent-idle.sh) is the one capture the checks' readers go through; no line here
+  // prints a screen through the display reader (B2c: screen_of removed, screen_tail the one display reader).
+  for (const l of captures) assert.ok(/\| pane_class/u.test(l) || /settled_screen\(\)/u.test(l) || /^\s*capture_at\(\) \{/u.test(l), l);
+  assert.ok(!block.split('\n').some((l) => !/^\s*#/u.test(l) && /\bscreen_tail [^(]/u.test(l)), 'no check here prints a screen through screen_tail');
   assert.ok(!/cat "\$tap|cat "\/work\/le-tap/u.test(block), 'the tap is read only by the comparator');
   // Validator on 2ae49997: a backend not measured must fail the run, and a CLI still busy at the deadline is not idle.
   const shell = block.slice(0, block.indexOf("<<'JS'\n")) + block.slice(block.indexOf('\nJS\n'));

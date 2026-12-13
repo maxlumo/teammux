@@ -137,10 +137,11 @@ test('#292: the inventory classes a checked binding, and turns a binding followe
 
 // The inventory on the tree as it stands: #292's FINAL state (since delivery B1): every target is a checked gpane
 // binding, tmux's exact session form, or the caller's argument (B2a: capture_at's id, its caller's checked id; B2b:
-// seven captures and one pid read moved onto capture_at, screen_at and pane_cmd). Literals from the parse's own output.
+// seven captures and one pid read moved onto capture_at, screen_at and pane_cmd; B2c: seven more, the display reads
+// and screen_of's own, onto screen_tail and capture_at). Literals from the parse's own output.
 test('#292: every tmux target under docker/live, by verb and class (final; B2a: the primitive)', () => {
   assert.deepEqual(table(liveRows()), {
-    'capture-pane': { argument: 1, 'variable:gpane-checked': 13 },
+    'capture-pane': { argument: 1, 'variable:gpane-checked': 6 },
     display: { 'variable:gpane-checked': 1 },
     'display-message': { argument: 1, 'variable:gpane-checked': 10 },
     'kill-window': { 'variable:gpane-checked': 5 },
@@ -264,34 +265,106 @@ test('#292: pane_read survives a failed pid read under set -e, and says no pid',
   assert.doesNotMatch(acts(mutant, FOUND, script, failing).out, /went on/u, 'mutant: the && form ends the check with no line');
 });
 
-// Ruling 292-5 (1): a display read whose pane was not identified does not end the check: each site's line AS IT
-// STANDS IN THE FILE, under the check's set -euo pipefail, with the pane not found, goes on to its next line (B2 gives
-// it its word). Mutant: the bare form, which ends the check there with no line.
-test('#292: a display read of a pane not identified is taken at its site, and the check goes on', () => {
-  const live = readFileSync(join(liveDir, 'live-check.sh'), 'utf8').split('\n');
-  const lineOf = (marker: string) => {
-    const hits = live.filter((l) => l.includes(marker));
-    assert.equal(hits.length, 1, marker);
-    return hits[0].trim();
-  };
-  const defs = fnOf(idle, 'screen_of');
-  const stubs = 'ok() { echo "ok: $*"; }; bad() { echo "bad: $*"; rc=1; }; rc=0; w=ps1; timeout() { return 1; }';
-  const SITES: [string, string, string][] = [
-    ['pi-start\'s screen dump', lineOf('echo "live-check: pi-start: --- $w\'s screen:"'), ''],
-    ['pi-paste\'s shot', lineOf('shot() { echo "live-check: pi-paste: --- screen: $1"'), 'shot "x"'],
-    ['page\'s dump', lineOf('echo "live-check: page: --- $w pane:"'), ''],
-    ['write-guard\'s last lines', lineOf('echo "live-check: write-guard: --- $w\'s last lines:"'), ''],
-    ['dsh-tools after no answer', lineOf('FAIL (no answer)"; rc=1; screen_of ld87'), ''],
-  ];
-  for (const [name, line, call] of SITES) {
-    const script = (l: string) => `set -e; ${stubs}\n${l}\n${call}\necho went-on`;
-    assert.match(acts(defs, "echo '%1 0'", script(line)).out, /went-on/u, `${name}: the check goes on`);
-    const bare = line.replace(/ \|\| true(;|$)/u, '$1');
-    assert.notEqual(bare, line, `${name}: the mutant's text`);
-    assert.doesNotMatch(acts(defs, "echo '%1 0'", script(bare)).out, /went-on/u, `mutant of ${name}: the bare form ends the check`);
+// RULING 292-12, 292-13 (B2c): A SCREEN A CHECK DOES NOT PRINT is said in ONE line with the check's own prefix
+// (screen_fact, slot_fact, text_fact, frames_fact): each such call stands as a statement of its own (its line is its
+// output). THE ONE DISPLAY READER inside a message, screen_tail, is held by A LEXICAL RATCHET OVER RAW TEXT (ruling
+// 292-17, sized by 292-18): every occurrence of its name in the raw text of the top-level shell files of docker/live
+// (what liveTexts() reads) is on its one definition line, on a comment-shaped line (the first non-blank character is
+// the comment sign), or inside a match of the pattern '$(screen_tail <count> [--socket "$S"] <name word>)'; each count
+// is asserted from the files (1, 2, 13), and a second count, the plain number of times the name stands as a substring
+// (16), is compared with their total. It turns red when a counted figure or an allowed class changes: a change in the
+// NUMBER of calls, a call written another way, a new comment-shaped line, a longer name holding the reader's; a person
+// then reads the line. WHAT IT DOES NOT SEE, by name: WHERE A SITE STANDS (a call moved in the same spelling to another
+// message, two calls swapped, or one removed while another is added change no figure); whether bash runs a match as a
+// substitution (a dollar or a backslash before its opening, single quotes around it); a comment-shaped line that bash
+// executes (inside a quoted text over several lines, or an unquoted here-document); a call built at run time. What
+// holds the thirteen sites today is both verifiers' line-by-line read of them on 1fcc535b.
+const TAIL_FORM = /\$\(screen_tail [1-9][0-9]{0,3}( --socket "\$S")? ("\$[a-z]+"|[a-z0-9_-]+)\)/gu;
+/** Every occurrence of the WORD screen_tail in the RAW text (the reviewer's precision (a): no parser is asked where it
+ * is called), each one of: its one definition line, a comment-shaped line, inside one match of the pattern, or
+ * else 'not the form' (lexical: what bash makes of the text is not read). */
+const tailForms = (text: string) => {
+  const forms = [...text.matchAll(TAIL_FORM)].map((m) => [m.index!, m.index! + m[0].length] as const);
+  const out: { line: number; kind: 'definition' | 'comment' | 'form' | 'not the form' }[] = [];
+  for (const m of text.matchAll(/(?<![\w-])screen_tail(?![\w-])/gu)) {
+    const start = text.lastIndexOf('\n', m.index!) + 1;
+    const line = text.slice(start, text.indexOf('\n', m.index!) < 0 ? text.length : text.indexOf('\n', m.index!));
+    const kind = /^\s*screen_tail\(\) \{/u.test(line) && m.index! - start === line.indexOf('screen_tail') ? 'definition' : /^\s*#/u.test(line) ? 'comment' : forms.some(([x, y]) => x < m.index! && m.index! < y) ? 'form' : 'not the form';
+    out.push({ line: text.slice(0, m.index!).split('\n').length, kind });
   }
+  return out;
+};
+const FACT_WORDS = ['screen_fact', 'slot_fact', 'text_fact', 'frames_fact'];
+const factCalls = (text: string) => { const s = code(text); return commands(s).filter((c) => FACT_WORDS.includes(c.word) && !/^\w+\(\) \{/u.test(s.slice(c.at)) && !/(^|\n)\s*(screen_fact|slot_fact)\(\) \{[^\n]*$/u.test(s.slice(s.lastIndexOf('\n', c.at) + 1, c.at))).map((c) => { const after = s.slice(cmdEnd(s, c.at)); return { line: s.slice(0, c.at).split('\n').length, word: c.word, own: c.subst === null && !(after.startsWith('|') && !after.startsWith('||')) }; }); };
+// The display calls the filter row runs: every fact call and every screen_tail occurrence, by its line.
+const displayCalls = (text: string) => [...factCalls(text).map((d) => ({ line: d.line, word: d.word })), ...tailForms(text).filter((d) => d.kind === 'form').map((d) => ({ line: d.line, word: 'screen_tail' }))].sort((x, y) => x.line - y.line);
+test('#292 B2c: every occurrence of screen_tail\'s name is its definition, a comment-shaped line or a match of its pattern (a ratchet over raw text); every fact call is its own statement', () => {
+  const kinds: Record<string, number> = {};
+  for (const { file, text } of liveTexts()) {
+    for (const d of tailForms(text)) { assert.notEqual(d.kind, 'not the form', `${file}:${d.line}: screen_tail is not the form`); kinds[d.kind] = (kinds[d.kind] ?? 0) + 1; }
+    for (const d of factCalls(text)) assert.ok(d.own, `${file}:${d.line}: ${d.word} must stand as its own statement`);
+  }
+  assert.equal(kinds.form, SCREEN_TAIL_SITES, 'the pattern\'s matches, from the files');
+  assert.equal(kinds.definition, 1, 'its one definition');
+  assert.equal(kinds.comment, 2, 'the comment-shaped lines (ruling 292-17: counted, not parsed; a new one is read by a person)');
+  // The second count (ruling 292-17's precision): the plain number of times the name stands as a substring, no word
+  // rule, against the three figures' total: a longer name that holds the reader's turns this red.
+  const substrings = liveTexts().reduce((n, { text }) => n + text.split('screen_tail').length - 1, 0);
+  assert.deepEqual([substrings, kinds.form + kinds.definition + kinds.comment], [16, 16], 'the name counted a second way');
+  // The reviewer's precision (b): where the form stands is held by the wrapper inventory: every call of the reader is
+  // in its class 'printed' (an assignment, a case or a test of the form would not be).
+  const all = liveTexts(); const set = wrappers(all);
+  const classes = all.flatMap(({ file, text }) => consumers(file, text, set)).filter((r) => r.name === 'screen_tail').map((r) => r.cls);
+  assert.deepEqual([classes.length, [...new Set(classes)]], [SCREEN_TAIL_SITES, ['printed']], 'every call of screen_tail is printed');
+  const form = (body: string) => tailForms(body).map((d) => d.kind);
+  for (const ok of ['ok "seen: $(screen_tail 3 lomp)"', 'say "x: $(screen_tail 12 --socket "$S" "$n")"']) assert.deepEqual(form(ok), ['form'], ok);
+  for (const plant of ['ok "x: $(echo prior; screen_tail 3 lomp)"', 'ok "x: $(false && screen_tail 3 lomp)"', 'ok "x: $(! screen_tail 3 lomp)"', 'ok "x: $(screen_tail 3 lomp | sed s/x/y/)"', 'ok "x: $(screen_tail 3 lomp | sed-helper)"', 'ok "x: $(screen_tail 3 lomp || true)"', 'ok "x: $(screen_tail 3 lomp; echo y)"', 'ok "x: $(screen_tail 3 lomp -S -60)"', 'ok "x: $(screen_tail 0 lomp)"', 'ok "x: $(screen_tail 3 --socket "$T" lomp)"', 'screen_tail 3 lomp', 'command screen_tail 3 lomp', 'eval "screen_tail 3 lomp"', 'x=1 screen_tail 3 lomp', 'echo hi # screen_tail 3 lomp']) assert.deepEqual(form(plant), ['not the form'], `plant: ${plant}`);
+  assert.deepEqual(form('  # screen_tail 3 lomp'), ['comment']);
+  const own = (body: string) => factCalls(body).map((d) => d.own);
+  assert.deepEqual(own('screen_fact "the agent\'s screen" lomp'), [true]);
+  assert.deepEqual(own('ok "$(screen_fact "x" lomp)"'), [false], 'plant: a fact call in a message');
+  assert.deepEqual(own('screen_fact "x" lomp | grep -q read'), [false], 'plant: a fact call decided on');
 });
-
+// Each site's line AS IT STANDS IN THE FILE, under the check's set -euo pipefail, with the pane not found and with a
+// read screen, over the stand-in; the names are of the kind a run gives (ps3, rpi: never a word of the scripts, so a
+// cut would show), and every printed line goes through the runner's REAL filter for that check: the screen_fact
+// line passes UNCHANGED and no screen line is printed; a screen_tail message carries its word and the check goes on.
+const checkOf = (file: string, text: string, line: number) => {
+  if (file === 'restore-evidence.sh') return 'restore-evidence';
+  const ls = text.split('\n'); for (let i = line - 1; i >= 0; i--) { const m = /^if \[ "\$check" = ([\w-]+) \]; then/u.exec(ls[i]); if (m) return m[1]; } return '';
+};
+test('#292 B2c: a screen a check does not print is one prefixed line the runner keeps; a display in a message says its word', async () => {
+  const { lineFilter, prefixOf, scriptsOf, sharedState, vocabulary } = await import('./live-docker.mjs');
+  const defs = [...['screen_said', 'capture_at', 'screen_at', 'screen_tail', 'text_fact', 'slot_fact', 'screen_fact'].map((n) => fnOf(idle, n)), fnOf(live(), 'frames_fact')].join('\n');
+  const stubs = 'ok() { echo "live-check: $check: $*"; }; bad() { echo "live-check: $check: FAIL ($*)"; rc=1; }; say() { echo "live-check: $check: $*"; }; wait_said() { echo w; }; answered() { return 1; }; state_said() { echo "its state could not be read"; }; wait_idle() { return 1; }; rc=0; rc0=1; i=1; seen=1; w=ps3; n=rpi; m=/model; f=""; id=i; cell=c; label=l; B=pi; L=l1; p=%1; pane=%1; shown=$(printf "kiro ready\\n\\nline two\\n"); mkdir -p /tmp; printf "screen\\nscreen\\nscreen\\n" > /tmp/screens-ps3; printf "unread\\nunread\\n" > /tmp/unread-ps3; printf "(x)\\n(x)\\n" > /tmp/unread-ps3; timeout() { return 1; }';
+  let facts = 0, tails = 0;
+  for (const { file, text } of liveTexts()) {
+    const lines = text.split('\n');
+    for (const d of displayCalls(text)) {
+      const raw = lines[d.line - 1];
+      const check = checkOf(file, text, d.line);
+      assert.ok(check, `${file}:${d.line}: its check`);
+      const fname = /^\s*(\w+)\(\) \{/u.exec(raw)?.[1];
+      const script = `set -euo pipefail; check=${check}; ${stubs}\n${raw.trim().replace(/; exit 1; \}/gu, '; true; }')}\n${fname ? `${fname} "before the paste"` : ''}\necho "live-check: ${check}: went on"`;
+      const vocab = vocabulary(scriptsOf(check).map((x: string) => readFileSync(join(repoRoot, x), 'utf8')));
+      for (const [panes, capture, word] of [["echo '%1 0'", FAILED, 'its pane was not found'], [FOUND, "printf 'kiro ready\\n\\nline two\\n'", 'read']] as const) {
+        const r = acts(defs, panes, script, `capture-pane) ${capture} ;;`);
+        const kept: string[] = []; const filt = lineFilter({ prefix: prefixOf(check), vocab, emit: (t: string) => kept.push(t.trimEnd()), state: sharedState() });
+        filt.push(r.out); filt.end();
+        assert.ok(kept.includes(`live-check: ${check}: went on`), `${file}:${d.line}: the check goes on (${word})`);
+        if (d.word !== 'screen_tail') {
+          const fact = r.out.split('\n').find((l) => /: (not read: |read, |screens recorded )/u.test(l)) ?? '';
+          const want = d.word === 'frames_fact' ? /: screens recorded 3, polls not read 2, not shown$/u : d.word === 'text_fact' || word === 'read' ? /: read, 2 non-blank lines, not shown$/u : /: not read: its pane was not found$|: not read: its screen could not be read$/u;
+          assert.match(fact, want, `${file}:${d.line}: the fact`);
+          assert.ok(kept.includes(fact), `${file}:${d.line}: the fact passes the runner's filter unchanged: ${fact}`);
+          assert.doesNotMatch(r.out, /kiro ready|line two/u, `${file}:${d.line}: no screen line is printed`);
+        } else if (word !== 'read') assert.match(r.out, /\(its pane was not found\)/u, `${file}:${d.line}: the word in its message`);
+      }
+      if (d.word !== 'screen_tail') facts++; else tails++;
+    }
+  }
+  assert.deepEqual([facts, tails], [SCREEN_FACT_SITES, SCREEN_TAIL_SITES], 'the display sites: one more or one less turns this red');
+});
 // Ruling 292-5 (2): the three new pid reads take the value first, read its status, and DROP it on failure, whatever
 // the read printed (validator-2's measured precision on pane_read): pane_note's own lookup and restore-pi's two.
 test('#292: a pid read that failed is dropped, whatever it printed', () => {
@@ -347,7 +420,8 @@ test('#292: one verdict and the text it quotes come from one capture of one pane
 });
 
 // RULING 292-6 (1): HOW EACH READ'S STATUS IS TAKEN, for every capture-pane, display-message and reader call
-// (screen_at, capture_at, screen_of) under docker/live, by its line's text: LEXICAL (a call's role in a longer
+// (screen_at, capture_at; screen_of, removed in B2c, is counted if it comes back) under docker/live, by its line's
+// text: LEXICAL (a call's role in a longer
 // control flow is not read). Classes: 'primitive' (capture_at's own capture); 'condition' (inside if, until, while or
 // an && / || chain); 'returned' (the last command of a one-line function, its status its caller's); 'assigned-read'
 // (v=$(read) then || or &&, or inside an if); 'assigned-unread' (v=$(read) with nothing after); 'or-true' (its
@@ -422,21 +496,21 @@ test('#292: the status inventory classes each form, and its plants', () => {
   assert.deepEqual(c('  s=$(tmux capture-pane -p -t "$p")'), ['capture-pane assigned-unread']);
   assert.deepEqual(c('  echo "pid $(tmux display-message -p -t "$p" x)"'), ['display-message in-substitution']);
 });
-// The literals on this tree (delivery B2b): the readers stand only in conditions or as a function's last command;
-// display-message's unread classes are 0; the rest (the display reads, screen_of) are B2c's to bring to 0.
-test('#292: how every read under docker/live takes its status (delivery B2b)', () => {
-  assert.deepEqual(statusTable(), STATUS_B2B);
+// The literals on this tree (delivery B2c): EVERY UNREAD CLASS IS 0 (ruling 292-9); the readers stand only in
+// conditions or as a function's last command; screen_of is gone.
+test('#292: how every read under docker/live takes its status (delivery B2c: every unread class at 0)', () => {
+  assert.deepEqual(statusTable(), STATUS_B2C);
   for (const f of readdirSync(liveDir).filter((x) => x.endsWith('.sh')).sort()) for (const r of statusRows(f, readFileSync(join(liveDir, f), 'utf8'))) {
+    assert.ok(!['pipeline', 'in-substitution', 'or-true', 'assigned-unread', 'bare'].includes(r.cls), `${r.file}:${r.line} ${r.what}: ${r.cls}`);
     if (r.what === 'screen_at' || r.what === 'capture_at') assert.ok(['condition', 'returned'].includes(r.cls), `${r.file}:${r.line} ${r.what}: ${r.cls}`);
   }
 });
-const STATUS_B2B = {
-  'capture-pane': { returned: 1, primitive: 1, 'assigned-read': 5, condition: 1, pipeline: 5, 'or-true': 1 },
-  capture_at: { returned: 1, condition: 4 },
+const STATUS_B2C = {
+  'capture-pane': { primitive: 1, 'assigned-read': 5, condition: 1 },
+  capture_at: { returned: 1, condition: 5 },
+  screen_at: { condition: 21 },
   'display-message': { 'assigned-read': 13 },
   display: { condition: 1 },
-  screen_at: { condition: 18 },
-  screen_of: { pipeline: 8, 'in-substitution': 2 },
 };
 
 // RULING 292-9 (f), precisions note 165, cut by 292-10 and sized by 292-11: THE WRAPPER INVENTORY, A LEXICAL RATCHET
@@ -723,8 +797,9 @@ function headAt(s: string, from: number, open: number) {
     if (ch === ')') { if (frames.length > 1) frames.pop(); continue; }
     if (/[;|&]/u.test(ch)) f.start = k + 1;
   }
-  const words = s.slice(frames[frames.length - 1].start, open).trim().split(/\s+/u);
-  return words.find((w) => !KEYWORDS.has(w) && !/^\w+=/u.test(w)) ?? '';
+  let words = s.slice(frames[frames.length - 1].start, open).trim().split(/\s+/u);
+  if (words[0] === 'case' && words.includes('in')) words = words.slice(words.indexOf('in') + 1); // a case's first arm
+  return words.find((w) => !KEYWORDS.has(w) && !/^\w+=/u.test(w) && !/\)$/u.test(w)) ?? ''; // a case arm's pattern is not its command
 }
 function matchParen(s: string, i: number) {
   let depth = 0, q = '';
@@ -799,6 +874,10 @@ test('#292 B2b: the wrapper inventory classes each consumer, with its plants', (
   assert.deepEqual(c('w a | node -e 1'), ['w other'], 'a stage not on the display list');
   assert.deepEqual(c('[ "$(w a)" = "$other" ] && ok y'), ['w compared:other'], 'equality with a variable: the hand column');
   assert.deepEqual(c('echo "n: $(w a | grep -c x)"'), ['w printed'], 'a printed count through a display stage');
+  // The case-arm line in headAt (B2c, accepted by ruling 292-12 with these two plants): an arm's pattern is not its
+  // command.
+  assert.deepEqual(c('case "$f" in "") bad "none: $(w a)" ;; esac'), ['w printed'], 'an arm whose command prints');
+  assert.deepEqual(c('case "$f" in x) [ -n "$(w a)" ] && ok y ;; esac'), ['w other'], 'an arm whose command decides');
   assert.deepEqual(c('if w a | grep -q 1; then ok y; fi'), ['w other'], 'a quiet match on its text');
   assert.deepEqual(c('w a | grep -v "^$" | tail -3 | sed "s/^/  /"'), ['w printed'], 'a display through filters');
   assert.deepEqual(c('until_ok 30 "its pid" w a || true'), ['w status-tested'], 'a name passed to a receiver');
@@ -816,14 +895,20 @@ test('#292 B2b: the wrapper inventory classes each consumer, with its plants', (
   assert.deepEqual(back('restore-evidence.sh', re, 'until [ "$(shell_state st-fg)" = "another program holds the foreground" ]', 'until [ "$(shell_state st-fg)" != "the shell" ]'), ['shell_state'], 'mutant: the self-test\'s wait on not the shell');
 });
 // The number of wrappers the parse derived on this tree (its own output).
-const WRAPPERS = 47;
+const WRAPPERS = 46;
+// The calls of screen_tail under docker/live (each inside a printed message), from the parse (B2c round 1).
+const SCREEN_TAIL_SITES = 13;
+// The calls that print a screen's fact in its place (screen_fact, slot_fact, text_fact, frames_fact; ruling 292-13
+// with its precision: ten sites), from the parse.
+const SCREEN_FACT_SITES = 10;
 // The literals on this tree (delivery B2b), from the parse's own output; no deciding class.
-const WRAPPER_CALLS = { 'status-tested': 89, printed: 105, 'compared-whole': 2, 'assigned:got': 3, 'assigned:st': 1, 'assigned:j': 1, 'assigned:verdict_of': 1 };
+const WRAPPER_CALLS = { 'status-tested': 88, printed: 106, 'compared-whole': 2, 'assigned:got': 3, 'assigned:st': 1, 'assigned:j': 1, 'assigned:verdict_of': 1 };
 // Every output of a wrapper ASSIGNED outside a status test: '<file>:<line> <wrapper> <variable>' from the parse, and
 // beside it ONE word for how the variable is then consumed, WRITTEN BY A PERSON who read the site on this sha (the
 // parse does not follow a variable, ruling 292-10 (3c)). This list turns red when such a site is added, moved or
 // removed, so that a person reads it again.
-// Read by builder-2 on the round-1 sha of B2b. 'equality': the variable decides only by '=' with one whole sentence
+// Read by builder-2 on the round-1 sha of B2b; read again on B2c's round 1 (four sites one line up, screen() gone:
+// each line and its later uses unchanged). 'equality': the variable decides only by '=' with one whole sentence
 // (a literal, or the CTL table's literal row), and is otherwise printed.
 const ASSIGNED: [string, string][] = [
   // Ruling 292-11 (note 187): the compared-whole sites too, since the row cannot see which side of an equality passes.
@@ -832,10 +917,10 @@ const ASSIGNED: [string, string][] = [
   ['restore-evidence.sh:239 shell_state compared-whole', 'awaited'],
   ['restore-evidence.sh:241 shell_state assigned:got', 'equality'], // [ "$got" = "$want" ], $want a CTL row
   ['restore-evidence.sh:249 shell_state assigned:got', 'equality'],
-  ['restore-evidence.sh:330 shell_state assigned:st', 'equality'], // [ "$st" = "the shell" ], else printed in its FAIL
-  ['restore-evidence.sh:335 judge assigned:j', 'equality'], // omp_resumed's [ "$1" = "from the process: ..." ], printed
-  ['restore-evidence.sh:349 shell_state assigned:got', 'equality'],
-  ['restore-evidence.sh:397 judge assigned:verdict_of', 'equality'], // both tests '=' its sentence (397, 400), printed
+  ['restore-evidence.sh:329 shell_state assigned:st', 'equality'], // [ "$st" = "the shell" ], else printed in its FAIL
+  ['restore-evidence.sh:334 judge assigned:j', 'equality'], // omp_resumed's [ "$1" = "from the process: ..." ], printed
+  ['restore-evidence.sh:348 shell_state assigned:got', 'equality'],
+  ['restore-evidence.sh:396 judge assigned:verdict_of', 'equality'], // both tests '=' its sentence (396, 399), printed
 ];
 
 // RULING 292-9 B2b: THE READS THAT DECIDE, each site's lines AS THEY STAND IN THE FILE over a stand-in tmux. Its
@@ -878,7 +963,7 @@ test('#292 B2b: asks: the retry is judged from two reads that succeeded, the sec
   assert.equal(run(b, FAILED).out, "live-check: asks: FAIL (the retry's effect not measured: the read after it: its screen could not be read)\nrc=1", 'never \'typed nothing\' from a read that failed');
   // Mutant: main's form, three captures, passes on a failed read of both.
   const old = "  typed=$(screen_of lask -S -200 | grep -c 'B · beta — live-106' || true)\n  typed2=$(screen_of lask -S -200 | grep -c 'B · beta — live-106' || true)\n  [ \"$typed\" = \"$typed2\" ] && ! screen_of lask -S -200 | grep -q 'A · alpha — live-106' && echo \"live-check: asks: the retry typed nothing (answer lines in the pane: $typed2)\" || { echo \"live-check: asks: FAIL (the retry typed something)\"; rc=1; }";
-  assert.match(site(old, { capture: FAILED, defs: fnOf(idle, 'screen_of') }).out, /typed nothing/u, 'mutant: main\'s form says typed nothing of screens it did not read');
+  assert.match(site(old, { capture: FAILED, defs: 'screen_of() { local p; p=$(gpane "$1") || return 1; shift; tmux capture-pane -p "$@" -t "$p"; }' }).out, /typed nothing/u, 'mutant: main\'s form says typed nothing of screens it did not read');
 });
 
 test('#292 B2b: the pi check\'s footer is quoted and judged from one read; an unread screen is said', () => {
@@ -924,7 +1009,7 @@ test('#292 B2b: codex-provider: the command printed is the command judged, and a
 
 test('#292 B2b: codex-picker: each screen shown and the verdict after it are ONE capture; a screen not read is never \'answered\'', () => {
   const text = live();
-  const shot = span(text, '  shot() { echo "live-check: codex-picker: --- screen: $1"');
+  const shot = span(text, '  shot() { capture_at "$pane" || SCREEN=""; slot_fact');
   const pairs: [string, string, string, string][] = [
     ['/new during a conversation', '  [ "$SCREEN_AT" = read ] || { echo "live-check: codex-picker: FAIL (the /new picker', '  grep -q \'enter select\' <<<"$SCREEN" || {', "echo 'enter select'"],
     ['a delivery sent while the /new picker is open', '  if [ "$SCREEN_AT" != read ]; then echo "live-check: codex-picker: FAIL (the picker\'s state', '  elif grep -q \'enter select\' <<<"$SCREEN"', "echo 'enter select'"],
@@ -933,7 +1018,7 @@ test('#292 B2b: codex-picker: each screen shown and the verdict after it are ONE
   ];
   for (const [label, first, last, open] of pairs) {
     const verdict = span(text, first, last).replace(/exit 1; \}/gu, 'return 1; }');
-    const run = (capture: string) => site(`pane=%1; shot "${label}"\nv() {\n${verdict}\n}; v || echo ended`, { defs: shot, capture });
+    const run = (capture: string) => site(`check=codex-picker; pane=%1; shot "${label}"\nv() {\n${verdict}\n}; v || echo ended`, { defs: `${['text_fact', 'slot_fact'].map((n) => fnOf(idle, n)).join('\n')}\n${shot}`, capture });
     const seen = run(open);
     assert.equal(seen.captures, 1, `${label}: ONE capture for the screen shown and its verdict`);
     assert.doesNotMatch(seen.out, /FAIL/u, `${label}: open`);
@@ -1017,4 +1102,39 @@ test('#292 B2b: own_tmux prints its server\'s pid only from a read that succeede
   const run = (display: string) => site(`f() {\n${text}\n}; check=x; f`, { display }).out.replace(/\/\S+\/sock/u, 'SOCK');
   assert.equal(run('echo 77'), "live-check: x: the checks' own tmux server: SOCK (77)\nrc=0");
   assert.equal(run('echo 77; exit 73'), "live-check: x: the checks' own tmux server: SOCK (its pid could not be read)\nrc=0");
+});
+
+// Ruling 292-9 B2c: restore-evidence's relaunch frames come from capture_at's slot on the bound id and the check's
+// socket: a capture that printed part and ended 73 is a frame of its word, never the partial bytes.
+test('#292 B2c: restore-evidence\'s relaunch frames are the slot or the read\'s word', () => {
+  const loop = span(evidence(), '    local last="" f t0=$SECONDS k=0', '    done');
+  const run = (capture: string) => site(`f() {\nB=codex; label=l; p=%1\n${loop}\n}; f`, { capture: nth(capture, "echo 'second'") }).out;
+  assert.equal(run("printf 'part'; exit 73"), 'say: codex l: frame 1 at +0 s:\nlive-check: restore-evidence:   | (its screen could not be read)\nrc=0');
+  assert.equal(run("echo 'codex ready'"), 'say: codex l: frame 1 at +0 s:\nlive-check: restore-evidence:   | codex ready\nrc=0');
+});
+
+// validator-2's round-1 finding (B2c), ruling 292-14 (1), (3), (4): codex-start's recorder keeps two COUNTERS raised
+// at the recording edge (screens recorded: polls read that gave a new screen; polls not read), never a match over text
+// a pane can write, and writes no screen anywhere. The recorder and its fact, as they stand in the file, over five
+// polls: a screen holding a line shaped like the old header, the same screen, two unread polls, a new screen.
+test('#292 B2c: codex-start counts the screens it recorded and every poll not read, at the recording edge', () => {
+  const text = live();
+  const at = text.indexOf('if [ "$check" = codex-start ]; then');
+  const block = text.slice(at, text.indexOf('\nfi\n', at));
+  const defs = `${span(block, '  record() {', '      sleep 0.05; done; }')}\n${fnOf(block, 'frames_fact')}`;
+  const a = "printf '=== +5 ms\\nCodex ready\\n'";
+  const run = (d: string) => site('rm -f /tmp/stop-ps9 /tmp/screens-ps9 /tmp/unread-ps9 /tmp/frames-ps9; record ps9 0; frames_fact ps9; [ -e /tmp/frames-ps9 ] && echo "a frames file" || true', { defs: d, capture: nth(a, a, FAILED, FAILED, `touch /tmp/stop-ps9; printf 'Context 5%% left\\n'`) }).out;
+  assert.equal(run(defs), 'live-check: codex-start: the frames from the spawn: screens recorded 2, polls not read 2, not shown\nrc=0', 'two distinct screens, two polls not read; no frames file');
+  assert.equal(site('rm -f /tmp/screens-ps8 /tmp/unread-ps8; frames_fact ps8', { defs }).out, 'live-check: codex-start: the frames from the spawn: their record could not be read\nrc=0', 'no counters: never a figure');
+  // Ruling 292-15 (1): THE FIRST READ IS A READ, whatever it holds; afterwards a read counts when it differs.
+  const polls = (d: string, ...answers: string[]) => site('rm -f /tmp/stop-ps7 /tmp/screens-ps7 /tmp/unread-ps7; record ps7 0; frames_fact ps7', { defs: d, capture: nth(...answers.slice(0, -1), `touch /tmp/stop-ps7; ${answers[answers.length - 1]}`) }).out.split('\n')[0].replace(/^.*: screens recorded /u, '');
+  const empty = "printf ''", blank = "printf '\\n\\n'", x = "printf 'Codex ready\\n'";
+  assert.equal(polls(defs, empty, empty, FAILED, FAILED), '1, polls not read 2, not shown', 'a first EMPTY screen is a recorded screen; two empty reads then two failures are not failures only');
+  assert.equal(polls(defs, blank, blank), '1, polls not read 0, not shown', 'a first blank screen');
+  assert.equal(polls(defs, x, x, x), '1, polls not read 0, not shown', 'equal reads: one screen');
+  assert.equal(polls(defs, x, FAILED, x), '1, polls not read 1, not shown', 'a failure between two equal reads: still one screen');
+  assert.equal(polls(defs, FAILED, FAILED), '0, polls not read 2, not shown', 'failures only');
+  const old = defs.replace('if [ "$seen" = 0 ] || [ "$f" != "$last" ]; then', 'if [ "$f" != "$last" ]; then');
+  assert.notEqual(old, defs, 'the mutant\'s text');
+  assert.equal(polls(old, empty, empty, FAILED, FAILED), '0, polls not read 2, not shown', 'mutant: round 2\'s compare with an empty start misses the first empty screen');
 });

@@ -40,10 +40,6 @@
   # argument given EMPTY, nothing asked (never the default server). pane_said <code> words it.
   gpane() { local LC_ALL=C l r id="" n=0; [[ $1 =~ ^[A-Za-z0-9_-]+$ ]] || return 4; [ $# -lt 2 ] || [ -n "$2" ] || return 5; l=$(tmux ${2:+-S "$2"} list-panes -a -F "#{pane_id} #{&&:#{==:#{session_name},live},#{==:#{window_name},$1}}" 2>/dev/null; r=$?; printf .; exit $r) || return 2; l=${l%.}; [[ $l == *$'\n' ]] || return 2; l=${l%$'\n'}; while IFS= read -r r; do [[ $r =~ ^(%[0-9]+)\ ([01])$ ]] || return 2; [ "${BASH_REMATCH[2]}" = 1 ] && { id=${BASH_REMATCH[1]}; n=$((n + 1)); }; done <<<"$l"; [ $n = 1 ] && { printf '%s' "$id"; return 0; }; [ $n = 0 ] && return 1; return 3; }
   pane_said() { case $1 in 1) echo "its pane was not found" ;; 2) echo "the pane list could not be read" ;; 3) echo "its name did not identify exactly one pane" ;; 4) echo "its name was refused before any lookup" ;; 5) echo "its socket was given empty, nothing was asked" ;; *) echo "its pane was not looked up" ;; esac; }
-  # screen_of <name> [capture flags]: the screen of that window's ONE pane (gpane, default server), as tmux captures
-  # it; non-zero when the pane was not identified (nothing captured) or the capture ended non-zero. Every
-  # read of a named window's screen under docker/live goes through it or through a checked gpane binding (board #292).
-  screen_of() { local p; p=$(gpane "$1") || return 1; shift; tmux capture-pane -p "$@" -t "$p"; }
   # THE ONE CAPTURE (ruling 292-6): capture_at [--socket <path>] <id> [capture flags] captures pane <id>, already
   # checked by its caller, into the fixed slot SCREEN and says the read in SCREEN_AT. It runs in the caller's shell
   # (never inside a substitution or a pipeline: its slot would be set in a child and lost). Its FIRST statement clears
@@ -53,10 +49,33 @@
   # resolve by its own prefix and pattern rules) asks nothing. Answers 0 (SCREEN_AT 'read'), 5 (the empty socket),
   # 6 (the capture ended non-zero) or 7 (no pane id).
   capture_at() { SCREEN=""; SCREEN_AT=$(screen_said 6); local sock="" s; if [ "${1-}" = --socket ]; then [ -n "${2-}" ] || { SCREEN_AT=$(screen_said 5); return 5; }; sock=$2; shift 2; fi; [[ ${1-} =~ ^%[0-9]+$ ]] || { SCREEN_AT=$(screen_said 7); return 7; }; local id=$1; shift; s=$(tmux ${sock:+-S "$sock"} capture-pane -p "$@" -t "$id" 2>/dev/null) || return 6; SCREEN=$s; SCREEN_AT=read; }
-  # THE ONE NAMED READER: screen_at <name> [capture flags]: the window's one pane by gpane (the default server), looked
-  # up ONCE, then capture_at of that id. A pane not identified captures nothing: SCREEN empty, SCREEN_AT gpane's word,
-  # its code returned (1 to 5). Same shell rules as capture_at.
-  screen_at() { SCREEN=""; SCREEN_AT=$(screen_said 6); local p r; p=$(gpane "$1") || { r=$?; SCREEN_AT=$(screen_said "$r"); return "$r"; }; shift; capture_at "$p" "$@"; }
+  # THE ONE NAMED READER: screen_at [--socket <path>] <name> [capture flags]: the window's one pane by gpane (on that
+  # socket; none: the default server), looked up ONCE, then capture_at of that id on the same socket. '--socket' is
+  # capture_at's own word and must carry a path: an empty or missing one is refused (5) and nothing is asked. A pane
+  # not identified captures nothing: SCREEN empty, SCREEN_AT gpane's word, its code returned (1 to 5). Same shell
+  # rules as capture_at.
+  screen_at() { SCREEN=""; SCREEN_AT=$(screen_said 6); local sock="" p r; if [ "${1-}" = --socket ]; then [ -n "${2-}" ] || { SCREEN_AT=$(screen_said 5); return 5; }; sock=$2; shift 2; fi; p=$(gpane "${1-}" ${sock:+"$sock"}) || { r=$?; SCREEN_AT=$(screen_said "$r"); return "$r"; }; shift; capture_at ${sock:+--socket "$sock"} "$p" "$@"; }
+  # THE ONE DISPLAY READER inside a printed message (ruling 292-9, B2c; 292-12 (2); 292-13; 292-14): screen_tail <n>
+  # [--socket <path>] <name> [capture flags] prints the last <n> non-blank lines of ONE screen_at read, JOINED for one
+  # message (each line followed by '|', no line end); else ONE word of why, '(...)|': '(its screen read, blank)' when
+  # the read selected no non-blank line, '(<the read's word>)' when it was not read, '(its line count was refused,
+  # nothing was asked)' for a count that is not one to four digits and not zero (refused before any read), '(its
+  # screen was read and could not be shown)' when the selection or the trim failed. The selection and the trim are two
+  # steps, each status read apart: 'blank' comes only from a selection that chose nothing. It decides nothing and
+  # always answers 0. Its calls are written '$(screen_tail <count> [--socket "$S"] <name word>)' inside a printed
+  # message; a row in scripts/live-targets.test.ts COUNTS them in the raw text (ruling 292-17): it proves no form.
+  screen_tail() { local n=${1-} t r=0; shift $(($# > 0)); [[ $n =~ ^[1-9][0-9]{0,3}$ ]] || { printf '%s|' "(its line count was refused, nothing was asked)"; return 0; }; screen_at "$@" || { printf '%s|' "($SCREEN_AT)"; return 0; }; t=$(grep -v '^[[:space:]]*$' <<<"$SCREEN") || r=$?; [ "$r" = 1 ] && { printf '%s|' "(its screen read, blank)"; return 0; }; [ "$r" = 0 ] || { printf '%s|' "(its screen was read and could not be shown)"; return 0; }; t=$(tail -n "$n" <<<"$t" 2>/dev/null) || { printf '%s|' "(its screen was read and could not be shown)"; return 0; }; while IFS= read -r r; do printf '%s|' "$r"; done <<<"$t"; return 0; }
+  # THE FACT OF A SCREEN A CHECK DOES NOT PRINT (ruling 292-13 with its precision: a pane's screen dumped without the
+  # prefix is withheld from every run): ONE line with the check's own prefix, '<what>: read, <N> non-blank lines, not
+  # shown' (N its own token), '<what>: not read: <the word>', or '<what>: read, its lines could not be counted'.
+  # <what> is the caller's own words: the line names no window (a name composed at run time is cut by the runner's
+  # filter; the pane note's rule, 281-5). Each answers 0 and decides nothing.
+  # text_fact <what> <text>: of a screen already read into <text>. slot_fact <what>: of the slot's last read (SCREEN and
+  # SCREEN_AT, as capture_at or screen_at left them). screen_fact <what> [--socket <path>] <name> [capture flags]: ONE
+  # screen_at read, then its slot's fact.
+  text_fact() { local c r=0; c=$(grep -c -v '^[[:space:]]*$' <<<"${2-}") || r=$?; if [ "$r" -gt 1 ] || ! [[ $c =~ ^[0-9]+$ ]]; then echo "live-check: $check: $1: read, its lines could not be counted"; else echo "live-check: $check: $1: read, $c non-blank lines, not shown"; fi; return 0; }
+  slot_fact() { if [ "${SCREEN_AT:-}" = read ]; then text_fact "$1" "$SCREEN"; else echo "live-check: $check: $1: not read: ${SCREEN_AT:-its screen was not read}"; fi; return 0; }
+  screen_fact() { local what=${1-}; shift $(($# > 0)); screen_at "$@" || SCREEN=""; slot_fact "$what"; }
   # screen_said <code>: the ONE sayer of a screen read's outcome: 6 'its screen could not be read', 7 'it was given no
   # pane id, nothing was asked', 1 to 5 gpane's word.
   screen_said() { case $1 in 6) echo "its screen could not be read" ;; 7) echo "it was given no pane id, nothing was asked" ;; *) pane_said "$1" ;; esac; }

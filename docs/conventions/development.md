@@ -1299,19 +1299,56 @@ pnpm run test:live:docker codex-picker     # board #66: a delivery waits while c
   target is a checked binding, the exact session form or the caller's
   argument, and the pane list is read only by gpane (and by omp-tools' dump of
   the whole list for a person, which names no pane). A named window's screen
-  is read through `screen_of <name> [capture flags]` (agent-idle.sh: gpane,
-  then the capture of that id; non-zero when the pane was not identified or
-  the capture failed) or a checked binding (restore-pi's on `$S`); a pane's
-  pid or command through a binding and `display-message` of the id, a pid
-  read that failed dropped whatever it printed. A display read whose pane was
-  not identified prints nothing at its site and the check goes on (main
-  printed another pane's screen there); reads that feed one printed fact or
+  is read through `screen_at` or `capture_at` (below); a pane's pid or
+  command through a binding and `display-message` of the id, a pid read that
+  failed dropped whatever it printed. A SCREEN IS NOT DUMPED (#292 B2c,
+  rulings 292-12, 292-13): since #283 the runner's filter is the only reader
+  of a live run and withholds every unprefixed line, so where a check once
+  dumped a pane's screen it prints ONE line with its own prefix that names no
+  window: `<what>: read, <N> non-blank lines, not shown`, or `<what>: not
+  read: <the word>` (`screen_fact <what> [--socket <path>] <name> [flags]`,
+  `slot_fact` of the slot's last read, `text_fact` of a screen already read;
+  codex-start's recorder writes no screen and keeps two counters, one
+  constant line an event in a file of its own: `screens recorded <S>, polls
+  not read <U>`). Inside a printed message, the ONE display reader is
+  `screen_tail <n> [--socket <path>] <name> [flags]`: the last <n> non-blank
+  lines of one read joined for the message (each followed by `|`),
+  `(its screen read, blank)` only when the selection chose nothing,
+  `(<the read's word>)` when it was not read, `(its line count was refused,
+  nothing was asked)` for a count that is not one to four digits and not
+  zero, `(its screen was read and could not be shown)` when the selection or
+  the trim failed. It decides nothing and always answers 0. Its calls are held
+  by a LEXICAL RATCHET OVER RAW TEXT (ruling 292-17): every occurrence of its
+  name in the top-level shell files of docker/live is on its definition line,
+  on a comment-shaped line, or inside a match of `$(screen_tail <count>
+  [--socket "$S"] <name word>)`, each count asserted (1, 2, 13) and the name
+  counted a second time as a plain substring (16): it turns red when a counted
+  figure or an allowed class changes (a change in the NUMBER of calls, a call
+  written another way, a new comment-shaped line, a longer name holding the
+  reader's), and a person reads the line. It does NOT TRACK WHERE A SITE
+  STANDS: a call moved in the same spelling to another message, two calls
+  swapped, or one removed while another is added change no figure. It does not
+  see whether bash runs a match as a substitution (a dollar or a backslash
+  before its opening, single quotes around it), a comment-shaped line that
+  bash executes (in a quoted text over several lines or an unquoted
+  here-document), or a call built at run time. A READING, not a rule: on
+  2026-12-13, on #292's B2c round 3, both verifiers read the thirteen lines
+  one by one for what the row does not see (what stands before each opening;
+  each inside a double-quoted message of ok, bad or say; none in a
+  here-document or on a comment-shaped line; no call decides by the reader's
+  output). The wrapper inventory's thirteen calls in its class printed are
+  validator-2's run and the reviewer's read of the row by source. codex-start's
+  recorder counts its first read as a screen whatever it holds. Other unprefixed dumps a check prints (the room's log, the ask
+  list, the stand-in's log, the tool rows, pi's recorded messages, omp-tools'
+  pane list) are output a live run withholds (#293); reads that feed one printed fact or
   one verdict use one binding or one capture (codex-provider's project-layer
   line: one capture for the verdict and the text it quotes). THE ONE CAPTURE
   (#292 B2a, ruling 292-6): `capture_at [--socket <path>] <id> [capture
   flags]` captures an already checked pane id into ONE fixed slot, `SCREEN`,
-  and says the read in `SCREEN_AT`; `screen_at <name> [capture flags]` looks
-  the window up once (gpane) and feeds it. Both run in the caller's shell,
+  and says the read in `SCREEN_AT`; `screen_at [--socket <path>] <name>
+  [capture flags]` looks the window up once (gpane, on that socket) and
+  feeds it (the socket word is capture_at's own; empty or missing, nothing
+  is asked). Both run in the caller's shell,
   never inside a substitution or a pipeline: their first statement clears
   the slot and assigns the word on every path, and the bytes reach the slot
   only after the capture ended with success. `--socket` is the primitive's
@@ -1374,9 +1411,11 @@ pnpm run test:live:docker codex-picker     # board #66: a delivery waits while c
   self-test wait, where equality is what it waits for); a call built at run
   time, a wrapper passed through a variable and how an assigned output is
   consumed after its assignment (the hand column) are not seen. What holds
-  each site is its own row on the line as it stands. OPEN until
-  #292's B2c: the display reads on the one display reader, `screen_of`
-  removed, and every unread class at 0.
+  each site is its own row on the line as it stands. Since #292's B2c every
+  unread class of the status inventory is 0 and `screen_of` is gone.
+  long-echo-b.sh's five tmux reads (pane_fit, the viewport capture, the
+  server pid, the pane pid and the window index) take their status inline
+  and are not moved onto the slot in this ticket.
   NAMED LIMIT (ruling 291-7, closed by #292): write-guard's `/cost` wait
   (`slash_answered`) answers no when the pane was not found or its capture
   failed, but its FAIL line says only `timed out after 60 s: claude's /cost

@@ -262,7 +262,6 @@ CTL
   pane_read() { local p pid=""; if p=$(gpane "$1" "$S"); then pid=$(T display-message -p -t "$p" '#{pane_pid}' 2>/dev/null) || pid=""; fi; pane_note "$1" "$2" "$3" "$pid"; }
   gw_stop() { pkill -x server || true; for _ in $(seq 1 50); do pgrep -x server >/dev/null || break; sleep 0.2; done; ! pgrep -x server >/dev/null; }
   gw_start() { server >>"$HOME/server.log" 2>&1 & for _ in $(seq 1 100); do tmm project list >/dev/null 2>&1 && return 0; sleep 0.2; done; return 1; }
-  screen() { local p; p=$(gpane "$1" "$S") || { pane_said $?; return 0; }; T capture-pane -p -t "$p" 2>/dev/null | grep -v '^\s*$' | tail -"${2:-4}" | tr '\n' '|'; }
   # Every envelope in the inbox for this launch's pane, one line each: what it is, judged by nobody.
   envelopes() { node --no-warnings -e '
     const fs=require("fs"),path=require("path");const [dir,pane,rec,launch]=process.argv.slice(1);
@@ -293,7 +292,7 @@ CTL
     # by the product's own rule, in a unit row over these frames).
     local last="" f t0=$SECONDS k=0
     end=$((SECONDS + 60)); while [ $SECONDS -lt $end ]; do
-      f=$(T capture-pane -p -t "$p" 2>/dev/null || true)
+      if capture_at --socket "$S" "$p"; then f=$SCREEN; else f="($SCREEN_AT)"; fi
       if [ "$f" != "$last" ] && [ "$B" != claude ] && [ "$B" != pi ]; then
         k=$((k + 1)); say "$B $label: frame $k at +$((SECONDS - t0)) s:"
         printf '%s\n' "$f" | sed 's/^/live-check: restore-evidence:   | /'
@@ -301,7 +300,7 @@ CTL
       fi
       sleep 0.5
     done
-    say "$B $label: PATH version $($B --version 2>&1 | head -1); launch=$L pane=$p screen: $(screen "$n" 6)"
+    say "$B $label: PATH version $($B --version 2>&1 | head -1); launch=$L pane=$p screen: $(screen_tail 6 --socket "$S" "$n")"
     # The verdict's screen: ONE capture of the bound id on this check's socket (board #292 B2b); not read, the verdicts
     # that read it say so (below), never decide on an empty or partial screen.
     local env shot shot_at; env=$(envelopes "$p" "$rec" "$L"); capture_at --socket "$S" "$p" -J && shot=$SCREEN || shot=""; shot_at=$SCREEN_AT
@@ -368,7 +367,7 @@ CTL
     case "$B" in pi) model="--model ust/claude-haiku-5-5 --effort low" ;; *) model="" ;; esac
     tmm registry save --name "$n" --backend "$B" $model --system "Live check agent. Answer in one short line." >/dev/null
     tmm spawn "$n" --project live >/dev/null
-    wait_idle "$n" 180 || say "$B: after its spawn: $(state_said idle): $(screen "$n" 5)"
+    wait_idle "$n" 180 || say "$B: after its spawn: $(state_said idle): $(screen_tail 5 --socket "$S" "$n")"
     tmm send --project live "@$n reply with the single word one-220" >/dev/null
     # The answer FENCES the restart (280-4 (3)): a fact of its own, read before the id; without it nothing is restarted.
     answered "$n" one-220 || { fail "$B: no answer before the restart"; continue; }
@@ -391,7 +390,7 @@ CTL
     # across the restart is a FAIL by name whatever the CLI resumed.
     rec=$(frozen "$n") || { fail "$B: the frozen id could not be read"; continue; }
     tmm agent restart "$n" --project live >/dev/null
-    wait_idle "$n" 180 || say "$B: after the restart: $(state_said idle): $(screen "$n" 5)"
+    wait_idle "$n" 180 || say "$B: after the restart: $(state_said idle): $(screen_tail 5 --socket "$S" "$n")"
     pane_read "$n" "$B" "after the restart"
     verdict_of=""; t_end=$((SECONDS + 60))
     until verdict_of=$(judge "$n" "$B" "$rec"); [ "$B" = pi ] || [ "$verdict_of" = "from the process: resume of the recorded id" ] || [ $SECONDS -ge $t_end ]; do sleep 2; done
