@@ -222,6 +222,9 @@ start_gateway() {
   tmm project create /work/live --name live >/dev/null && tmm project up live >/dev/null
 }
 
+# The one reader of an agent's idle, for every check (docker/live/agent-idle.sh).
+. /usr/local/lib/teammux-live/agent-idle.sh
+
 # Board #226 (ruling 226-11 (B)): this kiro's real version and 'chat --help', in a run of their own with NO key in the
 # container at all (scripts/live-docker.mjs passes it none), so their raw text may be exported: stdout, stderr and
 # the exit status apart. Nothing else runs: no gateway, no turn.

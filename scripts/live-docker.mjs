@@ -375,7 +375,8 @@ export function scriptsOf(check) {
   // Board #285: long-echo's body moved out of live-check.sh into its own sourced file, which every check's vocabulary
   // still reads, so the move changes no check's filter (and its shared part, long-echo-lib.sh, ruling 285-6 (a)).
   // Board #281: restore-evidence's body likewise.
-  const base = ['docker/live/live-check.sh', 'docker/live/long-echo.sh', 'docker/live/long-echo-lib.sh', 'docker/live/restore-evidence.sh'];
+  // Board #291: the one reader of an agent's idle, agent-idle.sh, likewise (moved out of long-echo-lib.sh).
+  const base = ['docker/live/live-check.sh', 'docker/live/long-echo.sh', 'docker/live/long-echo-lib.sh', 'docker/live/agent-idle.sh', 'docker/live/restore-evidence.sh'];
   return check === 'kiro-v3' ? [...base, 'docker/live/kiro-v3.sh', 'docker/live/kiro-export.mjs'] : base;
 }
 

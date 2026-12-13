@@ -6,14 +6,6 @@
   # reader's output only when it succeeded and printed a count. The readers: the point before a send, the message's
   # outcome (outcome_of), idle's agent list, the tap's count, and the verdict's facts (caught in the comparator).
   num() { local v; v=$("$@") || return 2; case $v in ''|*[!0-9]*) return 2 ;; esac; NUM=$v; }
-  # idle <agent>: the product's structured answer (tmm agent list's JSON), the agent's NAME compared exactly (ruling
-  # 285-16 (3): a pattern over the printed list matched another agent's name suffix): 0 its state is idle, 1 it is
-  # another of the product's five states (telemetry's derive: running, waiting, idle; projects/exited.rs: starting,
-  # exited; a row in scripts/long-echo.test.ts holds this list equal to the product's), 2 the read failed, the
-  # answer is not the list, the product says its own observation is not conclusive (hub_rpc.rs roster_with: 'panes'
-  # is 'ok' only then; 'failed' or 'absent' means its rows are no reading), the agent is not in it exactly once, or its
-  # state is no word of the five.
-  idle() { local l; l=$(tmm agent list --project live --output json) || return 2; node -e 'let j; let a; try { j = JSON.parse(require("node:fs").readFileSync(0, "utf8")); a = j.agents; } catch { process.exit(2); } if (j === null || typeof j !== "object" || j.panes !== "ok") process.exit(2); const m = Array.isArray(a) ? a.filter((x) => x !== null && typeof x === "object" && x.name === process.argv[1]) : []; if (m.length !== 1 || !["running", "waiting", "idle", "starting", "exited"].includes(m[0].state)) process.exit(2); process.exit(m[0].state === "idle" ? 0 : 1);' "$1" <<<"$l"; }
   gpane() { tmux list-panes -a -F '#{pane_id} #{window_name}' | awk -v w="$1" '$2==w{print $1; exit}'; }
   settled_screen() { local a b; a=$(tmux capture-pane -p -t "$(gpane "$1")" 2>/dev/null); sleep 1; b=$(tmux capture-pane -p -t "$(gpane "$1")" 2>/dev/null); [ -n "$a" ] && [ "$a" = "$b" ]; }
   ready() { idle "$1" || return $?; [ ! -e "/work/live/.tmm/agents/$1/starting" ] && settled_screen "$1"; }
