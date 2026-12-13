@@ -415,7 +415,7 @@ export const LIFETIME_S = 2700;
 /** Board #285 (ruling 285-21): the checks whose cells start only when their bound fits the lifetime (step B's). */
 export const BUDGETED = new Set(['long-echo-ends', 'long-echo-roads']);
 /** Ruling 285-26 (2): each budgeted check's parts, the closed set of strings '1' to Q (a row holds Q equal to its plan's). */
-export const PARTS = { 'long-echo-ends': 4, 'long-echo-roads': 8 };
+export const PARTS = { 'long-echo-ends': 4, 'long-echo-roads': 10 };
 /** Rulings 285-25 (i), 285-26 (2): the part is EXACTLY one of its check's strings '1' to Q, and a check that is not budgeted
  * takes none; anything else is refused by name before the build. null: the part is right. */
 export const partRefusal = (check, part) => {

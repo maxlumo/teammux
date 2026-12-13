@@ -166,21 +166,24 @@ JS
   # 'timed out after N s' line, when the wait really ran to its deadline. A turn still running when its agent is
   # removed is the product's to handle and says nothing about the cell.
   export turn_secs=120
-  # tool_cell <backend> <agent> <%pane> <length> <paste|keys>: ONE tool-typed cell on an idle, ready agent whose pane
+  # tool_cell <backend> <agent> <%pane> <length> <paste|keys> <one|many>: ONE tool-typed cell on an idle, ready agent whose pane
   # was pinned at its spawn. Its line, printed through say, is the first attempt's record; its line in the cells' file
   # is what the end reads. IT DECIDES NOTHING ABOUT THE AGENT (ruling 285-13 (1)): in step B's checks every cell runs on
   # a fresh agent, whatever this one gave, so the function returns 0 on every road. The turn's end and the room's word
   # are PRINTED FACTS: the turn's word is the verdict mode's, read with the witness's rows in one read transaction; the
   # wait before it only bounds how long the cell looks.
+  # THE SHAPE (ruling 285-40 (2) with its precisions): the plan's word is passed through to the body generator, and the
+  # marker is the product cell's form ('LE279-<backend>-<length>-<shape>-t<tag>'), so a tool cell's body is byte for byte
+  # the product cell's body of the same backend, length, shape and tag; the shape stands in the cell's printed head.
   tool_cell() {
-    local b=$1 w=$2 p=$3 len=$4 road=$5 r words after v snap real
+    local b=$1 w=$2 p=$3 len=$4 road=$5 shape=$6 r words after v snap real
     again_store=0; again_room=0; again_tap=0
     # The first attempt's facts the extra Enter reads (extra_enter), set afresh for every cell before anything can end
     # it: where its record starts in the cells' file, the room's pace (2 until read), the clock at the typing reply.
     RECORD_AT=$(wc -c < "$cells"); IDLE=2; SENT=""
     n=$((n + 1)); tag=$(printf '%02d' "$n")
-    marker="LE279-$b-$len-$road-t$tag"
-    node /work/le/long-echo.mjs body "$marker" "$tag" "$len" one > "/work/le/$marker.tool" || { not_measured "$b" "the body could not be made in its $len $road line"; return 0; }
+    marker="LE279-$b-$len-$shape-t$tag"
+    node /work/le/long-echo.mjs body "$marker" "$tag" "$len" "$shape" > "/work/le/$marker.tool" || { not_measured "$b" "the body could not be made in its $len $road line"; return 0; }
     real=$(node -e 'process.stdout.write(String([...require("node:fs").readFileSync(process.argv[1], "utf8")].length))' "/work/le/$marker.tool") || { not_measured "$b" "the body could not be read in its $len $road line"; return 0; }
     tapped || { not_measured "$b" "no-tap before its $len $road line"; return 0; }
     rm -f "$tap"/*.json
@@ -214,7 +217,7 @@ JS
     v=$(node /work/le/long-echo.mjs verdict "$snap" "/work/le/$marker.tool" "$marker" "$tag" tool "$cfg/state.db" "$w" "$since" "$b" "$session") || { not_measured "$b" "the comparator failed in its $len $road line"; return 0; }
     case "$v" in not-measured\ *) not_measured "$b" "${v#not-measured } in its $len $road line"; return 0 ;; esac
     echo "cell $b $v" >> "$cells"
-    say "$b $len $words: body $real characters: $v; $after"
+    say "$b $len $shape $words: body $real characters: $v; $after"
   }
   # THE EXTRA ENTER (ruling 285-6 (1) as amended, (f), (g); ruling 285-15 with its two precisions): a separate,
   # budgeted DIAGNOSTIC after a tool-typed cell, never a rescue and never a verdict. It decides only whether a bisect is
@@ -250,11 +253,17 @@ JS
     case $r in 0) ;; 1) JUDGED="the product recorded no prompt of the line"; return 0 ;; *) JUDGED="the store could not be read for the product's prompt row of the line"; return 0 ;; esac
     [ "$(node /work/le/long-echo.mjs snapshot "$tap" "$snap")" = ok ] || { JUDGED="not judged: the tap's snapshot failed"; return 0; }
     v=$(node /work/le/long-echo.mjs verdict "$snap" "$BODY_FILE" "$marker" "$tag" "$OUTCOME" "$cfg/state.db" "$w" "$SINCE" "$b" "$session") || { JUDGED="not judged: the comparator failed"; return 0; }
-    case "$v" in not-measured\ *) JUDGED="not judged: ${v#not-measured }" ;; *) JUDGED=${v%%;*} ;; esac
+    case "$v" in not-measured\ *) JUDGED="not judged: ${v#not-measured }"; return 0 ;; esac
+    JUDGED=${v%%;*}
+    # A PRODUCT cell's line carries the verdict's four facts beside the word (ruling 285-39 (B)(i)), as that one read
+    # transaction gave them; a line without them says so by name, never a fact it did not read.
+    [ "$OUTCOME" != tool ] || return 0
+    local re='; (pending (yes|no); receipt (yes|no); unconfirmed (yes|no); undelivered [^;]*)'
+    if [[ $v =~ $re ]]; then JUDGED="$JUDGED; ${BASH_REMATCH[1]}"; else JUDGED="$JUDGED; the four facts not in the verdict's line"; fi
   }
-  # extra_enter <backend> <agent> <%pane> <length> <road or shape> <edge> <body file> <outcome>, right after the cell
-  # (tool_cell: 'the first typing reply', <marker>.tool, tool; product_cell: "the post's answer", <marker>.line,
-  # msg:<id>). ONE PREDICATE for every road (ruling 285-25): the record was read, the product did not refuse the line,
+  # extra_enter <backend> <agent> <%pane> <length> <shape [road]> <edge> <body file> <outcome>, right after the cell
+  # (tool_cell: '<shape> <road>', 'the first typing reply', <marker>.tool, tool; product_cell: <shape>, "the post's
+  # answer", <marker>.line, msg:<id>). ONE PREDICATE for every road (ruling 285-25): the record was read, the product did not refuse the line,
   # the tap holds no prompt of the line; a product cell's store word must be one of the two unconfirmed words, whole.
   extra_enter() {
     local b=$1 w=$2 p=$3 len=$4 road=$5 rec why="" r head="$1 $4 $5" quiet word st
@@ -477,6 +486,7 @@ JS
   }
   # cell_unit <backend> <length> <shape> <road> <flagged>: ONE planned cell, in run_cell's child: its fresh agent, the
   # cell by its road, its extra Enter when flagged (the one predicate decides; a decision line either way), the screen.
+  # Every cell's decision and screen lines carry its shape (ruling 285-40, the last precisions (b)): one form.
   cell_unit() {
     local b=$1 len=$2 shape=$3 road=$4 flag=$5 picker=no
     case $b in codex|omp|pi) picker=yes ;; esac
@@ -491,10 +501,10 @@ JS
         product_cell "$b" "$W" "$len" "$shape" "$picker"
         if [ "$flag" = yes ]; then extra_enter "$b" "$W" "$P" "$len" "$shape" "the post's answer" "/work/le/$marker.line" "msg:$MSG"; fi ;;
       *)
-        tool_cell "$b" "$W" "$P" "$len" "$road"
-        if [ "$flag" = yes ]; then extra_enter "$b" "$W" "$P" "$len" "$road" "the first typing reply" "/work/le/$marker.tool" tool; fi ;;
+        tool_cell "$b" "$W" "$P" "$len" "$road" "$shape"
+        if [ "$flag" = yes ]; then extra_enter "$b" "$W" "$P" "$len" "$shape $road" "the first typing reply" "/work/le/$marker.tool" tool; fi ;;
     esac
-    viewport "$b $len"
+    viewport "$b $len $shape"
   }
   # step_b <plan function> <skip...>: THE CHECK. The part (TMM_LIVE_PART, the runner's second argument, by name) is read
   # ONCE, before anything starts: digits and one of the plan's parts, else the check ends by name. Only that part's cells
@@ -522,7 +532,10 @@ JS
     enter_terms
     for sk in "$@"; do plan_skip "$sk"; done
     # The plan is read on its own descriptor, so nothing a cell runs can read its lines from standard input.
-    while read -r b len shape road flag part <&3; do id=$((id + 1)); if [ "$part" = "$p" ]; then plan_cell "$id" "$b" "$len" "$shape" "$road" "$flag"; fi; done 3< <($plan)
+    # A MANY-line body by KEYS is refused where its plan line is read (ruling 285-40 (2) (b) with its two precisions):
+    # keys type each line end as an Enter, several prompts and not one message; the run FAILS by name before any cell
+    # of the part starts, whichever part holds the line.
+    while read -r b len shape road flag part <&3; do id=$((id + 1)); [ "$shape $road" != "many keys" ] || { bad "the plan's line $id: a many-line body is typed by paste only, never by keys"; exit 1; }; if [ "$part" = "$p" ]; then plan_cell "$id" "$b" "$len" "$shape" "$road" "$flag"; fi; done 3< <($plan)
     id=0
     while read -r b len shape road flag part <&3; do id=$((id + 1)); if [ "$part" = "$p" ]; then run_cell "$id" cell_unit "$b" "$len" "$shape" "$road" "$flag"; fi; done 3< <($plan)
     res=$(close_run) || r=1

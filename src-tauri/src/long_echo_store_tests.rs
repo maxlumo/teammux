@@ -203,7 +203,7 @@ process.stdout.write(JSON.stringify({rows,warns,max:d.prepare("SELECT max(id) AS
     // the witness's rows and the newest turn fact in one read transaction: its witness counts the later prompt AND its
     // turn's word is 'not ended at the final read' (ruling 285-14: it claims no duration), never 'completed' beside it.
     let late_win = format!("lelate{}", &last[16..24]);
-    let tool_marker = "LE279-codex-1500-paste-t05";
+    let tool_marker = "LE279-codex-1500-one-t05";
     let tool_line = format!("{tool_marker} reply with the single word ok; the rest is numbered filler: t05n00001");
     let tool_since = record_prompt_outcome(&session, &late_win, "before the late point", None, None).row.expect("a row before the point");
     record_prompt_outcome(&session, &late_win, &tool_line, None, None);
@@ -239,4 +239,82 @@ process.stdout.write(JSON.stringify({rows,warns,max:d.prepare("SELECT max(id) AS
         ),
         "{err}"
     );
+}
+
+/// Ruling 285-39 (A) as narrowed (note 716): what no row holds yet. The PRODUCT settling a whole line inside the pair
+/// user_query is `delivery/tests/context_field_tests.rs`'s
+/// `a_whole_line_settles_in_every_dress_and_a_part_still_names_its_sender`, not copied here. This row adds the TOOL's
+/// verdict mode read over the product's store around such a late prompt: a stamped line owed and reported unconfirmed
+/// by the product's own sweep (its row pending AND unconfirmed before the prompt, validator's note 715), then the whole
+/// line inside the pair (a receipt, no pending row), and in a second window a proper PART of it inside the same pair
+/// (settles nothing). It says what the product does with such a prompt, never what a CLI sent.
+#[test]
+fn the_tools_verdict_reads_the_receipt_after_a_wrapped_whole_line_and_a_pending_row_after_a_wrapped_part() {
+    crate::projects::tests::use_test_store();
+    struct Persisting;
+    impl Drop for Persisting {
+        fn drop(&mut self) {
+            crate::projects::telemetry::PERSIST_IN_TEST.with(|p| p.set(false));
+        }
+    }
+    crate::projects::telemetry::PERSIST_IN_TEST.with(|p| p.set(true));
+    let _persisting = Persisting;
+    let db = std::path::PathBuf::from(std::env::var_os("TMM_STATE_DB").expect("the test store's path"));
+    let session = format!("le285w-{}", uuid::Uuid::new_v4());
+    let tag = uuid::Uuid::new_v4().simple().to_string();
+    let block = lib();
+    let dir = crate::config::test_scratch("le285-wrapped");
+    std::fs::create_dir_all(&dir).unwrap();
+    let js = &block[block.find("<<'JS'\n").unwrap() + "<<'JS'\n".len()..block.find("\nJS\n").unwrap()];
+    let comparator = dir.join("long-echo.mjs");
+    std::fs::write(&comparator, js).unwrap();
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    // One window per case: a stamped line owed, then reported unconfirmed by the product's sweep; the verdict mode read
+    // before the late prompt (an empty tap) and after it (the prompt the tap holds).
+    let case = |win: &str, msg: &str, marker: &str, t: &str, wrapped: &dyn Fn(&str) -> String| -> (String, String) {
+        let line = format!("@{win} {marker} reply with the single word ok");
+        let prompt = format!("[tmm chat 2026-12-13 22:30] human: {line}");
+        // The point is a row of ANOTHER window (ids are the store's one sequence): a prompt in this window would open a
+        // turn after its end, and the product's sweep reports nothing during a turn.
+        let since = record_prompt_outcome(&session, &format!("{win}-point"), "before the point", None, None).row.expect("a row before the point");
+        record_notification_at(&session, win, "completed", secs - 60);
+        record_delivery(&session, win, &prompt, msg);
+        backdate_deliveries_for_test(&session, 50);
+        sweep_deliveries(&session, &|_| Ok(None));
+        let body = dir.join(format!("{marker}.line"));
+        std::fs::write(&body, &line).unwrap();
+        let ask = |snap: &std::path::Path| {
+            let mut v = std::process::Command::new("node");
+            v.arg(&comparator).arg("verdict").arg(snap).arg(&body).args([marker, t, &format!("msg:{msg}")]).arg(&db).arg(win).arg(since.to_string()).args(["codex", session.as_str()]);
+            run("node", v)
+        };
+        let empty = dir.join(format!("{t}-empty"));
+        std::fs::create_dir_all(&empty).unwrap();
+        let (before, e1) = ask(&empty);
+        let late = wrapped(&prompt);
+        record_prompt_outcome(&session, win, &late, None, None);
+        let snap = dir.join(format!("{t}-snap"));
+        std::fs::create_dir_all(&snap).unwrap();
+        std::fs::write(snap.join("0.json"), serde_json::json!({ "hook_event_name": "UserPromptSubmit", "prompt": late }).to_string()).unwrap();
+        let (after, e2) = ask(&snap);
+        (before, format!("{after}\n{e1}{e2}"))
+    };
+    let pair = |p: &str| format!("<user_query>\n{p}\n</user_query>");
+    let owed = "the tap holds no prompt; prompts of another line 0; prompts without a word of the check 0; the bounded cross-check agrees: texts 0, the CLI's own by count 0; pending yes; receipt no; unconfirmed yes; undelivered none; reported unconfirmed, its row still pending";
+    // The whole line: before the prompt pending and unconfirmed; after it the receipt, no pending row. The judge's
+    // figures by hand: the pair's opening tag is 12 characters and the stamp '[tmm chat 2026-12-13 22:30] human:' 30
+    // without its blanks, so 42 before the line; the closing tag 13 after it.
+    let (whole_win, part_win) = (format!("lewhole{}", &tag[..8]), format!("lepart{}", &tag[8..16]));
+    let (before, after) = case(&whole_win, "m-le285-whole", "LE279-omp-16384-many-t07", "07", &|p| pair(p));
+    assert_eq!(before, owed, "the row pending and reported unconfirmed before the late prompt");
+    let (after, err) = after.split_once('\n').unwrap();
+    assert_eq!(after, "other wrapped before 42 after 13; prompts of another line 0; prompts without a word of the check 0; the bounded cross-check agrees: texts 1, the CLI's own by count 0; pending no; receipt yes; unconfirmed yes; undelivered none; receipt read; reported unconfirmed beside it (a late echo)", "{err}");
+    // A proper part (the line less its last six characters) inside the same pair: nothing settles, the row still
+    // pending. Mutant: a matcher that accepts a part of the line.
+    let (before, after) = case(&part_win, "m-le285-part", "LE279-omp-16384-many-t08", "08", &|p| pair(&p[..p.len() - 6]));
+    assert_eq!(before, owed);
+    let (after, err) = after.split_once('\n').unwrap();
+    assert_eq!(after, "other no-stamp; prompts of another line 0; prompts without a word of the check 0; the bounded cross-check agrees: texts 1, the CLI's own by count 0; pending yes; receipt no; unconfirmed yes; undelivered none; reported unconfirmed, its row still pending", "{err}");
+    let _ = std::fs::remove_dir_all(&dir);
+    forget_process_state(&session);
 }

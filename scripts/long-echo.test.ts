@@ -337,10 +337,10 @@ unset SECONDS; SECONDS=0; sleep() { SECONDS=$((SECONDS + 1)); ${plant(`$SECONDS 
 echo 0 > ${join(dir, 'reads')}
 tmm() { ${cli.during ? `[ -e ${join(dir, 'during.done')} ] || { : > ${join(dir, 'during.done')}; node ${join(dir, 'during.js')}; };` : ''} local k m; k=$(($(cat ${join(dir, 'reads')}) + 1)); echo "$k" > ${join(dir, 'reads')}; ${plant(`$k = ${pl?.room ?? -1}`)} m=$(head -n1 ${join(dir, 'rooms')}); [ "$(wc -l < ${join(dir, 'rooms')})" -gt 1 ] && sed -i 1d ${join(dir, 'rooms')}; [ "$m" != fail ] || return 1; local me="{\\"name\\":\\"lecodex2\\",\\"state\\":\\"$m\\"}"; [ "$m" != absent ] || me='{"name":"lecodex20","state":"idle"}'; local panes="\\"panes\\":\\"ok\\","; case $m in inconclusive) panes="\\"panes\\":\\"failed\\"," ;; sessionabsent) panes="\\"panes\\":\\"absent\\"," ;; nopanes) panes="" ;; esac; case $m in inconclusive|sessionabsent|nopanes) me='{"name":"lecodex2","state":"idle"}' ;; esac; echo "{$panes\\"agents\\":[${Object.entries(cli.others ?? {}).map(([n, st]) => `{\\"name\\":\\"${n}\\",\\"state\\":\\"${st}\\"},`).join('')}$me]}"; }; tmux() { local m; m=$(head -n1 ${join(dir, 'modes')}); [ "$(wc -l < ${join(dir, 'modes')})" -gt 1 ] && sed -i 1d ${join(dir, 'modes')}; [ "$m" != fail ] || return 1; echo "lecodex2 $m"; }
 ${shell.replaceAll('/work/le/', `${le}/`)}
-tool_cell codex lecodex2 %7 1500 ${road}
+tool_cell codex lecodex2 %7 1500 ${road} one
 ${extra ? `snap() { find ${le} -path '*.tap/*' -type f -print0 | sort -z | xargs -0r cksum; }
 cp "$cells" ${join(le, 'first')}; first=$(snap)
-extra_enter codex lecodex2 %7 1500 ${road} 'the first typing reply' "${le}/$marker.tool" tool
+extra_enter codex lecodex2 %7 1500 'one ${road}' 'the first typing reply' "${le}/$marker.tool" tool
 s=yes; head -c "$(wc -c < ${join(le, 'first')})" "$cells" | cmp -s - ${join(le, 'first')} || s=no; [ "$first" = "$(snap)" ] || s=no; echo "sealed $s"` : ''}
 echo "file $(tr '\\n' '|' < "$cells")"`;
     const r = await run('bash', ['-c', pre]);
@@ -352,7 +352,7 @@ echo "file $(tr '\\n' '|' < "$cells")"`;
 };
 const tail = 'prompts of another line 0; prompts without a word of the check 0';
 const agrees = (n: number) => `the bounded cross-check agrees: texts ${n}, the CLI's own by count 0`;
-const line = (road: string, word: string, n: number, after = 'idle at the pace yes') => `live-check: long-echo: codex 1500 ${road}: body 1500 characters: ${word}; ${tail}; ${agrees(n)}; ${after}`;
+const line = (road: string, word: string, n: number, after = 'idle at the pace yes') => `live-check: long-echo: codex 1500 one ${road}: body 1500 characters: ${word}; ${tail}; ${agrees(n)}; ${after}`;
 const turn = (end: string, room = 'idle') => `its turn after the prompt: ${end}; the room said ${room}`;
 const paste = 'terminal paste + tool Enter';
 
@@ -442,7 +442,7 @@ test('(2) a tool-typed cell prints the road\'s words, the one judge\'s word with
   ] as [string[], string, number, boolean, string][]) {
     const { lines, err } = await drive({ echoAt: 1, after }, 'paste');
     const n = mine === tail ? 1 : 2;
-    assert.deepEqual(lines, [...(timed ? [timedEnd] : []), `live-check: long-echo: codex 1500 ${paste}: body 1500 characters: whole; ${mine}; ${agrees(n)}; ${turn(end)}`, `file cell codex whole; ${mine}; ${agrees(n)}; its turn after the prompt: ${end}|`], `${after} ${err}`);
+    assert.deepEqual(lines, [...(timed ? [timedEnd] : []), `live-check: long-echo: codex 1500 one ${paste}: body 1500 characters: whole; ${mine}; ${agrees(n)}; ${turn(end)}`, `file cell codex whole; ${mine}; ${agrees(n)}; its turn after the prompt: ${end}|`], `${after} ${err}`);
   }
   {
     // Ruling 285-13 (1): ONE SNAPSHOT. The end is seen by the wait at once (no 'timed out' line), then a later prompt
@@ -450,7 +450,7 @@ test('(2) a tool-typed cell prints the road\'s words, the one judge\'s word with
     // the final read' (ruling 285-14: no duration, since no wait ran out), never 'completed' beside it. Its pair is the
     // row above where the reopening prompt is there before the wait: the wait's own 'timed out' line, then the same word.
     const { lines, err } = await drive({ echoAt: 1, end: 'completed', during: true }, 'paste');
-    assert.deepEqual(lines, [`live-check: long-echo: codex 1500 ${paste}: body 1500 characters: whole; ${more}; ${agrees(2)}; ${turn('not ended at the final read')}`, `file cell codex whole; ${more}; ${agrees(2)}; its turn after the prompt: not ended at the final read|`], err);
+    assert.deepEqual(lines, [`live-check: long-echo: codex 1500 one ${paste}: body 1500 characters: whole; ${more}; ${agrees(2)}; ${turn('not ended at the final read')}`, `file cell codex whole; ${more}; ${agrees(2)}; its turn after the prompt: not ended at the final read|`], err);
   }
   // Ruling 285-12 (3): the line is evidence only in the form for the road that was ASKED, its count the program's own
   // plan, a refusal's steps the asked road's; anything else ended without its line.
@@ -508,10 +508,10 @@ test('(3) the extra Enter never says receipt: its outcome is its own key\'s repl
 
 test('(3) the extra Enter: eligibility said positively, the three reads right before one key, three outcomes after its RPC, the sight judged after the product\'s row; the first attempt sealed (#285)', async () => {
   const first = "live-check: long-echo: timed out after 3 s: lecodex2's 1500 paste line in the tap";
-  const quiet = "live-check: long-echo: timed out after 3 s: lecodex2's 1500 paste line, no key";
-  const second = "live-check: long-echo: timed out after 3 s: lecodex2's 1500 paste line after the extra Enter";
+  const quiet = "live-check: long-echo: timed out after 3 s: lecodex2's 1500 one paste line, no key";
+  const second = "live-check: long-echo: timed out after 3 s: lecodex2's 1500 one paste line after the extra Enter";
   const none = line(paste, 'the tap holds no prompt', 0);
-  const head = 'live-check: long-echo: codex 1500 paste: ';
+  const head = 'live-check: long-echo: codex 1500 one paste: ';
   const q = 'no prompt of the line in the tap 6 s since the first typing reply';
   const one = (cli: Cli) => drive(cli, 'paste', true);
   {
@@ -1095,7 +1095,7 @@ test('(5) the extra Enter\'s ONE predicate on a product cell: both unconfirmed w
 
 test('(5) a check takes ONE part of its plan: the part read once before anything starts; the plans\' parts in order, each cell once, its number its line\'s; a failed removal fails the run beside a clean close (#285)', async () => {
   // The plans as data: every line of the closed form, the parts 1..Q in the plan's order, the agents' names distinct.
-  for (const [plan, cells, parts] of [['ends_plan', 10, 4], ['roads_plan', 21, 8]] as [string, number, number][]) {
+  for (const [plan, cells, parts] of [['ends_plan', 10, 4], ['roads_plan', 25, 10]] as [string, number, number][]) {
     const r = await stepB(`${plan}`);
     assert.equal(r.lines.length, cells, plan);
     const ps = r.lines.map((l) => { assert.match(l, /^[a-z]+ [1-9]\d* (one|many) (product|under|paste|keys) (yes|no) [1-9]\d*$/u, l); return Number(l.split(' ')[5]); });
@@ -1135,15 +1135,69 @@ test('(5) a check takes ONE part of its plan: the part read once before anything
 test('(5) cell_unit: the fresh agent, then the cell by its road, the extra Enter with its road\'s edge, body and outcome when flagged, the screen (#285)', async () => {
   const stubs = 'fresh() { FRESH=${FR:-ok}; W=le-$1-$2; P=%12; }\nproduct_cell() { marker=m; MSG=m1; echo "product $*"; }\ntool_cell() { marker=m; echo "tool $*"; }\nextra_enter() { echo "enter $*"; }\nviewport() { echo "screen $*"; }\nunder_size() { UNDER_LEN=16057; }\nn=4';
   const cases: [string, string[]][] = [
-    ['cell_unit codex 8192 one product yes', ['product codex le-codex-5 8192 one yes', "enter codex le-codex-5 %12 8192 one the post's answer <le>/m.line msg:m1", 'screen codex 8192']],
-    ['cell_unit codex 16364 one under no', ['product codex le-codex-5 16057 one yes', 'screen codex 16057']],
-    ['cell_unit claude 65536 one keys yes', ['tool claude le-claude-5 %12 65536 keys', 'enter claude le-claude-5 %12 65536 keys the first typing reply <le>/m.tool tool', 'screen claude 65536']],
-    ['cell_unit dsh 16384 one paste no', ['tool dsh le-dsh-5 %12 16384 paste', 'screen dsh 16384']],
+    ['cell_unit codex 8192 one product yes', ['product codex le-codex-5 8192 one yes', "enter codex le-codex-5 %12 8192 one the post's answer <le>/m.line msg:m1", 'screen codex 8192 one']],
+    ['cell_unit codex 16364 one under no', ['product codex le-codex-5 16057 one yes', 'screen codex 16057 one']],
+    // Ruling 285-40 (2): the plan's shape is passed to the tool cell, and its decision and screen lines carry it.
+    ['cell_unit claude 65536 one keys yes', ['tool claude le-claude-5 %12 65536 keys one', 'enter claude le-claude-5 %12 65536 one keys the first typing reply <le>/m.tool tool', 'screen claude 65536 one']],
+    ['cell_unit omp 16384 many paste yes', ['tool omp le-omp-5 %12 16384 paste many', 'enter omp le-omp-5 %12 16384 many paste the first typing reply <le>/m.tool tool', 'screen omp 16384 many']],
+    ['cell_unit dsh 16384 one paste no', ['tool dsh le-dsh-5 %12 16384 paste one', 'screen dsh 16384 one']],
     ['FR=lost cell_unit codex 1500 one product yes', []],
   ];
   for (const [call, want] of cases) {
     const r = await stepB(`${stubs}\n${call.replace('FR=lost ', 'FR=lost; ')}`);
     assert.deepEqual(r.lines.map((l) => l.replace(/\S*\/le\//gu, '<le>/')), want, `${call} ${r.err}`);
+  }
+});
+
+// Ruling 285-40 (2) with its precisions (a) to (d): a MANY-line body by KEYS is refused where its plan line is read and
+// the run FAILS by name before any cell starts; the tool cell types the body the plan's shape asks for, byte for byte
+// the product cell's of the same backend, length, shape and tag, its line ends counted from the bytes the typing
+// program is given; the judge's word for those line ends kept and dropped.
+test('(5) a many-line body: refused by keys where the plan is read, the run failing before any cell; by paste the product cell\'s own body, its line ends counted (#285, ruling 285-40)', async () => {
+  // The planted plan: a good line in the same part before it. Mutant: the refusal in cell_unit (a cell would start).
+  const plant = 'bad() { echo "live-check: $check: FAIL ($1)"; }\nplanted() { printf "%s\\n" "codex 1500 one paste no 1" "omp 1500 many keys no 1"; }\ncell_unit() { echo "cell $*" >> <D>/harness; }\nentry_age() { echo 40000; }';
+  const r = await stepB(`${plant}\nstep_b planted`, { check: 'long-echo-roads', TMM_LIVE_LIFETIME_S: '2700', TMM_LIVE_PART: '1' });
+  assert.equal(r.code, 1, r.err);
+  assert.equal(r.lines.at(-1), "live-check: long-echo-roads: FAIL (the plan's line 2: a many-line body is typed by paste only, never by keys)", r.lines.join('\n'));
+  assert.deepEqual([r.harness, r.calls], ['', ''], 'no cell started, no agent spawned, nothing typed');
+  assert.ok(!r.lines.some((l) => /PASS|ledger [0-9]+ start/u.test(l)), r.lines.join('\n'));
+  // The bodies the two cells write, with the tap made unreadable right after so neither cell goes further.
+  const bodies = await stepB([
+    'tapped() { return 1; }',
+    'n=24; tool_cell omp le-omp-25 %12 16384 paste many; cp "$D/le/LE279-omp-16384-many-t25.tool" "$D/tool"',
+    'n=24; product_cell omp le-omp-25 16384 many yes; cp "$D/le/LE279-omp-16384-many-t25.sent" "$D/product"',
+    'n=21; tool_cell codex le-codex-22 %12 2640 keys one; cp "$D/le/LE279-codex-2640-one-t22.tool" "$D/one"',
+    'lf() { node -e \'const b = require("node:fs").readFileSync(process.argv[1]); let k = 0; for (const x of b) if (x === 10) k += 1; process.stdout.write(`${b.length} bytes, ${k} line ends`);\' "$1"; }',
+    'echo "tool $(lf "$D/tool")"; echo "product $(lf "$D/product")"; echo "one $(lf "$D/one")"; cmp -s "$D/tool" "$D/product" && echo "the same bytes"'].join('\n'));
+  // Worked by hand: the head 'LE279-omp-16384-many-t25 reply ... filler:' is 84 characters and one word makes the first
+  // line 94; every later line is a line end and ten words of 9 with nine blanks, 100 bytes; 16384 - 94 = 16290 = 162 x
+  // 100 + 90, the last part opening with its line end: 163 line ends. The one-line body has none.
+  const ends = bodies.lines.filter((l) => /^(tool|product|one) /u.test(l) || l === 'the same bytes');
+  assert.deepEqual(ends, ['tool 16384 bytes, 163 line ends', 'product 16384 bytes, 163 line ends', 'one 2640 bytes, 0 line ends', 'the same bytes'], bodies.lines.join('\n'));
+  // The judge's word, no stamp (a tool-typed line), for the many-line body with its line ends KEPT, as the CR a paste
+  // sends, joined by a blank, and removed: the record can be read by these words. Dropped line ends, with or without a
+  // blank in their place, get ONE word (the canonical form drops white space), so the word does not tell those two apart.
+  const dir = mkdtempSync(join(tmpdir(), 'le285-many-'));
+  try {
+    const mod = await import(heredoc(lib, 'long-echo.mjs', dir));
+    const body = 'LE279-omp-1500-many-t25 reply with the single word ok; the rest is numbered filler: t25n00001\nt25n00002 t25n00003\nt25n00004';
+    const word = (t: string) => mod.verdict([t], body, 'LE279-omp-1500-many-t25', '25', new Map(), false).split(';')[0];
+    assert.deepEqual([body, body.replaceAll('\n', '\r'), body.replaceAll('\n', ' '), body.replaceAll('\n', '')].map(word), ['whole', 'whole canon line-ends', 'whole canon wrapped-newline', 'whole canon wrapped-newline']);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// Ruling 285-39 (B)(i): after a sight, a PRODUCT cell's word carries the verdict's four facts from its one read; a tool
+// cell's has none; a verdict line without them says so. Mutant: the word alone (the line before the ruling).
+test('(5) the sight\'s line: a product cell\'s word with the verdict\'s four facts, a tool cell\'s word alone (#285, ruling 285-39 (B)(i))', async () => {
+  const facts = 'pending no; receipt yes; unconfirmed yes; undelivered none';
+  for (const [outcome, v, want] of [
+    ['msg:m1', `whole; prompts of another line 0; the bounded cross-check agrees: texts 1, the CLI's own by count 0; ${facts}; receipt read; reported unconfirmed beside it (a late echo)`, `whole; ${facts}`],
+    ['msg:m1', 'whole; prompts of another line 0', "whole; the four facts not in the verdict's line"],
+    ['msg:m1', `not-measured tap-missed: receipt read and the tap holds no prompt of its line; ${facts}`, `not judged: tap-missed: receipt read and the tap holds no prompt of its line; ${facts}`],
+    ['tool', 'whole; prompts of another line 0; its turn after the prompt: completed', 'whole'],
+  ]) {
+    const r = await stepB(`await() { return 0; }\nnode() { case "$2" in snapshot) echo ok ;; verdict) echo ${JSON.stringify(v)} ;; *) command node "$@" ;; esac; }\nmarker=m; tag=05; SINCE=0; BODY_FILE=x; OUTCOME=${outcome}; session=s1\nsighted omp le-omp-05 enter; echo "judged $JUDGED"`);
+    assert.deepEqual(r.lines, [`judged ${want}`], `${outcome} ${v} ${r.err}`);
   }
 });
 
@@ -1182,9 +1236,9 @@ test('(5) the runner: the part by name to the two budgeted checks only, refused 
   // Ruling 285-26 (2): the runner's positions; every argument it does not know is refused before the build.
   assert.deepEqual(positions(['long-echo', '-1']), { check: 'long-echo', part: '-1', refused: "[live] a part is taken only by long-echo-ends and long-echo-roads: 'long-echo' was given one; nothing was started" });
   assert.equal(positions(['long-echo-ends', '-1']).refused, "[live] 'long-echo-ends' takes one part of its plan, exactly one of 1, 2, 3, 4; that was not one; nothing was started");
-  assert.equal(positions(['long-echo-roads']).refused, "[live] 'long-echo-roads' takes one part of its plan, exactly one of 1, 2, 3, 4, 5, 6, 7, 8; none was given; nothing was started");
-  for (const part of ['0', '9', '01', '+1', '', '99999999999999999999']) assert.ok(positions(['long-echo-roads', part]).refused, part);
-  assert.equal(positions(['long-echo-roads', '8']).refused, null);
+  assert.equal(positions(['long-echo-roads']).refused, "[live] 'long-echo-roads' takes one part of its plan, exactly one of 1, 2, 3, 4, 5, 6, 7, 8, 9, 10; none was given; nothing was started");
+  for (const part of ['0', '11', '01', '+1', '', '99999999999999999999']) assert.ok(positions(['long-echo-roads', part]).refused, part);
+  assert.equal(positions(['long-echo-roads', '10']).refused, null);
   assert.equal(positions(['long-echo-ends', '1', 'x']).refused, '[live] one check and at most one part are taken; 1 more arguments were given; nothing was started');
   assert.deepEqual(positions([]), { check: 'smoke', part: undefined, refused: null });
   assert.equal(positions(['kiro-v3', '--turns']).refused, null);
@@ -1235,7 +1289,8 @@ test('(5) the real child on every road: step_b, run_cell, cell_unit, fresh, with
   // bash's own counter in run_cell's real child, a new shell whose clock the row's stand-in sleep does not reach (a red
   // seen once printed 1 s where 0 s was asserted). The only such figure in this row's expected lines; every other figure
   // in them comes from the row's stand-ins or the plan.
-  assert.equal(own.filter((l) => /^live-check: long-echo-roads: codex 1500 one: no extra Enter: a prompt of the line first seen [0-9]+ s since the post's answer, with no key: the tap holds no prompt$/u.test(l)).length, 1, own.join('\n'));
+  // Ruling 285-39 (B)(i): a PRODUCT cell's sight carries the verdict's four facts beside its word.
+  assert.equal(own.filter((l) => /^live-check: long-echo-roads: codex 1500 one: no extra Enter: a prompt of the line first seen [0-9]+ s since the post's answer, with no key: the tap holds no prompt; pending yes; receipt no; unconfirmed yes; undelivered none$/u.test(l)).length, 1, own.join('\n'));
   assert.match(own.at(-1) ?? '', /^live-check: long-echo-roads: PASS: planned 4, not started by the budget 0, first-attempt records 4 \(measured 4, not measured 0\)/u);
   // The check's RAW stdout and stderr through the real filter, each its own stream with one shared state as the runner
   // does: every stdout line written whole, nothing withheld, stderr empty (a shell's own error line has no prefix).
