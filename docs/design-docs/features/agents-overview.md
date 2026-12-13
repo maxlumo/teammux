@@ -1060,8 +1060,8 @@ The owner asked claude/codex/grok to match kiro ("都要和kiro我们现在支�
 
 A combined prompt (lines sent faster than the typing, held lines at a turn's end, a Team-context line) reaches a CLI as ONE prompt only through bracketed paste; a CLI that does not turn `?2004` on sees it split at every line break, each blank separator line an empty submission (agent-status.md § Lines sent faster than the typing arrive as one prompt per batch the delivery releases, board #278). Per backend, as of 2026-12-12:
 
-- **codex, claude, omp**: a two-line message typed into an idle agent came back as one prompt (#258's ctx-echo, codex 0.166.0, claude 2.1.319, omp 18.15.0); a batch with blank separator lines, or one into a busy agent, was not measured.
-- **pi**: a batch with blank separator lines, into a busy pi, came back as one user message per batch (pi-paste, pi 1.5.0, 2026-12-12); one-line deliveries one each (#85).
+- **codex, claude, omp**: a two-line message typed into an idle agent came back as one prompt (#258's ctx-echo, codex 0.166.0, claude 2.1.319, omp 18.15.0, and again on omp 18.22.2, #281, 2026-12-13); a batch with blank separator lines, or one into a busy agent, was not measured.
+- **pi**: a batch with blank separator lines, into a busy pi, came back as one user message per batch (pi-paste, pi 1.5.0, 2026-12-12, and again on pi 1.7.0, #281, 2026-12-13); one-line deliveries one each (#85).
 - **dsh**: MEASURED in-process only, the real zsh front end with a stand-in dsh.
 - **kiro**: NEVER measured typing a combined prompt in the rig (it is staged there for kiro-v3 only); this team's own kiro agents receive multi-line lines daily, which is use, not a measurement.
 - **kimi**: NEVER typed a combined prompt in the rig (not in the image); a two-line bracketed paste was submitted whole on 2.1.1 (§ A startup hook is release evidence).

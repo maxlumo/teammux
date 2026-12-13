@@ -151,7 +151,7 @@ stays. A burst is one or more such batches: whichever typist takes the lock firs
   break as an Enter: the batch arrives split at each line break, each blank separator line an empty submission. That
   risk is not new with #263 (a Team-context line and any multi-line message already carry it). Per backend:
   codex 0.166.0, claude 2.1.319 and omp 18.15.0: a TWO-LINE message typed into an IDLE agent came back as one
-  prompt (#258's ctx-echo); a batch, with blank separator lines and perhaps into a busy agent, was not measured; pi 1.5.0 MEASURED (#85, and pi-paste below); dsh MEASURED in-process only (the real zsh
+  prompt (#258's ctx-echo; again on omp 18.22.2, #281, 2026-12-13); a batch, with blank separator lines and perhaps into a busy agent, was not measured; pi 1.5.0 MEASURED (#85, and pi-paste below; pi-paste passed again on pi 1.7.0, #281); dsh MEASURED in-process only (the real zsh
   front end with a stand-in dsh: held lines typed as one prompt, `a_busy_dsh_turn_holds_lines_and_ends_in_order`); kiro, kimi and grok NEVER typed a combined
   prompt in the rig (agents-overview.md § Backend parity).
 - **Pinned by** `hub_rpc::posted::answer_tests` on posted_tests' private tmux: `a_burst_of_posts_is_one_submission_in_room_order_settled_by_its_one_echo`
@@ -507,7 +507,19 @@ Measured on the real CLIs (`live-check long-echo`, validator's run from a clean 
 | omp 18.15.0 | W | W | W | A | A | A | A |
 | dsh 0.2.0-rc.2 (a STAND-IN for the model) | W | W | W | A | W | A | W |
 
-No cell printed a prefix, a split, an `other`, a repeat or a whole line left unsettled. From the live store (read-only, 2026-11-03 to 2026-12-12): of 11,231 prompt rows of ours that could be judged, none was an end-cut of its line (kiro 134 and kimi 13 of them, which the rig cannot run); grok has no row and no cell.
+No cell printed a prefix, a split, an `other`, a repeat or a whole line left unsettled.
+
+Measured again on the image's pins pi 1.7.0 and omp 18.22.2 (board #281 delivery C: builder-2's run from a clean detached c42be5d4, 2026-12-13, 597 s, EXIT 1; the lines as printed are on #281). N = not measured by the tool on this tree: `tap-missed: the row was settled and the tap holds no prompt of its line`; these are the one-line cells over the door's bound (#286), cause not read (#285). The tool fails a run with a cell not measured, which is this exit 1; nothing here is attributed to the pins.
+
+| backend | 1,500 one | 1,500 many | 8,192 one | 16,384 one | 16,384 many | 65,536 one | 65,536 many |
+|---|---|---|---|---|---|---|---|
+| codex 0.166.0 | W | W | A | N | W | N | W |
+| claude 2.1.319 | W | W | W | N | W | N | W |
+| pi 1.7.0 | W | W | T | W | T | W | W |
+| omp 18.22.2 | W | W | W | N | A | N | A |
+| dsh 0.2.0-rc.2 (a STAND-IN for the model) | W | W | W | N | W | N | W |
+
+pi: seven of seven cells measured, five whole and two whole canon trailing-blank. omp: 16,384 and 65,536 many lines held no prompt in the tap and were reported unconfirmed, the same two cells as on omp 18.15.0. One late prompt, whole (codex). From the live store (read-only, 2026-11-03 to 2026-12-12): of 11,231 prompt rows of ours that could be judged, none was an end-cut of its line (kiro 134 and kimi 13 of them, which the rig cannot run); grok has no row and no cell.
 
 What stays: the second form's forward match (board #258); the stored display cut; and the CLIENT's own cut rule (`hub.ts` `echoContains`), which matches a message against the stored copy that really is cut at 1,024 with an ellipsis, anchored at that ellipsis. The two are different rules: the server's matched the full prompt and had nothing to cut.
 

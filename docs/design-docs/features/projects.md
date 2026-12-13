@@ -968,7 +968,10 @@ was broken out to another window has not ended that pane), retires it in the sam
   found`, the versions read from the pane's process: on 2026-12-12,
   validator-2's sealed run through the filter at 0e408fdc, cell 1's panes
   ran pi 1.5.0 and omp 18.15.0, cell 2's pi 1.7.0 and omp 18.22.2, and omp
-  resumed its recorded id and refused an unknown one in both); kiro is not measured (not in
+  resumed its recorded id and refused an unknown one in both; on the image's
+  pins pi 1.7.0 and omp 18.22.2, #281's rerun from c42be5d4 on 2026-12-13
+  passed both again: `omp resumed` and `omp refuses an unknown id: its own
+  'Session not found' naming it`); kiro is not measured (not in
   the rig, and it has no start hook). They stay held, safe, until a
   person's prompt or `tmm agent release`. A pi that opened ANOTHER
   conversation stays held and the room is told once, in facts (`[tmm]
