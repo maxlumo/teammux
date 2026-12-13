@@ -40,6 +40,10 @@
   # argument given EMPTY, nothing asked (never the default server). pane_said <code> words it.
   gpane() { local LC_ALL=C l r id="" n=0; [[ $1 =~ ^[A-Za-z0-9_-]+$ ]] || return 4; [ $# -lt 2 ] || [ -n "$2" ] || return 5; l=$(tmux ${2:+-S "$2"} list-panes -a -F "#{pane_id} #{&&:#{==:#{session_name},live},#{==:#{window_name},$1}}" 2>/dev/null; r=$?; printf .; exit $r) || return 2; l=${l%.}; [[ $l == *$'\n' ]] || return 2; l=${l%$'\n'}; while IFS= read -r r; do [[ $r =~ ^(%[0-9]+)\ ([01])$ ]] || return 2; [ "${BASH_REMATCH[2]}" = 1 ] && { id=${BASH_REMATCH[1]}; n=$((n + 1)); }; done <<<"$l"; [ $n = 1 ] && { printf '%s' "$id"; return 0; }; [ $n = 0 ] && return 1; return 3; }
   pane_said() { case $1 in 1) echo "its pane was not found" ;; 2) echo "the pane list could not be read" ;; 3) echo "its name did not identify exactly one pane" ;; 4) echo "its name was refused before any lookup" ;; 5) echo "its socket was given empty, nothing was asked" ;; *) echo "its pane was not looked up" ;; esac; }
+  # screen_of <name> [capture flags]: the screen of that window's ONE pane (gpane, default server), as tmux captures
+  # it; non-zero when the pane was not identified (nothing captured) or the capture ended non-zero. Every
+  # read of a named window's screen under docker/live goes through it or through a checked gpane binding (board #292).
+  screen_of() { local p; p=$(gpane "$1") || return 1; shift; tmux capture-pane -p "$@" -t "$p"; }
   settled_screen() { local p a b; p=$(gpane "$1") || { READY_AT=pane$?; return 1; }; a=$(tmux capture-pane -p -t "$p" 2>/dev/null) || { READY_AT=noscreen; return 1; }; sleep 1; b=$(tmux capture-pane -p -t "$p" 2>/dev/null) || { READY_AT=noscreen; return 1; }; [ -n "$a" ] && [ "$a" = "$b" ]; }
   agent_ready() { READY_AT=state; idle "$1" || return $?; READY_AT=mark; [ ! -e "/work/live/.tmm/agents/$1/starting" ] || return 1; READY_AT=screen; settled_screen "$1"; }
   # screen_class <agent>: the caller's pane_class word for the agent's own screen, read through the one checked pane

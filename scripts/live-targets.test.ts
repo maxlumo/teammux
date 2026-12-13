@@ -133,18 +133,33 @@ test('#292: the inventory classes a checked binding, and turns a binding followe
   assert.deepEqual(cls("T new-window -d -t live -n x; T new-window -d -t '=live:' -n y; tmux -S \"${S:?}\" kill-window -t \"live:x\""), ['session', 'session-exact', 'by-name']);
 });
 
-// The inventory on the tree as it stands: delivery A of #292 (the lookup and every acting site). Literals from the
-// parse's own output; the rows still left for B1 are named by class.
-test('#292: every tmux target under docker/live, by verb and class (delivery A)', () => {
+// The inventory on the tree as it stands: #292's FINAL state (delivery B1): every target is a checked gpane binding,
+// tmux's exact session form, or the caller's argument. Literals from the parse's own output.
+test('#292: every tmux target under docker/live, by verb and class (final, delivery B1)', () => {
   assert.deepEqual(table(liveRows()), {
-    'capture-pane': { 'by-name': 4, 'lookup-in-argument:inline': 2, 'lookup-in-argument:local': 17, 'variable:gpane-checked': 18, 'variable:inline-unchecked': 4, 'variable:local-empty-checked': 4 },
+    'capture-pane': { 'variable:gpane-checked': 22 },
     display: { 'variable:gpane-checked': 1 },
-    'display-message': { argument: 1, 'by-name': 2, 'variable:gpane-checked': 4 },
+    'display-message': { argument: 1, 'variable:gpane-checked': 9 },
     'kill-window': { 'variable:gpane-checked': 5 },
     'new-window': { 'session-exact': 4 },
     'resize-window': { 'variable:gpane-checked': 3 },
     'send-keys': { 'variable:gpane-checked': 19 },
   });
+  for (const r of liveRows()) assert.ok(['variable:gpane-checked', 'session-exact', 'argument'].includes(r.cls), `${r.file}:${r.line} ${r.verb} -t ${r.target}: ${r.cls}`);
+});
+
+// ONE lookup (ruling 292-1): list-panes appears under docker/live only in gpane's body and in omp-tools' dump of the
+// whole list for a person (it names no pane); no local pane() or pid() lookup is left.
+test('#292: the one lookup is the only reader of the pane list', () => {
+  const lines: string[] = [];
+  for (const f of readdirSync(liveDir).filter((x) => x.endsWith('.sh')).sort()) {
+    readFileSync(join(liveDir, f), 'utf8').split('\n').forEach((l, i) => {
+      if (/^\s*#/u.test(l)) return;
+      if (/list-panes/u.test(l)) lines.push(`${f} ${/^\s*gpane\(\) \{/u.test(l) ? 'gpane' : /panes: \$\(tmux list-panes -a -F '#\{pane_id\} #\{window_name\} #\{pane_current_command\}' \| tr/u.test(l) ? 'the dump' : `${i + 1}: ${l.trim()}`}`);
+      assert.doesNotMatch(l, /^\s*(pane|pid)\(\) \{/u, `${f}:${i + 1}: a local lookup`);
+    });
+  }
+  assert.deepEqual(lines, ['agent-idle.sh gpane', 'live-check.sh the dump']);
 });
 
 // Every ACTING verb (one that types, resizes or ends) takes only a checked pane id (ruling 292-1 (c)).
@@ -257,4 +272,81 @@ test('#292: omp-tools says a non-zero end of /tools by its code', () => {
     assert.equal(run(line, 'echo read'), `live-check: omp-tools: /tools with the switch ${w}: \nrc=0\n`, `${w}: ended 0`);
     assert.doesNotMatch(run(line.replace(/\|\| \{[^}]*\}/u, '|| rc=1'), 'return 5'), /FAIL/u, `mutant of ${w}: no line`);
   }
+});
+
+// Ruling 292-5 (1): a display read whose pane was not identified does not end the check: each site's line AS IT
+// STANDS IN THE FILE, under the check's set -euo pipefail, with the pane not found, goes on to its next line (B2 gives
+// it its word). Mutant: the bare form, which ends the check there with no line.
+test('#292: a display read of a pane not identified is taken at its site, and the check goes on', () => {
+  const live = readFileSync(join(liveDir, 'live-check.sh'), 'utf8').split('\n');
+  const lineOf = (marker: string) => {
+    const hits = live.filter((l) => l.includes(marker));
+    assert.equal(hits.length, 1, marker);
+    return hits[0].trim();
+  };
+  const defs = fnOf(idle, 'screen_of');
+  const stubs = 'ok() { echo "ok: $*"; }; bad() { echo "bad: $*"; rc=1; }; rc=0; w=ps1; timeout() { return 1; }';
+  const SITES: [string, string, string][] = [
+    ['pi-start\'s screen dump', lineOf('echo "live-check: pi-start: --- $w\'s screen:"'), ''],
+    ['pi-start\'s history count', lineOf('lines=$(screen_of "$w" -S - | wc -l)'), ''],
+    ['pi-paste\'s shot', lineOf('shot() { echo "live-check: pi-paste: --- screen: $1"'), 'shot "x"'],
+    ['page\'s dump', lineOf('echo "live-check: page: --- $w pane:"'), ''],
+    ['write-guard\'s last lines', lineOf('echo "live-check: write-guard: --- $w\'s last lines:"'), ''],
+    ['dsh-tools after no answer', lineOf('FAIL (no answer)"; rc=1; screen_of ld87'), ''],
+  ];
+  for (const [name, line, call] of SITES) {
+    const script = (l: string) => `set -e; ${stubs}\n${l}\n${call}\necho went-on`;
+    assert.match(acts(defs, "echo '%1 0'", script(line)).out, /went-on/u, `${name}: the check goes on`);
+    const bare = line.replace(/ \|\| (true|lines="")(;|$)/u, '$2');
+    assert.notEqual(bare, line, `${name}: the mutant's text`);
+    assert.doesNotMatch(acts(defs, "echo '%1 0'", script(bare)).out, /went-on/u, `mutant of ${name}: the bare form ends the check`);
+  }
+});
+
+// Ruling 292-5 (2): the three new pid reads take the value first, read its status, and DROP it on failure, whatever
+// the read printed (validator-2's measured precision on pane_read): pane_note's own lookup and restore-pi's two.
+test('#292: a pid read that failed is dropped, whatever it printed', () => {
+  const live = readFileSync(join(liveDir, 'live-check.sh'), 'utf8');
+  const failing = 'display-message) echo 123; exit 73 ;;';
+  const good = 'display-message) echo 4242 ;;';
+  const note = fnOf(live, 'pane_note');
+  const script = 'TMM_LIVE_PI_VERSION=1.7.0; check=pi; pane_answer() { echo "answer $*" >&2; echo "pin []"; }; pane_note lpi pi "after x"';
+  assert.match(acts(note, FOUND, script, failing).out, /answer pi 1\.7\.0 --group 0\n/u, 'pane_note: a failed read gives no pid');
+  assert.match(acts(note, FOUND, script, good).out, /answer pi 1\.7\.0 --group 4242\n/u, 'pane_note: the pid read');
+  const old = note.replace(/if \[ \$# -lt 4 \]; then ppid=""; if p=\$\(gpane "\$n"\); then ppid=\$\(tmux display-message -p -t "\$p" '#\{pane_pid\}' 2>\/dev\/null\) \|\| ppid=""; fi; fi/u, '[ $# -ge 4 ] || ppid=$(p=$(gpane "$n") && tmux display-message -p -t "$p" \'#{pane_pid}\' 2>/dev/null || true)');
+  assert.notEqual(old, note, 'the mutant\'s text');
+  assert.match(acts(old, FOUND, script, failing).out, /--group 123\n/u, 'mutant: the old form keeps what the failed read printed');
+  const subs = [...live.matchAll(/"\$\(p=\$\(gpane "\$n" "\$S"\) && q=\$\(T display-message -p -t "\$p" '#\{pane_pid\}' 2>\/dev\/null\) && printf '%s' "\$q"\)"/gu)].map((m) => m[0]);
+  assert.equal(subs.length, 2, 'restore-pi\'s two pid reads');
+  for (const sub of subs) {
+    const run = (text: string, extra: string) => acts('', FOUND, `n=rpi; x=${text}; echo "[$x]"`, extra).out.trim();
+    assert.equal(run(sub, failing), '[]', 'restore-pi: a failed read gives no pid');
+    assert.equal(run(sub, good), '[4242]', 'restore-pi: the pid read');
+    assert.equal(run('"$(p=$(gpane "$n" "$S") && T display-message -p -t "$p" \'#{pane_pid}\' 2>/dev/null)"', failing), '[123]', 'mutant: the old form keeps it');
+  }
+});
+
+// Ruling 292-5 (4): reads that feed ONE printed fact or ONE verdict come from ONE capture. codex-provider's project
+// layer block, as it stands in the file, over a stand-in whose list answers %7 and then %8 (a window remade between
+// two lookups): every capture is of %7, and the verdict quotes that capture's text. Mutant: the two lookups of B1.
+test('#292: one verdict and the text it quotes come from one capture of one pane', () => {
+  const live = readFileSync(join(liveDir, 'live-check.sh'), 'utf8');
+  const at = live.indexOf('  shown=$(screen_of lcodex -S -200) || shown=""');
+  assert.ok(at > 0, 'the block');
+  const block = live.slice(at, live.indexOf('\n  fi\n', at) + 5);
+  const defs = fnOf(idle, 'screen_of');
+  const run = (text: string) => {
+    const dir = mkdtempSync(join(tmpdir(), 'one292-'));
+    try {
+      writeFileSync(join(dir, 'tmux'), `#!/bin/bash\n[ "$1" = -S ] && shift 2\ncase $1 in list-panes) k=$(cat ${dir}/k 2>/dev/null || echo 7); echo $((k + 1)) > ${dir}/k; echo "%$k 1" ;; capture-pane) echo "$*" >> ${dir}/asked; case "$*" in *%7) echo 'thread/resume failed: on seven' ;; *) echo 'thread/resume failed: on EIGHT' ;; esac ;; esac\n`);
+      chmodSync(join(dir, 'tmux'), 0o755);
+      const r = spawnSync('bash', ['-c', `set -euo pipefail\n${lookup}\n${defs}\npane_cmd() { echo codex; }\n${text}`], { encoding: 'utf8', env: { ...process.env, PATH: `${dir}:${process.env.PATH}` } });
+      return { out: r.stdout, asked: readFileSync(join(dir, 'asked'), 'utf8').trim().split('\n') };
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  };
+  const r = run(block);
+  assert.deepEqual(r.asked, ['capture-pane -p -S -200 -t %7'], 'one capture, of the first pane');
+  assert.equal(r.out, 'live-check: codex-provider: MEASURED project layer: honoured (codex refused the resume: thread/resume failed: on seven)\n');
+  const two = 'if screen_of lcodex -S -200 | grep -q \'thread/resume failed\'; then\n    echo "live-check: codex-provider: MEASURED project layer: honoured (codex refused the resume: $(screen_of lcodex -S -200 | grep -m1 \'thread/resume failed\'))"\n  else\n    echo "live-check: codex-provider: MEASURED project layer: not honoured for the provider (resumed; pane runs $(pane_cmd))"\n  fi\n';
+  assert.match(run(two).out, /on EIGHT/u, 'mutant: two lookups quote another pane\'s text');
 });

@@ -1293,10 +1293,21 @@ pnpm run test:live:docker codex-picker     # board #66: a delivery waits while c
   `-t '=live:'`, which means no prefix and no pattern, and no more. A kill after
   a lookup that found the pane reads its own status. `scripts/live-targets.test.ts`
   holds the inventory of every target by verb and class: LEXICAL, a text parse,
-  not a control-flow proof. OPEN until #292's next deliveries (B1, B2): the
-  read-only checks' local `pane()` and inline lookups, their by-name reads
-  (restore-pi's on `$S`, omp-resume's `live:bare`) and every capture's own
-  status; the inventory names each by class.
+  not a control-flow proof; since #292's B1 it holds the final state: every
+  target is a checked binding, the exact session form or the caller's
+  argument, and the pane list is read only by gpane (and by omp-tools' dump of
+  the whole list for a person, which names no pane). A named window's screen
+  is read through `screen_of <name> [capture flags]` (agent-idle.sh: gpane,
+  then the capture of that id; non-zero when the pane was not identified or
+  the capture failed) or a checked binding (restore-pi's on `$S`); a pane's
+  pid or command through a binding and `display-message` of the id, a pid
+  read that failed dropped whatever it printed. A display read whose pane was
+  not identified prints nothing at its site and the check goes on (main
+  printed another pane's screen there); reads that feed one printed fact or
+  one verdict use one binding or one capture (codex-provider's project-layer
+  line: one capture for the verdict and the text it quotes). OPEN
+  until #292's B2: every capture's own status read and said, and ruling
+  291-7's words on the waits.
   NAMED LIMIT (ruling 291-7, closed by #292): write-guard's `/cost` wait
   (`slash_answered`) answers no when the pane was not found or its capture
   failed, but its FAIL line says only `timed out after 60 s: claude's /cost

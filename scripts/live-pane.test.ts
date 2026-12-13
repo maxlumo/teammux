@@ -261,7 +261,7 @@ test('281-5 (e) every pane read line, from its own call site, is admitted whole 
     const at = m.index ?? 0;
     // Note 127: the PHRASE must be a literal at the call; the backend is the literal where one is written, and where it
     // is a variable the line is built for both pi and omp (the function prints only for those two).
-    const args = /^"?\$?[A-Za-z0-9_]+"? (pi|omp|"\$[A-Za-z_]+") "([^"$`\\]+)"( "\$\(T display-message [^\n]*)?\s*$/u.exec(m[1]);
+    const args = /^"?\$?[A-Za-z0-9_]+"? (pi|omp|"\$[A-Za-z_]+") "([^"$`\\]+)"( "\$\((?:p=\$\(gpane "\$n" "\$S"\) && q=\$\()?T display-message [^\n]*)?\s*$/u.exec(m[1]);
     assert.ok(args, `a call whose phrase is not a literal (or whose backend is neither a literal nor a variable): ${m[0]}`);
     calls++;
     for (const backend of args[1].startsWith('"') ? ['pi', 'omp'] : [args[1]]) sites.push({ check: checkAt(at), backend, phrase: args[2] });

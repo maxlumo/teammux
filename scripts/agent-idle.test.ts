@@ -18,7 +18,7 @@ const fn = (text: string, name: string) => {
   assert.ok(one?.trimEnd().endsWith('}'), name);
   return one;
 };
-const NAMES = ['agent_state', 'state_is', 'idle', 'state_wait', 'state_said', 'gpane', 'pane_said', 'settled_screen', 'agent_ready', 'screen_class', 'ready_said'];
+const NAMES = ['agent_state', 'state_is', 'idle', 'state_wait', 'state_said', 'gpane', 'pane_said', 'screen_of', 'settled_screen', 'agent_ready', 'screen_class', 'ready_said'];
 const defsOf = (text: string) => NAMES.map((n) => fn(text, n)).join('\n');
 
 /** An agent list answer: `panes` (null: the field missing) and the agents. */
@@ -320,7 +320,7 @@ test('#291: no tmux call takes a target from gpane inside an argument', () => {
       binds += (l.match(/\bp=\$\(gpane "\$[0-9a-z]+"\)/gu) ?? []).length;
     });
   }
-  assert.equal(binds, 4, 'the four bind the id first: settled_screen, screen_class (ctx-echo\'s and long-echo\'s control-line word), slash_answered, the /cost screen');
+  assert.equal(binds, 6, 'the six bind the id first: settled_screen, screen_class (ctx-echo\'s and long-echo\'s control-line word), slash_answered, the /cost screen, screen_of and pane_note\'s pid (#292)');
 });
 
 // Note 76 (validator-2, measured at 1dfef165): slash_answered reads its capture's own status before its bytes.
@@ -354,4 +354,24 @@ test('#291: screen_class reads the word only from the one pane and a capture tha
   assert.equal(sc("echo 'No API key'; exit 73"), 'its screen could not be read', 'the same bytes from a capture that ended 73');
   assert.equal(sc("echo 'No API key'", "echo '%9 0'"), 'its pane was not found', 'no pane of that name: no capture');
   assert.equal(sc("echo 'No API key'", 'exit 1'), 'the pane list could not be read', 'the list not read: gpane\'s word, no capture');
+});
+
+// Board #292 (B1): screen_of reads a named window's screen through the one lookup; a pane not identified captures
+// nothing and answers non-zero; a capture's own end is its answer; the caller's flags reach the capture of that id.
+test('#292: screen_of captures only the one pane gpane answered, with the caller\'s flags', () => {
+  const so = (panes: string, capture: string, call = 'screen_of lomp -S -200') => {
+    const dir = mkdtempSync(join(tmpdir(), 'so292-'));
+    try {
+      writeFileSync(join(dir, 'tmux'), `#!/bin/bash\ncase $1 in list-panes) ${panes} ;; capture-pane) echo "$*" >> ${dir}/asked; ${capture} ;; esac\n`); chmodSync(join(dir, 'tmux'), 0o755);
+      const out = run(defsOf(file), [answer([])], `export PATH="${dir}:$PATH"; r=0; s=$(${call}) || r=$?; echo "$r [$s]"`).split('\n')[0];
+      let asked: string[] = [];
+      try { asked = readFileSync(join(dir, 'asked'), 'utf8').trim().split('\n'); } catch { asked = []; }
+      return { out, asked };
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  };
+  assert.deepEqual(so("echo '%7 1'", "echo 'kiro ready'"), { out: '0 [kiro ready]', asked: ['capture-pane -p -S -200 -t %7'] });
+  assert.deepEqual(so("echo '%7 0'", "echo 'kiro ready'"), { out: '1 []', asked: [] }, 'not found: nothing captured');
+  assert.deepEqual(so("echo '%7 1'; exit 1", "echo 'kiro ready'"), { out: '1 []', asked: [] }, 'the list not read: nothing captured');
+  assert.deepEqual(so("echo '%7 1'; echo '%8 1'", "echo 'kiro ready'"), { out: '1 []', asked: [] }, 'not one pane: nothing captured');
+  assert.deepEqual(so("echo '%7 1'", "printf 'part'; exit 73"), { out: '73 [part]', asked: ['capture-pane -p -S -200 -t %7'] }, 'the capture\'s own end');
 });
