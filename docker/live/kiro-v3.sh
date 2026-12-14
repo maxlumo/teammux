@@ -22,6 +22,8 @@
 # output, a file kiro wrote). A CLI that deliberately opens another process's descriptors, or sends the key over the
 # network, is outside it: it holds the key and the network already.
 kv3_lib=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# Board #258: kiro-ctx's step list and facts (kctx_main), run on this same road.
+. "$kv3_lib/kiro-ctx.sh"
 out=${KV3_OUT:-/work/kiro-out}
 ws=${KV3_WS:-/work/live}
 mkdir -p "$out/frames"
@@ -107,7 +109,8 @@ kv3_expect() { local want=$1; shift; "$@"; [ "$?" = "$want" ]; }
 kv3_set_key() { printf '%s' "$KIRO_KEY" | tmm agent backends set kiro KIRO_API_KEY; [ "${PIPESTATUS[1]}" = 0 ]; }
 kv3_versions() { kiro-cli --version >"$out/versions-$1.txt" 2>&1; }
 kv3_step1() { KIRO_API_KEY="$KIRO_KEY" timeout 180 kiro-cli chat --no-interactive --v3 "Reply with the single word ok and nothing else." >"$out/step1.txt" 2>&1; }
-kv3_ps() { kv3_pane lk3 && tmux display -p -t "$kv3_p" '#{pane_pid}' >"$out/pane-pid-lk3.txt" && ps -axo pid=,ppid=,pgid=,tpgid=,args= >"$out/ps.txt"; }
+# kv3_ps <agent>: the agent's pane process id and the process table, staged raw (read by kiro_facts.py only).
+kv3_ps() { kv3_pane "$1" && tmux display -p -t "$kv3_p" '#{pane_pid}' >"$out/pane-pid-$1.txt" && ps -axo pid=,ppid=,pgid=,tpgid=,args= >"$out/ps-$1.txt"; }
 kv3_resize() { kv3_pane lk3 && tmux resize-window -t "$kv3_p" -x "$1" -y 40; }
 kv3_door() { sed -i "s/^kiro_engine = \"$1\"\$/kiro_engine = \"$2\"/" "$cfg/config.toml" && grep -q "^kiro_engine = \"$2\"\$" "$cfg/config.toml"; }
 # A pure read between steps (no tmm, kiro-cli or tmux; nothing typed or moved), taken only while the run is not
@@ -126,6 +129,21 @@ kv3_places() {
   for n in dot-kiro:.kiro share-kiro-cli:.local/share/kiro-cli config-kiro:.config/kiro aws:.aws; do
     d="$HOME/${n#*:}"; if [ -e "$d" ]; then rep "kiro-place $1 ${n%%:*} present"; else rep "kiro-place $1 ${n%%:*} absent"; fi
   done
+}
+
+# The raw files both keyed checks stage for the tripwire, after their steps (a pure read: nothing typed or moved).
+kv3_raw() {
+cp "$HOME/server.log" "$out/server.log" 2>/dev/null
+# The hooks' record, row by row, for the tripwire (never the whole state.db: it is the product's own key store, #207).
+python3 - "$HOME/.config/teammux/state.db" >"$out/activity.txt" 2>&1 <<'PY'
+import sqlite3, sys
+db = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True)
+cols = [r[1] for r in db.execute("PRAGMA table_info(activity)")]
+for row in db.execute("SELECT * FROM activity ORDER BY id"):
+    print(dict(zip(cols, row)))
+PY
+kv3_raw_st=$?
+cp /tmp/kiro-v3-pre.log "$out/pre.log" 2>/dev/null
 }
 
 # THE CHILD's body: the gateway, the steps, the facts. Its status says whether a step failed.
@@ -151,7 +169,7 @@ else
   step spawn-lk3 lk3 '\] lk3: ready-226' 90 -- kv3_to spawn-lk3.txt tmm spawn lk3 --project live --brief "Reply with the single word ready-226."
 fi
 step agent-list-start - - 0 -- kv3_to agent-list-start.txt tmm agent list --project live
-step ps-lk3 lk3 - 0 -- kv3_ps
+step ps-lk3 lk3 - 0 -- kv3_ps lk3
 step resize-w44 lk3 - 2 -- kv3_resize 44
 step resize-w80 lk3 - 2 -- kv3_resize 80
 step resize-w120 lk3 - 2 -- kv3_resize 120
@@ -185,34 +203,20 @@ step agent-list-end - - 0 -- kv3_list_end
 # Pure reads, after the steps, whatever happened: raw files staged for the tripwire, then the FACTS, each a grammar
 # line computed from them (their values from closed sets; anything else is the word 'other' or 'unreadable').
 cp "$ws/.tmm/agents/lk3/launch.json" "$out/launch-lk3.json" 2>/dev/null
-cp "$HOME/server.log" "$out/server.log" 2>/dev/null
-# The hooks' record, row by row, for the tripwire (never the whole state.db: it is the product's own key store, #207).
-python3 - "$HOME/.config/teammux/state.db" >"$out/activity.txt" 2>&1 <<'PY'
-import sqlite3, sys
-db = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True)
-cols = [r[1] for r in db.execute("PRAGMA table_info(activity)")]
-for row in db.execute("SELECT * FROM activity ORDER BY id"):
-    print(dict(zip(cols, row)))
-PY
-cp /tmp/kiro-v3-pre.log "$out/pre.log" 2>/dev/null
+kv3_raw
 kv3_places after
-python3 - "$out" "$HOME/.config/teammux/state.db" >>"$out/report.grammar" 2>>"$out/log.txt" <<'PY'
+python3 - "$out" "$HOME/.config/teammux/state.db" "$kv3_lib" >>"$out/report.grammar" 2>>"$out/log.txt" <<'PY'
 import json, os, re, sqlite3, sys
 out, state_db = sys.argv[1], sys.argv[2]
+sys.dont_write_bytecode = True
+sys.path.insert(0, sys.argv[3])
+from kiro_facts import engine, version
 def read(name):
     try:
         with open(os.path.join(out, name), encoding="utf-8", errors="replace") as f: return f.read()
     except OSError: return None
-def engine(line):
-    if line is None: return "absent"
-    t = line.split()
-    if "--v3" in t or any(a == "--agent-engine" and b == "v3" for a, b in zip(t, t[1:])): return "v3"
-    if "--v2" in t or any(a == "--agent-engine" and b == "v2" for a, b in zip(t, t[1:])): return "v2"
-    return "none"
 for when in ("before", "after-lk3", "after"):
-    v = read(f"versions-{when}.txt")
-    m = re.search(r"(?<![\d.])(\d{1,3}(?:\.\d{1,3}){0,2})(?![\d.])", v) if v is not None else None
-    print(f"kiro-version {when} {m.group(1) if m else ('absent' if v is None else 'unreadable')}")
+    print(f"kiro-version {when} {version(read(f'versions-{when}.txt'))}")
 s1 = read("step1.txt")
 print("step1-answer " + ("absent" if s1 is None else "ok" if s1.strip().lower().rstrip(".") == "ok" else "other"))
 r = read("launch-lk3.json")
@@ -261,10 +265,11 @@ PY
 (
   exec </dev/null >"$out/log.txt" 2>&1
   for fd in /proc/$BASHPID/fd/*; do n=${fd##*/}; [ "$n" -gt 2 ] && eval "exec $n>&-" 2>/dev/null; done
-  kv3_main
+  if [ "${check:-}" = kiro-ctx ]; then kctx_main; else kv3_main; fi
 )
 kv3_child=$?
 # THE EXPORT: one program; the key reaches it by name in its own environment only; its stderr goes nowhere.
-KIRO_KEY="$KIRO_KEY" node "$kv3_lib/kiro-export.mjs" "$out" "$kv3_lib/kiro-v3.sh" 2>/dev/null || { echo "live-check: kiro-v3: FAIL: the export program refused, or its tripwire counted the key"; exit 1; }
-[ "$kv3_child" = 0 ] || { echo "live-check: kiro-v3: FAIL: a step failed (its line is in the report)"; exit 1; }
+kv3_check=kiro-v3; [ "${check:-}" = kiro-ctx ] && kv3_check=kiro-ctx
+KIRO_KEY="$KIRO_KEY" node "$kv3_lib/kiro-export.mjs" "$out" "$kv3_lib/$kv3_check.sh" 2>/dev/null || { echo "live-check: $kv3_check: FAIL: the export program refused, or its tripwire counted the key"; exit 1; }
+[ "$kv3_child" = 0 ] || { echo "live-check: $kv3_check: FAIL: a step failed (its line is in the report)"; exit 1; }
 exit 0

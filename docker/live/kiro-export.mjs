@@ -18,11 +18,13 @@
 // the report, and the exit is non-zero. An entry that is not a directory or a regular file, or that cannot be read,
 // makes the count 'unreadable', and likewise only that line goes out.
 import { lstatSync, readdirSync, readFileSync, writeSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const say = (text) => { const b = Buffer.from(text); for (let off = 0; off < b.length;) off += writeSync(1, b, off, b.length - off); };
-const refuse = (why) => { say(`live-check: kiro-v3: FAIL: ${why}: nothing is exported\n`); process.exit(1); };
+// The check whose report this is (board #258): kiro-ctx when its step script is kiro-ctx.sh, else kiro-v3.
+let check = 'kiro-v3';
+const refuse = (why) => { say(`live-check: ${check}: FAIL: ${why}: nothing is exported\n`); process.exit(1); };
 
 const PRINTABLE = /[^\x21-\x7e]/gu;
 /** The three forms the tripwire counts (latin1: one character per byte, nothing decoded away). */
@@ -76,11 +78,14 @@ export const FIELDS = {
   version: { re: '\\d{1,3}(?:\\.\\d{1,3}){0,2}', max: 11 },
 };
 
+/** The step line, one template both checks' lists hold. */
+const STEP = 'step {num3} {name} (?:ok|not run|FAILED (?:exit {num3}|prompt-before {agent}|prompt-after {agent}|no-pane {agent}|two-panes {agent}|refused-name {agent}|capture-failed {agent}|list-failed|no-answer|poll-exit {num3}))';
+
 /** The templates: enumerated words and groups, and `{field}` placeholders from FIELDS; `{name}` is a step name of
  * the step list and `{agent}`, `{moment}` are the rig's own words. */
 export const TEMPLATES = [
   'mode (?:turns|no-turns)',
-  'step {num3} {name} (?:ok|not run|FAILED (?:exit {num3}|prompt-before {agent}|prompt-after {agent}|no-pane {agent}|two-panes {agent}|refused-name {agent}|capture-failed {agent}|list-failed|no-answer|poll-exit {num3}))',
+  STEP,
   'kiro-place (?:before|after) (?:dot-kiro|share-kiro-cli|config-kiro|aws) (?:present|absent)',
   'kiro-version (?:before|after-lk3|after) (?:{version}|unreadable|absent)',
   'step1-answer (?:ok|other|absent)',
@@ -93,10 +98,29 @@ export const TEMPLATES = [
   'state {agent} (?:running|waiting|idle|starting|exited|could not be read)',
 ];
 
-/** THE GRAMMAR: one regex per template; a line is in the grammar when one of them matches it whole. */
-export function grammar(names) {
-  const words = { name: `(?:${[...new Set(names)].join('|')})`, agent: '(?:lk2|lk3)', moment: '(?:1-v2-spawned|2-door-v3-restarted|3-moved-v3)' };
-  return TEMPLATES.map((t) => new RegExp(`^${t.replace(/\{(\w+)\}/gu, (_, f) => FIELDS[f]?.re ?? words[f])}$`, 'u'));
+/** kiro-ctx's templates (board #258, rulings 258-K1 to K3): the step lines as kiro-v3's, then per agent its facts and
+ * ONE verdict of the closed set, in the order kiro-ctx.sh decides it. `{agent}` is kc3 or kc2. */
+export const CTX_TEMPLATES = [
+  STEP,
+  'kiro-cli binary version (?:before|after-kc3|after-kc2) (?:{version}|unreadable|absent)',
+  'ctx {agent} engine asked (?:v2|v3) observed (?:v2|v3|none|unreadable|absent) launch line (?:v2|v3|none|unreadable|absent)',
+  'ctx {agent} wait ended (?:row-gone|report|bound|not-run|unreadable)',
+  'raw staging FAILED',
+  'ctx {agent} store (?:read|not-read)',
+  'ctx {agent} hook row (?:found|absent|more-than-one)',
+  'ctx {agent} delivery row (?:gone|still-there)',
+  'ctx {agent} body (?:exact|changed|not-judged)',
+  'ctx {agent} product field at the prompt start (?:present|absent|unreadable)',
+  'ctx {agent} no-echo: whether the hook fired is not shown by this run',
+  'ctx {agent} unconfirmed report (?:found|none|not-read)',
+  'ctx {agent} (?:measured-unchanged|measured-changed|measured-reported-unconfirmed|not-measured:(?:not-run|did-not-start|the-engine-was-not-the-one-asked|the-engine-could-not-be-read|the-line-was-not-sent|the-store-could-not-be-read|no-echo|more-than-one-row|the-body-was-not-judged|the-room-could-not-be-read|the-turn-did-not-settle))',
+];
+
+/** THE GRAMMAR: one regex per template; a line is in the grammar when one of them matches it whole. `ctx`: kiro-ctx's
+ * templates and agents, else kiro-v3's. */
+export function grammar(names, ctx = false) {
+  const words = { name: `(?:${[...new Set(names)].join('|')})`, agent: ctx ? '(?:kc2|kc3)' : '(?:lk2|lk3)', moment: '(?:1-v2-spawned|2-door-v3-restarted|3-moved-v3)' };
+  return (ctx ? CTX_TEMPLATES : TEMPLATES).map((t) => new RegExp(`^${t.replace(/\{(\w+)\}/gu, (_, f) => FIELDS[f]?.re ?? words[f])}$`, 'u'));
 }
 
 const NAME = /^[A-Za-z0-9._-]+$/u;
@@ -123,6 +147,8 @@ function tripwire(dir, ns) {
 }
 
 function main(dir, script) {
+  const ctx = basename(script) === 'kiro-ctx.sh';
+  if (ctx) check = 'kiro-ctx';
   const key = process.env.KIRO_KEY ?? '';
   delete process.env.KIRO_KEY;
   if (Buffer.byteLength(key, 'utf8') < 12 || /[^\x21-\x7e]/u.test(key)) refuse('the key is shorter than 12 bytes or holds a byte outside printable ASCII');
@@ -133,7 +159,7 @@ function main(dir, script) {
   if (lines.at(-1) === '') lines.pop();
   let names;
   try { names = stepNames(readFileSync(script, 'utf8')); } catch { refuse('the step list could not be read'); }
-  const g = grammar(names);
+  const g = grammar(names, ctx);
   if (!lines.length || !lines.every((l) => g.some((r) => r.test(l)))) refuse('the report holds a line outside its grammar');
   // Ruling 226-12 (2): fail closed on THE EXACT BYTES it would send: the staged files and names, and the report as
   // built for sending; on any hit (or an entry it could not count) only the count's line goes out.

@@ -1627,7 +1627,7 @@ pnpm run test:live:docker codex-picker     # board #66: a delivery waits while c
   check that needs a model answer failed). The rig now gives the container's
   own user the credential the way a person has it: `scripts/live-docker.mjs`
   passes the NAMES it passed (`TMM_LIVE_CREDENTIAL_NAMES`, names only; not
-  for `kiro-v3` and `kiro-help`, which keep #226's arrangement), and the
+  for `kiro-v3`, `kiro-ctx` and `kiro-help`, which keep #226's arrangement), and the
   entrypoint writes those values with bash's own `printf %q` into
   `~/.teammux-live-credentials`, created under `umask 077` (0600 from its
   first byte), sourced from `~/.profile` and `~/.zprofile` (and
@@ -1661,8 +1661,8 @@ pnpm run test:live:docker codex-picker     # board #66: a delivery waits while c
   the entrypoint's one line `live-check: credentials for the login shell: `,
   #224's evidence, only as the FIRST such line and before any line of the
   check, on either stream, in every mode); a written line beginning `[live]`
-  is the host's alone and is withheld from every container, kiro-v3 and
-  kiro-help included; the rest
+  is the host's alone and is withheld from every container, kiro-v3,
+  kiro-ctx and kiro-help included; the rest
   is cut at blanks into tokens, each whole or not at all: every character
   printable ASCII or one the script's own text holds, every word (a maximal
   run of `[A-Za-z0-9]`) a word of the script's text or digits, and at most
@@ -1682,14 +1682,14 @@ pnpm run test:live:docker codex-picker     # board #66: a delivery waits while c
   count as one token's. The vocabulary is the whole text of the script the
   container runs, read at the run: live-check.sh with the check bodies it
   sources (long-echo.sh and its shared part long-echo-lib.sh, #285; restore-evidence.sh, #281), and for kiro-v3
-  also kiro-v3.sh and kiro-export.mjs. WHAT THE TWO KIRO CONTAINERS WRITE, by
-  source: kiro-v3's steps run in a child whose output goes to its own
+  also kiro-v3.sh and kiro-export.mjs (kiro-ctx: kiro-ctx.sh too). WHAT THE THREE KIRO CONTAINERS WRITE, by
+  source: kiro-v3's and kiro-ctx's steps run in a child whose output goes to its own
   `log.txt` (kiro-v3.sh `exec </dev/null >"$out/log.txt" 2>&1`), so its
   stdout holds the entrypoint's lines (the credentials line with no names:
-  kiro-v3 gets none of the general list), its `live-check: kiro-v3: FAIL …`
+  neither gets any of the general list), its `live-check: <check>: FAIL …`
   lines, and its export program's closed report, written bare (`step N
   <name> ok`, `tripwire 0`): those lines are judged with no prefix, by its
-  three scripts' words. kiro-help's container holds no key (no name passed,
+  scripts' words. kiro-help's container holds no key (no name passed,
   `--network none`); it writes the entrypoint's lines and `===== kiro-cli
   <args>: stdout|stderr|exit` around kiro's raw help, judged by its lines
   and characters only. It FAILS CLOSED: a vocabulary that cannot be read

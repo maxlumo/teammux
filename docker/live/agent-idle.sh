@@ -131,3 +131,18 @@
   # state_said <word>: what the LAST poll read, by name: '<word>', 'not <word>: <the product's word>', or 'its state
   # could not be read'; never a second read.
   state_said() { if [ -z "${STATE:-}" ]; then echo "its state could not be read"; elif [ "$STATE" = "$1" ]; then echo "$1"; else echo "not $1: $STATE"; fi; }
+  # THE TWO JUDGES of a hook's prompt text against a typed line (board #258): ctx-echo's and kiro-ctx's one definition,
+  # moved here unchanged from live-check.sh's ctx-echo block (ruling 258-K1 (5)).
+  # Byte for byte: everything after the stamp's sender is the body AS TYPED ($2), and it holds the
+  # field segment ($3) exactly. As typed: into a CLI whose '@' opens a file picker (codex, omp, pi:
+  # Backend::at_opens_picker) the product types every '@' as U+FF20 ($4 = picker), so that is the
+  # text the hook must return; the field holds no '@'. The stamp the product types before the body may carry
+  # the product's OWN field (a backend that answers echoes_context_field, with a reading): that is allowed, and
+  # lead_field says which, as a word: the field at the very start of a prompt, measured when it is there.
+  # exact_word prints its answer, exact or not-exact, and ends 0 (ruling 258-K6: a judge answers in words, so a judge
+  # that did not answer is never read as 'not exact'); exact() is the boolean of that word, ctx-echo's form unchanged:
+  # the status of its substitution is NOT taken, by design, so ctx-echo's own 'changed' can still rest on a judge that
+  # did not run (carried to ctx-echo, not built here).
+  exact_word() { node --no-warnings -e 'const [e, sent, seg, picker] = process.argv.slice(1); const t = JSON.parse(e); const body = picker === "picker" ? sent.replaceAll("@", "\uff20") : sent; const head = t.slice(0, t.length - body.length); process.stdout.write(t.endsWith(body) && t.includes(seg) && /^\[tmm chat \d{4}-\d\d-\d\d \d\d:\d\d( ctx \d{1,3}%)?\] [^:\n]+: $/u.test(head) ? "exact" : "not-exact")' "$1" "$2" "$3" "$4"; }
+  exact() { local w; w=$(exact_word "$@") || return 1; [ "$w" = exact ]; }
+  lead_field() { node --no-warnings -e 'process.stdout.write(/^\[tmm chat [^\]\n]* ctx \d{1,3}%\] /u.test(JSON.parse(process.argv[1])) ? "present" : "absent")' "$1"; }

@@ -136,13 +136,16 @@
 #                      V2 agent kept on V2 by the app-wide switch, then moved by 'tmm agent engine … v3 --yes'.
 #                      Every action is a step that stops the run on its first failure (docker/live/kiro-v3.sh);
 #                      the export is the rig's report in a closed grammar, never a raw byte (kiro-export.mjs).
+#   live-check kiro-ctx  board #258 (c): on kiro-v3's road (the same staging, key and export), whether the real
+#                      kiro-cli's prompt hook gives back a typed line holding the context field unchanged: one V3
+#                      and one V2 agent, ONE message each (two model turns); a closed report only (kiro-ctx.sh).
 #   live-check kiro-help  board #226: the staged kiro-cli's --version and chat --help, raw, in a run with no key.
 set -euo pipefail
 # Board #209 (incident #192, P5): this script calls bare `tmux` throughout, so run on a host it would
 # act on that host's real server. It runs only inside its image, which carries the marker.
 [ -e /etc/teammux-live-rig ] || { echo "live-check: refused: it runs only inside the Docker live rig (no /etc/teammux-live-rig here); run it with pnpm run test:live:docker" >&2; exit 2; }
 check="${1:-smoke}"
-case "$check" in smoke|codex-models|codex-provider|codex-start|write-guard|ctx-echo|long-echo|long-echo-ends|long-echo-roads|pi|pi-tools|asks|pi-paste|pi-start|dsh-tools|omp-tools|omp-resume|restore-evidence|restore-pi|codex-limit|codex-picker|page|kiro-v3|kiro-help) ;; *) echo "live-check: unknown check '$check' (known: smoke, codex-models, codex-provider, codex-start, write-guard, ctx-echo, long-echo, long-echo-ends, long-echo-roads, pi, pi-tools, asks, pi-paste, pi-start, dsh-tools, omp-tools, omp-resume, restore-evidence, restore-pi, codex-limit, codex-picker, page, kiro-v3, kiro-help)" >&2; exit 2 ;; esac
+case "$check" in smoke|codex-models|codex-provider|codex-start|write-guard|ctx-echo|long-echo|long-echo-ends|long-echo-roads|pi|pi-tools|asks|pi-paste|pi-start|dsh-tools|omp-tools|omp-resume|restore-evidence|restore-pi|codex-limit|codex-picker|page|kiro-v3|kiro-ctx|kiro-help) ;; *) echo "live-check: unknown check '$check' (known: smoke, codex-models, codex-provider, codex-start, write-guard, ctx-echo, long-echo, long-echo-ends, long-echo-roads, pi, pi-tools, asks, pi-paste, pi-start, dsh-tools, omp-tools, omp-resume, restore-evidence, restore-pi, codex-limit, codex-picker, page, kiro-v3, kiro-ctx, kiro-help)" >&2; exit 2 ;; esac
 
 cfg="$HOME/.config/teammux"
 mkdir -p "$cfg" /work/live
@@ -247,13 +250,14 @@ if [ "$check" = kiro-help ]; then
   exit 0
 fi
 
-if [ "$check" = kiro-v3 ]; then
-  [ -x /stage/kiro/kiro-cli ] || { echo "live-check: kiro-v3: FAIL: no kiro-cli staged at /stage/kiro/kiro-cli" >&2; exit 2; }
-  [ -n "${KIRO_API_KEY:-}" ] || { echo "live-check: kiro-v3: FAIL: KIRO_API_KEY is not set" >&2; exit 2; }
+# Board #258: kiro-ctx takes this same keyed bootstrap and runs on kiro-v3.sh's road.
+if [ "$check" = kiro-v3 ] || [ "$check" = kiro-ctx ]; then
+  [ -x /stage/kiro/kiro-cli ] || { echo "live-check: $check: FAIL: no kiro-cli staged at /stage/kiro/kiro-cli" >&2; exit 2; }
+  [ -n "${KIRO_API_KEY:-}" ] || { echo "live-check: $check: FAIL: KIRO_API_KEY is not set" >&2; exit 2; }
   KIRO_KEY=$KIRO_API_KEY; unset KIRO_API_KEY
   # Ruling 226-11 (B): a key the tripwire cannot count whole (under 12 bytes, or a byte outside printable ASCII) is
   # refused before the run.
-  (export LC_ALL=C; [ "${#KIRO_KEY}" -ge 12 ] && [[ $KIRO_KEY != *[^!-~]* ]]) || { echo "live-check: kiro-v3: FAIL: KIRO_API_KEY is shorter than 12 bytes or holds a byte outside printable ASCII" >&2; exit 2; }
+  (export LC_ALL=C; [ "${#KIRO_KEY}" -ge 12 ] && [[ $KIRO_KEY != *[^!-~]* ]]) || { echo "live-check: $check: FAIL: KIRO_API_KEY is shorter than 12 bytes or holds a byte outside printable ASCII" >&2; exit 2; }
   install -d "$HOME/.local/bin" && install -m 755 /stage/kiro/kiro-cli "$HOME/.local/bin/kiro-cli"
   export PATH="$HOME/.local/bin:$PATH"
   # The RIG's own config: kiro agents launch on V3 here (it is the container's, nothing of the host).
@@ -1446,14 +1450,6 @@ if [ "$check" = ctx-echo ]; then
   # The hook's prompt rows for window $1 holding marker $2, each JSON-quoted on its own line. A prompt
   # row whose line has ask_at 0 is stored as the hook gave it (telemetry::stored_prompt), cut at 1024.
   echoes() { node --no-warnings -e 'const {DatabaseSync}=require("node:sqlite");const d=new DatabaseSync(process.argv[1],{readOnly:true});for (const r of d.prepare("SELECT text FROM activity WHERE win = ? AND kind = ? AND instr(text, ?) > 0 ORDER BY id").all(process.argv[2],"prompt",process.argv[3])) console.log(JSON.stringify(r.text))' "$cfg/state.db" "$1" "$2"; }
-  # Byte for byte: everything after the stamp's sender is the body AS TYPED ($2), and it holds the
-  # field segment ($3) exactly. As typed: into a CLI whose '@' opens a file picker (codex, omp, pi:
-  # Backend::at_opens_picker) the product types every '@' as U+FF20 ($4 = picker), so that is the
-  # text the hook must return; the field holds no '@'. The stamp the product types before the body may carry
-  # the product's OWN field (a backend that answers echoes_context_field, with a reading): that is allowed, and
-  # lead_field says which, as a word: the field at the very start of a prompt, measured when it is there.
-  exact() { node --no-warnings -e 'const [e, sent, seg, picker] = process.argv.slice(1); const t = JSON.parse(e); const body = picker === "picker" ? sent.replaceAll("@", "\uff20") : sent; const head = t.slice(0, t.length - body.length); process.exit(t.endsWith(body) && t.includes(seg) && /^\[tmm chat \d{4}-\d\d-\d\d \d\d:\d\d( ctx \d{1,3}%)?\] [^:\n]+: $/u.test(head) ? 0 : 1)' "$1" "$2" "$3" "$4"; }
-  lead_field() { node --no-warnings -e 'process.stdout.write(/^\[tmm chat [^\]\n]* ctx \d{1,3}%\] /u.test(JSON.parse(process.argv[1])) ? "present" : "absent")' "$1"; }
   # Why a window took no line, as ONE word of a closed set the check chooses (ruling 258-3 (P2)): the pane's text
   # on stdin is classified and never printed. 'no-credential' only for a CLI's own words about a missing key or
   # variable; 'no-echo' for any other pane. Pinned by scripts/live-docker.test.ts with inert text. The word is

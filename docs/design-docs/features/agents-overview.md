@@ -669,6 +669,48 @@ was touched.
   the answer; zero actions after it, and none at a step whose pane showed a prompt first; the output grammar lines
   only; a stand-in writing to descriptors 1 to 9 reaches nothing) and its export rows. `home-key` says `absent` for
   a settings file with no engine key, `other` only for another value, `no-file` when there is no file.
+- **`live-check kiro-ctx` (board #258 (c), rulings 258-K1 to K3) runs on that road whole**: `docker/live/kiro-ctx.sh`
+  is its step list and facts (`kctx_main`), sourced by `kiro-v3.sh` and run in its keyed child; the export takes its
+  own templates (`CTX_TEMPLATES`) by the step script's name; the pane read (`kv3_ps <agent>`), the raw staging
+  (`kv3_raw`) and the engine and version parser (`docker/live/kiro_facts.py`) are shared with kiro-v3, whose printed
+  lines are unchanged. It asks whether the real kiro-cli's prompt hook gives back a line holding the context field
+  unchanged, on V3 and on V2 (the field door is per backend, so a turn-on reaches both). The keyed kiro checks are
+  ONE set in the runner, `KEYED_KIRO` (`scripts/live-docker.mjs`), read at every door that selects by name: the key
+  alone by name, the keyless kiro-help run first, the binary's staging, the vocabulary (kiro-ctx's adds kiro-ctx.sh),
+  no prefix. THE PRICE: two model turns on the owner's key (one V3 agent `kc3`, one V2 agent `kc2`, ONE two-line
+  message each, the field mid-line and at the second line's start), tokens not measured; no run without the
+  leader's GO. Per agent it prints closed words only: the engine asked, the engine OBSERVED (the kiro-cli chat
+  process in the agent pane's process tree; a wrapper whose arguments name no engine decides nothing) and the
+  recorded launch line's engine, as words (the ps step fails before the turn unless both are the one asked; the same
+  wrong word from both is the-engine-was-not-the-one-asked, any other pair the-engine-could-not-be-read); the
+  kiro-cli BINARY's version after its turn (not the running process's: kiro updates itself; its stdout alone and only
+  when the command ended 0, else `unreadable`); how its wait ended
+  (`row-gone`, `report` or `bound`: a poll, never a failing step, bounded at 185 s = the turn's 120 s + the
+  product's 45 s report clock, which runs from the turn's END (telemetry.rs `DELIVERY_ACK_SECS`), + the 20 s capture
+  tick that sweeps (capture.rs `CAPTURE_INTERVAL`); the delivery rows counted are the product's own pending: the live
+  project's session, the window, not held); the store, the prompt row by its marker (`found`, `absent`,
+  `more-than-one`), the delivery row (`gone`, `still-there`), the body (`exact` or `changed`, by agent-idle.sh's
+  `exact()`, ctx-echo's own judge, over both placements, which ride ONE message: a kiro that re-wraps a pasted line
+  end is measured-changed with no word for which placement) and `lead_field`'s word; on an absent row the sentence that
+  whether the hook fired is not shown (the store marks no row's origin: the product writes rows of its own beside
+  the hooks'); the room's unconfirmed report, read right after the agent's own wait; and ONE verdict, the first that
+  applies: `not-measured:` not-run, did-not-start, the-engine-was-not-the-one-asked, the-engine-could-not-be-read,
+  the-line-was-not-sent, the-store-could-not-be-read, no-echo, more-than-one-row, the-room-could-not-be-read; then
+  measured-changed, measured-reported-unconfirmed, measured-unchanged (exact, no report, the delivery row gone), and
+  last not-measured:the-turn-did-not-settle; the binary's version decides only once a line was sent
+  (the-line-was-not-sent stands before it, ruling 258-K4). Only spawn,
+  ready, ps and post are steps that can fail, so a V3 no-echo still lets V2 run, and the run's FIRST version read
+  fails its step unless it gives a version (nothing spawned, nothing posted). ONE READER (ruling 258-K5): every fact
+  the check takes from a child it starts (python3, node, kiro-cli) goes through `kctx_run`, its stdout, stderr and
+  exit status apart, and is read back only by `kctx_val`/`kctx_lines`, which answer the payload only on status 0
+  and a payload in the closed set; the body is judged as the check built it (no file read back), by the judge that
+  answers in words (`exact_word`, agent-idle.sh: `exact` or `not-exact`, ending 0; ctx-echo's `exact()` is its
+  boolean), read by the same reader: no word is `not-judged`, not-measured:the-body-was-not-judged (ruling 258-K6);
+  a failed raw dump for the tripwire fails the run (`raw staging FAILED`). Pinned inert by `scripts/kiro-ctx.test.ts`,
+  whose GENERATED row takes every read site of one clean run (the tool and its first three arguments) and fails each
+  at every occurrence after its genuine output: the report must change, no agent it fed may carry ANY measured word,
+  measured-changed included (three sites exempt by name: the raw dump and the export, whose failure fails the run, and
+  lead_field's printed word) and no post may follow a failed read before it. Nothing of kiro's `echoes_context_field` changes with it: the turn-on is its own step.
 - **Every managed launch names its harness on kiro-cli 3+** (board #215,
   2026-12-09, kiro-cli 3.8.1). The leader's probe spawn stopped at "Kiro CLI
   3.0 is here … V2 no longer receives new features and will be removed in

@@ -101,6 +101,11 @@ export const CREDENTIAL_NAMES = [
   'ANTHROPIC_DEFAULT_OPUS_MODEL', 'ANTHROPIC_DEFAULT_SONNET_MODEL', 'ANTHROPIC_DEFAULT_HAIKU_MODEL', 'ANTHROPIC_DEFAULT_FABLE_MODEL',
 ];
 
+/** Board #258 (ruling 258-K1 (4)): THE keyed kiro checks, one set read at every door that selects by the check's
+ * name (the key-only environment, the vocabulary, the prefix, the need, the staging and the keyless preflight), so a
+ * check of the set can never fall to the general credential list. kiro-ctx runs on kiro-v3's road whole. */
+export const KEYED_KIRO = new Set(['kiro-v3', 'kiro-ctx']);
+
 /** Board #226 (ruling 226-4): the host's kiro-cli for the kiro-v3 check: `~/.local/bin/kiro-cli`, a regular file
  * (a link is refused, never followed), staged read-only as /stage/kiro/kiro-cli, its sha256 printed. Its data
  * directory (~/.local/share/kiro-cli, the login store) is never staged, listed or read. Absent: [] and the
@@ -224,7 +229,7 @@ export function liveRunArgs({ image, env, need = [], check, stage = [], turns = 
   const args = ['run', '--rm', '--init', '--log-driver', 'none', '--name', `tmm-live-${process.pid}`];
   // Board #226: kiro-v3 gets ONLY its own key (by name) and none of the other CLIs' credentials; kiro-help (ruling
   // 226-11 (B)) gets NO credential at all and no network, so its raw output may be exported.
-  const names = check === 'kiro-help' ? [] : check === 'kiro-v3' ? ['KIRO_API_KEY'] : CREDENTIAL_NAMES;
+  const names = check === 'kiro-help' ? [] : KEYED_KIRO.has(check) ? ['KIRO_API_KEY'] : CREDENTIAL_NAMES;
   for (const n of names) if (set(n)) args.push('-e', n);
   // Board #224: which names were passed (names only), so the entrypoint writes exactly those into its
   // own user's login profile, where a gateway-started tmux server (#210's login_env) finds them. The two
@@ -386,7 +391,10 @@ export function scriptsOf(check) {
   // Board #285 step B (5): step B's two checks also print from long-echo-b.sh and its plan file (ruling 285-33 (A));
   // no other check's vocabulary gains them.
   if (BUDGETED.has(check)) return [...base, 'docker/live/long-echo-b.sh', 'docker/live/long-echo-plan.sh'];
-  return check === 'kiro-v3' ? [...base, 'docker/live/kiro-v3.sh', 'docker/live/kiro-export.mjs'] : base;
+  // Board #258: kiro-ctx also prints from its own step file, and from kiro-v3.sh's road and export.
+  // A keyed kiro check prints from kiro-v3.sh's road and its export; kiro-ctx (board #258) also from its own step file.
+  if (!KEYED_KIRO.has(check)) return base;
+  return [...base, 'docker/live/kiro-v3.sh', ...(check === 'kiro-ctx' ? ['docker/live/kiro-ctx.sh'] : []), 'docker/live/kiro-export.mjs'];
 }
 
 /** The prefixes a line must begin with to be considered: the check being run's own; for smoke, which is the script's
@@ -396,7 +404,7 @@ export function scriptsOf(check) {
  * are judged without one (null). */
 export const SMOKE_BACKENDS = ['codex', 'claude'];
 export function prefixOf(check) {
-  if (check === 'kiro-v3' || check === 'kiro-help') return null;
+  if (KEYED_KIRO.has(check) || check === 'kiro-help') return null;
   const own = check === 'smoke' ? SMOKE_BACKENDS : [check];
   return [...own.map((c) => `live-check: ${c}: `), CREDENTIALS_PREFIX];
 }
@@ -787,7 +795,23 @@ export function imageOf(text) {
 }
 
 /** What each check needs to run its turns (the in-container script skips a turn without them). */
-const NEED = { 'kiro-v3': ['KIRO_API_KEY'], 'kiro-help': [], smoke: [], 'codex-models': [], 'codex-provider': [], 'codex-start': [], 'write-guard': [], 'ctx-echo': [], 'long-echo': ['UST_API_KEY'], 'long-echo-ends': ['UST_API_KEY'], 'long-echo-roads': ['UST_API_KEY'], pi: [], 'pi-tools': [], asks: [], 'pi-paste': [], 'pi-start': [], 'dsh-tools': [], 'omp-tools': [], 'omp-resume': ['UST_API_KEY'], 'restore-evidence': ['UST_API_KEY'], 'restore-pi': ['UST_API_KEY'], 'codex-limit': [], 'codex-picker': [], page: [] };
+const NEED = { ...Object.fromEntries([...KEYED_KIRO].map((c) => [c, ['KIRO_API_KEY']])), 'kiro-help': [], smoke: [], 'codex-models': [], 'codex-provider': [], 'codex-start': [], 'write-guard': [], 'ctx-echo': [], 'long-echo': ['UST_API_KEY'], 'long-echo-ends': ['UST_API_KEY'], 'long-echo-roads': ['UST_API_KEY'], pi: [], 'pi-tools': [], asks: [], 'pi-paste': [], 'pi-start': [], 'dsh-tools': [], 'omp-tools': [], 'omp-resume': ['UST_API_KEY'], 'restore-evidence': ['UST_API_KEY'], 'restore-pi': ['UST_API_KEY'], 'codex-limit': [], 'codex-picker': [], page: [] };
+
+/** What the named check needs, as the runner reads it (board #258, ruling 258-K4 (5): the rows hold what runs). */
+export const needOf = (check) => NEED[check];
+
+/** What the named check stages, as the runner computes it: a keyed kiro check and kiro-help the host's kiro-cli
+ * binary alone (read-only; one ELF, never its data directory, #226) and no other CLI's credential file; every other
+ * check the credential files and the catalogues. */
+export function stageOf(check, home) {
+  return KEYED_KIRO.has(check) || check === 'kiro-help' ? stagedKiro(home) : [...stagedCredentials(home), ...stagedCatalogues(home)];
+}
+
+/** The keyless preflight a check runs first, as the runner computes it (ruling 226-11 (B)): for a keyed kiro check,
+ * kiro-help's own run arguments (no credential, no network); null for every other check. */
+export function preflightOf({ image, env, check, stage }) {
+  return KEYED_KIRO.has(check) ? liveRunArgs({ image, env, check: 'kiro-help', stage }).args : null;
+}
 
 /** The runner's arguments (rulings 285-25, 285-26 (2)): its one flag is --turns; every other argument is a POSITION,
  * the check and then its part, so a part that starts with '-' is a part, never dropped as an unknown flag (validator's
@@ -811,10 +835,8 @@ async function main(args) {
   console.log(`[live] host snapshot: ${Object.keys(before).length} config, credential and link paths`);
   // Everything to stage, and every refusal (a file, or a path the mount record cannot carry), before
   // docker builds or runs anything (#166).
-  // Board #226: kiro-v3 stages the host's kiro-cli binary alone (read-only; one ELF, never its data directory),
-  // and no other CLI's credential file.
-  const kiro = check === 'kiro-v3' || check === 'kiro-help';
-  const stage = kiro ? stagedKiro(home) : [...stagedCredentials(home), ...stagedCatalogues(home)];
+  // Board #226: a keyed kiro check stages the host's kiro-cli binary alone (stageOf).
+  const stage = stageOf(check, home);
   // The image's stamp (board #220, leader 16:33: rig evidence names its build): the checkout's
   // public revision as build args, the one rule e2e-docker uses (#368); it LABELS this checkout.
   // Board #281 (ruling 281-1 (b)): the runner's git, both reads (that rev-parse, given this function as its run, and the
@@ -837,7 +859,7 @@ async function main(args) {
   else if (image) console.log(`[live] image ${image.slice(0, 19)} (the id the build wrote; untagged)`);
   let code = built.status === 0 && image ? 0 : 1;
   if (code === 0) {
-    const { args: runArgs, missing } = liveRunArgs({ image, env: process.env, need: NEED[check], check, stage, turns: args.includes('--turns'), part });
+    const { args: runArgs, missing } = liveRunArgs({ image, env: process.env, need: needOf(check), check, stage, turns: args.includes('--turns'), part });
     console.log(`[live] staged read-only: ${stage.length ? stage.map((s) => s.src.replace(home, '~')).join(', ') : 'none'}`);
     const catalogues = stage.filter((s) => s.dest.startsWith('codex-catalog/'));
     console.log(`[live] staged codex catalogue: ${catalogues.length ? catalogues.map((s) => `${s.configs.map((c) => c.replace(home, '~')).join(' and ')} -> ${s.src.replace(home, '~')} (as ${s.dest})`).join('; ') : 'none named (codex lists its own)'}`);
@@ -848,10 +870,11 @@ async function main(args) {
       // An interrupted runner ends the container by name first (onSignal).
       const stop = onSignal();
       for (const sig of Object.keys(SIGNAL_EXITS)) process.on(sig, stop);
-      // Ruling 226-11 (B): kiro-v3's real help comes from a run of its own with no key in it, first.
-      if (check === 'kiro-v3') {
+      // Ruling 226-11 (B): a keyed kiro check's real help comes from a run of its own with no key in it, first.
+      const preflight = preflightOf({ image, env: process.env, check, stage });
+      if (preflight) {
         console.log('[live] kiro-help: the staged kiro-cli\'s --version and chat --help, in a container with no credential and no network');
-        code = await runFiltered({ args: liveRunArgs({ image, env: process.env, check: 'kiro-help', stage }).args, check: 'kiro-help', repo, spawn });
+        code = await runFiltered({ args: preflight, check: 'kiro-help', repo, spawn });
       }
       if (code === 0) code = await runFiltered({ args: runArgs, check, repo, spawn });
     }

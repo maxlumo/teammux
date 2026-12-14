@@ -894,8 +894,9 @@ test('#292 B2b: the wrapper inventory classes each consumer, with its plants', (
   assert.deepEqual(back('live-check.sh', live, '  ok "footer: $(foot)"', '  case "$(foot)" in *"high"*) ;; *) bad "no high" ;; esac'), ['foot'], 'mutant: the footer judged by a case on foot()');
   assert.deepEqual(back('restore-evidence.sh', re, 'until [ "$(shell_state st-fg)" = "another program holds the foreground" ]', 'until [ "$(shell_state st-fg)" != "the shell" ]'), ['shell_state'], 'mutant: the self-test\'s wait on not the shell');
 });
-// The number of wrappers the parse derived on this tree (its own output).
-const WRAPPERS = 46;
+// The number of wrappers the parse derived on this tree (its own output). Board #258 (c): 46 + kiro-ctx.sh's three
+// (kctx_ready over agent_ready, kctx_ps over kv3_ps, kctx_main over step).
+const WRAPPERS = 49;
 // The calls of screen_tail under docker/live (each inside a printed message), from the parse (B2c round 1).
 const SCREEN_TAIL_SITES = 13;
 // The calls that print a screen's fact in its place (screen_fact, slot_fact, text_fact, frames_fact; ruling 292-13
@@ -903,7 +904,9 @@ const SCREEN_TAIL_SITES = 13;
 // read that is not a screen, the same one-line form): eleven.
 const SCREEN_FACT_SITES = 11;
 // The literals on this tree (delivery B2b), from the parse's own output; no deciding class.
-const WRAPPER_CALLS = { 'status-tested': 88, printed: 106, 'compared-whole': 2, 'assigned:got': 3, 'assigned:st': 1, 'assigned:j': 1, 'assigned:verdict_of': 1 };
+// Board #258 (c): kiro-ctx.sh adds 2 status-tested (kctx_ready's until, kctx_ps's '|| return') and 19 printed (its 18
+// step lines and kiro-v3.sh's call of kctx_main), from the parse.
+const WRAPPER_CALLS = { 'status-tested': 90, printed: 125, 'compared-whole': 2, 'assigned:got': 3, 'assigned:st': 1, 'assigned:j': 1, 'assigned:verdict_of': 1 };
 // Every output of a wrapper ASSIGNED outside a status test: '<file>:<line> <wrapper> <variable>' from the parse, and
 // beside it ONE word for how the variable is then consumed, WRITTEN BY A PERSON who read the site on this sha (the
 // parse does not follow a variable, ruling 292-10 (3c)). This list turns red when such a site is added, moved or
@@ -1138,4 +1141,38 @@ test('#292 B2c: codex-start counts the screens it recorded and every poll not re
   const old = defs.replace('if [ "$seen" = 0 ] || [ "$f" != "$last" ]; then', 'if [ "$f" != "$last" ]; then');
   assert.notEqual(old, defs, 'the mutant\'s text');
   assert.equal(polls(old, empty, empty, FAILED, FAILED), '0, polls not read 2, not shown', 'mutant: round 2\'s compare with an empty start misses the first empty screen');
+});
+
+// Board #258 (c), ruling 258-K1 (5) and its precision: ctx-echo's two judges, exact() and lead_field(), moved
+// unchanged to the END of agent-idle.sh, one definition read by ctx-echo and kiro-ctx. live-check.sh sources
+// agent-idle.sh once before any check, so a call-time failure cannot arise on that road; this row RUNS the moved
+// judges over their inert cases, which a source compare cannot (each case's answer is its own literal).
+test('#258: the moved judges answer their inert cases, and they are defined once, in agent-idle.sh', () => {
+  const idle = readFileSync(join(liveDir, 'agent-idle.sh'), 'utf8');
+  const sh = readFileSync(join(liveDir, 'live-check.sh'), 'utf8');
+  assert.equal([...idle.matchAll(/^ {2}exact\(\) \{/gmu)].length, 1);
+  assert.equal([...idle.matchAll(/^ {2}exact_word\(\) \{/gmu)].length, 1);
+  assert.equal([...idle.matchAll(/^ {2}lead_field\(\) \{/gmu)].length, 1);
+  assert.doesNotMatch(sh, /\b(exact|exact_word|lead_field)\(\) \{/u, 'no second definition in live-check.sh');
+  assert.ok(idle.trimEnd().endsWith(idle.split('\n').filter((l) => l.startsWith('  lead_field() {'))[0]), 'the judges are the file\'s end');
+  const cases = [
+    // [hook text, sent body, segment, picker, exact's status]
+    ['[tmm chat 2026-12-14 09:00] human: \uff20kc3 [tmm chat 2026-12-14 09:00 ctx 47%] human: M-mid x', '@kc3 [tmm chat 2026-12-14 09:00 ctx 47%] human: M-mid x', '[tmm chat 2026-12-14 09:00 ctx 47%] human: M-mid', 'picker', '0'],
+    ['[tmm chat 2026-12-14 09:00] human: @kc3 [tmm chat 2026-12-14 09:00 ctx 47%] human: M-mid x', '@kc3 [tmm chat 2026-12-14 09:00 ctx 47%] human: M-mid x', '[tmm chat 2026-12-14 09:00 ctx 47%] human: M-mid', 'picker', '1'],
+    ['[tmm chat 2026-12-14 09:00] human: @kc3 a\n[tmm chat 2026-12-14 09:00 ctx 47%] human: s', '@kc3 a\n[tmm chat 2026-12-14 09:00 ctx 47%] human: s', '\n[tmm chat 2026-12-14 09:00 ctx 47%] human: s', 'plain', '0'],
+    ['[tmm chat 2026-12-14 09:00] human: @kc3 a [tmm chat 2026-12-14 09:00 ctx 47%] human: s', '@kc3 a\n[tmm chat 2026-12-14 09:00 ctx 47%] human: s', '\n[tmm chat 2026-12-14 09:00 ctx 47%] human: s', 'plain', '1'],
+    ['[tmm chat 2026-12-14 09:00 ctx 12%] human: @kc3 x', '@kc3 x', 'x', 'plain', '0'],
+    ['noise [tmm chat 2026-12-14 09:00] human: @kc3 x', '@kc3 x', 'x', 'plain', '1'],
+  ];
+  for (const [text, sent, seg, picker, want] of cases) {
+    const r = spawnSync('bash', ['-c', '. "$0"; exact "$1" "$2" "$3" "$4"; echo "$?"', join(liveDir, 'agent-idle.sh'), JSON.stringify(text), sent, seg, picker], { encoding: 'utf8' });
+    assert.equal(r.stdout.trim(), want, `exact: ${JSON.stringify(text)}`);
+    // Ruling 258-K6: the one comparison answers in words and ends 0; exact() is the boolean of that word.
+    const w = spawnSync('bash', ['-c', '. "$0"; exact_word "$1" "$2" "$3" "$4"; echo " $?"', join(liveDir, 'agent-idle.sh'), JSON.stringify(text), sent, seg, picker], { encoding: 'utf8' });
+    assert.equal(w.stdout, want === '0' ? 'exact 0\n' : 'not-exact 0\n', `exact_word: ${JSON.stringify(text)}`);
+  }
+  for (const [text, want] of [['[tmm chat 2026-12-14 09:00 ctx 47%] human: x', 'present'], ['[tmm chat 2026-12-14 09:00] human: x', 'absent']]) {
+    const r = spawnSync('bash', ['-c', '. "$0"; lead_field "$1"', join(liveDir, 'agent-idle.sh'), JSON.stringify(text)], { encoding: 'utf8' });
+    assert.equal(r.stdout, want, `lead_field: ${text}`);
+  }
 });
