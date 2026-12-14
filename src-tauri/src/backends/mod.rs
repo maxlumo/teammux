@@ -641,10 +641,11 @@ impl Backend {
             Backend::Claude => claude::ECHOES_CONTEXT_FIELD,
             Backend::Omp => omp::ECHOES_CONTEXT_FIELD,
             Backend::Pi => pi::ECHOES_CONTEXT_FIELD,
+            Backend::Kiro => kiro::ECHOES_CONTEXT_FIELD,
             // dsh: MEASURED (ctx-echo on dsh 0.2.0-rc.2, #281's rerun 6) and left off by ruling 258-7, one backend at a
-            // time (agent-status.md § A delivered line carries its agent's own context figure). Not measured: kiro
-            // (its real CLI needs the owner's key), kimi and grok (not installed).
-            Backend::Dsh | Backend::Kiro | Backend::Kimi | Backend::Grok => false,
+            // time (agent-status.md § A delivered line carries its agent's own context figure). Not measured: kimi and
+            // grok (not installed).
+            Backend::Dsh | Backend::Kimi | Backend::Grok => false,
         }
     }
 

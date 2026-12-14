@@ -230,7 +230,10 @@ export function liveRunArgs({ image, env, need = [], check, stage = [], turns = 
   // Board #226: kiro-v3 gets ONLY its own key (by name) and none of the other CLIs' credentials; kiro-help (ruling
   // 226-11 (B)) gets NO credential at all and no network, so its raw output may be exported.
   const names = check === 'kiro-help' ? [] : KEYED_KIRO.has(check) ? ['KIRO_API_KEY'] : CREDENTIAL_NAMES;
-  for (const n of names) if (set(n)) args.push('-e', n);
+  // Board #258 (ruling 258-K8 (2)): the names THIS call passes, the one place that decides them, for the runner's
+  // printed line too (it counted the general list alone, so a keyed run said 'none').
+  const byName = names.filter(set);
+  for (const n of byName) args.push('-e', n);
   // Board #224: which names were passed (names only), so the entrypoint writes exactly those into its
   // own user's login profile, where a gateway-started tmux server (#210's login_env) finds them. The two
   // kiro checks keep #226's own arrangement, unchanged.
@@ -256,7 +259,7 @@ export function liveRunArgs({ image, env, need = [], check, stage = [], turns = 
   // check reads it once and ends by name when it is not one of its plan's parts (partRefusal refuses it for any other).
   if (BUDGETED.has(check) && part !== undefined) args.push('-e', `TMM_LIVE_PART=${part}`);
   args.push('--entrypoint', 'timeout', image, `--kill-after=${KILL_GRACE_S}s`, `${LIFETIME_S}s`, ENTRY, check);
-  return { args, missing: need.filter((n) => !set(n)) };
+  return { args, passed: byName, missing: need.filter((n) => !set(n)) };
 }
 
 /** Board #283 (rulings 283-1, 283-2): THE ONE FILTER at the one sink. Every byte a live container writes to its
@@ -859,13 +862,12 @@ async function main(args) {
   else if (image) console.log(`[live] image ${image.slice(0, 19)} (the id the build wrote; untagged)`);
   let code = built.status === 0 && image ? 0 : 1;
   if (code === 0) {
-    const { args: runArgs, missing } = liveRunArgs({ image, env: process.env, need: needOf(check), check, stage, turns: args.includes('--turns'), part });
+    const { args: runArgs, passed, missing } = liveRunArgs({ image, env: process.env, need: needOf(check), check, stage, turns: args.includes('--turns'), part });
     console.log(`[live] staged read-only: ${stage.length ? stage.map((s) => s.src.replace(home, '~')).join(', ') : 'none'}`);
     const catalogues = stage.filter((s) => s.dest.startsWith('codex-catalog/'));
     console.log(`[live] staged codex catalogue: ${catalogues.length ? catalogues.map((s) => `${s.configs.map((c) => c.replace(home, '~')).join(' and ')} -> ${s.src.replace(home, '~')} (as ${s.dest})`).join('; ') : 'none named (codex lists its own)'}`);
     if (missing.length) { console.error(`[live] not set: ${missing.join(', ')}`); code = 2; } else {
-      const passed = CREDENTIAL_NAMES.filter((n) => runArgs.includes(n));
-      // Credentials by NAME only; TMM_LIVE_CATALOGUES carries paths, not secrets.
+      // Credentials by NAME only (liveRunArgs's own list); TMM_LIVE_CATALOGUES carries paths, not secrets.
       console.log(`[live] credentials passed by name: ${passed.length ? passed.join(', ') : 'none'}`);
       // An interrupted runner ends the container by name first (onSignal).
       const stop = onSignal();

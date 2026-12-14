@@ -266,10 +266,14 @@ test('kiro-ctx runner doors, by what the runner itself computes: its need, its s
       const vars = args.filter((a: string, i: number) => args[i - 1] === '-e');
       assert.deepEqual(vars, check === 'kiro-v3' ? ['KIRO_API_KEY', 'TMM_KIRO_TURNS=1'] : ['KIRO_API_KEY'], `${check}: the key alone by name (kiro-v3's turns switch its own)`);
       assert.ok(!args.some((a: string) => a.includes('=k')), 'never the value');
+      // 258-K8 (2): the runner's printed names are the ones this call passed, the key's name for a keyed check.
+      assert.deepEqual(liveRunArgs({ image: 'i', env, need: needOf(check), check, stage }).passed, ['KIRO_API_KEY'], `${check}: the names passed`);
       assert.equal(args.at(-1), check);
       assert.equal(prefixOf(check), null);
     }
     assert.equal(preflightOf({ image: 'i', env, check: 'ctx-echo', stage: [] }), null, 'no preflight for a general check');
+    assert.deepEqual(liveRunArgs({ image: 'i', env, check: 'ctx-echo' }).passed, ['UST_API_KEY', 'ANTHROPIC_AUTH_TOKEN'], 'a general check: the set names of the general list, in its order');
+    assert.deepEqual(liveRunArgs({ image: 'i', env, check: 'kiro-help' }).passed, [], 'kiro-help: none');
     assert.ok(stageOf('ctx-echo', home).some((s: { dest: string }) => s.dest.startsWith('codex/')), 'a general check stages the credential files');
   } finally { rmSync(home, { recursive: true, force: true }); }
   assert.equal(positions(['kiro-ctx']).refused, null, 'a known check');

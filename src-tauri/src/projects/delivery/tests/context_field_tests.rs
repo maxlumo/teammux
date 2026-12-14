@@ -34,7 +34,7 @@ fn as_typed(backend: Backend, line: &str) -> String {
 fn the_field_is_typed_from_the_stored_reading_only_for_a_measured_backend() {
     let mut measured: Vec<&str> = Backend::ALL.iter().filter(|b| b.echoes_context_field()).map(|b| b.name()).collect();
     measured.sort_unstable();
-    assert_eq!(measured, ["claude", "codex", "omp", "pi"], "the ctx-echo list (board #258 note 14; pi: ruling 258-6)");
+    assert_eq!(measured, ["claude", "codex", "kiro", "omp", "pi"], "the ctx-echo list (board #258 note 14; pi: ruling 258-6; kiro: kiro-ctx, ruling 258-K7)");
     for backend in Backend::ALL {
         let (_scratch, s) = rig(&format!("ctx-{}", backend.name()), backend);
         assert_eq!(typed_form(&s, "dev", LINE, 0), as_typed(backend, LINE), "{backend:?}: no reading yet");
@@ -55,14 +55,14 @@ fn the_field_is_typed_from_the_stored_reading_only_for_a_measured_backend() {
 }
 
 /// Ruling 258-3 (v): the receipt looks for the field only in a window whose backend is typed it, read from the same
-/// recipe. A kiro window's row (kiro answers no) is not settled by an echo carrying a field, as on main; its own
-/// echo, as typed, settles it.
+/// recipe. A grok window's row (grok answers no: not installed in the rig) is not settled by an echo carrying a field, as on main;
+/// its own echo, as typed, settles it.
 #[test]
 fn a_backend_never_typed_the_field_is_matched_as_on_main() {
-    let (_scratch, s) = rig("ctx-kiro-receipt", Backend::Kiro);
-    read_footer(&s, Backend::Kiro);
+    let (_scratch, s) = rig("ctx-grok-receipt", Backend::Grok);
+    read_footer(&s, Backend::Grok);
     assert!(deliver_with(&s, "dev", "t", LINE, 0, "", || None));
-    let typed = as_typed(Backend::Kiro, LINE);
+    let typed = as_typed(Backend::Grok, LINE);
     assert_eq!(super::typed(), [typed.clone()], "no field");
     assert!(!record_prompt(&s, "dev", &typed.replacen("21:12]", "21:12 ctx 9%]", 1)), "main's answer: not this row's echo");
     assert!(record_prompt(&s, "dev", &typed));

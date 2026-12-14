@@ -992,6 +992,12 @@ fn exclude_from_git(workspace: &Path, name: &str) {
 /// typed verbatim (`hub_command`), so it does not pass through here.
 pub(crate) const AT_OPENS_FILE_PICKER: bool = true;
 
+/// The context field typed in a line came back from kiro's prompt hook unchanged (board #258, ruling 258-K7: live check
+/// `kiro-ctx` on kiro-cli 3.10.2, one turn on V3 and one on V2, 2026-12-14: mid-line and at the start of a second line,
+/// in one two-line message, so on the PASTE road). True of that version; the keys road (a one-line delivery) is the
+/// leader's look after the deploy.
+pub(crate) const ECHOES_CONTEXT_FIELD: bool = true;
+
 /// Is kiro-cli's `@` file picker on this screen? Recognised by its own
 /// footer, BOTH halves: `esc to cancel · ↵ to select` (2.18.1, and 2.32.0
 /// `--agent-engine v3`, captured on the #436 rig). A running turn paints
