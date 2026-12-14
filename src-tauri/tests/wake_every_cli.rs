@@ -38,8 +38,10 @@ fn fake(older: bool) -> (String, Calls) {
                     "hub_wake_every" => serde_json::json!({ "id": 2, "result": { "id": 41, "session": "p", "sender": "lead", "body": call["params"]["body"], "due_at": 1_900_000_000, "created_at": 1, "every_secs": call["params"]["every"] } }),
                     "hub_wake_list" => serde_json::json!({ "id": 2, "result": { "wakes": [
                         { "id": 41, "session": "p", "sender": "lead", "body": "@dev check the queue", "due_at": 1_900_000_000, "created_at": 1, "every_secs": 1800, "every": "30m", "last_due": 1_899_998_200, "last_word": "skipped: its project is not up" },
-                        { "id": 42, "session": "p", "sender": "lead", "body": "@dev once", "due_at": 1_900_000_600, "created_at": 1, "every_secs": null, "last_due": null, "last_word": null }
+                        { "id": 42, "session": "p", "sender": "lead", "body": "@dev once", "due_at": 1_900_000_600, "created_at": 1, "every_secs": null, "last_due": null, "last_word": null },
+                        { "id": 43, "session": "p", "sender": "lead", "body": "task every-43", "due_at": 1_900_001_200, "created_at": 1, "every_secs": 86400, "every": "1d", "last_due": null, "last_word": null, "argv": ["rsync", "-a", "--delete", "/home/me/projects/", "/mnt/backup/projects/", "--exclude", "node_modules"] }
                     ] } }),
+                    "hub_wake_task" => serde_json::json!({ "id": 2, "result": { "id": 43, "session": "p", "sender": "lead", "body": "task every-43", "due_at": 1_900_000_000, "created_at": 1, "every_secs": call["params"]["every"], "task": "every-43" } }),
                     _ => serde_json::json!({ "id": 2, "result": { "id": 7 } }),
                 };
                 let _ = ws.send(Message::Text(answer.to_string().into())).await;
@@ -51,8 +53,13 @@ fn fake(older: bool) -> (String, Calls) {
 }
 
 fn run(addr: &str, args: &[&str]) -> (Option<i32>, String, String) {
+    run_in(&std::env::current_dir().unwrap(), addr, args)
+}
+
+fn run_in(dir: &std::path::Path, addr: &str, args: &[&str]) -> (Option<i32>, String, String) {
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_tmm"))
         .args(args)
+        .current_dir(dir)
         .env_clear()
         .env("PATH", "/usr/bin:/bin")
         .env("HOME", { let h = tmux_mobile::config::test_scratch("tmm-home"); std::fs::create_dir_all(&h).unwrap(); h })
@@ -121,6 +128,8 @@ fn the_list_shows_a_repeating_wakes_interval_and_its_last_occurrence() {
     let lines: Vec<&str> = out.lines().collect();
     assert!(lines[0].contains("every 30m lead: @dev check the queue  (last ") && lines[0].ends_with(": skipped: its project is not up)"), "{out}");
     assert!(!lines[1].contains("every") && lines[1].ends_with("lead: @dev once"), "{out}");
+    // Board #297b (ruling 297-6 (4)): a command's argument list is printed WHOLE, past the message preview's 60.
+    assert!(lines[2].ends_with("every 1d lead: task every-43: rsync -a --delete /home/me/projects/ /mnt/backup/projects/ --exclude node_modules"), "{out}");
 }
 
 /// Ruling 297-3 (S1): the one-shot's block moved to wake_cmd.rs and changed shape in the feature commit; its old
@@ -147,4 +156,39 @@ fn the_one_shot_wake_answers_as_before() {
     let (code, _, err) = run(&addr, &["send", "@dev check", "--at"]);
     assert_eq!((code, err.contains("--at needs a value")), (Some(5), true), "{err}");
     assert_eq!(methods(&calls).len(), before, "nothing sent");
+}
+
+/// Board #297b: `tmm task start --every` sends `hub_wake_task` with the argument list, this process's directory and
+/// the starter's identity pairs (`tasks::starter_env`), and prints the task's name and how to stop a run.
+#[test]
+fn a_repeating_command_is_sent_with_its_argv_its_directory_and_its_pairs() {
+    let (addr, calls) = fake(false);
+    let here = tmux_mobile::config::test_scratch("tmm-297b-cli-cwd");
+    std::fs::create_dir_all(&here).unwrap();
+    let here = std::fs::canonicalize(&here).unwrap();
+    let (code, out, err) = run_in(&here, &addr, &["task", "start", "--every", "1d", "--at", "02:00", "--", "sh", "-c", "echo @dev hi"]);
+    assert_eq!(code, Some(0), "{err}");
+    assert!(out.starts_with("✓ wake #43 every 1d: task every-43, first at ") && out.trim_end().ends_with("— logs: tmm task logs every-43; cancel: tmm wake cancel 43 (a running task goes on: tmm task stop every-43)"), "{out}");
+    let (m, p) = calls.lock().unwrap().last().cloned().unwrap();
+    assert_eq!(m, "hub_wake_task");
+    assert_eq!((p["argv"].clone(), p["cwd"].as_str(), p["every"].as_i64(), p["from"].as_str(), p["session"].as_str()), (serde_json::json!(["sh", "-c", "echo @dev hi"]), here.to_str(), Some(86400), Some("lead"), Some("p")));
+    assert!(p["due"].as_i64().is_some(), "{p}");
+    assert_eq!(p["pairs"], serde_json::json!([["TMM_PROJECT", "p"], ["TMM_AGENT", "lead"], ["TMM_SERVER", addr], ["TMM_SOCKET", ""]]));
+}
+
+#[test]
+fn a_repeating_command_refuses_a_name_and_the_ordinary_starts_flags_and_sends_nothing() {
+    let (addr, calls) = fake(false);
+    for (args, want) in [
+        (&["task", "start", "nightly", "--every", "1d", "--", "true"][..], "a repeating task is named by its schedule (every-<id>): tmm task start --every 1d -- <cmd…>"),
+        (&["task", "start", "--every", "1d", "--session", "x", "--", "true"][..], "--session cannot go with --every: a repeating task runs in its own project's session, under its schedule's name"),
+        (&["task", "start", "--every", "1d", "--replace", "--", "true"][..], "--replace cannot go with --every: a repeating task runs in its own project's session, under its schedule's name"),
+        (&["task", "start", "--every", "1d", "--wake", "--", "true"][..], "--wake cannot go with --every: a repeating task runs in its own project's session, under its schedule's name"),
+        (&["task", "start", "--every", "1d"][..], "task start --every needs a command after `--`: tmm task start --every 1d -- ./backup.sh"),
+        (&["task", "start", "nightly", "--in", "10m", "--", "true"][..], "--in and --at give a REPEATING task's first time: tmm task start --every 1d --at 02:00 -- <cmd…>"),
+    ] {
+        let (code, _, err) = run(&addr, args);
+        assert_eq!((code, err.trim_end().ends_with(want)), (Some(5), true), "{args:?}: {err}");
+    }
+    assert!(methods(&calls).is_empty(), "nothing sent: {:?}", methods(&calls));
 }

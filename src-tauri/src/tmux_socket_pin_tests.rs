@@ -55,6 +55,7 @@ const TABLE: &[(&str, &str, usize, &str)] = &[
     ("src-tauri/src/server/rpc.rs", "door", 7, "4 product (the kill_session / kill_window RPC methods and their doors), 3 global #231 (sessions_page_kills_record_the_persons_intent calls those RPCs, which kill through the global socket)"),
     ("src-tauri/src/tasks.rs", "door", 18, "3 product (the task paths' kill_window), 15 global #231 (its tests' kill_session)"),
     ("src-tauri/src/tasks.rs", "verb", 2, "1 product (if_same_run's kill-window), 1 global #231 (a test builds a kill-window command and runs it through if_same_run)"),
+    ("src-tauri/src/tasks/scheduled_tests.rs", "verb", 2, "data: the verbs its recorder row asserts a scheduled start never issues (board #297b, ruling 297-6 (1))"),
     ("src-tauri/src/tmux.rs", "door", 15, "2 product (the kill_session and kill_window definitions), 2 global #231 (tmux::Scratch), 10 global #231 (its tests' calls), 1 a mention in an assert message"),
     ("src-tauri/src/tmux.rs", "launch", 2, "product: run_tmux_raw and the second launch path"),
     ("src-tauri/src/tmux.rs", "verb", 11, "2 product (kill_session's and kill_window's commands), 2 global #231 (a test's run_tmux kill-session), 3 data (an asserted message, a quoting row's two), 4 comments"),

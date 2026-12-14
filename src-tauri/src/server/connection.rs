@@ -25,6 +25,9 @@ use super::{AuthTracker, NotificationHub, Outbound, ResizeTracker,
     AUTH_LOCKOUT_SECS, AUTH_TRACKER_GC_AFTER_SECS, CONN_ID_COUNTER, MAX_AUTH_FAILURES,
     MAX_CAPTURE_FAILURES, SUBSCRIPTION_POLL_MS};
 
+/// Board #297b: the refusal of `hub_wake_task` to a peer that is not the local socket.
+pub(super) const TASK_LOCAL_ONLY: &str = "a repeating command is set only on this machine's local socket (tmm task start --every); nothing was set";
+
 const WS_MAX_MESSAGE_BYTES: usize = 80 * 1024 * 1024;
 const WS_MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 /// Before auth a peer has proven nothing, so it gets a small budget: the
@@ -885,6 +888,9 @@ where
                     let response = match method.as_str() {
                         #[cfg(not(any(target_os = "android", target_os = "ios")))]
                         super::backend_settings_rpc::WRITE if !confidential => Response::err(req.id, super::rpc::ERR_INVALID_PARAMS, super::backend_settings_rpc::NOT_CONFIDENTIAL.into()),
+                        // Board #297b (ruling 297-4 (6)): a repeating COMMAND is set on the local socket ITSELF; any other
+                        // peer, a sealed TCP login included, is refused before the hub sees it.
+                        "hub_wake_task" if peer != Peer::Local => Response::err(req.id, super::rpc::ERR_INVALID_PARAMS, TASK_LOCAL_ONLY.into()),
                         // Board #237: the devices RPCs know who asks (decision 8) and whether it is sealed.
                         m if m.starts_with("devices_") => {
                             let id = req.id;
@@ -1091,6 +1097,11 @@ fn read_error_reason(e: &tokio_tungstenite::tungstenite::Error) -> String {
         other => format!("protocol error ({other})"),
     }
 }
+
+/// Board #297b: the repeating command's door, by peer.
+#[cfg(test)]
+#[path = "connection/task_door_tests.rs"]
+mod task_door_tests;
 
 /// Test-only: every disconnect line's (peer port, reason), in order.
 #[cfg(test)]

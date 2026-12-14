@@ -870,6 +870,8 @@ export type WakeRow = {
   id: number; session: string; sender: string; body: string; due_at: number; created_at: number; project?: string | null;
   /** Board #297: a repeating wake's interval (seconds, and as tmm writes it), its last occurrence's time and word. */
   every_secs?: number | null; every?: string | null; last_due?: number | null; last_word?: string | null;
+  /** Board #297b: a repeating COMMAND's argument list (its body is `task every-<id>`); absent or null for a message. */
+  argv?: string[] | null;
 };
 export type AskClose = { applied: boolean; refused?: string; ask: AskRow; labels?: unknown };
 

@@ -24,15 +24,17 @@ export type WakeView = {
 };
 
 /** The rows in the server's order (soonest first, by time then id); whom each wakes is read from its body by the
- * one address reader, each name once. */
+ * one address reader, each name once. A repeating COMMAND (board #297b) addresses nobody and reads as
+ * `task every-<id>: <its argument list>`. */
 export function wakeRows(wakes: WakeRow[], session: string, now: number): WakeView[] {
   const at = new Date(now);
   return wakes.map((w) => {
     const due = w.due_at * 1000;
     const late = now - due > LATE_MS;
+    const text = w.argv ? `${w.body}: ${w.argv.join(' ')}` : w.body;
     return {
-      id: w.id, session: w.session, from: w.sender, to: [...new Set(mentionTokens(w.body))],
-      first: w.body.split('\n')[0] ?? '', whole: w.body, when: listWhen(w.due_at, at), late,
+      id: w.id, session: w.session, from: w.sender, to: w.argv ? [] : [...new Set(mentionTokens(w.body))],
+      first: text.split('\n')[0] ?? '', whole: text, when: listWhen(w.due_at, at), late,
       rel: late ? '' : agoShort(now, Math.max(now, due)),
       other: w.session === session ? '' : (w.project || w.session), setAt: listWhen(w.created_at, at),
       every: w.every ?? '',

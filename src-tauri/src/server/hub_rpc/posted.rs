@@ -283,6 +283,9 @@ pub(in crate::server) fn fire_wake(id: i64) {
         Ok(None) => return,
         Err(e) => return eprintln!("[wake] {id} not fired, kept due: {e}"),
     };
+    if w.argv_json.is_some() {
+        return super::wakes::fire_task(&w);
+    }
     if w.every_secs.is_some() {
         return fire_repeating(&w);
     }

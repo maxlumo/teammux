@@ -728,6 +728,18 @@ test('board #297: a repeating wake\'s row says its interval, and its opened part
   } finally { await app.close(); }
 });
 
+test('board #297b: a repeating command\'s row names its task and its argument list and wakes nobody', async (context) => {
+  const list = [{ ...wake(8, 'fixture', 'task every-8', 30), every_secs: 86400, every: '1d', argv: ['./backup.sh', '@dev'] }];
+  const app = await (await compiled).mount(context, { props: { session: 'fixture', visible: true }, setup: setup(),
+    modules: [rpc({ hubWakeList: async () => ({ wakes: list }) })] });
+  try {
+    await flush(app);
+    const row = wakeSec(app.document)!.querySelector<HTMLButtonElement>('button.dash-wake')!;
+    assert.equal(row.querySelector('.dash-from')!.textContent, 'lead', 'no arrow: a command addresses nobody');
+    assert.equal(row.querySelector('.dash-text')!.textContent, 'task every-8: ./backup.sh @dev');
+  } finally { await app.close(); }
+});
+
 test('a list read that failed is SAID in the section, never an empty list; the last rows stay (#296 ruling (3))', async (context) => {
   let fail = true;
   const app = await (await compiled).mount(context, { props: { session: 'fixture', visible: true }, setup: setup(),

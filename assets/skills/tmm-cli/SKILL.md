@@ -82,6 +82,11 @@ tmm send "@$TMM_AGENT check the queue" --every 30m   # REPEATS by itself until
                                 #   cancelled: first one interval from now, or
                                 #   give --in/--at for the first time; every 10m
                                 #   to 7d, at most 10 a project
+tmm task start --every 1d --at 02:00 -- ./backup.sh   # a REPEATING COMMAND:
+                                #   started at each time in this project's
+                                #   session and THIS directory, as you; named by
+                                #   its schedule (every-<id>: no name, --session,
+                                #   --replace or --wake); same bounds as --every
 tmm wake list [--all]           # pending wakes (this project / every project);
                                 #   a repeating one with its interval and what
                                 #   its last time did
@@ -99,6 +104,17 @@ to you only when the wake does not address you) and `tmm wake list` shows the
 last time's word. After the gateway was down it comes once, late, saying how
 many times it missed. It ends when you or the person cancel it, or when you are
 removed; the person's cancel is typed to you.
+
+A repeating COMMAND (`tmm task start --every`) is set only through this
+machine's local socket. At each time it is started as the task `every-<id>`
+(`tmm task logs|status|stop every-<id>` work as for any task); a time is
+skipped while its project is not up, while its previous run is still going, or
+while its previous start was not confirmed (`tmm task stop every-<id>` clears
+that). `tmm wake list` shows its last word: `started`, `not started: <why>`,
+`unconfirmed: …`, a skip, or `starting` (claimed, no result recorded yet).
+Both lists print its argument list, so never put a secret on it. Cancelling
+it stops the next times; a run already going goes on until `tmm task stop
+every-<id>`.
 
 A wake arrives as `[wake] <text>` from whoever set it, so when you wake a
 teammate its reply comes back to you; a wake to yourself is delivered to your

@@ -36,3 +36,11 @@ test('board #297: a repeating wake shows its interval as the server writes it, a
   assert.deepEqual([first!.every, first!.last], ['1h', null], 'no occurrence yet');
   assert.deepEqual([once!.every, once!.last], ['', null], 'a one-shot');
 });
+
+test('board #297b: a repeating command reads as its task and its argument list, and an address in an argument wakes nobody', () => {
+  const [cmd] = wakeRows([
+    { ...w(8, 'alpha', 'task every-8', s(2)), every_secs: 86400, every: '1d', argv: ['sh', '-c', 'tmm send "@dev done"'], last_due: s(9), last_word: 'not started: its directory is gone' },
+  ], 'alpha', NOW);
+  assert.deepEqual([cmd!.first, cmd!.whole, cmd!.to, cmd!.every], ['task every-8: sh -c tmm send "@dev done"', 'task every-8: sh -c tmm send "@dev done"', [], '1d']);
+  assert.deepEqual(cmd!.last, { when: '09:00', word: 'not started: its directory is gone' });
+});

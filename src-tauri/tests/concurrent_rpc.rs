@@ -872,3 +872,17 @@ async fn a_key_is_never_written_over_a_plain_connection() {
     assert!(msg.contains("takes no settings") && !msg.contains("encrypted connection"), "{r}");
     assert!(!r.to_string().contains("SENTINEL"), "{r}");
 }
+
+/// Board #297b (ruling 297-4 (6)): a repeating COMMAND is set on the local socket ITSELF. A SEALED TCP login, on the
+/// token road (AES-GCM) and on the device road (Noise), is refused with the door's own sentence before the hub is
+/// asked, so nothing is set; the backend-write guard's "sealed or local" is not its precedent.
+#[tokio::test]
+async fn a_repeating_command_is_refused_to_a_sealed_tcp_login() {
+    let call = serde_json::json!({ "session": "p297b", "argv": ["true"], "cwd": "/", "pairs": [], "every": 600 });
+    let addr = spawn_server_once("e2e-297b-token").await;
+    for mut sealed in [Client::connect_with(addr, "e2e-297b-token", E2E_VERSION).await, device_client().await] {
+        sealed.send_rpc_with(9, "hub_wake_task", call.clone()).await;
+        let r = sealed.recv_response().await;
+        assert_eq!(r["error"]["message"], "a repeating command is set only on this machine's local socket (tmm task start --every); nothing was set", "{r}");
+    }
+}

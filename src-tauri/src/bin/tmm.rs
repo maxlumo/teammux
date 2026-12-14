@@ -30,6 +30,7 @@ mod backends_text;
 mod dashboard_cmd;
 #[path = "tmm/wake_cmd.rs"]
 mod wake_cmd;
+use wake_cmd::{local_time, parse_at, parse_in, until};
 #[path = "tmm/restore_loss_text.rs"]
 mod restore_loss_text;
 #[path = "tmm/restore_text.rs"]
@@ -127,6 +128,8 @@ USAGE (agent):
                                       colour that fights the theme, each with its fix; exits 1
                                       on any; nothing is published (a publish prints them too)
   tmm dashboard unpublish             take the page down; the Dashboard shows no page
+  tmm task start --every 1d [--in 10m | --at 02:00] -- <cmd…>   a REPEATING command, named by its
+                                      schedule (every-<id>); runs here, in this project, in this directory
   tmm wake list [--all]               pending wakes (this project, or every project); a
                                       repeating one with its interval and its last time's word
   tmm wake cancel <id>                cancel one you set (the human may cancel any)
@@ -464,7 +467,8 @@ async fn main() {
     // below seeds a token / machine id / team defaults into config.toml, and a
     // command that only talks to tmux has no business doing that.
     // `task wake` is the one task verb that talks to the server (board #275).
-    if pos[0] == "task" && pos.get(1).map(String::as_str) != Some("wake") {
+    // `task start --every` (board #297b) sets a repeating command on the server, so it is not local either.
+    if pos[0] == "task" && pos.get(1).map(String::as_str) != Some("wake") && !wake_cmd::is_task_every(&pos, &flags) {
         cmd_task(&pos[1..], &cmdv, &flags, json);
         return;
     }
@@ -813,6 +817,7 @@ async fn main() {
         // The project task board: the human writes issues on the board page,
         // agents keep their status current here. Identity = the caller
         // (TMM_AGENT, else "human"), same as chat.
+        ("task", rest) if rest.first().map(String::as_str) == Some("start") => wake_cmd::task_every(&ctx, &rest, &cmdv, &flags).await,
         // A `--wake` task ended (board #275): run by its pane-died hook, with
         // the project and the starter in the environment. Schedules a wake due
         // now; fail-soft (the hook discards output, the exit is in task list).
@@ -2103,6 +2108,9 @@ fn cmd_task(rest: &[String], cmdv: &[String], flags: &Flags, json: bool) {
             if cmdv.is_empty() {
                 fail(EXIT_USAGE, "task start needs a command after `--`: tmm task start dev -- pnpm run dev");
             }
+            if flags.contains_key("in") || flags.contains_key("at") {
+                fail(EXIT_USAGE, "--in and --at give a REPEATING task's first time: tmm task start --every 1d --at 02:00 -- <cmd…>");
+            }
             let session = flags.get("session").cloned().flatten();
             // Who is starting it (board #291): the task and its wake both run
             // as this starter — one definition, `tasks::starter_env`.
@@ -2868,7 +2876,7 @@ const VERB_FLAGS: &[VerbFlags] = &[
     VerbFlags { key: "task wake", ctx: true, flags: &["to", "code", "signal"] },
     // The LOCAL commands: no Ctx, only what their own branch reads. The task verbs take `--output`
     // because each branch prints through the `json` that flag sets.
-    VerbFlags { key: "task start", ctx: false, flags: &["project", "agent", "server", "session", "replace", "wake", "output"] },
+    VerbFlags { key: "task start", ctx: false, flags: &["project", "agent", "server", "session", "replace", "wake", "output", "every", "in", "at"] },
     VerbFlags { key: "task list", ctx: false, flags: &["output"] },
     VerbFlags { key: "task status", ctx: false, flags: &["output"] },
     VerbFlags { key: "task logs", ctx: false, flags: &["limit", "grep", "output"] },
@@ -3472,67 +3480,6 @@ fn task_end_body(to: &str, name: &str, code: &str, signal: &str, age: Option<u64
         format!("@{to} task {name} {how}{after}. {next}")
     } else {
         format!("@{to} task {name} {how}{after}; last lines:\n```\n{tail}\n```\n{next}")
-    }
-}
-
-/// `--in` (board #275): `10s`, `10m`, `2h`, `1d`, or a sum such as `1h30m`;
-/// at least 10 seconds. Seconds.
-fn parse_in(text: &str) -> Result<i64, String> {
-    let bad = || format!("--in '{text}': use a duration such as 90s, 10m, 2h, 1h30m or 1d");
-    let (mut total, mut n) = (0i64, String::new());
-    for c in text.trim().chars() {
-        if c.is_ascii_digit() {
-            n.push(c);
-            continue;
-        }
-        let unit = match c { 's' => 1, 'm' => 60, 'h' => 3600, 'd' => 86400, _ => return Err(bad()) };
-        total += n.parse::<i64>().map_err(|_| bad())?.checked_mul(unit).ok_or_else(bad)?;
-        n.clear();
-    }
-    if !n.is_empty() || total == 0 {
-        return Err(bad());
-    }
-    if total < 10 {
-        return Err(format!("--in '{text}': at least 10s"));
-    }
-    Ok(total)
-}
-
-/// `--at` (board #275, orchestrator 08:20 C): `HH:MM` is its NEXT
-/// occurrence — today, or tomorrow when already past; a full local
-/// `YYYY-MM-DD HH:MM` (or with `T`) is taken as written. Unix seconds.
-fn parse_at(text: &str, now: chrono::DateTime<chrono::Local>) -> Result<i64, String> {
-    use chrono::{Local, NaiveDateTime, NaiveTime, TimeZone};
-    let t = text.trim();
-    let local = |naive: NaiveDateTime| {
-        Local.from_local_datetime(&naive).earliest().map(|d| d.timestamp()).ok_or_else(|| format!("--at '{t}': no such local time"))
-    };
-    if let Ok(time) = NaiveTime::parse_from_str(t, "%H:%M") {
-        let today = local(now.date_naive().and_time(time))?;
-        return if today > now.timestamp() { Ok(today) } else { local((now.date_naive() + chrono::Days::new(1)).and_time(time)) };
-    }
-    for f in ["%Y-%m-%d %H:%M", "%Y-%m-%dT%H:%M"] {
-        if let Ok(naive) = NaiveDateTime::parse_from_str(t, f) {
-            return local(naive);
-        }
-    }
-    Err(format!("--at '{t}': use 14:30 or 2026-09-30 09:00"))
-}
-
-fn local_time(unix: i64) -> String {
-    chrono::DateTime::from_timestamp(unix, 0)
-        .map(|d| d.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string())
-        .unwrap_or_default()
-}
-
-/// "in 5h 50m" / "in 40s" / "overdue".
-fn until(secs: i64) -> String {
-    match secs {
-        s if s < 0 => "overdue".into(),
-        s if s < 60 => format!("in {s}s"),
-        s if s < 3600 => format!("in {}m", s / 60),
-        s if s < 86400 => format!("in {}h {}m", s / 3600, s % 3600 / 60),
-        s => format!("in {}d {}h", s / 86400, s % 86400 / 3600),
     }
 }
 
@@ -5224,7 +5171,9 @@ mod flags_contract {
         assert_eq!(task.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(), ["start", "list", "status", "logs", "stop", "rm"]);
         for (name, text) in &task {
             let key = format!("task {name}");
-            assert_eq!(reads(src, text), own(&[&key], &["output"]), "{key}");
+            // Board #297b: `task start --every` never reaches this branch: main sends it to wake_cmd::task_every, which reads it.
+            let elsewhere: &[&str] = if name == "start" { &["output", "every"] } else { &["output"] };
+            assert_eq!(reads(src, text), own(&[&key], elsewhere), "{key}");
             let uses_json = text.split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| w == "json");
             assert_eq!(VERB_FLAGS.iter().find(|r| r.key == key).unwrap().flags.contains(&"output"), uses_json, "{key} lists --output iff the branch prints through json");
         }

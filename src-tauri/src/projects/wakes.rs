@@ -20,7 +20,7 @@
 //!   occurrence is posted, or skipped with one closed word, and moves the row
 //!   to the next time on its grid (`store::next_on_grid`), so nothing stacks.
 
-use super::store::wakes::{Occurred, Occurrence, POSTED_WORD};
+use super::store::wakes::{Occurred, Occurrence};
 use super::store::Wake;
 
 /// The smallest interval of a repeating wake (ruling 297-1): a schedule nobody watches must not fill a room or a
@@ -40,9 +40,57 @@ pub const SKIP_NO_ONE: &str = "skipped: no recipient can receive it";
 pub const SKIP_HELD_UNREAD: &str = "skipped: whether the previous one was delivered could not be read";
 pub const SKIP_HELD: &str = "skipped: the previous one is not yet delivered";
 
-/// Is `word` one of the skip words? (A run of skips starts at the first one after a posted occurrence or none.)
+/// A repeating COMMAND's words before its claim (board #297b, ruling 297-5 (3)), after the two up words above, in
+/// this order.
+pub const SKIP_TASKS_UNREAD: &str = "skipped: whether the previous run is still going could not be read";
+pub const SKIP_START_UNCONFIRMED: &str = "skipped: its previous start was not confirmed (stopping its task clears it)";
+pub const SKIP_STILL_GOING: &str = "skipped: the previous run is still going";
+/// A command's results (ruling 297-4 (4)); 'not started: <reason>' is the third.
+pub const STARTED: &str = "started";
+pub const UNCONFIRMED: &str = "unconfirmed: the start was issued and its result could not be read";
+const NOT_STARTED: &str = "not started: ";
+/// The fire's own reason: a stored argument list or pair list that no longer parses (ruling 297-6 (5)).
+pub const STORED_UNREAD: &str = "its stored command could not be read";
+/// THE closed list of 'not started' reasons (ruling 297-6 (3)): every reason the launcher (`tasks`) and the fire can
+/// produce, in one place. `not_started` makes the word, and `is_skip` asks membership of the WHOLE word.
+pub const NOT_STARTED_REASONS: [&str; 7] = [
+    crate::tasks::NOT_UP,
+    crate::tasks::DIR_GONE,
+    crate::tasks::ELSEWHERE,
+    crate::tasks::STILL_GOING,
+    crate::tasks::TASKS_UNREAD,
+    STORED_UNREAD,
+    crate::tasks::REFUSED,
+];
+
+/// Is `word` in a RUN OF SKIPS? The ONE reading, a POSITIVE closed list (rulings 297-5 (3), 297-6 (3)): every skip
+/// word of both kinds, a command's 'not started: <reason>' for each reason of `NOT_STARTED_REASONS` (the whole word,
+/// never a prefix), and 'unconfirmed'. 'posted', 'started' and 'starting' are not in it, so a claim's 'starting'
+/// never breaks or starts a run. A run's first is said once in the room.
 pub fn is_skip(word: Option<&str>) -> bool {
-    word.is_some_and(|w| w != POSTED_WORD)
+    const RUN: [&str; 10] = [SKIP_UP_UNREAD, SKIP_NOT_UP, SKIP_WHO_UNREAD, SKIP_NO_ONE, SKIP_HELD_UNREAD, SKIP_HELD, SKIP_TASKS_UNREAD, SKIP_START_UNCONFIRMED, SKIP_STILL_GOING, UNCONFIRMED];
+    word.is_some_and(|w| RUN.contains(&w) || w.strip_prefix(NOT_STARTED).is_some_and(|r| NOT_STARTED_REASONS.contains(&r)))
+}
+
+/// The FIVE words before a repeating command's claim (ruling 297-5 (3)), in their order, the first that applies
+/// being the word: `up` is the project's up read; `previous` reads the task of the schedule's name, asked only when
+/// the project is up. None: claim it. A failed read is never clearance.
+pub fn task_before_claim(up: Result<bool, String>, previous: impl FnOnce() -> Result<Option<crate::tasks::Task>, String>) -> Option<&'static str> {
+    match up {
+        Err(_) => Some(SKIP_UP_UNREAD),
+        Ok(false) => Some(SKIP_NOT_UP),
+        Ok(true) => match previous() {
+            Err(_) => Some(SKIP_TASKS_UNREAD),
+            Ok(Some(t)) if t.is_starting() => Some(SKIP_START_UNCONFIRMED),
+            Ok(Some(t)) if t.is_running() => Some(SKIP_STILL_GOING),
+            Ok(_) => None,
+        },
+    }
+}
+
+/// A command's 'not started' word with its closed reason, one of `NOT_STARTED_REASONS`.
+pub fn not_started(reason: &'static str) -> String {
+    format!("{NOT_STARTED}{reason}")
 }
 
 /// An interval as `tmm` writes it: `30m`, `2h`, `1h30m`, `7d`.
@@ -136,6 +184,126 @@ pub fn schedule_every(session: &str, sender: &str, body: &str, every: i64, due: 
     Ok(wake)
 }
 
+/// The identity pairs a repeating command may store (board #297b, ruling 297-4 (6)): `tasks::starter_env`'s names.
+pub const PAIR_NAMES: [&str; 5] = ["TMM_PROJECT", "TMM_AGENT", "XDG_CONFIG_HOME", "TMM_SERVER", "TMM_SOCKET"];
+
+/// A repeating COMMAND as its door gives it (board #297b; one structure, code-quality.md).
+#[derive(Clone, Copy)]
+pub struct TaskSchedule<'a> {
+    /// Its own project's session.
+    pub session: &'a str,
+    pub sender: &'a str,
+    pub argv: &'a [String],
+    pub cwd: &'a str,
+    pub pairs: &'a [(String, String)],
+    /// Seconds.
+    pub every: i64,
+    /// Its first time; None = one interval from now.
+    pub due: Option<i64>,
+}
+
+/// Schedule a REPEATING COMMAND (board #297b): `argv` in `cwd` with `pairs`, every `every` seconds, first at `due` or
+/// one interval from now, as `sender` in `session`. `taken`: the task names that exist, read SUCCESSFULLY by the
+/// caller before this (no tmux under the store's lock). Refused by name: the bounds, an empty argument list, a
+/// directory that is not an absolute existing one, a pair name outside the five or given twice, and a task of the
+/// derived name that exists. An absent pair is stored empty, except XDG_CONFIG_HOME.
+pub fn schedule_task(t: &TaskSchedule<'_>, taken: &[String]) -> Result<Wake, String> {
+    let TaskSchedule { session, sender, argv, cwd, pairs, every, due } = *t;
+    if every < MIN_EVERY_SECS {
+        return Err("a repeating command can be at most once every 10 minutes (--every 10m or longer)".into());
+    }
+    if every > MAX_EVERY_SECS {
+        return Err("a repeating command must come at least once every 7 days (--every 7d or shorter)".into());
+    }
+    if argv.is_empty() || argv[0].is_empty() {
+        return Err("a repeating command needs a command: tmm task start --every 1d -- <cmd…>".into());
+    }
+    let dir = std::path::Path::new(cwd);
+    let canon = match (dir.is_absolute(), std::fs::canonicalize(dir)) {
+        (true, Ok(c)) if c.is_dir() => c.to_string_lossy().to_string(),
+        _ => return Err("its working directory must be an existing absolute directory".into()),
+    };
+    let mut stored: Vec<(String, String)> = Vec::new();
+    for (k, v) in pairs {
+        if !PAIR_NAMES.contains(&k.as_str()) {
+            return Err(format!("{k} is not an identity a repeating command may carry ({})", PAIR_NAMES.join(", ")));
+        }
+        if stored.iter().any(|(s, _)| s == k) {
+            return Err(format!("{k} is given twice"));
+        }
+        stored.push((k.clone(), v.clone()));
+    }
+    let pairs = tasked_pairs(&stored);
+    let now = now();
+    let due = due.unwrap_or(now + every);
+    if due < now - SLACK_SECS {
+        return Err("that time has already passed".into());
+    }
+    if due > now + MAX_AHEAD_SECS {
+        return Err("a wake can be at most 7 days ahead".into());
+    }
+    let argv_json = serde_json::to_string(argv).map_err(|e| e.to_string())?;
+    let pairs_json = serde_json::to_string(&pairs).map_err(|e| e.to_string())?;
+    let wake = super::with_store(|s| {
+        if s.pending_wakes(Some(session))?.len() >= MAX_PENDING {
+            return Err(format!("{MAX_PENDING} wakes are already pending in this project; cancel one first"));
+        }
+        if s.repeating_wakes(session)? >= MAX_REPEATING {
+            return Err(format!("{MAX_REPEATING} repeating wakes are already set in this project; cancel one first"));
+        }
+        let row = super::store::wakes::NewTask { session, sender, argv_json: &argv_json, cwd: &canon, pairs_json: &pairs_json, due_at: due, every_secs: every };
+        let id = s.insert_wake_task(&row, now, crate::tasks::scheduled_name, |n| taken.iter().any(|t| t == n))?;
+        s.wake(id)?.ok_or_else(|| "the wake vanished".to_string())
+    })?;
+    kick();
+    Ok(wake)
+}
+
+/// The pairs as the launcher writes them (`tasks::starter_env`'s clearing): TMM_PROJECT, TMM_AGENT, TMM_SERVER and
+/// TMM_SOCKET always present, empty when absent; XDG_CONFIG_HOME only when given.
+fn tasked_pairs(given: &[(String, String)]) -> Vec<(String, String)> {
+    let get = |k: &str| given.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str()).filter(|v| !v.is_empty());
+    crate::tasks::starter_env(get("TMM_PROJECT"), get("TMM_AGENT"), get("XDG_CONFIG_HOME"), get("TMM_SERVER"), get("TMM_SOCKET"))
+}
+
+/// A repeating command's skip before its claim (board #297b): `word`, through the one occurrence step, with the run's
+/// first said once in the room; a command addresses nobody, so the line is to its setter, and `notice` is true when
+/// the setter is an agent. `Some((line, notice))` when written; None when another firing or a cancel won it.
+pub fn task_skip(id: i64, read_due: i64, word: &'static str) -> Result<Option<(Option<super::store::HubMsg>, bool)>, String> {
+    super::with_store(|s| {
+        let occurred = s.wake_occur(id, read_due, now(), super::rooms::now_ms(), |s, w| {
+            if is_skip(w.last_word.as_deref()) {
+                return Ok((false, Occurrence::Skipped { word: word.into(), line: None }));
+            }
+            let room = super::Resolved::of(&w.session, super::projects::project_for_session_in(s, &w.session)?).room;
+            let to = serde_json::to_string(&[&w.sender]).unwrap_or_else(|_| "[]".into());
+            Ok((w.sender != crate::address::HUMAN, Occurrence::Skipped { word: word.into(), line: Some((room, to, format!("[tmm] wake {} {word}", named(w)))) }))
+        }, |_, _| Vec::new())?;
+        Ok(occurred.map(|o| (o.msg, o.extra)))
+    })
+}
+
+/// A repeating command's claim (`Store::task_claim`, step a).
+pub fn task_claim(id: i64, read_due: i64) -> Result<Option<(Wake, Option<String>)>, String> {
+    super::with_store(|s| s.task_claim(id, read_due, now()))
+}
+
+/// A repeating command's result (step c): `word`, and the run's first line decided from `prior`, the word the claim
+/// replaced. `Some((line, notice))` when the guard held.
+pub fn task_result(w: &Wake, read_due: i64, word: &str, prior: Option<&str>) -> Result<Option<(Option<super::store::HubMsg>, bool)>, String> {
+    let first = is_skip(Some(word)) && !is_skip(prior);
+    super::with_store(|s| {
+        let line = if first {
+            let room = super::Resolved::of(&w.session, super::projects::project_for_session_in(s, &w.session)?).room;
+            Some((room, serde_json::to_string(&[&w.sender]).unwrap_or_else(|_| "[]".into()), format!("[tmm] wake {} {word}", named(w))))
+        } else {
+            None
+        };
+        let written = s.task_result(w.id, read_due, word, line.as_ref().map(|(r, t, b)| (r.as_str(), t.as_str(), b.as_str())), super::rooms::now_ms())?;
+        Ok(written.map(|msg| (msg, first && w.sender != crate::address::HUMAN)))
+    })
+}
+
 /// Cancel wake `id` of `session`, asked by `by`. When the person cancels an AGENT's repeating wake (board #297,
 /// ruling 297-1 (7)) the cancel and its one room line are one transaction, and the wake is returned so the caller
 /// types its setter the notice; otherwise None.
@@ -217,6 +385,8 @@ fn listed(rows: Result<Vec<Wake>, String>, name_of: impl Fn(&str) -> Option<Stri
             v["project"] = serde_json::json!(names.entry(w.session.clone()).or_insert_with(|| name_of(&w.session)).clone());
             // Board #297: a repeating wake's interval as tmm writes it, so no reader keeps a second formatter.
             v["every"] = serde_json::json!(w.every_secs.map(span_text));
+            // Board #297b: a command's argument list, which both lists print; its pairs and directory are never shown.
+            v["argv"] = w.argv_json.as_deref().and_then(|a| serde_json::from_str(a).ok()).unwrap_or(serde_json::Value::Null);
             v
         })
         .collect();
@@ -228,7 +398,8 @@ fn listed(rows: Result<Vec<Wake>, String>, name_of: impl Fn(&str) -> Option<Stri
 /// wake reaches every managed agent). The card's "next wake" and the stall
 /// nudge both ask this, so neither keeps a narrower second definition.
 pub fn addressed_to(w: &Wake, name: &str) -> bool {
-    addressed_by(&super::names::names(&w.session), w, name)
+    // A command row addresses nobody (board #297b): no reader takes a recipient from it.
+    w.argv_json.is_none() && addressed_by(&super::names::names(&w.session), w, name)
 }
 
 /// `addressed_to` by names already read (board #297: the fire reads them inside the store's transaction).
@@ -426,6 +597,11 @@ pub async fn run(fire: fn(i64)) {
         }
     }
 }
+
+/// Board #297b: a repeating command's rows, in a file of their own.
+#[cfg(test)]
+#[path = "wakes_task_tests.rs"]
+mod task_tests;
 
 #[cfg(test)]
 mod tests {

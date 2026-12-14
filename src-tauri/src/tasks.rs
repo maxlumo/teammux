@@ -318,6 +318,11 @@ fn if_same_run(t: &Task, dead: bool, command: &str) -> std::result::Result<Strin
     tmux::run_tmux(&["if-shell", "-F", "-t", &t.pane, &cond, command])
 }
 
+/// Board #297b: the scheduled start's rows, in a file of their own.
+#[cfg(test)]
+#[path = "tasks/scheduled_tests.rs"]
+mod scheduled_tests;
+
 /// Test seam: inside `start`, right after the new run id is written and
 /// before anything else (validator note 27's boundary).
 #[cfg(test)]
@@ -402,6 +407,84 @@ pub fn start(
     wake: Option<&str>,
     env: &[(String, String)],
 ) -> Result<Task> {
+    // Board #297: a repeating command's task is named by its schedule; the ordinary door never takes that name.
+    if reserved_name(name) {
+        return Err(Error::Invalid(format!("'{name}' is a repeating command's task name (every-<id>), made by its schedule; choose another name")));
+    }
+    start_in(&Launch { name, argv, session, replace, wake, env }, Policy::Ordinary, &std::cell::Cell::new(false))
+}
+
+/// What one start is: its task, its command, where and as whom (board #297b: one structure, code-quality.md).
+#[derive(Clone, Copy)]
+struct Launch<'a> {
+    name: &'a str,
+    argv: &'a [String],
+    session: Option<&'a str>,
+    replace: bool,
+    wake: Option<&'a str>,
+    env: &'a [(String, String)],
+}
+
+/// How a start places its window (board #297). `Ordinary` is `tmm task start`, exactly as before. `Scheduled` is a
+/// repeating command's: its own project's session only, never created or brought up; its stored directory applied
+/// to a new AND a reused window; a same-name task in another session never reused or killed; a running one never
+/// replaced. A refusal of the policy is said in `refused` with its closed reason.
+#[derive(Clone, Copy)]
+enum Policy<'a> {
+    Ordinary,
+    Scheduled { cwd: &'a str, refused: &'a std::cell::Cell<Option<&'static str>> },
+}
+
+/// Board #297: the task name a repeating command's schedule makes from its wake's id.
+pub fn scheduled_name(wake: i64) -> String {
+    format!("every-{wake}")
+}
+
+/// Is `name` of the reserved form `every-<digits>`?
+pub fn reserved_name(name: &str) -> bool {
+    name.strip_prefix("every-").is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// What a scheduled start did (board #297, ruling 297-4 (4)). `NotStarted` nothing was spawned, with its closed
+/// reason; `Unconfirmed` the respawn with the command was ATTEMPTED and its result could not be read: the deciding
+/// edge is that attempt, never the words of an error.
+#[derive(Debug)]
+pub enum Scheduled {
+    Started(Task),
+    NotStarted(&'static str),
+    Unconfirmed,
+}
+
+/// The closed reasons of a scheduled start that spawned nothing (the fire adds one of its own; the one list is
+/// `projects::wakes::NOT_STARTED_REASONS`).
+pub const NOT_UP: &str = "its project is not up";
+pub const DIR_GONE: &str = "its directory is gone";
+pub const ELSEWHERE: &str = "a task of its name is in another session";
+/// A task of its name in the exact session that runs, or is transitional (ruling 297-6, addition).
+pub const STILL_GOING: &str = "the previous run is still going";
+pub const TASKS_UNREAD: &str = "the tasks could not be read";
+pub const REFUSED: &str = "tmux refused the start";
+
+/// Start a repeating command's task `name` (`scheduled_name`) in `session` (its project's), in `cwd`, with `env`
+/// (the stored identity pairs). The directory is checked at each start (absolute, an existing directory). No error
+/// text of tmux is returned: the reasons are closed (no identity value can reach a word, a list or a log).
+pub fn start_scheduled(name: &str, argv: &[String], session: &str, cwd: &str, env: &[(String, String)]) -> Scheduled {
+    let dir = std::path::Path::new(cwd);
+    if !dir.is_absolute() || !dir.is_dir() {
+        return Scheduled::NotStarted(DIR_GONE);
+    }
+    let refused = std::cell::Cell::new(None);
+    let respawned = std::cell::Cell::new(false);
+    let launch = Launch { name, argv, session: Some(session), replace: false, wake: None, env };
+    match start_in(&launch, Policy::Scheduled { cwd, refused: &refused }, &respawned) {
+        Ok(t) => Scheduled::Started(t),
+        Err(_) if respawned.get() => Scheduled::Unconfirmed,
+        Err(_) => Scheduled::NotStarted(refused.get().unwrap_or_else(|| if tmux::session_up(session) == Ok(false) { NOT_UP } else { REFUSED })),
+    }
+}
+
+fn start_in(launch: &Launch<'_>, policy: Policy<'_>, respawned: &std::cell::Cell<bool>) -> Result<Task> {
+    let Launch { name, argv, session, replace, wake, env } = *launch;
     validate_name(name)?;
     if argv.is_empty() {
         return Err(Error::Invalid(
@@ -413,32 +496,53 @@ pub fn start(
         Some(s) if !s.is_empty() => s.to_string(),
         _ => current_session().unwrap_or_else(|| FALLBACK_SESSION.to_string()),
     };
-    let cwd = std::env::current_dir()
-        .map(|p| p.to_string_lossy().to_string())
-        .unwrap_or_default();
+    let cwd = match policy {
+        Policy::Ordinary => std::env::current_dir().map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
+        Policy::Scheduled { cwd, .. } => cwd.to_string(),
+    };
+    let scheduled = matches!(policy, Policy::Scheduled { .. });
 
     // A fresh window has nothing to invalidate; a reused one does.
     let mut fresh = false;
-    let pane = match find(name) {
-        // An abandoned start (round 5) is taken over, never refused.
-        Some(t) if t.is_running() && !replace && !t.is_starting() => {
-            return Err(Error::Invalid(format!(
-                "task '{name}' is already running in {} (pid {}) — stop it, or pass --replace",
-                t.target(),
-                t.pid
-            )));
+    let pane = match policy {
+        // Board #297 (ruling 297-6 (1)): a scheduled start decides from ONE listing, read by the reader that says
+        // whether it succeeded, in its own closed match; the ordinary match below is never entered, so its kill arm
+        // and its bring-up arm cannot be reached. NAMED LIMIT (one store per tmux server): the instant between this
+        // snapshot and the first write.
+        Policy::Scheduled { refused, .. } => {
+            let say = |why: &'static str| {
+                refused.set(Some(why));
+                Err(Error::Invalid(why.into()))
+            };
+            let Ok(snapshot) = try_list() else { return say(TASKS_UNREAD) };
+            match snapshot.into_iter().find(|t| t.name == name) {
+                Some(t) if t.session != session => return say(ELSEWHERE),
+                Some(t) if t.is_running() || t.is_starting() => return say(STILL_GOING),
+                Some(t) => t.pane,
+                None => { fresh = true; create_window(&session, name, &cwd, false)? }
+            }
         }
-        // Dead, or --replace: reuse the window when it is already in the target
-        // session, otherwise drop it so the task does not exist twice.
-        Some(t) if t.session == session => t.pane,
-        Some(t) => {
-            // If the old window will not go, starting a second one would make
-            // the task exist twice — the one thing the registry promises not to.
-            tmux::kill_window(&t.pane).map_err(Error::Tmux)?;
-            fresh = true;
-            create_window(&session, name, &cwd)?
-        }
-        None => { fresh = true; create_window(&session, name, &cwd)? }
+        Policy::Ordinary => match find(name) {
+            // An abandoned start (round 5) is taken over, never refused.
+            Some(t) if t.is_running() && !replace && !t.is_starting() => {
+                return Err(Error::Invalid(format!(
+                    "task '{name}' is already running in {} (pid {}) — stop it, or pass --replace",
+                    t.target(),
+                    t.pid
+                )));
+            }
+            // Dead, or --replace: reuse the window when it is already in the target
+            // session, otherwise drop it so the task does not exist twice.
+            Some(t) if t.session == session => t.pane,
+            Some(t) => {
+                // If the old window will not go, starting a second one would make
+                // the task exist twice — the one thing the registry promises not to.
+                tmux::kill_window(&t.pane).map_err(Error::Tmux)?;
+                fresh = true;
+                create_window(&session, name, &cwd, true)?
+            }
+            None => { fresh = true; create_window(&session, name, &cwd, true)? }
+        },
     };
 
     // A TRANSITIONAL run id FIRST (board #92 rounds 2-4; validator note 27,
@@ -502,9 +606,14 @@ pub fn start(
     for pair in &pairs {
         args.extend(["-e", pair.as_str()]);
     }
+    // Board #297: a scheduled start applies its stored directory to a reused window too.
+    if scheduled {
+        args.extend(["-c", cwd.as_str()]);
+    }
     args.extend(["-t", pane.as_str(), cmd.as_str()]);
     #[cfg(test)]
     seam(&BEFORE_RESPAWN, &pane);
+    respawned.set(true);
     own(&args)?;
     // The run is complete: publish its final id, only over our own
     // transitional one, through the same guard (reviewer note 37): a later
@@ -658,8 +767,11 @@ fn wait_dead(name: &str, budget_ms: u64) -> Option<Task> {
 /// A detached window, so starting a task never steals the user's focus.
 /// (`tmux::new_named_window` deliberately does take focus — the Team tab wants
 /// that when it opens an agent.)
-fn create_window(session: &str, name: &str, cwd: &str) -> Result<String> {
-    tmux::ensure_session(session, cwd).map_err(Error::Tmux)?;
+fn create_window(session: &str, name: &str, cwd: &str, bring_up: bool) -> Result<String> {
+    // Board #297: a scheduled start never creates or brings up a session; its exact target must already be there.
+    if bring_up {
+        tmux::ensure_session(session, cwd).map_err(Error::Tmux)?;
+    }
     // `new-window -t` takes a target WINDOW: a bare session name resolved to a
     // window whose name starts with it, and tmux aimed the new window at that
     // window's index ("index 1 in use", board #58). `=session:` names the
@@ -1135,7 +1247,7 @@ mod tests {
         });
         for i in 0..150 {
             let name = format!("pair-{i}");
-            let pane = create_window(session, &name, &cwd).unwrap();
+            let pane = create_window(session, &name, &cwd, true).unwrap();
             publish_fresh(&pane, &name, &format!("{STARTING}{i}")).unwrap();
         }
         stop.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -1158,7 +1270,7 @@ mod tests {
         let name = format!("tmm-test-abandon-{}", std::process::id());
         let cwd = { let d = crate::config::test_scratch("tmm-task-cwd"); std::fs::create_dir_all(&d).unwrap(); d.to_string_lossy().to_string() };
         tmux::ensure_session(session, &cwd).unwrap();
-        let pane = create_window(session, &name, &cwd).unwrap();
+        let pane = create_window(session, &name, &cwd, true).unwrap();
         set_opt(&pane, OPT_TASK, &name).unwrap();
         let t = find(&name).expect("an abandoned start is listed");
         assert_eq!(t.state_str(), "starting", "{t:?}");
@@ -1172,7 +1284,7 @@ mod tests {
 
         // A pre-upgrade finished task: name, command and start time; no run id.
         let legacy = format!("tmm-test-legacy-{}", std::process::id());
-        let lp = create_window(session, &legacy, &cwd).unwrap();
+        let lp = create_window(session, &legacy, &cwd, true).unwrap();
         set_opt(&lp, "remain-on-exit", "on").unwrap();
         set_opt(&lp, OPT_TASK, &legacy).unwrap();
         set_opt(&lp, OPT_CMD, "sh -c true").unwrap();

@@ -345,7 +345,7 @@
     <span class="dash-meta">{w.when}</span>
     <span class="side-age">{w.late ? t('dashWakeLate') : t('dashWakeIn').replace('{d}', w.rel)}</span>
     {#if w.every}<span class="dash-meta">{t('dashWakeEvery').replace('{d}', w.every)}</span>{/if}
-    <span class="dash-from">{nameOf(w, w.from)} → {w.to.map((n) => nameOf(w, n)).join(', ')}</span>
+    <span class="dash-from">{nameOf(w, w.from)}{w.to.length ? ` → ${w.to.map((n) => nameOf(w, n)).join(', ')}` : ''}</span>
     {#if w.other}<span class="dash-issue">{w.other}</span>{/if}
     <span class="dash-text">{w.first}</span>
   </button>

@@ -33,6 +33,16 @@ pub struct Wake {
     /// The room message id of its last POSTED occurrence, kept across skips (the store's, not the list's).
     #[serde(skip_serializing, default)]
     pub last_msg: Option<String>,
+    /// Board #297b (v49): a repeating COMMAND's argument list as JSON; present is the one fact that a row is a command.
+    /// The lists show it from `list_answer`'s `argv`; the three are the store's.
+    #[serde(skip_serializing, default)]
+    pub argv_json: Option<String>,
+    /// Its validated working directory.
+    #[serde(skip_serializing, default)]
+    pub cwd: Option<String>,
+    /// Its starter's identity pairs as JSON, only the five names the door allows; never listed or shown.
+    #[serde(skip_serializing, default)]
+    pub pairs_json: Option<String>,
 }
 
 fn wake_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Wake> {
@@ -47,10 +57,28 @@ fn wake_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Wake> {
         last_due: r.get(7)?,
         last_word: r.get(8)?,
         last_msg: r.get(9)?,
+        argv_json: r.get(10)?,
+        cwd: r.get(11)?,
+        pairs_json: r.get(12)?,
     })
 }
 
-const COLS: &str = "id, session, sender, body, due_at, created_at, every_secs, last_due, last_word, last_msg";
+const COLS: &str = "id, session, sender, body, due_at, created_at, every_secs, last_due, last_word, last_msg, argv_json, cwd, pairs_json";
+
+/// A repeating COMMAND's row as it is inserted (board #297b; one structure, code-quality.md).
+#[derive(Clone, Copy)]
+pub struct NewTask<'a> {
+    pub session: &'a str,
+    pub sender: &'a str,
+    pub argv_json: &'a str,
+    pub cwd: &'a str,
+    pub pairs_json: &'a str,
+    pub due_at: i64,
+    pub every_secs: i64,
+}
+
+/// The word a repeating command's claim stores until its start's result is written (board #297b).
+pub const STARTING_WORD: &str = "starting";
 
 /// The first time on a repeating wake's grid (`due` plus whole intervals of `every`) that is after `now`: an
 /// occurrence read at `due` moves there, so a gateway that was down fires once, late, and never stacks (board #297).
@@ -116,6 +144,88 @@ impl Store {
             }
         }
         Ok(())
+    }
+
+    /// The v49 shape (also a heal floor, board #297b): a repeating command's three columns, each added only when absent.
+    pub(super) fn ensure_wakes_v49(&self) -> Result<(), String> {
+        self.ensure_wakes_v48()?;
+        for col in ["argv_json", "cwd", "pairs_json"] {
+            let has: bool = self
+                .conn
+                .query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('wakes') WHERE name = ?1)", params![col], |r| r.get(0))
+                .map_err(|e| format!("inspect wakes.{col}: {e}"))?;
+            if !has {
+                self.conn.execute_batch(&format!("ALTER TABLE wakes ADD COLUMN {col} TEXT;")).map_err(|e| format!("add wakes.{col}: {e}"))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// A repeating COMMAND (board #297b), in one transaction: inserted, its task's name derived from the id actually
+    /// allocated (`name_of`), and refused (rolled back) when `taken` says a task of that name exists, read before the
+    /// store's lock by the caller. Its body is "task <name>": no address, and never the argument list.
+    pub fn insert_wake_task(&self, row: &NewTask<'_>, now: i64, name_of: impl Fn(i64) -> String, taken: impl Fn(&str) -> bool) -> Result<i64, String> {
+        let NewTask { session, sender, argv_json, cwd, pairs_json, due_at, every_secs } = *row;
+        self.in_transaction("insert repeating command", || {
+            self.conn
+                .execute(
+                    "INSERT INTO wakes (session, sender, body, due_at, created_at, every_secs, argv_json, cwd, pairs_json) VALUES (?1, ?2, '', ?3, ?4, ?5, ?6, ?7, ?8)",
+                    params![session, sender, due_at, now, every_secs, argv_json, cwd, pairs_json],
+                )
+                .map_err(|e| format!("insert wake: {e}"))?;
+            let id = self.conn.last_insert_rowid();
+            let name = name_of(id);
+            if taken(&name) {
+                return Err(format!("a task named {name} already exists; nothing was set (tmm task stop {name} first)"));
+            }
+            self.conn.execute("UPDATE wakes SET body = ?2 WHERE id = ?1", params![id, format!("task {name}")]).map_err(|e| format!("name wake: {e}"))?;
+            Ok(id)
+        })
+    }
+
+    /// A repeating command's CLAIM (board #297b, step a), one transaction guarded as `wake_occur` (pending, a command,
+    /// due at `read_due`, that time come): the row moves to its next time with last_due = `read_due` and last_word
+    /// 'starting'. The row as read and the word it replaced, for the result step; None when this occurrence was won by
+    /// another firing or a cancel, or its time has not come.
+    pub fn task_claim(&self, id: i64, read_due: i64, now: i64) -> Result<Option<(Wake, Option<String>)>, String> {
+        self.in_transaction("claim repeating command", || {
+            let Some(w) = self.wake(id)? else { return Ok(None) };
+            let Some(every) = w.every_secs.filter(|_| w.argv_json.is_some()) else { return Ok(None) };
+            if w.due_at != read_due || read_due > now {
+                return Ok(None);
+            }
+            let moved = self
+                .conn
+                .execute(
+                    &format!("UPDATE wakes SET due_at = ?3, last_due = ?2, last_word = ?4 WHERE id = ?1 AND due_at = ?2 AND {PENDING}"),
+                    params![id, read_due, next_on_grid(read_due, every, now), STARTING_WORD],
+                )
+                .map_err(|e| format!("claim wake: {e}"))?;
+            if moved != 1 {
+                return Err(format!("wake #{id} moved while it was claimed; kept due"));
+            }
+            let prior = w.last_word.clone();
+            Ok(Some((w, prior)))
+        })
+    }
+
+    /// A repeating command's RESULT (board #297b, step c), one transaction guarded on last_due == `read_due` AND
+    /// last_word == 'starting' (a cancel in between does not stop the result of a start that was made): `word`, and
+    /// `line` `(room, to_json, body)` when it is the first of a run. None when the guard no longer holds.
+    pub fn task_result(&self, id: i64, read_due: i64, word: &str, line: Option<(&str, &str, &str)>, ts: i64) -> Result<Option<Option<super::HubMsg>>, String> {
+        self.in_transaction("record repeating command's result", || {
+            let n = self
+                .conn
+                .execute("UPDATE wakes SET last_word = ?3 WHERE id = ?1 AND last_due = ?2 AND last_word = ?4", params![id, read_due, word, STARTING_WORD])
+                .map_err(|e| format!("record result: {e}"))?;
+            if n != 1 {
+                return Ok(None);
+            }
+            match line {
+                Some((room, to_json, body)) => Ok(Some(Some(self.hub_append(room, &uuid::Uuid::new_v4().to_string(), ts, "tmm", to_json, "msg", body)?))),
+                None => Ok(Some(None)),
+            }
+        })
     }
 
     /// A repeating wake (board #297): first due at `due_at`, then every `every_secs`.
@@ -312,6 +422,11 @@ impl Store {
             .map_err(|e| format!("cancel wake: {e}"))
     }
 }
+
+/// Board #297b: a repeating command's rows, in a file of their own.
+#[cfg(test)]
+#[path = "wakes_task_tests.rs"]
+mod task_tests;
 
 #[cfg(test)]
 mod tests {
