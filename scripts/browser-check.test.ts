@@ -11,6 +11,7 @@ import { join } from 'node:path';
 import { DEFAULT_DIR, DIR_ENV, IMAGE, KEY, prepare, round2Placement, setsRoot } from './browser-check.mjs';
 import { CASES, establish, judge, runCases } from './browser/agents-save.mjs';
 import { launch } from './browser/cdp.mjs';
+import { tallyAfter } from './browser/cross-origin.mjs';
 import { RECEIPT, Refusal } from './mac-check.mjs';
 
 /** A script-src source for `body`, made with node:crypto called directly (board #251: the expectation is the text). */
@@ -302,4 +303,33 @@ test('the project page cases: a held last picture (first load, adopted; desktop,
   const source = readFileSync(new URL('./browser/project-page.mjs', import.meta.url), 'utf8');
   assert.doesNotMatch(source, /setTimeout|HELD_MS/u, 'the project page cases wait on facts, not on time');
   assert.match(source, /release\(\) === 0/u, 'the held picture is released by the case, after the held state is read');
+});
+
+// Board #299 (rulings 299-2, 299-3): the cross-origin cases WAIT on the door's tally of CSS background requests, and
+// ONE READ DECIDES, in ONE function (ruling 299-4): the wait answers its word, the snapshot its last poll read and the
+// failure reasons made from that snapshot; the case only spreads those reasons, so the row asserts what the case uses.
+// The row owns its clock (each step moves it 25 ms; the bound is 100 ms, so the steps end at 25, 50, 75 and 100).
+// Mutants: the wait removed (a single read) turns the late cases red; a loop that steps after its last read misses the
+// last step's request; reasons made from the live log after the answer pass the case whose request came too late.
+test('cross-origin: the door\'s tally is waited on and one read decides: whole at once, later, at the last step, or red at its bound with that read\'s counts (#299)', async () => {
+  const want = ['logo.png', 'logo.svg', 'sub/pic.png', 'style-bg.png', 'rule-bg.png', 'var-bg.png'];
+  const clock = (late: string[] | null, at: number, asked: string[]) => {
+    let t = 0;
+    return { now: () => t, step: async () => { t += 25; if (late && t === at) asked.push(...late); } };
+  };
+  const whole = [...want, ...want];
+  const short = (name: string) => whole.filter((w, i) => !(w === name && i >= want.length));
+  const first = await tallyAfter([...whole], { ms: 100, ...clock(null, 0, []) });
+  assert.deepEqual([first.word, first.why], ['whole at the first read', []]);
+  const lateAsked = short('rule-bg.png');
+  const later = await tallyAfter(lateAsked, { ms: 100, ...clock(['rule-bg.png'], 75, lateAsked) });
+  assert.deepEqual([later.word, later.why], ['whole later', []]);
+  const lastAsked = short('style-bg.png');
+  const last = await tallyAfter(lastAsked, { ms: 100, ...clock(['style-bg.png'], 100, lastAsked) });
+  assert.deepEqual([last.word, last.why], ['whole later', []], 'whole at the last step: the loop reads after its last step');
+  // Never whole within the bound, and whole only AFTER the wait returned: the case is red with the wait's own counts.
+  const tooLate = short('var-bg.png');
+  const never = await tallyAfter(tooLate, { ms: 100, ...clock(null, 0, tooLate) });
+  tooLate.push('var-bg.png');
+  assert.deepEqual([never.word, never.why], ['not whole at 100 ms', ['the door was asked for var-bg.png 1 time(s), not by both frames']]);
 });

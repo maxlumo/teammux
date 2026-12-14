@@ -60,6 +60,30 @@ function handler(dir, asked) {
   };
 }
 
+/** Board #299: has each wanted background been asked for by BOTH frames (the door's log, a fact with no element state). */
+export const tallyWhole = (asked) => WANT.every((w) => asked.filter((a) => a === w).length >= 2);
+
+/** The door's tally as a fact the case WAITS on (board #299, rulings 299-2 and 299-3), in `until`'s own form (25 ms
+ * steps, `ms` at most) but over the door's log, which lives in this process, not in the page. ONE READ DECIDES: the
+ * answer is the word WITH the snapshot that read took, and the case judges and prints that snapshot, never a later
+ * read; the loop's last act is a read (step, then read), so no step goes unread. Words: whole at the first read, whole
+ * later, or not whole at the bound. THE RULE IS HELD HERE ONCE (ruling 299-4): the answer also carries the failure
+ * reasons made from THAT snapshot, so the case composes nothing. `step` and `now` are the row's to own. */
+export async function tallyAfter(asked, { ms = 10_000, step = () => new Promise((r) => setTimeout(r, 25)), now = Date.now } = {}) {
+  const answer = (word, seen) => ({ word, seen, why: tallyWhy(seen) });
+  let seen = [...asked];
+  if (tallyWhole(seen)) return answer('whole at the first read', seen);
+  for (const end = now() + ms; now() < end;) {
+    await step();
+    seen = [...asked];
+    if (tallyWhole(seen)) return answer('whole later', seen);
+  }
+  return answer(`not whole at ${ms} ms`, seen);
+}
+
+/** What a tally snapshot fails on: each wanted background asked for fewer than two times, by name and count. */
+const tallyWhy = (seen) => WANT.filter((w) => seen.filter((a) => a === w).length < 2).map((w) => `the door was asked for ${w} ${seen.filter((a) => a === w).length} time(s), not by both frames`);
+
 const READ = (sel) => `(() => { const d = document.querySelector('${sel}')?.contentDocument; if (!d || !d.getElementById('png')) return null;
   const im = [...d.images].map((i) => ({ id: i.id, ok: i.complete && i.naturalWidth > 0, done: i.complete }));
   return { im, base: d.baseURI.startsWith('about:') ? 'about' : 'door' }; })()`;
@@ -102,9 +126,11 @@ export async function runCrossCases({ browser, dir, log }) {
           if (!seen?.[k]) why.push(`${k}: no frame document`);
           else for (const i of seen[k].im) if (!i.ok) why.push(`${k}: ${i.id} did not load`);
         }
-        // The CSS backgrounds have no element state to read: the door's log says each was asked for, by both frames.
-        for (const w of WANT) if (asked.filter((a) => a === w).length < 2) why.push(`the door was asked for ${w} ${asked.filter((a) => a === w).length} time(s), not by both frames`);
-        log(`${why.length ? 'FAIL' : 'ok  '} cross ${c.id} ${JSON.stringify({ seen, asked: [...asked].sort() })}${why.length ? ` — ${why.join('; ')}` : ''}`);
+        // The CSS backgrounds have no element state to read: the door's log says each was asked for, by both frames. Nothing
+        // orders a background's request before a picture's completion, so the tally is WAITED on (board #299).
+        const tally = await tallyAfter(asked);
+        why.push(...tally.why);
+        log(`${why.length ? 'FAIL' : 'ok  '} cross ${c.id} ${JSON.stringify({ seen, tally: tally.word, asked: [...tally.seen].sort() })}${why.length ? ` — ${why.join('; ')}` : ''}`);
         if (why.length) failed.push(`cross ${c.id}`);
       } catch (e) {
         failed.push(`cross ${c.id}`); log(`FAIL cross ${c.id} — ${e.message}`);
