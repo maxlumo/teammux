@@ -156,6 +156,21 @@ pub(in crate::server) fn prepare_return<'a>(session: &'a str, from: &'a str, req
 }
 
 impl Held<'_> {
+    /// Board #297 (ruling 297-2, the fifth word as narrowed): from THIS resolution, the one the delivery is built from,
+    /// the word that stops a repeating wake's occurrence, or None. Who can receive it could not be read: the project
+    /// or tmux could not be asked. No recipient can receive it: the resolution succeeded and no agent can be typed or
+    /// held (none found, or every bind refused), and the person is not addressed (a wake to the person is posted: the
+    /// room line is its delivery; the person has no pane and is never a stopped agent).
+    pub(in crate::server) fn receivable_word(&self) -> Option<&'static str> {
+        use crate::projects::wakes::{SKIP_NO_ONE, SKIP_WHO_UNREAD};
+        match &self.reach {
+            Some(Reach::Unreached { checked: false, .. }) => Some(SKIP_WHO_UNREAD),
+            _ if self.recipients.iter().any(|r| r == crate::address::HUMAN) => None,
+            Some(Reach::Found(_)) if self.bound.iter().any(Result::is_ok) => None,
+            _ => Some(SKIP_NO_ONE),
+        }
+    }
+
     fn found(&self) -> Option<&routed::Resolved> {
         match &self.reach {
             Some(Reach::Found(r)) => Some(r),
@@ -268,6 +283,9 @@ pub(in crate::server) fn fire_wake(id: i64) {
         Ok(None) => return,
         Err(e) => return eprintln!("[wake] {id} not fired, kept due: {e}"),
     };
+    if w.every_secs.is_some() {
+        return fire_repeating(&w);
+    }
     let held = prepare_held(&w.session, &w.sender, crate::projects::wakes::fired_recipients(&w), true, None, false);
     let (_, crate::projects::Resolved { room, .. }, msg) = match crate::projects::wakes::fire_stored(id, &w.session, &held.recipients, |s, msg| held.lines(s, msg)) {
         Ok(Some(fired)) => fired,
@@ -276,6 +294,41 @@ pub(in crate::server) fn fire_wake(id: i64) {
     };
     crate::projects::rooms::push_stored(std::slice::from_ref(&msg));
     let _ = held.deliver(&room);
+}
+
+/// ONE occurrence of a repeating wake (board #297), on the one wake path. Its reads are made in the ONE order of
+/// ruling 297-2 and the first that stops it is its word: whether its project is up (`tmux::session_up`; nothing is
+/// created and no session is brought up), then who can receive it (the SAME resolution its delivery is built from,
+/// `Held::receivable_word`), then, inside the store's transaction, whether the previous posted line is still held.
+/// Tmux is not in the transaction: a line posted to a project that stopped in between is held or refused by the one
+/// delivery path, as a one-shot's is. A committed post is delivered as a one-shot's; a committed first skip owes its
+/// setter the notice when the setter is not a recipient (`owe_notice`, the notice road).
+fn fire_repeating(w: &crate::projects::store::Wake) {
+    use crate::projects::wakes;
+    let up = match crate::tmux::session_up(&w.session) {
+        Err(_) => Some(wakes::SKIP_UP_UNREAD),
+        Ok(false) => Some(wakes::SKIP_NOT_UP),
+        Ok(true) => None,
+    };
+    let recipients = wakes::fired_recipients(w);
+    let held = up.is_none().then(|| prepare_held(&w.session, &w.sender, recipients.clone(), true, None, false));
+    let before = up.or_else(|| held.as_ref().and_then(Held::receivable_word));
+    let fired = wakes::occur_stored(w.id, w.due_at, &w.session, &recipients, before, |s, msg| held.as_ref().map(|h| h.lines(s, msg)).unwrap_or_default());
+    let (o, room) = match fired {
+        Ok(Some(fired)) => fired,
+        Ok(None) => return,
+        Err(e) => return eprintln!("[wake] {} not fired, kept due: {e}", w.id),
+    };
+    if let Some(msg) = &o.msg {
+        crate::projects::rooms::push_stored(std::slice::from_ref(msg));
+    }
+    if o.word == crate::projects::store::wakes::POSTED_WORD {
+        if let Some(h) = held {
+            let _ = h.deliver(&room);
+        }
+    } else if o.extra {
+        let _ = owe_notice(&w.session, &w.sender, &crate::projects::delivery::wake_skipped_notice(&wakes::named(&o.wake), &o.word, w.id, &stamp_now()));
+    }
 }
 
 /// A plain `/command` into `window` (board #263, ruling 263-1 (5)(a)): first the window's releasable held rows, by

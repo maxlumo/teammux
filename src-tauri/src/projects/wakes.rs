@@ -16,8 +16,47 @@
 //!   the 7-day bound caps it).
 //! - **Cancel**: the scheduler or the human; a teammate cannot cancel your
 //!   reminder (orchestrator 08:20 A).
+//! - **Repeating** (board #297): `--every <span>` keeps the row pending; each
+//!   occurrence is posted, or skipped with one closed word, and moves the row
+//!   to the next time on its grid (`store::next_on_grid`), so nothing stacks.
 
+use super::store::wakes::{Occurred, Occurrence, POSTED_WORD};
 use super::store::Wake;
+
+/// The smallest interval of a repeating wake (ruling 297-1): a schedule nobody watches must not fill a room or a
+/// pane; 10 minutes is the shortest loop agents keep by hand today.
+pub const MIN_EVERY_SECS: i64 = 600;
+/// The largest interval: the furthest ahead any wake may be set.
+pub const MAX_EVERY_SECS: i64 = MAX_AHEAD_SECS;
+/// Repeating wakes per project (ruling 297-1), inside `MAX_PENDING`.
+pub const MAX_REPEATING: usize = 10;
+
+/// The skip words of a repeating wake's occurrence, in the ONE order its reads are made (ruling 297-2, the words'
+/// precedence): the first that stops the occurrence is its word, never replaced by a later one.
+pub const SKIP_UP_UNREAD: &str = "skipped: whether its project is up could not be read";
+pub const SKIP_NOT_UP: &str = "skipped: its project is not up";
+pub const SKIP_WHO_UNREAD: &str = "skipped: who can receive it could not be read";
+pub const SKIP_NO_ONE: &str = "skipped: no recipient can receive it";
+pub const SKIP_HELD_UNREAD: &str = "skipped: whether the previous one was delivered could not be read";
+pub const SKIP_HELD: &str = "skipped: the previous one is not yet delivered";
+
+/// Is `word` one of the skip words? (A run of skips starts at the first one after a posted occurrence or none.)
+pub fn is_skip(word: Option<&str>) -> bool {
+    word.is_some_and(|w| w != POSTED_WORD)
+}
+
+/// An interval as `tmm` writes it: `30m`, `2h`, `1h30m`, `7d`.
+pub fn span_text(secs: i64) -> String {
+    let mut out = String::new();
+    let mut rest = secs.max(0);
+    for (unit, size) in [("d", 86_400), ("h", 3_600), ("m", 60), ("s", 1)] {
+        if rest >= size {
+            out += &format!("{}{unit}", rest / size);
+            rest %= size;
+        }
+    }
+    if out.is_empty() { "0s".into() } else { out }
+}
 
 /// The furthest ahead a wake may be set (orchestrator 08:20: this bound is
 /// also what caps a late fire after downtime).
@@ -39,19 +78,8 @@ fn now() -> i64 {
 /// 08:20: a scheduled command is not supported yet).
 pub fn schedule(session: &str, sender: &str, body: &str, due: i64) -> Result<Wake, String> {
     let body = body.trim();
-    if crate::address::mention_names(body).is_empty() {
-        return Err("a wake needs a recipient such as @name, @all or @human".into());
-    }
-    if crate::address::slash_command(body).is_some_and(|(to, _)| !to.is_empty()) {
-        return Err("a scheduled /command is not supported; schedule a message".into());
-    }
     let now = now();
-    if due < now - SLACK_SECS {
-        return Err("that time has already passed".into());
-    }
-    if due > now + MAX_AHEAD_SECS {
-        return Err("a wake can be at most 7 days ahead".into());
-    }
+    refused(body, due, now)?;
     let wake = super::with_store(|s| {
         if s.pending_wakes(Some(session))?.len() >= MAX_PENDING {
             return Err(format!("{MAX_PENDING} wakes are already pending in this project; cancel one first"));
@@ -63,20 +91,98 @@ pub fn schedule(session: &str, sender: &str, body: &str, due: i64) -> Result<Wak
     Ok(wake)
 }
 
-/// Cancel wake `id` of `session`, asked by `by`.
-pub fn cancel(session: &str, id: i64, by: &str) -> Result<(), String> {
-    super::with_store(|s| {
+/// What every wake refuses (board #275): no recipient, a `/command`, a time already passed or over 7 days ahead.
+fn refused(body: &str, due: i64, now: i64) -> Result<(), String> {
+    if crate::address::mention_names(body).is_empty() {
+        return Err("a wake needs a recipient such as @name, @all or @human".into());
+    }
+    if crate::address::slash_command(body).is_some_and(|(to, _)| !to.is_empty()) {
+        return Err("a scheduled /command is not supported; schedule a message".into());
+    }
+    if due < now - SLACK_SECS {
+        return Err("that time has already passed".into());
+    }
+    if due > now + MAX_AHEAD_SECS {
+        return Err("a wake can be at most 7 days ahead".into());
+    }
+    Ok(())
+}
+
+/// Schedule a REPEATING wake (board #297): `body` from `sender` in `session` every `every` seconds of elapsed time,
+/// first at `due` (unix seconds), or one interval from now. Refused by name: an interval under 10 minutes or over 7
+/// days, an 11th repeating wake in the project, and everything a one-shot refuses.
+pub fn schedule_every(session: &str, sender: &str, body: &str, every: i64, due: Option<i64>) -> Result<Wake, String> {
+    if every < MIN_EVERY_SECS {
+        return Err("a repeating wake can be at most once every 10 minutes (--every 10m or longer)".into());
+    }
+    if every > MAX_EVERY_SECS {
+        return Err("a repeating wake must come at least once every 7 days (--every 7d or shorter)".into());
+    }
+    let body = body.trim();
+    let now = now();
+    let due = due.unwrap_or(now + every);
+    refused(body, due, now)?;
+    let wake = super::with_store(|s| {
+        if s.pending_wakes(Some(session))?.len() >= MAX_PENDING {
+            return Err(format!("{MAX_PENDING} wakes are already pending in this project; cancel one first"));
+        }
+        if s.repeating_wakes(session)? >= MAX_REPEATING {
+            return Err(format!("{MAX_REPEATING} repeating wakes are already set in this project; cancel one first"));
+        }
+        let id = s.insert_wake_every(session, sender, body, due, every, now)?;
+        s.wake(id)?.ok_or_else(|| "the wake vanished".to_string())
+    })?;
+    kick();
+    Ok(wake)
+}
+
+/// Cancel wake `id` of `session`, asked by `by`. When the person cancels an AGENT's repeating wake (board #297,
+/// ruling 297-1 (7)) the cancel and its one room line are one transaction, and the wake is returned so the caller
+/// types its setter the notice; otherwise None.
+pub fn cancel(session: &str, id: i64, by: &str) -> Result<Option<Wake>, String> {
+    // Who set it and who asks are compared as PHYSICAL names on both sides (ruling 297-3 (5)): a label or an old label
+    // is its agent, and a one-shot stored under a raw label still matches the name that set it. The names are read
+    // before the store's lock, as every name resolution is; "human" is untouched.
+    let names = super::names::names(session);
+    let told = super::with_store(|s| {
         let Some(w) = s.wake(id)?.filter(|w| w.session == session) else {
             return Err(format!("no pending wake #{id} in this project"));
         };
-        if by != w.sender && by != "human" {
+        if names.resolve(by) != names.resolve(&w.sender) && by != crate::address::HUMAN {
             return Err(format!("wake #{id} was set by {}; only they or the human can cancel it", w.sender));
         }
-        if !s.cancel_wake(id, now())? {
-            return Err(format!("wake #{id} has just fired"));
+        if w.every_secs.is_none() || by != crate::address::HUMAN || w.sender == crate::address::HUMAN {
+            if !s.cancel_wake(id, now())? {
+                return Err(format!("wake #{id} has just fired"));
+            }
+            return Ok(None);
         }
-        Ok(())
+        let room = super::Resolved::of(&w.session, super::projects::project_for_session_in(s, &w.session)?).room;
+        let to = serde_json::to_string(&[&w.sender]).unwrap_or_else(|_| "[]".into());
+        let body = format!("[tmm] wake {} of {} was cancelled by the person", named(&w), w.sender);
+        match s.cancel_wake_saying(id, now(), super::rooms::now_ms(), (&room, &to, &body))? {
+            Some(msg) => Ok(Some((w, msg))),
+            None => Err(format!("wake #{id} has just fired")),
+        }
     })?;
+    kick();
+    Ok(told.map(|(w, msg)| {
+        super::rooms::push_stored(std::slice::from_ref(&msg));
+        w
+    }))
+}
+
+/// A repeating wake as its room lines and notices name it: `#N (every 30m: its first line)`.
+pub fn named(w: &Wake) -> String {
+    format!("#{} (every {}: {})", w.id, span_text(w.every_secs.unwrap_or(0)), w.body.lines().next().unwrap_or(""))
+}
+
+/// Board #297 (ruling 297-1 (4)): `agent`'s repeating wakes in `session` end with its removal, each said by one room
+/// line typed to nobody.
+pub fn end_with_setter(session: &str, agent: &str) -> Result<(), String> {
+    let room = super::rooms::session_room(session)?;
+    let lines = super::with_store(|s| s.end_repeating_of(session, agent, &room, now(), super::rooms::now_ms()))?;
+    super::rooms::push_stored(&lines);
     kick();
     Ok(())
 }
@@ -109,6 +215,8 @@ fn listed(rows: Result<Vec<Wake>, String>, name_of: impl Fn(&str) -> Option<Stri
         .map(|w| {
             let mut v = serde_json::to_value(w).unwrap_or_default();
             v["project"] = serde_json::json!(names.entry(w.session.clone()).or_insert_with(|| name_of(&w.session)).clone());
+            // Board #297: a repeating wake's interval as tmm writes it, so no reader keeps a second formatter.
+            v["every"] = serde_json::json!(w.every_secs.map(span_text));
             v
         })
         .collect();
@@ -120,9 +228,13 @@ fn listed(rows: Result<Vec<Wake>, String>, name_of: impl Fn(&str) -> Option<Stri
 /// wake reaches every managed agent). The card's "next wake" and the stall
 /// nudge both ask this, so neither keeps a narrower second definition.
 pub fn addressed_to(w: &Wake, name: &str) -> bool {
+    addressed_by(&super::names::names(&w.session), w, name)
+}
+
+/// `addressed_to` by names already read (board #297: the fire reads them inside the store's transaction).
+fn addressed_by(names: &crate::address::Names, w: &Wake, name: &str) -> bool {
     // Its addresses through the one resolution (board #20): a wake for a
     // label or previous label is a wake for the physical agent.
-    let names = super::names::names(&w.session);
     crate::address::mention_names(&w.body).iter().any(|m| m == "all" || names.resolve(m) == names.resolve(name))
 }
 
@@ -133,7 +245,10 @@ pub fn fired_body(w: &Wake, now: i64) -> String {
         let due = chrono::DateTime::from_timestamp(w.due_at, 0)
             .map(|t| t.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string())
             .unwrap_or_default();
-        format!("[wake] {} (late: was due {due})", w.body)
+        // A repeating wake also says how many of its later times passed meanwhile (board #297).
+        let missed = w.every_secs.map_or(0, |e| (now - w.due_at) / e.max(1));
+        let missed = if missed > 0 { format!(", {missed} missed") } else { String::new() };
+        format!("[wake] {} (late: was due {due}{missed})", w.body)
     } else {
         format!("[wake] {}", w.body)
     }
@@ -194,6 +309,62 @@ pub fn fire_stored(
     })
 }
 
+/// ONE occurrence of repeating wake `id` (board #297), read at `read_due` for the session `prepared` with its
+/// `recipients` (as `fire_stored`'s). `before` is the first word the reads made before the store gave (the project's
+/// up read, then who can receive it); otherwise the previous posted line's held read is made here, in the
+/// transaction, and the occurrence is posted, or skipped with its word. The first skip of a run records ONE room line,
+/// to its setter when the setter is not a recipient (by the one reading of a wake's recipients), else to nobody.
+/// `Some((occurred, room, notice))`: `notice` is true when the setter is to be typed that line. None when another
+/// firing or a cancel won this occurrence. A failure rolls it back and the occurrence stays due.
+pub fn occur_stored(
+    id: i64,
+    read_due: i64,
+    prepared: &str,
+    recipients: &[String],
+    before: Option<&'static str>,
+    lines: impl FnOnce(&super::store::Store, &super::store::HubMsg) -> Vec<super::store::post_requests::HeldLine>,
+) -> Result<Option<(Occurred<bool>, String)>, String> {
+    super::with_store(|s| {
+        let mut room = String::new();
+        let occurred = s.wake_occur(id, read_due, now(), super::rooms::now_ms(), |s, w| {
+            if w.session != prepared {
+                return Err(format!("its session moved to {} while it fired; kept due", w.session));
+            }
+            let project = super::projects::project_for_session_in(s, &w.session)?;
+            let names = match &project {
+                Some(p) => s.agent_names(&p.id).map(super::names::Names::new).unwrap_or_else(|e| {
+                    eprintln!("[wake] {}: agent labels unreadable, names as they are: {e}", w.id);
+                    super::names::Names::default()
+                }),
+                None => super::names::Names::default(),
+            };
+            room = super::Resolved::of(&w.session, project).room;
+            let word = before.or_else(|| match w.last_msg.as_deref().map(|m| s.msg_held(m)) {
+                Some(Err(_)) => Some(SKIP_HELD_UNREAD),
+                Some(Ok(true)) => Some(SKIP_HELD),
+                _ => None,
+            });
+            let Some(word) = word else {
+                let body = fired_body(w, now());
+                let to = names.addressed(&body);
+                if to != recipients {
+                    return Err(format!("its recipients changed while it fired ({recipients:?} prepared, {to:?} now); kept due"));
+                }
+                let to_json = serde_json::to_string(&to).unwrap_or_else(|_| "[]".into());
+                return Ok((false, Occurrence::Posted { room: room.clone(), to_json, body }));
+            };
+            if is_skip(w.last_word.as_deref()) {
+                return Ok((false, Occurrence::Skipped { word: word.into(), line: None }));
+            }
+            let notice = !addressed_by(&names, w, &w.sender);
+            let to_json = if notice { serde_json::to_string(&[&w.sender]).unwrap_or_else(|_| "[]".into()) } else { "[]".into() };
+            let body = format!("[tmm] wake {} {word}", named(w));
+            Ok((notice, Occurrence::Skipped { word: word.into(), line: Some((room.clone(), to_json, body)) }))
+        }, lines)?;
+        Ok(occurred.map(|o| (o, room)))
+    })
+}
+
 /// The pending wake `id` as it is now, read before its fire resolves its recipients (board #267); None when it is no
 /// longer pending.
 pub fn due(id: i64) -> Result<Option<Wake>, String> {
@@ -216,6 +387,12 @@ fn kick() {
     notify().notify_one();
 }
 
+/// Did the fire of wake `id`, read due at `due_at`, leave it where it was? Only then does the sleeper back off: a
+/// repeating wake stays first and pending after a GOOD occurrence, at a later due time (validator-2, #297).
+fn stuck(id: i64, due_at: i64, first: Option<&Wake>) -> bool {
+    first.is_some_and(|n| n.id == id && n.due_at == due_at)
+}
+
 /// The one sleeper: waits until the earliest pending wake is due (or a
 /// schedule / cancel changes that), then hands its ID to `fire` on a
 /// blocking thread. It holds only the id and the due time; `fire` claims the
@@ -235,7 +412,7 @@ pub async fn run(fire: fn(i64)) {
                     let _ = tokio::task::spawn_blocking(move || fire(id)).await;
                     // A fire that could not claim (a store error) leaves the
                     // row pending: back off instead of spinning on it.
-                    let stuck = tokio::task::spawn_blocking(move || pending(None).first().is_some_and(|n| n.id == id)).await.unwrap_or(false);
+                    let stuck = tokio::task::spawn_blocking(move || stuck(id, due_at, pending(None).first())).await.unwrap_or(false);
                     if stuck {
                         tokio::time::sleep(std::time::Duration::from_secs(5)).await;  // grace: a wake whose claim failed must not be fired again in a busy loop; 5 s back-off
                     }
@@ -295,14 +472,158 @@ mod tests {
     /// store's order; a store that could not be read is an ERROR said by name, never an empty list.
     #[test]
     fn the_list_answer_names_each_project_and_an_unread_store_is_an_error() {
-        let w = |id: i64, session: &str, due_at: i64| Wake { id, session: session.into(), sender: "lead".into(), body: format!("@dev {id}"), due_at, created_at: 1 };
+        let w = |id: i64, session: &str, due_at: i64| Wake { id, session: session.into(), sender: "lead".into(), body: format!("@dev {id}"), due_at, created_at: 1, ..Default::default() };
         let name_of = |s: &str| (s == "s-web").then(|| "web".to_string());
         let a = listed(Ok(vec![w(3, "s-web", 100), w(1, "s-loose", 200), w(2, "s-web", 200)]), name_of).unwrap();
         let got: Vec<(i64, Option<&str>)> = a["wakes"].as_array().unwrap().iter().map(|v| (v["id"].as_i64().unwrap(), v["project"].as_str())).collect();
         assert_eq!(got, vec![(3, Some("web")), (1, None), (2, Some("web"))], "the store's order kept, each named");
         assert_eq!(a["wakes"][0]["body"], "@dev 3");
+        // Board #297: a repeating row carries its interval and its last occurrence; its last line's id stays the store's.
+        let every = Wake { every_secs: Some(1800), last_due: Some(90), last_word: Some("posted".into()), last_msg: Some("m-id".into()), ..w(4, "s-web", 300) };
+        let r = &listed(Ok(vec![every]), name_of).unwrap()["wakes"][0];
+        assert_eq!((r["every_secs"].as_i64(), r["every"].as_str(), r["last_due"].as_i64(), r["last_word"].as_str()), (Some(1800), Some("30m"), Some(90), Some("posted")));
+        assert!(r.get("last_msg").is_none(), "not listed");
+        assert!(a["wakes"][0]["every_secs"].is_null(), "a one-shot has none");
         let e = listed(Err("disk I/O error".into()), name_of).unwrap_err();
         assert_eq!(e, "the scheduled wakes could not be read: disk I/O error");
+    }
+
+    /// Board #297 (ruling 297-1 (6)): each bound refused in its words: an interval under 10 minutes or over 7 days,
+    /// an 11th repeating wake in a project (a one-shot still fits), and what a one-shot refuses. Without a first time
+    /// a repeating wake first comes one interval from now.
+    #[test]
+    fn a_repeating_wake_is_refused_beyond_its_bounds_by_name() {
+        let s = session();
+        let now = now();
+        assert_eq!(schedule_every(&s, "lead", "@dev x", 599, None).unwrap_err(), "a repeating wake can be at most once every 10 minutes (--every 10m or longer)");
+        assert_eq!(schedule_every(&s, "lead", "@dev x", 7 * 86_400 + 1, None).unwrap_err(), "a repeating wake must come at least once every 7 days (--every 7d or shorter)");
+        assert!(schedule_every(&s, "lead", "no address", 600, None).unwrap_err().contains("recipient"));
+        assert!(schedule_every(&s, "lead", "@dev /compact", 600, None).unwrap_err().contains("/command"));
+        assert!(schedule_every(&s, "lead", "@dev x", 600, Some(now - 3600)).unwrap_err().contains("passed"));
+        let w = schedule_every(&s, "lead", "  @dev every ten  ", 600, None).unwrap();
+        assert_eq!((w.body.as_str(), w.every_secs, w.due_at - w.created_at), ("@dev every ten", Some(600), 600));
+        assert_eq!(schedule_every(&s, "lead", "@dev a week", 7 * 86_400, Some(now + 60)).unwrap().due_at, now + 60);
+        for i in 2..MAX_REPEATING {
+            schedule_every(&s, "lead", &format!("@dev {i}"), 3600, None).unwrap();
+        }
+        assert_eq!(schedule_every(&s, "lead", "@dev eleventh", 3600, None).unwrap_err(), "10 repeating wakes are already set in this project; cancel one first");
+        assert!(schedule(&s, "lead", "@dev a one-shot still fits", now + 60).is_ok());
+    }
+
+    /// The sleeper backs off only for a fire that left its wake where it was (validator-2, #297): a repeating wake
+    /// moved by a good occurrence is first again at a LATER time, and is not stuck.
+    #[test]
+    fn the_sleeper_backs_off_only_for_a_wake_its_fire_left_due() {
+        let at = |id: i64, due_at: i64| Wake { id, due_at, ..Default::default() };
+        assert!(stuck(7, 100, Some(&at(7, 100))), "the same row, the same time: its fire failed");
+        assert!(!stuck(7, 100, Some(&at(7, 700))), "moved to its next time by a good occurrence");
+        assert!(!stuck(7, 100, Some(&at(8, 100))), "another wake is first");
+        assert!(!stuck(7, 100, None));
+        // Over the store's clock: a good occurrence of a repeating wake leaves it at its next time, not stuck; a fire
+        // that wrote nothing (another won it) leaves it where it was.
+        let s = session();
+        let w = due_every(&s, "lead", "@human SLEEPER-297");
+        let (o, _) = occur_stored(w.id, w.due_at, &w.session, &fired_recipients(&w), Some(SKIP_NOT_UP), |_, _| Vec::new()).unwrap().unwrap();
+        assert_eq!(o.word, SKIP_NOT_UP);
+        assert!(!stuck(w.id, w.due_at, due(w.id).unwrap().as_ref()), "moved: the next decision is its next time");
+        let later = due(w.id).unwrap().unwrap();
+        assert!(occur_stored(w.id, later.due_at, &w.session, &[], None, |_, _| Vec::new()).unwrap().is_none(), "not come yet: nothing written");
+        assert!(stuck(w.id, later.due_at, due(w.id).unwrap().as_ref()), "left where it was");
+    }
+
+    #[test]
+    fn an_interval_is_written_as_tmm_reads_it() {
+        for (secs, text) in [(600, "10m"), (1800, "30m"), (5400, "1h30m"), (86_400, "1d"), (604_800, "7d"), (601, "10m1s")] {
+            assert_eq!(span_text(secs), text);
+        }
+    }
+
+    /// A repeating wake due now in `s`, from `sender`, with `body`.
+    fn due_every(s: &str, sender: &str, body: &str) -> Wake {
+        let now = now();
+        let id = super::super::with_store(|st| st.insert_wake_every(s, sender, body, now, 600, now - 600)).unwrap();
+        due(id).unwrap().unwrap()
+    }
+
+    fn occur(w: &Wake, before: Option<&'static str>) -> (String, Option<String>, Option<String>, bool) {
+        let to = fired_recipients(w);
+        let (o, _) = occur_stored(w.id, w.due_at, &w.session, &to, before, |_, _| Vec::new()).unwrap().expect("this occurrence");
+        (o.word, o.msg.as_ref().map(|m| m.body.clone()), o.msg.map(|m| m.to_json), o.extra)
+    }
+
+    fn redue(w: &Wake) -> Wake {
+        super::super::with_store(|st| st.exec_test_sql(&format!("UPDATE wakes SET due_at = {} WHERE id = {}", now(), w.id))).unwrap();
+        due(w.id).unwrap().unwrap()
+    }
+
+    /// Board #297 (ruling 297-2): the words. A word the reads before the store gave is stored as it is, even when a
+    /// later one applies too (the previous line still held). The first skip of a run records ONE line, to its setter
+    /// only when the setter is not a recipient; a later skip records none; a posted occurrence ends the run. The held
+    /// read is the store's: a held line of the last posted message skips, and a failed read is its own word.
+    #[test]
+    fn each_occurrence_takes_the_first_word_that_stops_it_and_a_run_of_skips_is_said_once() {
+        let s = session();
+        let w = due_every(&s, "lead", "@dev EVERY-297 check");
+        let (word, body, _, _) = occur(&w, None);
+        assert_eq!((word.as_str(), body.as_deref()), ("posted", Some("[wake] @dev EVERY-297 check")));
+        let w = redue(&w);
+        let last = w.last_msg.clone().expect("the posted line's id");
+        super::super::with_store(|st| st.insert_held_delivery(&s, "dev", "[wake] @dev EVERY-297 check", 0, 1, &last)).unwrap();
+        // Two apply (the project not up, and the previous one still held): the earlier word is stored.
+        let (word, body, to, notice) = occur(&w, Some(SKIP_NOT_UP));
+        assert_eq!(word, SKIP_NOT_UP);
+        assert_eq!((body, to.as_deref(), notice), (Some(format!("[tmm] wake #{} (every 10m: @dev EVERY-297 check) skipped: its project is not up", w.id)), Some("[\"lead\"]"), true), "the setter is not a recipient: to it");
+        let w = redue(&w);
+        let (word, body, _, notice) = occur(&w, None);
+        assert_eq!((word.as_str(), body, notice), (SKIP_HELD, None, false), "a later skip of the run says nothing");
+        assert_eq!(due(w.id).unwrap().unwrap().last_msg.as_deref(), Some(last.as_str()), "kept across skips");
+        super::super::with_store(|st| st.exec_test_sql("ALTER TABLE deliveries RENAME TO deliveries_297")).unwrap();
+        let w = redue(&w);
+        let unread = std::panic::catch_unwind(|| occur(&w, None));
+        super::super::with_store(|st| st.exec_test_sql("ALTER TABLE deliveries_297 RENAME TO deliveries")).unwrap();
+        assert_eq!(unread.unwrap().0, SKIP_HELD_UNREAD, "a failed held read is never clearance");
+        super::super::with_store(|st| st.exec_test_sql(&format!("DELETE FROM deliveries WHERE msg_id = '{last}'"))).unwrap();
+        let w = redue(&w);
+        assert_eq!(occur(&w, None).0, "posted", "delivered: posted again, which ends the run");
+        let w = redue(&w);
+        assert!(occur(&w, Some(SKIP_NO_ONE)).1.is_some(), "a new run's first skip is said again");
+    }
+
+    /// Board #297 (ruling 297-1 (6) form (a), validator-2's precision (2)): the first-skip line is typed to the setter
+    /// only when the setter is NOT a recipient, by the one reading of a wake's recipients: itself by name, `@all`, and
+    /// an old label of its own resolved to it are each a recipient (recorded, typed to nobody).
+    #[test]
+    fn the_first_skip_line_goes_to_its_setter_only_when_the_setter_is_not_a_recipient() {
+        let s = session();
+        let pid = super::super::project_for_session(&s).ok().flatten().map(|p| p.id);
+        assert!(pid.is_none(), "a session that is no project: the names are the physical ones");
+        for (body, typed) in [("@lead self", false), ("@all stand-up", false), ("@dev @lead both", false), ("@dev only", true)] {
+            let w = due_every(&s, "lead", body);
+            let (word, line, to, notice) = occur(&w, Some(SKIP_NOT_UP));
+            assert_eq!(word, SKIP_NOT_UP);
+            assert!(line.is_some(), "{body}: recorded");
+            assert_eq!((notice, to.as_deref()), (typed, Some(if typed { "[\"lead\"]" } else { "[]" })), "{body}");
+            cancel(&s, w.id, "lead").unwrap();
+        }
+    }
+
+    /// Board #297 (ruling 297-1 (7)): the person's cancel of an agent's repeating wake records one line to the setter
+    /// and returns the wake for its notice; the setter's own cancel, a one-shot's and the person's own say nothing.
+    #[test]
+    fn the_persons_cancel_of_an_agents_repeating_wake_says_so_once() {
+        let s = session();
+        let room = format!("proj:{s}");
+        let lines = || super::super::rooms::history_page(&room, None, 50)["messages"].as_array().unwrap().iter().map(|m| (m["body"].as_str().unwrap().to_string(), m["to"].clone())).collect::<Vec<_>>();
+        let by_person = schedule_every(&s, "lead", "@dev standup", 3600, None).unwrap();
+        let told = cancel(&s, by_person.id, "human").unwrap().expect("its setter is told");
+        assert_eq!(told.id, by_person.id);
+        assert_eq!(lines().len(), 1);
+        assert_eq!(lines()[0].0, format!("[tmm] wake #{} (every 1h: @dev standup) of lead was cancelled by the person", by_person.id));
+        for (sender, by, every) in [("lead", "lead", true), ("lead", "human", false), ("human", "human", true)] {
+            let w = if every { schedule_every(&s, sender, "@dev x", 3600, None).unwrap() } else { schedule(&s, sender, "@dev x", now() + 60).unwrap() };
+            assert!(cancel(&s, w.id, by).unwrap().is_none(), "{sender} cancelled by {by}");
+        }
+        assert_eq!(lines().len(), 1, "no other line");
     }
 
     static FIRED: std::sync::Mutex<Vec<i64>> = std::sync::Mutex::new(Vec::new());
@@ -371,7 +692,7 @@ mod tests {
 
     #[test]
     fn a_wake_addresses_its_names_and_everyone_for_all() {
-        let wake = |body: &str| Wake { id: 1, session: "s".into(), sender: "lead".into(), body: body.into(), due_at: 0, created_at: 0 };
+        let wake = |body: &str| Wake { id: 1, session: "s".into(), sender: "lead".into(), body: body.into(), due_at: 0, created_at: 0, ..Default::default() };
         assert!(addressed_to(&wake("@dev check the build"), "dev"));
         assert!(!addressed_to(&wake("@dev check the build"), "qa"));
         assert!(addressed_to(&wake("@all stand-up"), "qa"), "@all reaches every agent");
@@ -381,9 +702,14 @@ mod tests {
 
     #[test]
     fn a_late_fire_says_when_it_was_due() {
-        let w = Wake { id: 1, session: "s".into(), sender: "lead".into(), body: "@dev go".into(), due_at: 1_000_000, created_at: 0 };
+        let w = Wake { id: 1, session: "s".into(), sender: "lead".into(), body: "@dev go".into(), due_at: 1_000_000, created_at: 0, ..Default::default() };
         assert_eq!(fired_body(&w, 1_000_030), "[wake] @dev go");
         let late = fired_body(&w, 1_000_000 + 3600);
         assert!(late.starts_with("[wake] @dev go (late: was due "), "{late}");
+        assert!(!late.contains("missed"), "a one-shot misses nothing: {late}");
+        // Board #297: a repeating wake read 3600 s late on a 600 s interval: six later times passed meanwhile.
+        let every = Wake { every_secs: Some(600), ..w.clone() };
+        let late = fired_body(&every, 1_000_000 + 3600);
+        assert!(late.starts_with("[wake] @dev go (late: was due ") && late.ends_with(", 6 missed)"), "{late}");
     }
 }

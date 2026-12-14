@@ -344,6 +344,7 @@
   <button type="button" class="dash-note-row dash-wake" aria-expanded={openWakes.includes(w.id)} onclick={() => toggled(w.id)}>
     <span class="dash-meta">{w.when}</span>
     <span class="side-age">{w.late ? t('dashWakeLate') : t('dashWakeIn').replace('{d}', w.rel)}</span>
+    {#if w.every}<span class="dash-meta">{t('dashWakeEvery').replace('{d}', w.every)}</span>{/if}
     <span class="dash-from">{nameOf(w, w.from)} → {w.to.map((n) => nameOf(w, n)).join(', ')}</span>
     {#if w.other}<span class="dash-issue">{w.other}</span>{/if}
     <span class="dash-text">{w.first}</span>
@@ -352,6 +353,7 @@
     <div class="dash-wake-open">
       <div class="dash-wake-body">{w.whole}</div>
       <div class="dash-meta">#{w.id} · {t('dashWakeSetBy').replace('{name}', nameOf(w, w.from)).replace('{when}', w.setAt)}</div>
+      {#if w.last}<div class="dash-meta">{t('dashWakeLast').replace('{when}', w.last.when).replace('{word}', w.last.word)}</div>{/if}
     </div>
   {/if}
 {/snippet}

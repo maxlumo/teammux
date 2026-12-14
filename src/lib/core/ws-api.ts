@@ -866,7 +866,11 @@ export type AskRow = {
   said?: string | null; closing: string | null; delivery: string | null;
 };
 /** Board #275/#296: one pending wake as `hub_wake_list` answers it (unix SECONDS). */
-export type WakeRow = { id: number; session: string; sender: string; body: string; due_at: number; created_at: number; project?: string | null };
+export type WakeRow = {
+  id: number; session: string; sender: string; body: string; due_at: number; created_at: number; project?: string | null;
+  /** Board #297: a repeating wake's interval (seconds, and as tmm writes it), its last occurrence's time and word. */
+  every_secs?: number | null; every?: string | null; last_due?: number | null; last_word?: string | null;
+};
 export type AskClose = { applied: boolean; refused?: string; ask: AskRow; labels?: unknown };
 
 /** The bound RPC surface of one connection. */

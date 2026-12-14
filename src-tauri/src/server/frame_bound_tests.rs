@@ -174,7 +174,7 @@ const WITHIN: &[&str] = &[
     "hub_agent_engine", "hub_agent_fork", "hub_agent_input_mode", "hub_agent_interrupt", "hub_agent_release", "hub_agent_remove",
     "hub_agent_rename", "hub_agent_restart", "hub_agent_set_team", "hub_agent_stop", "hub_ask", "hub_ask_answer", "hub_ask_dismiss",
     "hub_ask_skip",
-    "hub_ask_withdraw", "hub_board_block", "hub_board_delete", "hub_board_note", "hub_board_save", "hub_wake_add", "hub_wake_cancel",
+    "hub_ask_withdraw", "hub_board_block", "hub_board_delete", "hub_board_note", "hub_board_save", "hub_wake_add", "hub_wake_cancel", "hub_wake_every",
     "backend_settings_save", "devices_pair", "devices_revoke", "devices_admin", "devices_dismiss", "devices_announce", "devices_enrol",
     // one record, or a piece within the bound
     "ui_info", "system_status", "fs_cwd", "fs_stat", "fs_find_tail", "fs_download_range", "get_bookmarks", "get_prefs", "global_prompt_get",
@@ -211,6 +211,8 @@ fn dispatched() -> std::collections::BTreeSet<String> {
     take(&region("hub_rpc.rs", "fn dispatch_hub(", "pub(super) fn handle_hub_request"));
     // Board #298: the ask methods are named once, in the hub's fall-through to asks::dispatch.
     take(&region("hub_rpc/asks.rs", "pub(super) fn dispatch(", "_ => return None"));
+    // Board #297: the wake methods likewise, in wakes::dispatch.
+    take(&region("hub_rpc/wakes.rs", "pub(super) fn dispatch(", "_ => return None"));
     take(&region("connection.rs", "let response = match method.as_str() {", "super::answer::send("));
     take(&region("devices.rs", "pub(super) fn dispatch(&self, method: &str", "#[path = \"devices_tests.rs\"]"));
     for m in super::backend_settings_rpc::METHODS { out.insert(m.to_string()); }

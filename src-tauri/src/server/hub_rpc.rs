@@ -28,6 +28,9 @@ pub(super) fn project_room(session: &str) -> Result<String, String> {
 /// The ask RPCs (board #106).
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub(super) mod asks;
+/// The wake RPCs (board #275; moved here as they were, board #297).
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod wakes;
 /// The dashboard read (board #108).
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub(super) mod dashboard;
@@ -744,26 +747,6 @@ fn dispatch_hub(req: &Request, notifications: Option<&crate::agent_notifications
         // when the pane already runs `mode`, and after ONE key the screen
         // must show the new mode, or the call fails — never a blind second
         // press that could toggle it back.
-        // Scheduled wakes (board #275): `tmm send "@name text" --in/--at`
-        // declares one; the server's sleeper fires it (`fire_wake`).
-        "hub_wake_add" => {
-            let from = p.get("from").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).unwrap_or("human");
-            let body = param(p, "body")?;
-            let due = p.get("due").and_then(|v| v.as_i64()).ok_or_else(|| RpcError::InvalidParams("missing required param: due".into()))?;
-            let w = crate::projects::wakes::schedule(session, from, body, due).map_err(RpcError::InvalidParams)?;
-            Ok(serde_json::to_value(&w).unwrap_or_default())
-        }
-        "hub_wake_list" => {
-            let all = p.get("all").and_then(|v| v.as_bool()).unwrap_or(false);
-            crate::projects::wakes::list_answer(if all { None } else { Some(session) }).map_err(RpcError::Internal)
-        }
-        "hub_wake_cancel" => {
-            let id = p.get("id").and_then(|v| v.as_i64()).ok_or_else(|| RpcError::InvalidParams("missing required param: id".into()))?;
-            let by = p.get("by").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).unwrap_or("human");
-            crate::projects::wakes::cancel(session, id, by).map_err(RpcError::InvalidParams)?;
-            Ok(serde_json::json!({ "id": id, "cancelled": true }))
-        }
-
         // The dashboard read (board #108): the roster is the ONE fold
         // `hub_agents` answers with, read once here.
         "hub_dashboard" => {
@@ -1100,7 +1083,10 @@ fn dispatch_hub(req: &Request, notifications: Option<&crate::agent_notifications
         }
 
         // Asks (board #106, asks.md): named once, in asks::dispatch (board #298); any other name is refused here.
-        other => asks::dispatch(other, session, &room, p).unwrap_or_else(|| Err(RpcError::MethodNotFound(format!("unknown hub method: {other}")))),
+        // Wakes (board #275): named once, in wakes::dispatch (board #297).
+        other => asks::dispatch(other, session, &room, p)
+            .or_else(|| wakes::dispatch(other, session, p))
+            .unwrap_or_else(|| Err(RpcError::MethodNotFound(format!("unknown hub method: {other}")))),
     }
 }
 
@@ -4822,7 +4808,7 @@ mod tests {
 
         // A wake addressed by label is a wake for the physical agent (the
         // card's next-wake hover and the stall nudge read this).
-        let w = crate::projects::store::Wake { id: 0, session: session.clone(), sender: "lead".into(), body: "@bob later".into(), due_at: 0, created_at: 0 };
+        let w = crate::projects::store::Wake { id: 0, session: session.clone(), sender: "lead".into(), body: "@bob later".into(), due_at: 0, created_at: 0, ..Default::default() };
         assert!(crate::projects::wakes::addressed_to(&w, "dev") && crate::projects::wakes::addressed_to(&w, "robert"));
 
         // Transitions. A line typed BEFORE a rename settles after it: the

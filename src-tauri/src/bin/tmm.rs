@@ -28,6 +28,8 @@ use tokio_tungstenite::tungstenite::Message;
 mod backends_text;
 #[path = "tmm/dashboard_cmd.rs"]
 mod dashboard_cmd;
+#[path = "tmm/wake_cmd.rs"]
+mod wake_cmd;
 #[path = "tmm/restore_loss_text.rs"]
 mod restore_loss_text;
 #[path = "tmm/restore_text.rs"]
@@ -103,6 +105,10 @@ USAGE (agent):
   tmm send "@name text" --in 10m | --at 14:30   schedule it: delivered then as a
                                       "[wake] …" line, like one sent now (you may wake
                                       yourself); prints the resolved time and wake id
+  tmm send "@name text" --every 30m [--in 10m | --at 14:30]   repeat it by itself until
+                                      cancelled, first one interval from now unless given:
+                                      every 10m to 7d of elapsed time, at most 10 a project; a
+                                      time it cannot be delivered is skipped (said once), never stacked
   tmm ask "question" [--option KEY=label]… [--recommend KEY] [--issue N]
                                       one question only the person can answer; prints its id.
                                       It stays open on the dashboard until closed: never repeat
@@ -121,7 +127,8 @@ USAGE (agent):
                                       colour that fights the theme, each with its fix; exits 1
                                       on any; nothing is published (a publish prints them too)
   tmm dashboard unpublish             take the page down; the Dashboard shows no page
-  tmm wake list [--all]               pending wakes (this project, or every project)
+  tmm wake list [--all]               pending wakes (this project, or every project); a
+                                      repeating one with its interval and its last time's word
   tmm wake cancel <id>                cancel one you set (the human may cancel any)
   tmm log [--since <ts>] [--limit N] [-f]   read chat; --since is exclusive, -f follows
   tmm log --seq <N>                   exactly room message N, whole: what a cut [reply] points at
@@ -560,7 +567,8 @@ async fn main() {
             if flags.contains_key("re") && re.is_none() {
                 fail(EXIT_USAGE, "--re needs the quoted message's seq or id (tmm log --output json shows both)");
             }
-            if at.is_some() || within.is_some() || flags.contains_key("at") || flags.contains_key("in") {
+            let every = flags.get("every").cloned();
+            if at.is_some() || within.is_some() || every.is_some() || flags.contains_key("at") || flags.contains_key("in") {
                 if when_idle {
                     fail(EXIT_USAGE, "--when-idle waits for the agent's turn to end; it cannot also wait for a time (--in/--at)");
                 }
@@ -570,20 +578,8 @@ async fn main() {
                 if is_status {
                     fail(EXIT_USAGE, "--status is ambient progress now; it cannot be scheduled");
                 }
-                let now = chrono::Local::now();
-                let due = match (within.as_deref(), at.as_deref()) {
-                    (Some(d), None) => parse_in(d).map(|s| now.timestamp() + s),
-                    (None, Some(t)) => parse_at(t, now),
-                    _ => Err("give one of --in <10m|2h|1h30m> or --at <14:30|2026-09-30 09:00>".into()),
-                }
-                .unwrap_or_else(|e| fail(EXIT_USAGE, &e));
-                let w = rpc(&ctx, "hub_wake_add", json!({ "session": session, "from": from, "body": body, "due": due })).await;
-                if ctx.json {
-                    println!("{w}");
-                } else {
-                    println!("✓ wake #{} at {} ({}) — cancel: tmm wake cancel {}", w["id"], local_time(due), until(due - now.timestamp()), w["id"]);
-                }
-                return;
+                // One wake, or a repeating one (board #297): tmm/wake_cmd.rs.
+                return wake_cmd::add(&ctx, &session, &from, &body, (within.as_deref(), at.as_deref()), every).await;
             }
             // A `/command` goes to the CLI, not its model — the composer's
             // rule, read by the same `address::slash_command` (board #274):
@@ -895,40 +891,8 @@ async fn main() {
         }
         // The project page (board #111, #213): tmm/dashboard_cmd.rs.
         ("dashboard", rest) => dashboard_cmd::dashboard(&ctx, &rest, flags.contains_key("check")).await,
-        // Scheduled wakes (board #275): list and cancel; `send --in/--at` adds.
-        ("wake", rest) => {
-            let session = need_project(&ctx);
-            let who = ctx.agent.clone().unwrap_or_else(|| "human".into());
-            match rest.first().map(String::as_str).unwrap_or("list") {
-                "list" => {
-                    let all = flags.contains_key("all");
-                    let r = rpc(&ctx, "hub_wake_list", json!({ "session": session, "all": all })).await;
-                    if ctx.json {
-                        println!("{r}");
-                        return;
-                    }
-                    let rows = r["wakes"].as_array().cloned().unwrap_or_default();
-                    if rows.is_empty() {
-                        println!("no pending wakes");
-                    }
-                    let now = chrono::Local::now().timestamp();
-                    for w in rows {
-                        let due = w["due_at"].as_i64().unwrap_or(0);
-                        let body: String = w["body"].as_str().unwrap_or("").chars().take(60).collect();
-                        let place = if all { format!("{} ", w["session"].as_str().unwrap_or("")) } else { String::new() };
-                        println!("#{:<4} {} ({:>7})  {place}{}: {body}", w["id"], local_time(due), until(due - now), w["sender"].as_str().unwrap_or(""));
-                    }
-                }
-                "cancel" => {
-                    let Some(id) = rest.get(1).and_then(|s| s.trim_start_matches('#').parse::<i64>().ok()) else {
-                        fail(EXIT_USAGE, "wake cancel <id>  (the id from tmm wake list)");
-                    };
-                    let r = rpc(&ctx, "hub_wake_cancel", json!({ "session": session, "id": id, "by": who })).await;
-                    if ctx.json { println!("{r}") } else { println!("✓ cancelled wake #{id}") }
-                }
-                other => fail(EXIT_USAGE, &format!("unknown wake verb '{other}': list | cancel <id>")),
-            }
-        }
+        // Scheduled wakes (board #275): list and cancel; `send --in/--at` adds (tmm/wake_cmd.rs).
+        ("wake", rest) => wake_cmd::wake(&ctx, &rest, &flags).await,
         ("review", rest) => {
             // Board #434: CLI parity with the Files preview's review comments.
             let session = need_project(&ctx);
@@ -2711,7 +2675,7 @@ const LOG_FLAGS: &[&str] = &["since", "limit", "f", "follow", "grep", "all", "fr
 const VALUED: &[&str] = &["project", "agent", "server", "output", "since", "limit", "brief",
                           "name", "session", "with-agent", "backend", "model", "effort", "input-mode", "omp-tools", "system", "skills", "mcp",
                           "ref", "source", "description", "def", "grep", "image", "notify", "body", "assignee", "team", "join", "file",
-                          "in", "at", "to", "code", "signal", "re", "as", "from", "before", "lines", "cols", "note", "args-json", "test",
+                          "in", "at", "every", "to", "code", "signal", "re", "as", "from", "before", "lines", "cols", "note", "args-json", "test",
                           "expect", "message-file", "blocked-by", "only", "seq", "cancel", "option", "recommend", "issue",
                           "base", "member", "role", "host", "address", "pair"];
 
@@ -2821,7 +2785,7 @@ const CTX_FLAGS: &[&str] = &["project", "agent", "server", "output"];
 /// local commands are checked branch by branch. What no test proves is that a flag shared by
 /// every sub-verb of one dispatch arm is read by each of them.
 const VERB_FLAGS: &[VerbFlags] = &[
-    VerbFlags { key: "send", ctx: true, flags: &["status", "image", "at", "in", "re", "when-idle", "cancel"] },
+    VerbFlags { key: "send", ctx: true, flags: &["status", "image", "at", "in", "every", "re", "when-idle", "cancel"] },
     VerbFlags { key: "scratch", ctx: true, flags: &["kill"] },
     VerbFlags { key: "log", ctx: true, flags: LOG_FLAGS },
     VerbFlags { key: "ask", ctx: true, flags: &["option", "recommend", "issue"] },
@@ -3582,7 +3546,7 @@ const COMMAND_WHEN_IDLE: &str = "command_when_idle";
 
 /// The `send` flags that `--cancel` refuses beside it: it names one waiting
 /// command by its id and carries nothing else.
-const SEND_ALONE_CLASH: &[&str] = &["status", "image", "at", "in", "re", "when-idle"];
+const SEND_ALONE_CLASH: &[&str] = &["status", "image", "at", "in", "every", "re", "when-idle"];
 
 /// Where `tmm send` takes a body (board #274). `plain` = no `--status` and
 /// no image: only plain text can be a command, as in the composer.
@@ -4493,7 +4457,7 @@ Availability is not known yet: this server has not checked its CLIs. A check has
         let skill = include_str!("../../../assets/skills/tmm-cli/SKILL.md");
         let help = usage();
         assert!(!help.contains("session unchanged"), "a rename moves the session (#278)");
-        for term in ["tmm wake list", "tmm wake cancel", "--wake", "--in ", "--at ", "/compact", "tmm agent mode", "--input-mode", "tmm agent restart --team", "tmm agent fork", "--re ", "--join ", "tmm agent team", "tmm skills load", "tmm review list", "tmm review add", "tmm review feedback", "tmm ask list", "tmm ask close", "--recommend", "--option", "tmm dashboard publish", "tmm dashboard unpublish", "tmm teams set", "--base ", "../../../"] {
+        for term in ["tmm wake list", "tmm wake cancel", "--wake", "--in ", "--at ", "--every ", "/compact", "tmm agent mode", "--input-mode", "tmm agent restart --team", "tmm agent fork", "--re ", "--join ", "tmm agent team", "tmm skills load", "tmm review list", "tmm review add", "tmm review feedback", "tmm ask list", "tmm ask close", "--recommend", "--option", "tmm dashboard publish", "tmm dashboard unpublish", "tmm teams set", "--base ", "../../../"] {
             assert!(help.contains(term), "help lost {term:?}");
             assert!(skill.contains(term), "the tmm-cli skill does not teach {term:?}");
         }
@@ -5132,7 +5096,7 @@ mod flags_contract {
         static ALL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
         ALL.get_or_init(|| {
             let all = include_str!("tmm.rs");
-            let mods = [include_str!("tmm/backends_cmd.rs"), include_str!("tmm/agent_settings_cmd.rs"), include_str!("tmm/setup_cmd.rs"), include_str!("tmm/log_search.rs"), include_str!("tmm/gateway_rotate.rs"), include_str!("tmm/gateway_devices.rs")];
+            let mods = [include_str!("tmm/backends_cmd.rs"), include_str!("tmm/agent_settings_cmd.rs"), include_str!("tmm/setup_cmd.rs"), include_str!("tmm/log_search.rs"), include_str!("tmm/gateway_rotate.rs"), include_str!("tmm/gateway_devices.rs"), include_str!("tmm/wake_cmd.rs")];
             let rest: Vec<&str> = mods.iter().map(|m| &m[..m.find("#[cfg(test)]").unwrap_or(m.len())]).collect();
             format!("{}\n{}", &all[..all.find("#[cfg(test)]\nmod tests {").expect("the unit tests start here")], rest.join("\n"))
         })
@@ -5153,7 +5117,7 @@ mod flags_contract {
         reads_seen(src, text, &mut BTreeSet::new())
     }
     fn reads_seen(src: &str, text: &str, seen: &mut BTreeSet<&'static str>) -> BTreeSet<String> {
-        const HELPERS: &[&str] = &["backends_cmd::run", "agent_settings_cmd::engine", "log_search_params", "log_from", "log_before", "search_flag_without_grep", "fork_as_flag", "only_flag", "spawn_params", "registry_def", "image_refs"];
+        const HELPERS: &[&str] = &["backends_cmd::run", "agent_settings_cmd::engine", "wake_cmd::wake", "log_search_params", "log_from", "log_before", "search_flag_without_grep", "fork_as_flag", "only_flag", "spawn_params", "registry_def", "image_refs"];
         let mut found = BTreeSet::new();
         // A read may be wrapped over several lines (`flags\n    .get("limit")`): read it compacted.
         let compact = text.split_whitespace().collect::<Vec<_>>().join(" ").replace(" .get(", ".get(").replace(" .contains_key(", ".contains_key(");

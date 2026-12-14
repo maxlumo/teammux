@@ -562,9 +562,10 @@ a row for each one working, waiting or needing a person (a tap opens the chat
 showing only that agent; Back returns here), and what finished in the last
 24 hours; **Scheduled** (board #296, only when a wake is pending anywhere),
 the pending wakes of every project of this server, soonest first: when, how
-far away (or late), who set it and whom it wakes, the project when it is
-another one, the text's first line; a row opens in place to the whole text,
-its id and who set it (cancel with `tmm wake cancel <id>`, adding `--project <session>` for a wake of another project); **Notes for you**, the three newest messages agents addressed to
+far away (or late), `every 30m` for a repeating one (board #297), who set it
+and whom it wakes, the project when it is another one, the text's first line;
+a row opens in place to the whole text, its id and who set it, and a repeating
+one's last time and what it did (cancel with `tmm wake cancel <id>`, adding `--project <session>` for a wake of another project); **Notes for you**, the three newest messages agents addressed to
 you, unread after the room's read mark (looking here never marks them read),
 a tap opens the chat at that message. Design:
 [dashboard.md](../../design-docs/features/dashboard.md) § The view.

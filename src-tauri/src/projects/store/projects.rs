@@ -402,6 +402,9 @@ impl Store {
             params![down, stopped],
         )
         .map_err(|e| format!("delete project restore intents: {e}"))?;
+        // Its wakes, one-shot and repeating (board #297, ruling 297-2 (c)): no room line, the room goes with it.
+        tx.execute("DELETE FROM wakes WHERE session = ?1", params![session])
+            .map_err(|e| format!("delete project wakes: {e}"))?;
         let n = tx
             .execute("DELETE FROM projects WHERE id = ?1", params![id])
             .map_err(|e| e.to_string())?;

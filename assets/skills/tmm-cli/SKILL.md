@@ -78,9 +78,27 @@ tmm send "@$TMM_AGENT check the deploy" --in 10m   # or a TIME, to yourself
 tmm send "@name standup" --at 14:30        #   --at HH:MM (next occurrence) or
                                 #   "YYYY-MM-DD HH:MM"; prints the resolved time
                                 #   and wake id; at most 7 days ahead
-tmm wake list [--all]           # pending wakes (this project / every project)
+tmm send "@$TMM_AGENT check the queue" --every 30m   # REPEATS by itself until
+                                #   cancelled: first one interval from now, or
+                                #   give --in/--at for the first time; every 10m
+                                #   to 7d, at most 10 a project
+tmm wake list [--all]           # pending wakes (this project / every project);
+                                #   a repeating one with its interval and what
+                                #   its last time did
 tmm wake cancel <id>            # yours, or any if you are the human
 ```
+
+A loop you keep by setting your next wake each turn stops without a word when a
+turn fails or forgets: set it once with `--every` instead, and do not set it
+again each turn. The interval is ELAPSED time: every 30m from the first time,
+not the same clock time across a clock change. A time that comes while your
+project is not up, while nobody it addresses can receive it, or while its
+previous line is still waiting undelivered (you are in a long turn, say) is
+SKIPPED, never stacked; the first skip of a run is said once in the room (typed
+to you only when the wake does not address you) and `tmm wake list` shows the
+last time's word. After the gateway was down it comes once, late, saying how
+many times it missed. It ends when you or the person cancel it, or when you are
+removed; the person's cancel is typed to you.
 
 A wake arrives as `[wake] <text>` from whoever set it, so when you wake a
 teammate its reply comes back to you; a wake to yourself is delivered to your

@@ -219,7 +219,8 @@ agents): the live page's read (`hub_activity`) typed every held window before it
 - **One carrier, #263's list; six call sites join it.** `hub_activity`: its flush (a `Step::Flush`, the same
   `delivery::flush_idle`, after the answer) and its sweep's notices to senders (`posted::owe_live_read`); the board:
   a note's notice, the review notice, the change notice, and `--notify`'s notice (`posted::owe_notice`), each
-  a `Step::Notice`. Outside a request (a row calling a road itself) they type at once.
+  a `Step::Notice`; and a repeating wake's notices (board #297): the person's cancel, owed by `hub_wake_cancel`,
+  and the first skip's, typed at once by the fire. Outside a request (a row calling a road itself) they type at once.
 - **The net stays.** Every live read with something held owes the flush; a read with nothing held owes nothing and
   starts no typing (`telemetry::held_windows`, the query `flush_idle` starts with). A lost flush (a panic, a stop)
   is owed again by the next read.

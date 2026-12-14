@@ -317,6 +317,11 @@ Owner, 2026-12-14 01:24: "好像有的项目加了 下一次巡检 wake 这种�
   elided. Five rows, then the rest under the Finished block's fold atom (`N more`). A press on a row's line toggles
   THAT row; its opened part, below the line, is the whole text, the wake's id (`#N`) and who set it and when, with no
   control in it. A row whose wake is gone at a read closes with it, by its id; nothing else closes a row.
+- **A repeating wake's row** (board #297) adds `every 30m` after how far away, the interval as the server writes it
+  (`hub_wake_list`'s `every`, from `projects::wakes::span_text`, so the page keeps no second formatter), and its
+  opened part adds `Last 14:00: <word>`, the last occurrence's local time and its stored word (`posted` or the skip's
+  words, as the room line says them; not translated). Pinned by `wakes.test.ts` and the mount case `board #297: …`
+  (mutant: the row's interval line removed fails it).
 - **No Cancel on the page** (ruling 296-3): the person cancels a wake IN ITS OWN PROJECT, himself (`tmm` run with no agent
   identity cancels as the human) or by asking the agent that SET it (the server lets only the setter or the human
   cancel a wake):

@@ -713,6 +713,21 @@ test('the rows: the server\'s order, another project named, more than five folde
   } finally { await app.close(); }
 });
 
+test('board #297: a repeating wake\'s row says its interval, and its opened part its last occurrence', async (context) => {
+  const list = [{ ...wake(3, 'fixture', '@dev check the queue', 30), every_secs: 1800, every: '30m', last_due: MOUNT_NOW_S - 1800, last_word: 'posted' }, wake(4, 'fixture', '@dev once', 60)];
+  const app = await (await compiled).mount(context, { props: { session: 'fixture', visible: true }, setup: setup(),
+    modules: [rpc({ hubWakeList: async () => ({ wakes: list }) })] });
+  try {
+    await flush(app);
+    const sec = wakeSec(app.document)!;
+    const rows = [...sec.querySelectorAll<HTMLButtonElement>('button.dash-wake')];
+    assert.match(rows[0]!.textContent!, /every 30m/u);
+    assert.doesNotMatch(rows[1]!.textContent!, /every/u, 'a one-shot says none');
+    rows[0]!.click(); await flush(app);
+    assert.match(sec.querySelector('.dash-wake-open')!.textContent!, /Last \d\d:\d\d: posted/u);
+  } finally { await app.close(); }
+});
+
 test('a list read that failed is SAID in the section, never an empty list; the last rows stay (#296 ruling (3))', async (context) => {
   let fail = true;
   const app = await (await compiled).mount(context, { props: { session: 'fixture', visible: true }, setup: setup(),

@@ -17,6 +17,10 @@ export type WakeView = {
   /** The project's name when the wake is ANOTHER project's (its session, when it has no name). */
   other: string;
   setAt: string;
+  /** Board #297: a repeating wake's interval as tmm writes it (`30m`); '' for a one-shot. */
+  every: string;
+  /** Its last occurrence, local, and what it did (`posted`, or the skip's words); null before its first. */
+  last: { when: string; word: string } | null;
 };
 
 /** The rows in the server's order (soonest first, by time then id); whom each wakes is read from its body by the
@@ -31,6 +35,8 @@ export function wakeRows(wakes: WakeRow[], session: string, now: number): WakeVi
       first: w.body.split('\n')[0] ?? '', whole: w.body, when: listWhen(w.due_at, at), late,
       rel: late ? '' : agoShort(now, Math.max(now, due)),
       other: w.session === session ? '' : (w.project || w.session), setAt: listWhen(w.created_at, at),
+      every: w.every ?? '',
+      last: w.last_due != null && w.last_word ? { when: listWhen(w.last_due, at), word: w.last_word } : null,
     };
   });
 }

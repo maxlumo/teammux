@@ -25,3 +25,14 @@ test('a pending wake past its time by more than the server\'s late figure reads 
   assert.deepEqual([late!.late, late!.rel], [true, '']);
   assert.deepEqual([now!.late, now!.rel], [false, 'now']);
 });
+
+test('board #297: a repeating wake shows its interval as the server writes it, and its last occurrence once it had one', () => {
+  const [every, first, once] = wakeRows([
+    { ...w(5, 'alpha', '@dev check the queue', s(14, 30)), every_secs: 1800, every: '30m', last_due: s(9, 30), last_word: 'skipped: its project is not up' },
+    { ...w(6, 'alpha', '@dev new', s(15)), every_secs: 3600, every: '1h', last_due: null, last_word: null },
+    w(7, 'alpha', '@dev once', s(16)),
+  ], 'alpha', NOW);
+  assert.deepEqual([every!.every, every!.last], ['30m', { when: '09:30', word: 'skipped: its project is not up' }]);
+  assert.deepEqual([first!.every, first!.last], ['1h', null], 'no occurrence yet');
+  assert.deepEqual([once!.every, once!.last], ['', null], 'a one-shot');
+});

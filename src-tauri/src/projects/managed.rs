@@ -167,6 +167,9 @@ fn agent_remove_now(session: &str, agent: &str) -> Result<Value, String> {
         // The identity is gone for good: so are its accepted person-needed paints
         // (board #362 c). A stop or a restart keeps them; only a remove forgets.
         with_store(|store| store.forget_person_paints(session, agent))?;
+        // Its repeating wakes end with it (board #297), each said in one room line, so a same-name agent created
+        // later inherits none.
+        super::wakes::end_with_setter(session, agent)?;
         Ok(slot_removed)
     };
     // A remove refused after its kill leaves a stopped agent (board #219,

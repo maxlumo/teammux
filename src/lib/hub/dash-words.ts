@@ -21,6 +21,8 @@ export const dashWords: { en: Record<string, string>; zh: Record<string, string>
     dashWakeLate: 'late',
     dashWakeMore: '{n} more',
     dashWakeSetBy: 'Set by {name} · {when}',
+    dashWakeEvery: 'every {d}',
+    dashWakeLast: 'Last {when}: {word}',
     dashWakesFailed: 'The scheduled wakes could not be read.',
   },
   zh: {
@@ -43,6 +45,8 @@ export const dashWords: { en: Record<string, string>; zh: Record<string, string>
     dashWakeLate: '已过时',
     dashWakeMore: '还有 {n} 个',
     dashWakeSetBy: '由 {name} 设定 · {when}',
+    dashWakeEvery: '每 {d}',
+    dashWakeLast: '上次 {when}：{word}',
     dashWakesFailed: '定时唤醒没能读取。',
   },
 };

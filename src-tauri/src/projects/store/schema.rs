@@ -9,7 +9,7 @@ use super::registry::{DEFAULT_DSH_SYSTEM, DEFAULT_KIMI_SYSTEM, DEFAULT_OMP_SYSTE
 
 /// Bumped when the schema changes; `migrate` is the only place that knows the
 /// steps. Stored in SQLite's own `user_version` pragma.
-pub(super) const SCHEMA_VERSION: i64 = 47;
+pub(super) const SCHEMA_VERSION: i64 = 48;
 
 impl Store {
     /// Ensure the durable half of Board editability exists, then
@@ -850,6 +850,10 @@ impl Store {
         if version < 47 {
             // v47 (board #298): an ask's fifth state, 'skipped'; its table rebuilt (store/asks.rs).
             self.migrate_hub_asks_v47()?;
+        }
+        if version < 48 {
+            // v48 (board #297): a repeating wake's interval and its last occurrence (store/wakes.rs). Additive.
+            self.ensure_wakes_v48()?;
         }
         Ok(())
     }

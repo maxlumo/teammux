@@ -3,7 +3,8 @@
 // section with seven wakes (one of another project, one with a long text, one late), takes frames in both languages,
 // light and dark, then runs the view's own installed 20 s poll (the case owns its clock, ruling 296-2 (F5)) after a
 // wake is SET, after one FIRES and after one is CANCELLED ELSEWHERE, each seen at that poll; and a real press opens
-// the long row (its whole text, its id, who set it, no control) and a second at the same point folds it.
+// the long row (its whole text, its id, who set it, no control) and a second at the same point folds it. One wake
+// repeats (board #297): its row says its interval.
 // Frames: dash-wakes-<layout>-<en|zh>-<dark|light>.png in the run's frames/.
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -35,6 +36,7 @@ export function judgeWakes(seen, { width }) {
   if (f.shown !== 5 || !/2 more/u.test(f.more ?? '')) why.push(`${f.shown} rows shown and ${JSON.stringify(f.more)}, not 5 and '2 more'`);
   if (!/late/u.test(f.rows[0]?.text ?? '')) why.push(`the first row is not the late one: ${f.rows[0]?.text}`);
   if (!f.rows.some((x) => /\bweb\b/u.test(x.text))) why.push('no row names the other project');
+  if (!f.rows.some((x) => /next patrol/u.test(x.text) && /(every 30m|每 30m)/u.test(x.text))) why.push('the repeating wake\'s row does not say its interval (board #297)');
   if (f.overflow > 1) why.push(`the page is ${f.overflow} px wider than its ${width} px view`);
   for (const x of f.rows.slice(0, f.shown)) if (x.right > width || x.height < (width < 760 ? 44 : 28)) why.push(`a row ${JSON.stringify(x)} is outside the view or under the control height`);
   if (!seen.set.rows.some((x) => /a wake set just now/u.test(x.text))) why.push('the wake set after the first read is not listed after the poll');

@@ -1410,52 +1410,9 @@ pub fn kill_window(target: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// A user option of one session (`@name`), read through the exact target
-/// (display-message accepts `=name:`); None when unset or the session is gone.
-pub fn session_option(session: &str, option: &str) -> Option<String> {
-    let fmt = format!("#{{{option}}}");
-    run_tmux(&["display-message", "-t", &exact_session(session), "-p", &fmt])
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-}
-
-/// Set a user option on a session. `set-option` rejects the `=` exact form
-/// (see `exact_session`), so the caller must have just created or verified
-/// the session by its exact name.
-pub fn set_session_option(session: &str, option: &str, value: &str) -> Result<(), String> {
-    run_tmux(&["set-option", "-t", session, option, value]).map(|_| ())
-}
-
-/// True if a tmux session with this exact name exists.
-pub fn session_exists(session: &str) -> bool {
-    run_tmux(&["has-session", "-t", &exact_session(session)]).is_ok()
-}
-
-/// Rename a live session. `-t` is the exact current name; tmux refuses when the
-/// new name is already taken, which is why the caller picks a free one first.
-pub fn rename_session(from: &str, to: &str) -> Result<(), String> {
-    run_tmux(&["rename-session", "-t", &exact_session(from), to]).map(|_| ())
-}
-
-/// Ensure `session` exists (detached), creating it at `cwd` if missing. Used
-/// before spawning agent windows into a session that may not exist yet.
-pub fn ensure_session(session: &str, cwd: &str) -> Result<(), String> {
-    if session_exists(session) {
-        return Ok(());
-    }
-    let dir = if cwd.is_empty() { home_dir() } else { cwd.to_string() };
-    if dir.is_empty() {
-        run_tmux(&["new-session", "-d", "-s", session])?;
-    } else {
-        run_tmux(&["new-session", "-d", "-s", session, "-c", &dir])?;
-    }
-    // Deep scrollback so an agent's history survives in its window. set-option
-    // rejects an `=` target; the exact session exists as of the line above, and
-    // tmux tries the exact name before any prefix, so the bare name is safe here.
-    let _ = run_tmux(&["set-option", "-t", session, "history-limit", "100000"]);
-    Ok(())
-}
+/// A session's own options, whether it exists, its rename and its creation (moved to tmux/session.rs, board #297).
+mod session;
+pub use session::{ensure_session, rename_session, session_exists, session_option, session_up, set_session_option};
 
 /// One window, named by everything a destructive act must agree on: the
 /// server that holds it, its session, its index and name, and its native

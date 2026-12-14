@@ -36,7 +36,7 @@ mod restore_hold;
 mod restore_loss;
 mod rooms;
 mod heal;
-mod schema; mod wakes;
+mod schema; pub mod wakes;
 pub use activity::{person_paint_key, person_paint_prefix, unconfirmed_line_id, ActivityRow, CommandHold, CommandLife, DeliveryRow, NewHeld, PromptRow, TurnFact, TurnFacts, GENERATION_REPLACED, REPLIED};
 pub use projects::{Project, Slot, SlotKind};
 pub use restore::{Checkpoint, CheckpointProject, CheckpointWindow, RestoreIntents, TmuxInstance};

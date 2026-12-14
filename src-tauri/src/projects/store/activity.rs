@@ -1053,6 +1053,15 @@ impl Store {
         self.delivery_rows(sql, args)
     }
 
+    /// Is a line of message `msg_id` in the held queue AT THIS READ (board #297, ruling 297-2 (b)): a repeating
+    /// wake's previous line not yet typed. Nothing more: the delivery path flips a row out of the queue before it
+    /// sends and back on a refusal made before any key, so false never says that nothing is being typed.
+    pub fn msg_held(&self, msg_id: &str) -> Result<bool, String> {
+        self.conn
+            .query_row("SELECT EXISTS(SELECT 1 FROM deliveries WHERE msg_id = ?1 AND held = 1)", rusqlite::params![msg_id], |r| r.get(0))
+            .map_err(|e| format!("read held lines: {e}"))
+    }
+
     /// The rows of `session` the unconfirmed sweep may still report (board
     /// #437 review P2): typed chat lines not yet warned — what the partial
     /// index `deliveries_unreported` holds — so a sweep never loads the

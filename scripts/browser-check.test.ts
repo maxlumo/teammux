@@ -247,12 +247,16 @@ test('the dash cases: seven rows, set/fired/cancelled elsewhere at the poll, a r
   assert.deepEqual(DASH_CASES.map((c: { id: string }) => c.id), ['desktop-1280/wakes', 'phone-390/wakes']);
   const row = (text: string, top = 200) => ({ text, open: 'false', left: 12, right: 378, top, bottom: top + 44, height: 44 });
   const first = { section: true, heading: 'Scheduled · 7', shown: 5, more: '2 more', overflow: 0,
-    rows: [row('05:05 late lead → dev @dev check the build once it ends'), row('05:35 in 24m lead → dev @dev read the deploy log'), row('06:00 in 49m ops → qa web @qa re-run the e2e suite')] };
+    rows: [row('05:05 late lead → dev @dev check the build once it ends'), row('05:35 in 24m lead → dev @dev read the deploy log'), row('06:00 in 49m ops → qa web @qa re-run the e2e suite'),
+      row('06:40 in 1h every 30m dev → dev @dev next patrol of the queue')] };
   const good = { first, set: { rows: [row('x @dev a wake set just now')] }, fired: { rows: [row('y')] }, elsewhere: { rows: [row('y')] },
     opened: { opened: 1, body: 'a\nthen restart the gateway only if nothing differs\nand say so in the room', meta: '#3 · Set by lead · 09:00', controls: 0 }, again: { opened: 0 } };
   const j = (patch: Record<string, unknown>) => judgeWakes({ ...good, ...patch }, { width: 390 }).join();
   assert.deepEqual(judgeWakes(good, { width: 390 }), []);
   assert.deepEqual(judgeWakes({ ...good, first: { section: false } }, { width: 390 }), ['no Scheduled section']);
+  // Board #297: the repeating wake's row without its interval is red by name.
+  const noInterval = { ...first, rows: [...first.rows.slice(0, 3), row('06:40 in 1h dev → dev @dev next patrol of the queue')] };
+  assert.deepEqual(judgeWakes({ ...good, first: noInterval }, { width: 390 }), ["the repeating wake's row does not say its interval (board #297)"]);
   // validator-2's measurement on round 1: a missing sample passed the judge.
   assert.match(j({ fired: undefined }), /no 'fired' sample/u);
   assert.match(j({ set: { rows: [] } }), /set after the first read is not listed/u);

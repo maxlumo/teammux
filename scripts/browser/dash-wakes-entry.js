@@ -23,7 +23,8 @@ export function mountDash() {
     wake(11, 'alpha', 'lead', '@dev check the build once it ends', -5),
     wake(3, 'alpha', 'lead', LONG, 25),
     wake(7, 'beta', 'ops', '@qa re-run the e2e suite on the new image', 50, 'web'),
-    wake(4, 'alpha', 'dev', '@dev next patrol of the queue', 90),
+    // Board #297: a repeating wake, its interval on its row.
+    { ...wake(4, 'alpha', 'dev', '@dev next patrol of the queue', 90), every_secs: 1800, every: '30m', last_due: T - 1800, last_word: 'posted' },
     wake(9, 'alpha', 'lead', '@all standup: post where your work stands', 600),
     wake(5, 'alpha', 'qa', '@qa nightly check', 1400),
     wake(6, 'alpha', 'lead', '@lead weekly review', 6000),

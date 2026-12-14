@@ -30,7 +30,7 @@ mod lifetime;
 pub(crate) mod undelivered;
 mod notices;
 pub(crate) mod context_field;
-pub use notices::{join_notice, left_notice, may_be_lost_notice, moved_in_notice, moved_notice, unconfirmed_notice};
+pub use notices::{join_notice, left_notice, may_be_lost_notice, moved_in_notice, moved_notice, unconfirmed_notice, wake_cancelled_notice, wake_skipped_notice};
 pub(crate) use undelivered::{retire as retire_undelivered, WINDOW_CLOSED};
 pub use lifetime::{bind_lifetime, forget_removed, Unbound, UNCHECKED};
 #[cfg(test)]

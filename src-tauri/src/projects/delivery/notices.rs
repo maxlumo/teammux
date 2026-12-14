@@ -131,3 +131,15 @@ pub fn may_be_lost_notice(recipient: &str, why: &str, whens: &[String], stamp: &
         whens.join(", "),
     )
 }
+
+/// The one line a repeating wake's SETTER is typed at the first skip of a run (board #297, ruling 297-1 (6) form
+/// (a)), only when it is not a recipient of the wake: the room line's words, in the stamped RESULT shape that asks
+/// nothing of the reply edge. `what` is `#N (every 30m: first line)`, `word` the skip word.
+pub fn wake_skipped_notice(what: &str, word: &str, id: i64, stamp: &str) -> String {
+    format!("[tmm chat {stamp}] {NOTICE_SENDER}: [reply] your repeating wake {what} {word}. It stays set and comes again at its next time; later skips in a row are not said again (tmm wake list; cancel: tmm wake cancel {id}).")
+}
+
+/// The one line an agent is typed when the PERSON cancels its repeating wake (board #297, ruling 297-1 (7)).
+pub fn wake_cancelled_notice(what: &str, stamp: &str) -> String {
+    format!("[tmm chat {stamp}] {NOTICE_SENDER}: [reply] your repeating wake {what} was cancelled by the person; it will not come again.")
+}
