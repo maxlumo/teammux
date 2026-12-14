@@ -755,8 +755,7 @@ fn dispatch_hub(req: &Request, notifications: Option<&crate::agent_notifications
         }
         "hub_wake_list" => {
             let all = p.get("all").and_then(|v| v.as_bool()).unwrap_or(false);
-            let wakes = crate::projects::wakes::pending(if all { None } else { Some(session) });
-            Ok(serde_json::json!({ "wakes": wakes }))
+            crate::projects::wakes::list_answer(if all { None } else { Some(session) }).map_err(RpcError::Internal)
         }
         "hub_wake_cancel" => {
             let id = p.get("id").and_then(|v| v.as_i64()).ok_or_else(|| RpcError::InvalidParams("missing required param: id".into()))?;

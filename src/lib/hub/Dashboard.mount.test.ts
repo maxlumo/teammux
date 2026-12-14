@@ -663,3 +663,161 @@ for (const layout of ['desktop', 'mobile'] as const) test(`a row with a current 
     assert.equal(of('validator').querySelector('.dash-status'), null, 'and has no status line');
   } finally { await app.close(); }
 });
+
+// Board #296: the Scheduled section, every project's pending wakes, read from hub_wake_list (all) on the view's reads.
+const MOUNT_NOW_S = 1_800_000_000;
+const wake = (id: number, session: string, body: string, dueMin: number, project: string | null = null) =>
+  ({ id, session, sender: 'lead', body, due_at: MOUNT_NOW_S + dueMin * 60, created_at: MOUNT_NOW_S - 600, project });
+// The mount harness's clock (src/lib/test/mount.ts: Date mocked at 1_800_000_000_000 ms).
+const wakeSec = (d: Document) => d.querySelector<HTMLElement>('section[data-wakes]');
+
+test('no pending wake anywhere: no Scheduled section, no heading (#296 (3))', async (context) => {
+  const asked: unknown[][] = [];
+  const app = await (await compiled).mount(context, { props: { session: 'fixture', visible: true }, setup: setup(),
+    modules: [rpc({ hubWakeList: async (...a: unknown[]) => { asked.push(a); return { wakes: [] }; } })] });
+  try {
+    await flush(app);
+    assert.deepEqual(asked[0], ['fixture', true], 'every project\'s, the read tmm wake list --all makes');
+    assert.equal(wakeSec(app.document), null);
+    assert.doesNotMatch(app.document.body.textContent ?? '', /Scheduled/u);
+  } finally { await app.close(); }
+});
+
+test('the rows: the server\'s order, another project named, more than five folded, a row opened in place with its id; no Cancel (#296 (1), (4), ruling 296-3)', async (context) => {
+  const list = [wake(4, 'fixture', '@dev check the deploy log\nsecond line of it', 30), wake(2, 'beta', '@dev re-run the e2e suite', 60, 'web'),
+    ...[5, 6, 7, 8, 9].map((i) => wake(i, 'fixture', `@dev job ${i}`, 60 + i))];
+  const app = await (await compiled).mount(context, { props: { session: 'fixture', visible: true }, setup: setup(),
+    modules: [rpc({ hubWakeList: async () => ({ wakes: list }) })] });
+  try {
+    await flush(app);
+    const d = app.document, sec = wakeSec(d)!;
+    assert.match(sec.querySelector('h2')!.textContent!, /^Scheduled · 7$/u);
+    const rows = () => [...sec.querySelectorAll<HTMLButtonElement>('button.dash-wake')];
+    assert.equal(rows().length, 7, 'every row is in the DOM; two under the fold');
+    assert.equal(sec.querySelectorAll(':scope > button.dash-wake').length, 5, 'five shown');
+    assert.match(sec.querySelector('.dash-finished summary')!.textContent!, /2 more/u);
+    assert.match(rows()[0]!.textContent!, /lead → robin\s*@dev check the deploy log$/u, 'whom it wakes, the first line only');
+    assert.match(rows()[0]!.querySelector('.side-age')!.textContent!, /^in \d+m$/u);
+    assert.equal(rows()[0]!.querySelector('.dash-issue'), null, 'this project\'s row names no project');
+    assert.equal(rows()[1]!.querySelector('.dash-issue')!.textContent, 'web', 'another project\'s row names it');
+    assert.equal(rows()[1]!.querySelector('.dash-from')!.textContent, 'lead → dev', 'and its names as stored: this project\'s labels are not its');
+    rows()[0]!.click(); await flush(app);
+    assert.equal(sec.querySelector('.dash-wake-body')!.textContent, '@dev check the deploy log\nsecond line of it');
+    assert.match(sec.querySelector('.dash-wake-open')!.textContent!, /#4 · Set by lead/u, 'its id, who set it and when');
+    assert.equal(sec.querySelectorAll('.dash-wake-open button').length, 0, 'no control in the opened part (ruling 296-3)');
+    rows()[1]!.click(); await flush(app);
+    assert.deepEqual(rows().map((b) => b.getAttribute('aria-expanded')).slice(0, 2), ['true', 'true'], 'a press toggles its own row; another stays open');
+    rows()[0]!.click(); await flush(app);
+    assert.deepEqual(rows().map((b) => b.getAttribute('aria-expanded')).slice(0, 2), ['false', 'true'], 'the same row pressed again folds it');
+    assert.doesNotMatch(sec.textContent!, /Cancel/u);
+  } finally { await app.close(); }
+});
+
+test('a list read that failed is SAID in the section, never an empty list; the last rows stay (#296 ruling (3))', async (context) => {
+  let fail = true;
+  const app = await (await compiled).mount(context, { props: { session: 'fixture', visible: true }, setup: setup(),
+    modules: [rpc({ hubWakeList: async () => { if (fail) throw new Error('the scheduled wakes could not be read: disk'); return { wakes: [wake(4, 'fixture', '@dev x', 90)] }; } })] });
+  try {
+    await flush(app);
+    assert.equal(wakeSec(app.document)!.querySelector('[role="status"]')!.textContent, 'The scheduled wakes could not be read.');
+    assert.equal(wakeSec(app.document)!.querySelectorAll('button.dash-wake').length, 0);
+    fail = false;
+    await app.setProps({ visible: false }); await flush(app); await app.setProps({ visible: true }); await flush(app);
+    assert.equal(wakeSec(app.document)!.querySelector('[role="status"]'), null, 'a read that succeeds clears the word');
+    assert.equal(wakeSec(app.document)!.querySelectorAll('button.dash-wake').length, 1);
+    fail = true;
+    await app.setProps({ visible: false }); await flush(app); await app.setProps({ visible: true }); await flush(app);
+    assert.ok(wakeSec(app.document)!.querySelector('[role="status"]'), 'said again');
+    assert.equal(wakeSec(app.document)!.querySelectorAll('button.dash-wake').length, 1, 'the last rows stay beside the word');
+  } finally { await app.close(); }
+});
+
+test('a switch of project resets the section: no row, no open row, no failure word before the next read, and none kept open after it (#296 ruling 296-2 (F1))', async (context) => {
+  let release: () => void = () => {};
+  let hold = false, fail = true;
+  const list = [wake(4, 'fixture', '@dev x', 90), wake(5, 'other', '@dev y', 120)];
+  const app = await (await compiled).mount(context, { props: { session: 'fixture', visible: true }, setup: setup(),
+    modules: [rpc({
+      projectList: async () => ({ projects: ['fixture', 'other'].map((s) => ({ project: { id: s, session: s, name: s === 'fixture' ? 'Fixture' : 'Other', room: `proj:${s}` }, live: true })) }),
+      boardCounts: async () => ({ counts: { fixture: counts, other: counts } }),
+      hubWakeList: () => (hold ? new Promise((ok) => { release = () => ok({ wakes: list }); }) : fail ? Promise.reject(new Error('down')) : Promise.resolve({ wakes: list })),
+    })] });
+  try {
+    await flush(app);
+    assert.ok(wakeSec(app.document)!.querySelector('[role="status"]'), 'the failure word stands in fixture');
+    fail = false;
+    await app.setProps({ visible: false }); await flush(app); await app.setProps({ visible: true }); await flush(app);
+    wakeSec(app.document)!.querySelector<HTMLButtonElement>('button.dash-wake')!.click(); await flush(app);
+    assert.equal(app.document.querySelectorAll('.dash-wake-open').length, 1, 'a row open in fixture');
+    hold = true; fail = true;
+    await app.setProps({ session: 'other' }); await flush(app);
+    assert.equal(app.document.querySelectorAll('button.dash-wake').length, 0, 'before the next read: no row of the old view');
+    assert.equal(app.document.querySelector('.dash-wake-open'), null);
+    assert.equal(wakeSec(app.document), null, 'no failure word either');
+    release(); await flush(app);
+    assert.equal(app.document.querySelectorAll('button.dash-wake').length, 2, 'the new read\'s rows');
+    assert.equal(app.document.querySelector('.dash-wake-open'), null, 'the row open in fixture is not open in other');
+  } finally { await app.close(); }
+});
+
+test('a failed wake read is said whatever else failed: with the Notes read rejected too (#296 ruling 296-2 (F3))', async (context) => {
+  let down = false;
+  const app = await (await compiled).mount(context, { props: { session: 'fixture', visible: true }, setup: setup(),
+    modules: [rpc({ hubWakeList: async () => { if (down) throw new Error('store'); return { wakes: [wake(4, 'fixture', '@dev x', 90)] }; },
+      hubLog: async () => { if (down) throw new Error('room'); return { messages: [], has_more: false }; } })] });
+  try {
+    await flush(app);
+    down = true;
+    await app.advance(20_000); await flush(app);
+    const sec = wakeSec(app.document)!;
+    assert.equal(sec.querySelector('[role="status"]')?.textContent, 'The scheduled wakes could not be read.', 'the section\'s own word, beside the view\'s Not live');
+    assert.equal(sec.querySelectorAll('button.dash-wake').length, 1, 'the last rows kept');
+  } finally { await app.close(); }
+});
+
+test('after a switch, the new dashboard answers and its wake read REJECTS: no old row, no old open row, this read\'s word only (#296 ruling 296-2 (F1))', async (context) => {
+  let fail = false;
+  const app = await (await compiled).mount(context, { props: { session: 'fixture', visible: true }, setup: setup(),
+    modules: [rpc({
+      projectList: async () => ({ projects: ['fixture', 'other'].map((s) => ({ project: { id: s, session: s, name: s === 'fixture' ? 'Fixture' : 'Other', room: `proj:${s}` }, live: true })) }),
+      boardCounts: async () => ({ counts: { fixture: counts, other: counts } }),
+      hubWakeList: async () => { if (fail) throw new Error('store'); return { wakes: [wake(4, 'fixture', '@dev x', 90)] }; },
+    })] });
+  try {
+    await flush(app);
+    app.document.querySelector<HTMLButtonElement>('button.dash-wake')!.click(); await flush(app);
+    fail = true;
+    await app.setProps({ session: 'other' }); await flush(app);
+    const sec = wakeSec(app.document)!;
+    assert.equal(sec.querySelectorAll('button.dash-wake').length, 0, 'no row of the old view');
+    assert.equal(sec.querySelector('.dash-wake-open'), null);
+    assert.equal(sec.querySelector('[role="status"]')?.textContent, 'The scheduled wakes could not be read.');
+  } finally { await app.close(); }
+});
+
+test('a row whose wake is gone at a read closes with it; a row whose wake stays keeps its state (#296 ruling 296-3 (2))', async (context) => {
+  let list = [wake(2, 'fixture', '@dev first', 30), wake(4, 'fixture', '@dev second', 60)];
+  const app = await (await compiled).mount(context, { props: { session: 'fixture', visible: true }, setup: setup(),
+    modules: [rpc({ hubWakeList: async () => ({ wakes: list }) })] });
+  try {
+    await flush(app);
+    const rows = () => [...app.document.querySelectorAll<HTMLButtonElement>('button.dash-wake')];
+    rows()[0]!.click(); rows()[1]!.click(); await flush(app);
+    list = [wake(4, 'fixture', '@dev second', 60)];
+    await app.advance(20_000); await flush(app);
+    assert.equal(rows().length, 1);
+    assert.equal(rows()[0]!.getAttribute('aria-expanded'), 'true', 'the staying wake keeps its open row');
+    list = [wake(4, 'fixture', '@dev second', 60), wake(2, 'fixture', '@dev first', 30)];
+    await app.advance(20_000); await flush(app);
+    assert.equal(rows()[1]!.getAttribute('aria-expanded'), 'false', 'the gone wake\'s row was closed by its id: it comes back folded');
+  } finally { await app.close(); }
+});
+
+test('a cold failure: before any dashboard read succeeded, the wake read\'s failure is said (#296 ruling 296-3 (4), F3)', async (context) => {
+  const app = await (await compiled).mount(context, { props: { session: 'fixture', visible: true }, setup: setup(),
+    modules: [rpc({ dashboard: async () => { throw new Error('down'); }, hubWakeList: async () => { throw new Error('store'); } })] });
+  try {
+    await flush(app);
+    assert.ok([...app.document.querySelectorAll('[role="status"]')].some((e) => e.textContent === 'The scheduled wakes could not be read.'));
+  } finally { await app.close(); }
+});

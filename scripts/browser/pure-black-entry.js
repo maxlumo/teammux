@@ -9,6 +9,8 @@ import Hub from '../../src/lib/hub/Hub.svelte';
 import { testScopeContext } from '../../src/lib/test/server-scope-host.ts';
 import { setLocale } from '../../src/lib/core/i18n.svelte.ts';
 import '../../src/app.css';
+// Board #296: ?dash=1 is the Dashboard's page on this bundle (dash-wakes-entry.js), so it needs no build of its own.
+import { mountDash } from './dash-wakes-entry.js';
 
 document.documentElement.setAttribute('data-theme', 'dark');
 document.documentElement.setAttribute('data-style', 'black');
@@ -54,13 +56,16 @@ const transport = {
   getCaps: () => ['asks'], onCaps: () => undefined,
 };
 globalThis.__pureBlackTransport = transport;
-const box = document.createElement('div');
-box.style.cssText = 'position:fixed;inset:0;display:flex;flex-direction:column;';
-document.body.append(box);
-const open = document.createElement('button');
-open.className = 'side-row open';
-open.id = 'open-row';
-open.textContent = 'open';
-open.style.cssText = 'position:fixed;left:0;bottom:0;width:120px;z-index:-1;';
-document.body.append(open);
-mount(Hub, { target: box, props: { visible: true, mobile: innerWidth < 760 }, context: testScopeContext(transport) });
+if (new URLSearchParams(location.search).has('dash')) mountDash();
+else {
+  const box = document.createElement('div');
+  box.style.cssText = 'position:fixed;inset:0;display:flex;flex-direction:column;';
+  document.body.append(box);
+  const open = document.createElement('button');
+  open.className = 'side-row open';
+  open.id = 'open-row';
+  open.textContent = 'open';
+  open.style.cssText = 'position:fixed;left:0;bottom:0;width:120px;z-index:-1;';
+  document.body.append(open);
+  mount(Hub, { target: box, props: { visible: true, mobile: innerWidth < 760 }, context: testScopeContext(transport) });
+}

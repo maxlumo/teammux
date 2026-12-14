@@ -179,6 +179,9 @@ export async function compileMount(component: URL, mockedModules: readonly URL[]
       };
       const clone = (value: unknown) => value === undefined
         ? undefined : win.JSON.parse(JSON.stringify(value));
+      // Board #296: a read every mounted Dashboard makes (the Scheduled section's), answered EMPTY unless a test gives
+      // its own, so the many mounts that never look at it need no mock line of their own. Only reads go here.
+      const ANSWERED_BY_DEFAULT: Record<string, (...args: unknown[]) => unknown> = { hubWakeList: async () => ({ wakes: [] }) };
       win.__mountModules = paths.map((path, index) => new Proxy({}, {
         get(_target, key) {
           if (typeof key !== 'string') return undefined;
@@ -189,7 +192,7 @@ export async function compileMount(component: URL, mockedModules: readonly URL[]
           const value = options.modules[index]?.[key] as unknown;
           if (value !== undefined && typeof value !== 'function') return value;
           return (...args: unknown[]) => {
-            const fn = options.modules[index]?.[key] as ((...args: unknown[]) => unknown) | undefined;
+            const fn = (options.modules[index]?.[key] ?? ANSWERED_BY_DEFAULT[key]) as ((...args: unknown[]) => unknown) | undefined;
             if (!fn) return fail(`Unexpected mocked export: ${path}:${key}`);
             const result = fn(...args);
             // An OBJECT WITH METHODS is a handle the fixture built — a

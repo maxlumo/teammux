@@ -516,6 +516,10 @@ export function createWsApi(connection: Connection) {
    * refuses it by name). */
   const hubAskSkip = (session: string, seq: number) =>
     call<AskClose>('hub_ask_skip', { session, seq });
+  /** Board #296: the pending wakes, every project's (`all`), soonest first, each with its project's name;
+   * the read `tmm wake list --all` makes. A store that could not be read is an error, never []. */
+  const hubWakeList = (session: string, all = true) =>
+    call<{ wakes: WakeRow[] }>('hub_wake_list', { session, all });
   const boardGet = (session: string, id: number) =>
     call<BoardIssue>('hub_board_get', { session, id });
   /** Create (no id) or patch (id + only the fields to change). `who` records the
@@ -836,7 +840,7 @@ export function createWsApi(connection: Connection) {
     fsUploadBegin, fsUploadResume, fsUploadAbort, fsConvert, gitCmd, projectList, projectCreate, projectAdopt, projectUp,
     projectDown, projectRename, projectArchive, projectDelete, projectAutostart, projectRestore, restoreLoss, devicesList, devicesDismiss, hubPost,
     hubCommand, hubLog, hubLogAround, hubSearch, hubFiles, hubMsgArchive, hubMsgRestore, hubMsgPurge, hubRooms,
-    hubUnread, hubRead, systemStatus, hubArchive, hubAgents, boardList, boardCounts, askCounts, dashboard, hubAskList, hubAskAnswer, hubAskDismiss, hubAskSkip,
+    hubUnread, hubRead, systemStatus, hubArchive, hubAgents, boardList, boardCounts, askCounts, dashboard, hubAskList, hubAskAnswer, hubAskDismiss, hubAskSkip, hubWakeList,
     boardGet, boardSave, boardNote, boardDelete, boardBlock, hubActivity, hubSpawn, hubSpawnTeam,
     hubAgentStop, hubAgentRemove, hubAgentInterrupt, hubAgentInputMode, hubAgentSetTeam, hubAgentRestart, hubAgentRelease, hubAgentFork, hubAgentRename,
     hubTeamRestart, hubTeamRemove, registryList, registrySave, registryDelete, globalPromptGet,
@@ -861,6 +865,8 @@ export type AskRow = {
   closed_seq: number | null; closed_at: number | null; answer_key: string | null;
   said?: string | null; closing: string | null; delivery: string | null;
 };
+/** Board #275/#296: one pending wake as `hub_wake_list` answers it (unix SECONDS). */
+export type WakeRow = { id: number; session: string; sender: string; body: string; due_at: number; created_at: number; project?: string | null };
 export type AskClose = { applied: boolean; refused?: string; ask: AskRow; labels?: unknown };
 
 /** The bound RPC surface of one connection. */
@@ -910,7 +916,7 @@ export const RPC_KIND = {
   hubRooms: 'read', hubUnread: 'read', hubRead: 'write', systemStatus: 'read',
   hubArchive: 'write', hubAgents: 'read',
   boardList: 'read', boardCounts: 'read', askCounts: 'read', dashboard: 'read', boardGet: 'read',
-  hubAskList: 'read', hubAskAnswer: 'write', hubAskDismiss: 'write', hubAskSkip: 'write',
+  hubAskList: 'read', hubAskAnswer: 'write', hubAskDismiss: 'write', hubAskSkip: 'write', hubWakeList: 'read',
   boardSave: 'write', boardNote: 'write', boardDelete: 'write', boardBlock: 'write',
   hubActivity: 'read', hubSpawn: 'write', hubSpawnTeam: 'write',
   hubAgentStop: 'write', hubAgentRemove: 'write', hubAgentInterrupt: 'write', hubAgentInputMode: 'write', hubAgentSetTeam: 'write',

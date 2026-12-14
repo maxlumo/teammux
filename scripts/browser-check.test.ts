@@ -241,6 +241,29 @@ test('the ask dock cases ride the pure black page; the visible judge fails main\
   assert.match(judgeSamePoint({ ...good, second: { ...good.second, chev: { left: 1000, right: 1000 }, q: { left: 420, right: 520 } } }).join(), /not at the row's end.*under half/u);
 });
 
+// Board #296: the Scheduled section's browser judge, each failure by name; every sample required (rulings 296-2 (F5), 296-3).
+test('the dash cases: seven rows, set/fired/cancelled elsewhere at the poll, a row opened with its id and no control, the same point folding it (#296)', async () => {
+  const { DASH_CASES, judgeWakes } = await import('./browser/dash-wakes.mjs');
+  assert.deepEqual(DASH_CASES.map((c: { id: string }) => c.id), ['desktop-1280/wakes', 'phone-390/wakes']);
+  const row = (text: string, top = 200) => ({ text, open: 'false', left: 12, right: 378, top, bottom: top + 44, height: 44 });
+  const first = { section: true, heading: 'Scheduled · 7', shown: 5, more: '2 more', overflow: 0,
+    rows: [row('05:05 late lead → dev @dev check the build once it ends'), row('05:35 in 24m lead → dev @dev read the deploy log'), row('06:00 in 49m ops → qa web @qa re-run the e2e suite')] };
+  const good = { first, set: { rows: [row('x @dev a wake set just now')] }, fired: { rows: [row('y')] }, elsewhere: { rows: [row('y')] },
+    opened: { opened: 1, body: 'a\nthen restart the gateway only if nothing differs\nand say so in the room', meta: '#3 · Set by lead · 09:00', controls: 0 }, again: { opened: 0 } };
+  const j = (patch: Record<string, unknown>) => judgeWakes({ ...good, ...patch }, { width: 390 }).join();
+  assert.deepEqual(judgeWakes(good, { width: 390 }), []);
+  assert.deepEqual(judgeWakes({ ...good, first: { section: false } }, { width: 390 }), ['no Scheduled section']);
+  // validator-2's measurement on round 1: a missing sample passed the judge.
+  assert.match(j({ fired: undefined }), /no 'fired' sample/u);
+  assert.match(j({ set: { rows: [] } }), /set after the first read is not listed/u);
+  assert.match(j({ fired: { rows: [row('@dev check the build once it ends')] } }), /fired is still listed/u);
+  assert.match(j({ elsewhere: { rows: [row('@lead weekly review')] } }), /cancelled elsewhere is still listed/u);
+  assert.match(j({ opened: { ...good.opened, controls: 1 } }), /holds 1 control/u);
+  assert.match(j({ opened: { ...good.opened, meta: 'Set by lead' } }), /does not say its id/u);
+  assert.match(j({ again: { opened: 1 } }), /did not fold it/u);
+  assert.match(j({ first: { ...first, rows: [row('x', 200), { ...row('y'), height: 28 }] } }), /under the control height/u);
+});
+
 // Board #298 (rulings 298-1 (5), 298-2 (4)): the three-acts case's judge. Each close by ITS door with the feed's
 // closed word, the 390 wrap before the presses, the next ask folded with the focus on the line; each failure by name.
 test('the three-acts case: each real press closes its ask by its own door; the 390 row wraps first (#298)', async () => {

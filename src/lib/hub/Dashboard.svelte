@@ -14,10 +14,11 @@
   import { agentSummary, countParts, foldNotes, isUnread, pickNotes, rememberStatusFolded, statusFoldedOf, BOARD_FOLD_KEY, NOTES_MAX_PAGES, NOTES_PAGE, type DashAgent } from './dashboard.ts';
   import { excerpt } from './notifications.ts';
   import Icon from '../ui/Icon.svelte';
+  import { wakeRows, type WakeView } from './wakes.ts';
   import AskCard from './AskCard.svelte';
   import { AskBook, askerState, closingSeq, isAsk } from './asks.svelte.ts';
   import { stoppedAgents } from './hub.ts';
-  import type { AskClose, AskRow } from '../core/ws-api.ts';
+  import type { AskClose, AskRow, WakeRow } from '../core/ws-api.ts';
   import { agentNames, type Names } from './names.ts';
   import ProjectPage from './ProjectPage.svelte';
   import type { PageHead } from './project-page.ts';
@@ -43,6 +44,8 @@
     hubAskAnswer: (session: string, seq: number, option?: string, text?: string) => Promise<AskClose>;
     hubAskDismiss: (session: string, seq: number) => Promise<AskClose>;
     hubAskSkip: (session: string, seq: number) => Promise<AskClose>;
+    /** Board #296: every project's pending wakes. */
+    hubWakeList?: (session: string, all?: boolean) => Promise<{ wakes: WakeRow[] }>;
     pageLoad?: (session: string, rev?: number) => Promise<any>;
     hubPost?: (session: string, body: string, from?: string, re?: string, expectTo?: readonly string[]) => Promise<unknown>;
     hubAgents?: (session: string) => Promise<any>;
@@ -130,6 +133,13 @@
   let mark = $state<{ seq: number } | null | undefined>(undefined);
   let failed = $state(false);
   let finishedOpen = $state(false);
+  // Board #296: the Scheduled section. The last list read, or null before one; a read that failed is SAID and the
+  // last list stays (never an empty list). One row is open at a time, by the wake's id.
+  let wakes = $state<WakeRow[] | null>(null);
+  let wakesFailed = $state(false);
+  let wakesMore = $state(false);
+  // The one open row, by wake id (ruling 296-2, final form): a row opens only from the all-folded state.
+  let openWakes = $state<number[]>([]);
   // The read's GENERATION: bumped when the project changes and when the view
   // goes, so a late answer of an earlier project is never shown (#335 rule).
   let gen = 0;
@@ -150,12 +160,22 @@
       // settled (allSettled), so a part that fails early never frees it while
       // another is still in flight (#109 S4, validator note 49: Promise.all
       // let hide → show start a second dashboard read beside the first).
-      const [dR, pageR, unreadR] = await Promise.allSettled([
+      const [dR, pageR, unreadR, wakesR] = await Promise.allSettled([
         api.dashboard(s) as Promise<DashData>,
         api.hubLog(s, 0, NOTES_PAGE),
         api.hubUnread({ [r]: {} }),
+        api.hubWakeList ? api.hubWakeList(s, true) : Promise.resolve(null),
       ]);
       if (mine !== gen) return;
+      // Board #296 (296-2 F3): the wake list's own answer is taken BEFORE a failed part ends this read, so a Notes
+      // or dashboard failure never hides the section's own word or its rows.
+      if (wakesR.status === 'rejected') wakesFailed = true;
+      else if (wakesR.value) {
+        const next = Array.isArray(wakesR.value.wakes) ? wakesR.value.wakes : [];
+        // A row whose wake is gone at this read closes with it, by its id (ruling 296-3 (2)).
+        openWakes = openWakes.filter((id) => next.some((w) => w.id === id));
+        wakes = next; wakesFailed = false;
+      }
       if (dR.status === 'rejected') throw dR.reason;
       if (pageR.status === 'rejected') throw pageR.reason;
       const d = dR.value, page0 = pageR.value;
@@ -259,6 +279,8 @@
   $effect(() => {
     void session; void room;
     gen++; data = null; pageHead = null; notes = []; mark = undefined; failed = false; held = { notes: [], top: 0, more: false }; asksStale = false;
+    // Board #296 (ruling 296-2 (F1)): the Scheduled section's states are the project's view too.
+    wakes = null; wakesFailed = false; openWakes = [];
     // The project left: a read queued for it (a push while it was shown) never starts.
     untrack(() => { if (asksFor && asksFor !== session) book.retire(asksFor); asksFor = session; });
   });
@@ -300,17 +322,44 @@
     if (!statusOpen && untrack(() => book.retire(session))) asksStale = true;
     rememberStatusFolded(!statusOpen, globalThis.localStorage ?? null, foldKey);
   };
+  const wakeView: WakeView[] = $derived(wakeRows(wakes ?? [], session, now));
+  /** This project's labels name its own agents only; another project's wake shows its names as stored. */
+  const nameOf = (w: WakeView, n: string) => (w.other ? n : labels.shown(n));
+  /** A press on a row's line toggles THAT row (ruling 296-3 (2)); nothing else opens or closes one, except its wake
+   * leaving the list at a read. */
+  const toggled = (id: number) => { openWakes = openWakes.includes(id) ? openWakes.filter((x) => x !== id) : [...openWakes, id]; };
   const unreadNotes = $derived(notes.filter((m) => isUnread(m, mark)).length);
 
   const summary = $derived(data ? agentSummary(data.agents, data.stopped) : null);
   const labels: Names = $derived(agentNames(data?.labels ?? []));
   const counts = $derived(data?.board.counts ?? null);
   const STATUSES = ['todo', 'doing', 'review', 'done'];
+  /** Board #296: rows shown before the rest fold under 'N more' (the Finished block's atom). */
+  const WAKES_SHOWN = 5;
   const COUNT_KEYS = { working: 'dashWorking', waiting: 'dashWaiting', idle: 'dashIdle', notRunning: 'dashNotRunning', needsYou: 'dashNeedYou', stopped: 'dashStopped' } as const;
 </script>
 
+{#snippet wakeRow(w: WakeView)}
+  <!-- A press on the line toggles this row; its opened part stands below the line (ruling 296-3 (2)). -->
+  <button type="button" class="dash-note-row dash-wake" aria-expanded={openWakes.includes(w.id)} onclick={() => toggled(w.id)}>
+    <span class="dash-meta">{w.when}</span>
+    <span class="side-age">{w.late ? t('dashWakeLate') : t('dashWakeIn').replace('{d}', w.rel)}</span>
+    <span class="dash-from">{nameOf(w, w.from)} → {w.to.map((n) => nameOf(w, n)).join(', ')}</span>
+    {#if w.other}<span class="dash-issue">{w.other}</span>{/if}
+    <span class="dash-text">{w.first}</span>
+  </button>
+  {#if openWakes.includes(w.id)}
+    <div class="dash-wake-open">
+      <div class="dash-wake-body">{w.whole}</div>
+      <div class="dash-meta">#{w.id} · {t('dashWakeSetBy').replace('{name}', nameOf(w, w.from)).replace('{when}', w.setAt)}</div>
+    </div>
+  {/if}
+{/snippet}
+
 <div class="dash" class:muted={failed} aria-busy={!data}>
   {#if failed}<div class="dash-note" role="status">{t('dashNotLive')}</div>{/if}
+  <!-- Board #296 (296-3 (4), F3): before any dashboard read succeeded the section is not drawn, so its failure word is. -->
+  {#if !data && wakesFailed}<div class="dash-note" role="status">{t('dashWakesFailed')}</div>{/if}
   {#if data && summary && counts}
     <!-- Board #150: the ONE status block, folding to its line (the 'Finished · 24 h' atom). The
          summary is the same line in both states; the middle part elides, the ask part never. -->
@@ -375,6 +424,21 @@
         </details>
       {/if}
     </section>
+
+    {#if wakeView.length || wakesFailed}
+      <!-- Board #296: every project's pending wakes, soonest first; none anywhere draws nothing. -->
+      <section class="dash-sec" aria-label={t('dashScheduled')} data-wakes={wakeView.length}>
+        <h2 class="menu-heading">{t('dashScheduled')}{wakeView.length ? ` · ${wakeView.length}` : ''}</h2>
+        {#if wakesFailed}<div class="dash-meta" role="status">{t('dashWakesFailed')}</div>{/if}
+        {#each wakeView.slice(0, WAKES_SHOWN) as w (w.id)}{@render wakeRow(w)}{/each}
+        {#if wakeView.length > WAKES_SHOWN}
+          <details class="dash-finished" bind:open={wakesMore}>
+            <summary><span class="flip" class:on={wakesMore}><Icon name="chevron-down" size={11} /></span>{t('dashWakeMore').replace('{n}', String(wakeView.length - WAKES_SHOWN))}</summary>
+            {#each wakeView.slice(WAKES_SHOWN) as w (w.id)}{@render wakeRow(w)}{/each}
+          </details>
+        {/if}
+      </section>
+    {/if}
 
     <section class="dash-sec" aria-label={t('dashNotes')}>
       <h2 class="menu-heading">{t('dashNotes')}</h2>
@@ -463,4 +527,7 @@
   .dash-door { display: flex; align-items: baseline; gap: 6px; min-height: var(--control-height); padding: 0 4px; border: none; background: none;
     text-align: left; cursor: pointer; border-radius: var(--control-radius); width: 100%; }
   .dash-door:hover { background: var(--surface2); }
+  /* Board #296: a wake opened in place, its whole text under its row. */
+  .dash-wake-open { display: flex; flex-direction: column; gap: var(--ui-gap); padding: 0 var(--ui-gap) var(--ui-gap); min-width: 0; }
+  .dash-wake-body { font: 400 var(--fs-sub)/1.4 var(--font-ui); white-space: pre-wrap; overflow-wrap: anywhere; }
 </style>

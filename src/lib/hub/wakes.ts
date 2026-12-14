@@ -1,0 +1,36 @@
+// Board #296: the Dashboard's Scheduled section, one row per pending wake of any project of the server, read
+// from `hub_wake_list` (all), the one read `tmm wake list --all` makes. Pure.
+import type { WakeRow } from '../core/ws-api.ts';
+import { agoShort, listWhen, mentionTokens } from './hub.ts';
+
+/** A pending wake past its time by more than this reads as late: a named SECOND COPY of the server's figure for a
+ * fire it marks late (projects/wakes.rs LATE_SECS, 60 s), kept equal by hand (ruling 296-2 (i)). */
+export const LATE_MS = 60_000;
+
+export type WakeView = {
+  id: number; session: string; from: string; to: string[]; first: string; whole: string;
+  /** Local, the list's tiered form (`listWhen`). */
+  when: string;
+  late: boolean;
+  /** How far away, the one short duration form (`agoShort`); '' when late. */
+  rel: string;
+  /** The project's name when the wake is ANOTHER project's (its session, when it has no name). */
+  other: string;
+  setAt: string;
+};
+
+/** The rows in the server's order (soonest first, by time then id); whom each wakes is read from its body by the
+ * one address reader, each name once. */
+export function wakeRows(wakes: WakeRow[], session: string, now: number): WakeView[] {
+  const at = new Date(now);
+  return wakes.map((w) => {
+    const due = w.due_at * 1000;
+    const late = now - due > LATE_MS;
+    return {
+      id: w.id, session: w.session, from: w.sender, to: [...new Set(mentionTokens(w.body))],
+      first: w.body.split('\n')[0] ?? '', whole: w.body, when: listWhen(w.due_at, at), late,
+      rel: late ? '' : agoShort(now, Math.max(now, due)),
+      other: w.session === session ? '' : (w.project || w.session), setAt: listWhen(w.created_at, at),
+    };
+  });
+}

@@ -191,6 +191,8 @@ async function inside(setDir, control) {
   say(`cross-origin cases: ${CROSS_CASES.map((c) => c.id).join(', ')}`);
   const { NOTICE_CASES, runNoticeCases } = await import('./browser/shell-notice.mjs');
   say(`notice cases: ${NOTICE_CASES.map((c) => c.id).join(', ')}`);
+  const { DASH_CASES, runDashWakesCases } = await import('./browser/dash-wakes.mjs');
+  say(`dashboard cases: ${DASH_CASES.map((c) => c.id).join(', ')}`);
   const { PURE_BLACK_CASES, runPureBlackCases } = await import('./browser/pure-black.mjs');
   say(`pure black cases: ${PURE_BLACK_CASES.map((c) => c.id).join(', ')}`);
   const { ASK_DOCK_CASES, runAskDockCases } = await import('./browser/ask-dock.mjs');
@@ -213,18 +215,23 @@ async function inside(setDir, control) {
       ...(await crossBuilt === 0 ? await runCrossCases({ browser, dir: join(out, 'cross'), log: (l) => say(l) }) : (say('FAIL build: the cross-origin page build failed'), CROSS_CASES.map((c) => `cross ${c.id}`))),
     ];
     const black = blackLane({ browser, base });
+    // Board #296: the Dashboard's cases, a third lane on the pure black page's own bundle (?dash=1) from the moment it
+    // is built: a page of their own cost the tier a build beside the black page's, past 30 s with #298's cases.
+    const dash = blackBuilt.then((code) => (code === 0 ? runDashWakesCases({ browser, base, frames: join(out, 'frames'), log: (l) => say(l) })
+      : (say('FAIL build: the pure black page did not build'), DASH_CASES.map((c) => `dash ${c.id}`))));
     return [
       ...pages,
       ...await sub(() => runReadingCases({ browser, url: `${base}/reading/`, log: (l) => say(l) }), READING_CASES),
       ...await sub(() => runProjectPageCases({ browser, base, release, log: (l) => say(l) }), PAGE_CASES),
       ...await sub(() => runNoticeCases({ browser, base, frames: join(out, 'frames'), log: (l) => say(l) }), NOTICE_CASES),
       ...await black,
+      ...await dash,
     ];
   };
   const failed = await runCases({ binary, uiDir: page, pinned: PINNED, log: (l) => say(l), shots: join(out, 'failed'), more: reading, doors: [(req, res) => serveCsp(req, res, join(out, 'csp'))] }).catch((e) => { say(`FAIL run: ${e.message}`); return ['run']; });
   await subBuilt; await blackBuilt; // a run that ended before its sub-pages were read still waits for their children
   say('the browser and the page server are closed');
-  say(failed.length ? `FAILED: ${failed.join(', ')}` : `all ${CASES.length + READING_CASES.length + PAGE_CASES.length + CSP_CASES.length + NOISE_CASES.length + CROSS_CASES.length + NOTICE_CASES.length + PURE_BLACK_CASES.length + ASK_DOCK_CASES.length} cases passed in ${Date.now() - started} ms`);
+  say(failed.length ? `FAILED: ${failed.join(', ')}` : `all ${CASES.length + READING_CASES.length + PAGE_CASES.length + CSP_CASES.length + NOISE_CASES.length + CROSS_CASES.length + NOTICE_CASES.length + DASH_CASES.length + PURE_BLACK_CASES.length + ASK_DOCK_CASES.length} cases passed in ${Date.now() - started} ms`);
   return failed.length ? 1 : 0;
 }
 

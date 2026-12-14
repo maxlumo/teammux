@@ -93,6 +93,28 @@ pub fn try_pending(session: Option<&str>) -> Result<Vec<Wake>, String> {
     super::with_store(|s| s.pending_wakes(session))
 }
 
+/// `hub_wake_list`'s answer (board #296), the ONE read `tmm wake list [--all]` and the Dashboard's
+/// Scheduled section share: the pending wakes soonest first (the store's order, by time then id), each
+/// with its project's NAME (`project`, null when the session is no project's). A store that could not
+/// be read is an error, never an empty list: the person's list and the CLI both say so.
+pub fn list_answer(session: Option<&str>) -> Result<serde_json::Value, String> {
+    listed(try_pending(session), |s| super::project_for_session(s).ok().flatten().map(|p| p.name))
+}
+
+fn listed(rows: Result<Vec<Wake>, String>, name_of: impl Fn(&str) -> Option<String>) -> Result<serde_json::Value, String> {
+    let rows = rows.map_err(|e| format!("the scheduled wakes could not be read: {e}"))?;
+    let mut names: std::collections::HashMap<String, Option<String>> = std::collections::HashMap::new();
+    let wakes: Vec<serde_json::Value> = rows
+        .iter()
+        .map(|w| {
+            let mut v = serde_json::to_value(w).unwrap_or_default();
+            v["project"] = serde_json::json!(names.entry(w.session.clone()).or_insert_with(|| name_of(&w.session)).clone());
+            v
+        })
+        .collect();
+    Ok(serde_json::json!({ "wakes": wakes }))
+}
+
 /// Does wake `w` address `name`? The ONE reading of a wake's recipients: a
 /// `@name` that names it, or `@all` (`schedule` accepts `@all`, and a fired
 /// wake reaches every managed agent). The card's "next wake" and the stall
@@ -267,6 +289,20 @@ mod tests {
         let h = schedule(&s, "lead", "@dev b", now() + 600).unwrap();
         cancel(&s, h.id, "human").unwrap();
         assert!(pending(Some(&s)).is_empty());
+    }
+
+    /// Board #296: the list's answer names each wake's project (null for a session that is none), in the
+    /// store's order; a store that could not be read is an ERROR said by name, never an empty list.
+    #[test]
+    fn the_list_answer_names_each_project_and_an_unread_store_is_an_error() {
+        let w = |id: i64, session: &str, due_at: i64| Wake { id, session: session.into(), sender: "lead".into(), body: format!("@dev {id}"), due_at, created_at: 1 };
+        let name_of = |s: &str| (s == "s-web").then(|| "web".to_string());
+        let a = listed(Ok(vec![w(3, "s-web", 100), w(1, "s-loose", 200), w(2, "s-web", 200)]), name_of).unwrap();
+        let got: Vec<(i64, Option<&str>)> = a["wakes"].as_array().unwrap().iter().map(|v| (v["id"].as_i64().unwrap(), v["project"].as_str())).collect();
+        assert_eq!(got, vec![(3, Some("web")), (1, None), (2, Some("web"))], "the store's order kept, each named");
+        assert_eq!(a["wakes"][0]["body"], "@dev 3");
+        let e = listed(Err("disk I/O error".into()), name_of).unwrap_err();
+        assert_eq!(e, "the scheduled wakes could not be read: disk I/O error");
     }
 
     static FIRED: std::sync::Mutex<Vec<i64>> = std::sync::Mutex::new(Vec::new());

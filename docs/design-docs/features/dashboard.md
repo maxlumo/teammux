@@ -294,6 +294,54 @@ server behind its scope.
   the last complete data, muted, with "Not live"; hidden, the view polls
   nothing and reads at once on return.
 
+### Scheduled: every project's pending wakes (board #296)
+
+Owner, 2026-12-14 01:24: "好像有的项目加了 下一次巡检 wake 这种，这个是不是可以可以给我汇总在dashboard 里，这样我知道他们添加了哪些定时任务". Ruling 296-1.
+
+- **One section, after Now and before Notes, in the status block**, listing the pending wakes of EVERY project of
+  this server, in the server's order (soonest first, by time then id). The same list on each project's Dashboard; a
+  row of another project names that project (its name, or its session when it has none), and shows its names as
+  stored (this project's labels are not that project's). None pending anywhere: no section, no heading.
+- **One source.** The view's read asks `hub_wake_list {all: true}`, the RPC `tmm wake list --all` asks; its answer is
+  `projects::wakes::list_answer`, which names each wake's project and makes an unreadable store an error. The section
+  then says so ("The scheduled wakes could not be read.") and keeps the last rows; it is never an empty list. The
+  word is taken from the wake read's own answer before any other part of the view's read can end it (a Notes
+  failure does not hide it); before any dashboard read succeeded, it stands alone at the view's top. A switch of
+  project resets the section with the rest of the view.
+- **No push.** The list is read on the view's reads (its 20 s poll, a showing), so a wake set, fired or cancelled
+  elsewhere is true within one poll. A push kind sent to every connection on each wake edge would buy those 20 s for a
+  new mechanism (ruling 296-1 (2)).
+- **A row** is the Notes row's atom: when (`listWhen`), how far away (`in 24m`, the one short duration) or `late`
+  (past due by more than the server's own late figure, 60 s, `wakes.ts` LATE_MS, a hand-kept second copy), who set it
+  → whom it wakes (each name once, by the one address reader), the project when another, the text's first line,
+  elided. Five rows, then the rest under the Finished block's fold atom (`N more`). A press on a row's line toggles
+  THAT row; its opened part, below the line, is the whole text, the wake's id (`#N`) and who set it and when, with no
+  control in it. A row whose wake is gone at a read closes with it, by its id; nothing else closes a row.
+- **No Cancel on the page** (ruling 296-3): the person cancels a wake IN ITS OWN PROJECT, himself (`tmm` run with no agent
+  identity cancels as the human) or by asking the agent that SET it (the server lets only the setter or the human
+  cancel a wake):
+  `tmm wake cancel <id>` for a wake of this project, `tmm wake cancel <id> --project <session>` for a row that names
+  another (the id is the one the opened row shows; `tmm wake list --all` prints each wake's session before its
+  setter). Without the project the server answers that no such wake is pending in this project, which reads as if
+  the wake were gone. A Cancel here is its own ticket: two rounds measured a final control in
+  a page that moves by itself arriving under a pointer that did not move (one row open, then several, then the page
+  above the section, a failure word coming and going, an old answer after a switch), and the owner asked for the
+  list. With no final control in a row there is nothing for a fold rule to protect.
+- **Not here:** a task's end wake (no time, no row until its task ends: it stays with the tasks); editing, filtering or
+  a history of fired wakes; the agent card's hover row, which still reads the swallowing `pending` (tmm-cli.md).
+- Pinned by `projects::wakes`'s `the_list_answer_names_each_project_and_an_unread_store_is_an_error`, `wakes.test.ts`,
+  the Dashboard mount cases (no section with none; the order, another project named with its names as stored, five
+  and `2 more`, a row opened in place with its id and no control, a press toggling its own row; a row whose wake is
+  gone closed by its id; a failed read said with the last rows kept, with the Notes read failing too, and before any
+  dashboard read succeeded; the switch's reset, before the next read and when the new wake read rejects) and
+  test:browser's `dash` cases (`dash-wakes.mjs`, the REAL Dashboard on the pure black page's bundle,
+  `page/black/?dash=1`, run as a third lane, at 1280 and 390): seven wakes (one late, one of another project, one
+  long), frames in both languages, light and dark (`dash-wakes-<layout>-<en|zh>-<dark|light>.png`); the view's OWN
+  installed 20 s poll run by the case (it owns that interval's clock), with a wake SET, one FIRED and one CANCELLED
+  ELSEWHERE each seen at a poll; a real press opening the long row (its whole text, its id, no control) and a second
+  at the same point folding it. The judge requires every sample. The mount harness answers `hubWakeList` with an
+  empty list unless a test gives its own (`src/lib/test/mount.ts`).
+
 ## The project page (board #111)
 
 The design and its reasons are docs/exec-plans/board-dashboard.md § 6 and § 9;
