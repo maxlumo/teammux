@@ -472,7 +472,7 @@ fn every_road_hands_the_pane_its_bytes_whole_with_its_markers_and_one_enter() {
         // An under-bound line's text is sized on its own cell's pane (UNDER): the pane id's width is in the command.
         let len = if l[3] == "under" { UNDER } else { l[1].parse().unwrap() };
         let road = match l[3].as_str() {
-            "product" | "under" if many || backend.types_by_paste() => Road::ProductPaste,
+            "product" | "under" if many || backend.pastes(crate::backends::WriteDoor::Delivery) => Road::ProductPaste,
             "product" | "under" => Road::ProductKeys,
             "paste" => Road::ToolPaste,
             "keys" => Road::ToolKeys,

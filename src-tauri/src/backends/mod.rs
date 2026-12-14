@@ -141,6 +141,16 @@ pub enum InputOwner {
     /// Not observed yet: the screen half alone decides, as before #225.
     NotYet,
 }
+/// The two doors every write into an agent's pane takes (board #285, ruling 285-43; `projects::delivery`): DELIVERY,
+/// everything `type_text` types (a delivery at once, a steered line, a held batch's flush: chat lines, notices,
+/// returned replies, ask answers); VERBATIM, everything `send_into` and `type_verbatim` type (a hub `/command`, a
+/// held `/command`, recovery's `continue` line). `Backend::pastes` decides each door's road.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WriteDoor {
+    Delivery,
+    Verbatim,
+}
+
 impl Backend {
     /// Every backend, in the one canonical order (seeds, pickers, caps).
     pub const ALL: [Backend; 8] =
@@ -670,25 +680,27 @@ impl Backend {
         matches!(self, Backend::Pi)
     }
 
-    /// Is a one-line delivery PASTED into this CLI (bracketed, `tmux::paste_text`)
-    /// instead of typed key by key? pi only (board #85): typed keys drive its
-    /// completion, and an open list takes the delivery's Enter (`pi::TYPES_BY_PASTE`).
-    /// Every other backend types as before.
-    pub fn types_by_paste(self) -> bool {
+    /// Is a write through `door` PASTED into this CLI (bracketed, `tmux::paste_text`) instead of typed key by key?
+    /// THE ONE DEFINITION of the road (board #285, ruling 285-43): pi pastes both doors (board #85: typed keys drive
+    /// its completion, and an open list takes the delivery's Enter, `pi::TYPES_BY_PASTE`); codex pastes the DELIVERY
+    /// door only (`codex::PASTES_DELIVERIES`: a long one-line delivery typed as keys reached no prompt at its first
+    /// Enter, a paste arrived whole); every other backend types both. A line that holds a line end is pasted by the
+    /// door whatever this says (`tmux::send_command_counted`), unchanged.
+    pub fn pastes(self, door: WriteDoor) -> bool {
         match self {
             Backend::Pi => pi::TYPES_BY_PASTE,
-            Backend::Kiro | Backend::Claude | Backend::Codex | Backend::Grok | Backend::Omp | Backend::Kimi | Backend::Dsh => false,
+            Backend::Codex => door == WriteDoor::Delivery && codex::PASTES_DELIVERIES,
+            Backend::Kiro | Backend::Claude | Backend::Grok | Backend::Omp | Backend::Kimi | Backend::Dsh => false,
         }
     }
 
-    /// Whether `text` typed into this CLI may leave a picker open before its
-    /// Enter: an `@` where `@` opens one (#436). Then `delivery::send_into`
-    /// reads the screen once. Never for a CLI whose lines are pasted
-    /// (`types_by_paste`, #85): a paste opens no picker, so there is nothing
-    /// to read and no Escape to send. pi's typed `/command` once had this
-    /// guard (#71); its lines are pasted since #85.
-    pub fn picker_guard(self, text: &str) -> bool {
-        !self.types_by_paste() && text.contains('@') && self.at_opens_picker()
+    /// Whether `text` written through `door` into this CLI may leave a picker open before its Enter: an `@` where
+    /// `@` opens one (#436). Then `delivery::write_observed` reads the screen once. Never for a write this CLI is
+    /// PASTED (`pastes`, #85): a paste opens no picker, so there is nothing to read and no Escape to send. In
+    /// practice the read is for a verbatim command that holds an `@` (a delivery's `@` is typed as `＠`,
+    /// `delivery::typed_form`); pi's typed `/command` once had this guard (#71); its lines are pasted since #85.
+    pub fn picker_guard(self, door: WriteDoor, text: &str) -> bool {
+        !self.pastes(door) && text.contains('@') && self.at_opens_picker()
     }
 
     /// For a backend that loses typed text (`loses_busy_input`): is its pane
@@ -1326,11 +1338,13 @@ mod tests {
     /// Board #85: pi's deliveries are pasted, because a typed `#` opens its
     /// completion and the open list takes the Enter. No other backend's path
     /// changes (a non-goal of #85).
+    /// Board #285 (ruling 285-43): the road of each door, over every backend: pi pastes both, codex the delivery door
+    /// only, every other backend neither.
     #[test]
-    fn only_pi_types_by_paste() {
-        use crate::backends::Backend;
-        let pasted: Vec<&str> = Backend::ALL.iter().filter(|b| b.types_by_paste()).map(|b| b.name()).collect();
-        assert_eq!(pasted, ["pi"]);
+    fn pi_pastes_both_doors_codex_the_delivery_door_only() {
+        use crate::backends::{Backend, WriteDoor};
+        let pasted = |door| Backend::ALL.iter().filter(|b| b.pastes(door)).map(|b| b.name()).collect::<Vec<_>>();
+        assert_eq!((pasted(WriteDoor::Delivery), pasted(WriteDoor::Verbatim)), (vec!["codex", "pi"], vec!["pi"]), "in Backend::ALL's order");
     }
 
     /// An `@` gets the picker guard wherever `@` opens a picker (#436);
@@ -1338,12 +1352,15 @@ mod tests {
     /// none of them gets the guard, or its Escape.
     #[test]
     fn an_at_gets_the_picker_guard_and_a_pasted_line_none() {
-        use crate::backends::Backend;
-        assert!(!Backend::Pi.picker_guard("/thinking high"));
-        assert!(!Backend::Pi.picker_guard("/goal see @src/x.ts"));
-        assert!(!Backend::Codex.picker_guard("/compact"), "codex's slash menu was not measured to take the Enter");
-        assert!(Backend::Kiro.picker_guard("/goal see @src/x.ts"));
-        assert!(!Backend::Pi.picker_guard("hello"));
+        use crate::backends::{Backend, WriteDoor::{Delivery, Verbatim}};
+        assert!(!Backend::Pi.picker_guard(Verbatim, "/thinking high"));
+        assert!(!Backend::Pi.picker_guard(Verbatim, "/goal see @src/x.ts"));
+        assert!(!Backend::Codex.picker_guard(Verbatim, "/compact"), "codex's slash menu was not measured to take the Enter");
+        assert!(Backend::Kiro.picker_guard(Verbatim, "/goal see @src/x.ts"));
+        assert!(!Backend::Pi.picker_guard(Verbatim, "hello"));
+        // Board #285 (ruling 285-43): a verbatim codex command with an `@` is typed and read; a pasted delivery is not.
+        assert!(Backend::Codex.picker_guard(Verbatim, "/goal see @src/x.ts"));
+        assert!(!Backend::Codex.picker_guard(Delivery, "see @src/x.ts"));
     }
 
     /// Board #422 review P1-C: the strict exact resume is built by each

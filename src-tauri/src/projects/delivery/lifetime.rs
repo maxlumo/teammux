@@ -267,9 +267,13 @@ mod tests {
             Self::with_mode(server, tag, "queue")
         }
         fn with_mode(server: &crate::tmux::test_support::PrivateTmux, tag: &str, mode: &str) -> Option<Self> {
+            Self::with_backend(server, tag, "kiro", mode)
+        }
+        /// The rig with `dev` declared as `backend` in `mode` (board #285: the road rows of each backend's doors).
+        pub(super) fn with_backend(server: &crate::tmux::test_support::PrivateTmux, tag: &str, backend: &str, mode: &str) -> Option<Self> {
             let mut scratch = crate::tmux::Scratch::new(tag);
             let s = scratch.session("s");
-            agent_with_recipe(&scratch, &s, "dev", "kiro", mode);
+            agent_with_recipe(&scratch, &s, "dev", backend, mode);
             TYPED.with(|t| *t.borrow_mut() = None);
             crate::projects::exited::RUNNING_IN_TEST.with(|r| r.set(true));
             picker_hold::COMPOSER_IN_TEST.with(|c| c.set(true));
@@ -807,3 +811,8 @@ mod tests {
 #[cfg(test)]
 #[path = "tests/too_long_tests.rs"]
 mod too_long_tests;
+
+// Board #285 (ruling 285-43): each door's road through the real door, on this file's `Lifetime` rig.
+#[cfg(test)]
+#[path = "tests/paste_road_tests.rs"]
+mod paste_road_tests;

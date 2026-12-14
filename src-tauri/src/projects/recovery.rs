@@ -108,7 +108,7 @@ pub fn person_remedy(detail: &str) -> Option<&'static str> {
 
 /// What is typed into the pane. Plain — an invented stamp would read as a
 /// message the user never wrote.
-const CONTINUE_LINE: &str = "continue";
+pub(crate) const CONTINUE_LINE: &str = "continue";
 
 /// Does this pane tail show a transient model error? Pure, per logical line.
 pub fn scan_tail(backend: &str, text: &str) -> bool {

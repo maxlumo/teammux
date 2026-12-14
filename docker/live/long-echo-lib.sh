@@ -410,7 +410,9 @@ export function turnWord(conn, session, win, since, marker) {
 const [mode, a, b, c, d] = process.argv.slice(2);
 if (mode === 'body') {
   // body <marker> <tag> <length> <shape>: exactly <length> characters of body (the address and the stamp come on top;
-  // the last word may be cut), numbered words carrying the cell's tag, ~100 characters a line for 'many'.
+  // the last word may be cut), numbered words carrying the cell's tag, ~100 characters a line for 'many'. A length
+  // below the marker's is refused by name (#285, ruling 285-43 (5)): the body always holds its marker whole.
+  if (!(Number(c) >= a.length)) { process.stderr.write(`the length ${c} is below the marker's ${a.length}\n`); process.exit(2); }
   const len = Number(c); let out = `${a} reply with the single word ok; the rest is numbered filler:`; let k = 0; let col = out.length;
   while (out.length < len) { k += 1; const w = `t${b}n${String(k).padStart(5, '0')}`; const sep = d === 'many' && col > 90 ? '\n' : ' '; col = sep === '\n' ? w.length : col + 1 + w.length; out += sep + w; }
   process.stdout.write(out.slice(0, len));

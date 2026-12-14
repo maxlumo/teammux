@@ -750,6 +750,15 @@ pub(crate) fn codex_hooks(notify: &str) -> Value {
 /// submitted unchanged. So a delivery types every `@` as `＠`, as for kiro.
 pub(crate) const AT_OPENS_FILE_PICKER: bool = true;
 
+/// Board #285 (ruling 285-43, step C1): codex's DELIVERIES are pasted (`Backend::pastes`, the delivery door), its
+/// verbatim commands still typed. MEASURED in the live rig on codex-cli 0.166.0 with `tui.disable_paste_burst` on
+/// its launch line: one line by keys reached no prompt at its first Enter at 2,640, 4,650 and 8,192 characters in one
+/// command and at 16,384 and 65,536 in several (the tool's and the product's, 1 or 2 samples each), while the tool's
+/// paste and one Enter arrived whole at 8,192, 16,384 and 65,536. The cause inside codex is not established; a
+/// bracketed paste is the terminal's own door for many characters at once, so codex is not asked to guess. A
+/// stamped paste by the PRODUCT is measured on the rig before this is turned on anywhere (ruling 285-42 (5)).
+pub(crate) const PASTES_DELIVERIES: bool = true;
+
 /// The context field typed in a line came back from codex-cli's prompt hook byte for byte (board #258, live check
 /// `ctx-echo` on codex-cli 0.166.0, 2026-12-11 21:39: mid-line and at the start of a second line). True of that version.
 pub(crate) const ECHOES_CONTEXT_FIELD: bool = true;

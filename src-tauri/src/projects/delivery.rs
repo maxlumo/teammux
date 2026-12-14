@@ -1524,19 +1524,19 @@ fn first_prompt(lines: &[&str], max: usize) -> usize {
 
 #[cfg(not(test))]
 fn type_text(session: &str, window: &str, target: &str, text: &str, ask_at: usize, expect: Option<&str>) -> Result<(), String> {
-    send_into_locked(session, window, target, &typed_form(session, window, text, ask_at), expect)
+    send_into_locked(session, window, target, &typed_form(session, window, text, ask_at), expect, crate::backends::WriteDoor::Delivery)
 }
 /// `type_text`, saying where it failed (board #261: `tmux::WriteFailed`).
 #[cfg(not(test))]
 fn type_text_checked(session: &str, window: &str, target: &str, text: &str, ask_at: usize, expect: Option<&str>) -> Result<(), WriteFailed> {
-    send_into_checked(session, window, target, &typed_form(session, window, text, ask_at), expect)
+    send_into_checked(session, window, target, &typed_form(session, window, text, ask_at), expect, crate::backends::WriteDoor::Delivery)
 }
 
 /// A held `/command`'s keys (board #45): verbatim, as `hub_command` types
 /// one, keeping its `@` behind the picker guard (`send_into_locked`).
 #[cfg(not(test))]
 fn type_verbatim(session: &str, window: &str, target: &str, text: &str, expect: Option<&str>) -> Result<(), WriteFailed> {
-    send_into_checked(session, window, target, text, expect)
+    send_into_checked(session, window, target, text, expect, crate::backends::WriteDoor::Verbatim)
 }
 
 /// The text a DELIVERY types into `window`: the line with its agent's context field after the stamp at `ask_at`
@@ -1574,13 +1574,13 @@ pub(crate) fn send_into(session: &str, window: &str, target: &str, text: &str) -
     // the pane resolution and the write are one step against any restart.
     let lock = window_lock(session, window);
     let _guard = lock.lock().unwrap();
-    send_into_locked(session, window, target, text, None)
+    send_into_locked(session, window, target, text, None, crate::backends::WriteDoor::Verbatim)
 }
 
 /// `send_into` for a caller that already holds the window lock (every
 /// delivery, flush and steer: `type_text`). The lock is not reentrant, so a
 /// locked caller never takes it twice.
-fn send_into_locked(session: &str, window: &str, target: &str, text: &str, expect: Option<&str>) -> Result<(), String> {
+fn send_into_locked(session: &str, window: &str, target: &str, text: &str, expect: Option<&str>, door: crate::backends::WriteDoor) -> Result<(), String> {
     // The final write (round 3, P1-R1): re-checked here, under the window lock
     // a delivery holds and a restart takes. A starting window is not typed
     // into, and the write goes to the stable pane id (%N) the window has NOW,
@@ -1590,16 +1590,16 @@ fn send_into_locked(session: &str, window: &str, target: &str, text: &str, expec
     // ONE observation (boards #116, #117: `lifetime::observe`): the pane with
     // its server and process, then the lifetime; every write below runs under
     // its native guard, so tmux types only into what was checked, or nothing.
-    send_into_checked(session, window, target, text, expect).map_err(WriteFailed::text)
+    send_into_checked(session, window, target, text, expect, door).map_err(WriteFailed::text)
 }
 /// `send_into_locked`, saying where it failed: the observation writes nothing (`Before`); the write says its own.
-fn send_into_checked(session: &str, window: &str, target: &str, text: &str, expect: Option<&str>) -> Result<(), WriteFailed> {
+fn send_into_checked(session: &str, window: &str, target: &str, text: &str, expect: Option<&str>, door: crate::backends::WriteDoor) -> Result<(), WriteFailed> {
     let observed = observe(session, window, target, expect).map_err(WriteFailed::Before)?;
-    write_observed(session, window, &observed, text)
+    write_observed(session, window, &observed, text, door)
 }
 
 /// The writes of one line under its observation's guard (`send_into_locked`), saying where they failed.
-fn write_observed(session: &str, window: &str, observed: &Observed, text: &str) -> Result<(), WriteFailed> {
+fn write_observed(session: &str, window: &str, observed: &Observed, text: &str, door: crate::backends::WriteDoor) -> Result<(), WriteFailed> {
     #[cfg(test)]
     if let Some(hook) = lifetime::AFTER_LIFETIME.with(|h| h.borrow_mut().take()) {
         hook();
@@ -1610,11 +1610,11 @@ fn write_observed(session: &str, window: &str, observed: &Observed, text: &str) 
     // Enter (board #436 validator P1; limits at `kiro::picker_open`). A
     // delivery never reaches this with an `@` for such a CLI: `type_text`
     // typed it as `＠`.
-    // A CLI whose typed keys can take the Enter gets every line PASTED (#85,
-    // pi: `Backend::types_by_paste`), and a pasted line gets no guard.
+    // The road is the door's (`Backend::pastes`, #285 ruling 285-43: pi both doors, codex deliveries only); a pasted
+    // line gets no PICKER read (it opens none); every write, pasted or typed, stays under the write guard below.
     let backend = recipe_mode(session, window).map(|(backend, _)| backend);
-    let paste = backend.is_some_and(|b| b.types_by_paste());
-    let picker = backend.filter(|backend| backend.picker_guard(text));
+    let paste = backend.is_some_and(|b| b.pastes(door));
+    let picker = backend.filter(|backend| backend.picker_guard(door, text));
     let written = crate::tmux::with_write_guard(observed.guard.clone(), || match picker {
         None => crate::tmux::send_command_checked(target, text, paste, || Ok(())),
         Some(backend) => crate::tmux::send_command_checked(target, text, paste, || {
@@ -1719,7 +1719,7 @@ thread_local! {
 #[cfg(test)]
 fn type_verbatim(session: &str, window: &str, target: &str, text: &str, expect: Option<&str>) -> Result<(), WriteFailed> {
     if TYPED.with(|t| t.borrow().is_none()) {
-        return send_into_checked(session, window, target, text, expect);
+        return send_into_checked(session, window, target, text, expect, crate::backends::WriteDoor::Verbatim);
     }
     lifetime_matches(session, window, expect).map_err(WriteFailed::Before)?;
     VERBATIM_UNDER_TURN_LOCK.with(|v| v.borrow_mut().push(telemetry::turn_order_is_held()));
@@ -1740,7 +1740,7 @@ fn type_text_checked(session: &str, window: &str, target: &str, text: &str, ask_
     let text = &typed_form(session, window, text, ask_at);
     let faked = TYPED.with(|t| t.borrow().is_some());
     if !faked {
-        return send_into_checked(session, window, target, text, expect);
+        return send_into_checked(session, window, target, text, expect, crate::backends::WriteDoor::Delivery);
     }
     lifetime_matches(session, window, expect).map_err(WriteFailed::Before)?;
     if let Some(e) = REFUSE.with(|r| r.borrow().clone()) {

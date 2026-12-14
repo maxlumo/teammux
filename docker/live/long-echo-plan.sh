@@ -1,10 +1,12 @@
   # THE PLANS, as data (rulings 285-6 as amended, 285-13, 285-25 with the parts' additions): '<backend> <length> <shape>
   # <road> <flagged> <part>', a cell's number its line's. The parts are the leader's (ruling 285-31, the re-pricing): at most
-  # three cells a part, in the plan's order: ends_plan 4 parts, roads_plan 10. Lines are APPENDED, so a cell keeps its
-  # number: roads parts 9 (the codex ladder by the tool's keys) and 10 (omp's many lines by the tool's paste), ruling 285-40.
+  # three cells a part, in the plan's order: ends_plan 5 parts, roads_plan 10. Lines are APPENDED, so a cell keeps its
+  # number: roads parts 9 (the codex ladder by the tool's keys) and 10 (omp's many lines by the tool's paste), ruling 285-40;
+  # ends part 5 (codex's short line and 65,536 by the product, its deliveries pasted), ruling 285-43.
   ends_plan() {
     printf '%s\n' "codex 1500 one product yes 1" "codex 8192 one product yes 1" "codex 8192 one product yes 1" "codex 16384 one product yes 2" "codex 16364 one under yes 2" \
-      "omp 1500 many product yes 3" "omp 16384 many product yes 3" "omp 16384 many product yes 3" "omp 16384 one product yes 4" "omp 16364 one under yes 4"
+      "omp 1500 many product yes 3" "omp 16384 many product yes 3" "omp 16384 many product yes 3" "omp 16384 one product yes 4" "omp 16364 one under yes 4" \
+      "codex 40 one product yes 5" "codex 65536 one product yes 5"
   }
   roads_plan() {
     printf '%s\n' "codex 8192 one paste yes 1" "codex 16384 one paste yes 1" "codex 65536 one paste yes 1" "codex 16384 one keys yes 2" "codex 65536 one keys yes 2" \

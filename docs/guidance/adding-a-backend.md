@@ -141,8 +141,8 @@ behind each rule live in the linked design sections; this page is the list.
       AND its normal footer, which must not match.
 - [ ] Slash commands: the palette's list (`src/lib/hub/<name>-commands.ts`, read
       by `offeredCommands`), each sent verbatim; `picker_guard` where a typed
-      command's `@` opens a menu, or `types_by_paste` where typed keys can take
-      the Enter at all (pi, #85: a paste opens no menu, so it needs no guard). A CLI with no native
+      command's `@` opens a menu, or `pastes(door)` where typed keys can take
+      the Enter at all (pi both doors, #85; codex its deliveries, #285: a paste opens no menu, so it needs no guard). A CLI with no native
       commands names the few the app runs itself (`app_command`, dsh;
       [hub-composer.md](../design-docs/features/hub-composer.md)).
 - [ ] `/model`, the effort change and `/new` sent from the Hub take effect, and

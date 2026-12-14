@@ -2604,7 +2604,7 @@ fn reached(session: &str, body: &str) -> Result<Vec<String>, String> {
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn delivered_chat_line(from: &str, body: &str, context: Option<&str>) -> crate::address::Typed {
+pub(crate) fn delivered_chat_line(from: &str, body: &str, context: Option<&str>) -> crate::address::Typed {
     crate::address::context_first(&format!("[tmm chat {}] {from}: {body}", stamp_now()), context)
 }
 

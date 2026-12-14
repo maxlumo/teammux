@@ -473,6 +473,10 @@ JS
   export door_limit=16364
   export door_slack=16
   door_overhead() { case $1 in codex|claude) echo 269 ;; omp) echo 268 ;; dsh) echo 260 ;; *) return 1 ;; esac; }
+  # A backend whose deliveries the product PASTES (backends/mod.rs Backend::pastes, the delivery door; a row holds this
+  # set equal to it): its line rides no command of that size, so the door's size gate does not apply (#285, ruling
+  # 285-43 (4)): the candidate is still sized as for keys, a reference only, and no command is predicted.
+  pasted() { case $1 in codex|pi) return 0 ;; *) return 1 ;; esac; }
   under_size() {
     local b=$1 o f=9 spid ppid win nm pn pd
     o=$(door_overhead "$b") || return 1
@@ -482,6 +486,10 @@ JS
     win=$(tmux display-message -p -t "$P" '#{window_index}' 2>/dev/null) && [[ $win =~ ^[0-9]+$ ]] || return 1
     nm=$((${#W} - ${#b} - 2)); pn=$((3 * (${#P} - 2))); pd=$((${#spid} - 1 + ${#ppid} - 1))
     UNDER_LEN=$((door_limit - o - f - nm - pn - pd - door_slack))
+    if pasted "$b"; then
+      say "$b under-bound candidate: body $UNDER_LEN characters, sized as for keys (a reference only: $b's deliveries are pasted, so the size door does not apply and no command is predicted); read: the name ${#W} characters, the pane id $P, the server pid ${#spid} digits, the pane pid ${#ppid} digits, the window index $win"
+      return 0
+    fi
     say "$b under-bound candidate: body $UNDER_LEN characters; predicted command $((door_limit - door_slack)) bytes against the limit $door_limit (the overhead $o measured in the run of 2026-12-13; margins: the context field $f, the name $nm, the pane ids $pn, the pids $pd, the slack $door_slack); read: the name ${#W} characters, the pane id $P, the server pid ${#spid} digits, the pane pid ${#ppid} digits, the window index $win (not a term: the guard writes the pane id); a candidate below the bound: no threshold is established"
   }
   # cell_unit <backend> <length> <shape> <road> <flagged>: ONE planned cell, in run_cell's child: its fresh agent, the

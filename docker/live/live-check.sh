@@ -71,7 +71,7 @@
 #                      unconfirmed report; a user message holding several holds them in the combined
 #                      form only (#278); typed into an idle one, each arrives as its own user
 #                      message (the idle case alone guards #85's cause: a combined batch is
-#                      pasted whatever types_by_paste says); a /command stays a command, and a
+#                      pasted whatever `pastes` says); a /command stays a command, and a
 #                      two-line delivery keeps its break.
 #   live-check pi-start  board #88: ten fresh pi agents, each sent one line the moment its pane
 #                      exists (before pi's footer, while its tools download): each line is held

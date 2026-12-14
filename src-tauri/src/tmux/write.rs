@@ -11,7 +11,7 @@ pub(crate) static CALLS_IN_STORE: std::sync::atomic::AtomicUsize = std::sync::at
 /// (board #436: the kiro picker guard of a verbatim `/command`,
 /// `delivery::send_into`). An error from it sends no Enter. `paste` pastes
 /// even a one-line text, for a CLI whose typed keys can take the Enter
-/// (`Backend::types_by_paste`, board #85).
+/// (`Backend::pastes`, boards #85 and #285).
 pub fn send_command_with(target: &str, command: &str, paste: bool, before_enter: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
     send_command_checked(target, command, paste, before_enter).map_err(WriteFailed::text)
 }

@@ -1052,16 +1052,43 @@ test('(5) the fresh agent: its home absent before and present after, the gate\'s
 });
 
 test('(5) the door\'s under-bound candidate: sized from the measured overhead and the widths read at the cell, printed as predicted; an unread width sizes nothing (#285)', async () => {
-  // Worked by hand: codex, overhead 269, field 9; the name le-codex-05 (11) against lecodex (7): 4; the pane id %12:
+  // Worked by hand: claude, overhead 269, field 9; the name le-claude-05 (12) against leclaude (8): 4; the pane id %12:
   // 3 x 1 = 3; the pids 12345 and 678: 4 + 2 = 6; the slack 16: 16364 - 269 - 9 - 4 - 3 - 6 - 16 = 16057. dsh: overhead
   // 260, no field; le-dsh-05 (9) against ledsh (5): 4; the same pane and pids: 16364 - 260 - 0 - 4 - 3 - 6 - 16 = 16075.
   const tmux = (win: string) => `tmux() { case "$*" in "display-message -p #{pid}") echo 12345 ;; *pane_pid*) echo 678 ;; *window_index*) echo ${win} ;; *) return 1 ;; esac; }`;
-  const codex = await stepB(`${tmux('7')}\nW=le-codex-05; P=%12; under_size codex; echo "len $UNDER_LEN"`);
-  assert.deepEqual(codex.lines, [P('codex under-bound candidate: body 16057 characters; predicted command 16348 bytes against the limit 16364 (the overhead 269 measured in the run of 2026-12-13; margins: the context field 9, the name 4, the pane ids 3, the pids 6, the slack 16); read: the name 11 characters, the pane id %12, the server pid 5 digits, the pane pid 3 digits, the window index 7 (not a term: the guard writes the pane id); a candidate below the bound: no threshold is established'), 'len 16057'], codex.err);
+  const codex = await stepB(`${tmux('7')}\nW=le-claude-05; P=%12; under_size claude; echo "len $UNDER_LEN"`);
+  assert.deepEqual(codex.lines, [P('claude under-bound candidate: body 16057 characters; predicted command 16348 bytes against the limit 16364 (the overhead 269 measured in the run of 2026-12-13; margins: the context field 9, the name 4, the pane ids 3, the pids 6, the slack 16); read: the name 12 characters, the pane id %12, the server pid 5 digits, the pane pid 3 digits, the window index 7 (not a term: the guard writes the pane id); a candidate below the bound: no threshold is established'), 'len 16057'], codex.err);
   const d = await stepB(`${tmux('7')}\nW=le-dsh-05; P=%12; under_size dsh; echo "len $UNDER_LEN"`);
   assert.equal(d.lines.at(-1), 'len 16075', d.err);
   const unread = await stepB(`${tmux('x')}\nW=le-codex-05; P=%12; under_size codex || echo "unsized $?"`);
   assert.deepEqual(unread.lines, ['unsized 1'], 'a width that is not read sizes nothing and prints no figure');
+  // Ruling 285-43 (4): a backend whose deliveries are PASTED gets the same body, by name a reference, and NO
+  // predicted command (codex: the same widths as claude's above, so the same 16057). Mutant: the keys form for codex.
+  const pastedCodex = await stepB(`${tmux('7')}\nW=le-codex-05; P=%12; under_size codex; echo "len $UNDER_LEN"`);
+  assert.deepEqual(pastedCodex.lines, [P("codex under-bound candidate: body 16057 characters, sized as for keys (a reference only: codex's deliveries are pasted, so the size door does not apply and no command is predicted); read: the name 11 characters, the pane id %12, the server pid 5 digits, the pane pid 3 digits, the window index 7"), 'len 16057'], pastedCodex.err);
+  // The shell's set of pasted backends is the product's delivery door's (backends/mod.rs Backend::pastes), read from
+  // its source: the arms that can answer true for a delivery.
+  const mod = readFileSync(join(repoRoot, 'src-tauri/src/backends/mod.rs'), 'utf8');
+  const body = mod.slice(mod.indexOf('pub fn pastes(self, door: WriteDoor) -> bool {'), mod.indexOf('pub fn picker_guard('));
+  const rust = [...body.matchAll(/Backend::([A-Z][a-z]+) => (?!false)/gu)].map((m) => m[1].toLowerCase()).sort();
+  const shell = /pasted\(\) \{ case \$1 in ([a-z|]+)\) return 0/u.exec(bSh)?.[1].split('|').sort();
+  assert.deepEqual([rust, shell], [['codex', 'pi'], ['codex', 'pi']]);
+});
+
+// Ruling 285-43 (5): the body generator at a length a little above its marker's gives exactly that many characters
+// with the marker whole (so the one predicate for 'a prompt of this line' finds it), and a length below the marker's
+// is refused by name, nothing written.
+test('(5) the body generator: 40 characters hold the marker whole; a length below the marker\'s is refused by name (#285)', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'le285-body-'));
+  try {
+    const file = heredoc(lib, 'long-echo.mjs', dir);
+    const m = 'LE279-codex-40-one-t26';
+    const at40 = await run(process.execPath, [file, 'body', m, '26', '40', 'one']);
+    assert.deepEqual([at40.code, [...at40.out].length, at40.out.startsWith(m)], [0, 40, true], at40.err);
+    assert.equal(at40.out, 'LE279-codex-40-one-t26 reply with the si');
+    const below = await run(process.execPath, [file, 'body', m, '26', '21', 'one']);
+    assert.deepEqual([below.code, below.out, below.err], [2, '', "the length 21 is below the marker's 22\n"]);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('(5) the screen fact: positive only, through the one pane id, a capture\'s status before its bytes (#285)', async () => {
@@ -1095,7 +1122,7 @@ test('(5) the extra Enter\'s ONE predicate on a product cell: both unconfirmed w
 
 test('(5) a check takes ONE part of its plan: the part read once before anything starts; the plans\' parts in order, each cell once, its number its line\'s; a failed removal fails the run beside a clean close (#285)', async () => {
   // The plans as data: every line of the closed form, the parts 1..Q in the plan's order, the agents' names distinct.
-  for (const [plan, cells, parts] of [['ends_plan', 10, 4], ['roads_plan', 25, 10]] as [string, number, number][]) {
+  for (const [plan, cells, parts] of [['ends_plan', 12, 5], ['roads_plan', 25, 10]] as [string, number, number][]) {
     const r = await stepB(`${plan}`);
     assert.equal(r.lines.length, cells, plan);
     const ps = r.lines.map((l) => { assert.match(l, /^[a-z]+ [1-9]\d* (one|many) (product|under|paste|keys) (yes|no) [1-9]\d*$/u, l); return Number(l.split(' ')[5]); });
@@ -1108,10 +1135,10 @@ test('(5) a check takes ONE part of its plan: the part read once before anything
   }
   // The part: absent, not digits, 0 and one past the last: the check ends by name and nothing starts.
   // Ruling 285-26 (2): a closed set of strings: a wider number, a sign, a leading zero, an empty word are each refused.
-  for (const part of [undefined, 'x', '0', '5', '', '99999999999999999999', '9223372036854775808', '+1', '-1', '01', ' 1', '1\n2', '2\n', '1\njunk', 'junk\n2', '\n1']) {
+  for (const part of [undefined, 'x', '0', '6', '', '99999999999999999999', '9223372036854775808', '+1', '-1', '01', ' 1', '1\n2', '2\n', '1\njunk', 'junk\n2', '\n1']) {
     // Run as the check itself: its lines carry ITS prefix, the one the runner's filter admits.
     const r = await stepB('step_b ends_plan "a skip"', { check: 'long-echo-ends', TMM_LIVE_LIFETIME_S: '2700', ...(part === undefined ? {} : { TMM_LIVE_PART: part }) });
-    assert.deepEqual(r.lines, ['live-check: long-echo-ends: FAIL (the part could not be read: one of 1 to 4 is the runner\'s second argument)'], `${part} ${r.err}`);
+    assert.deepEqual(r.lines, ['live-check: long-echo-ends: FAIL (the part could not be read: one of 1 to 5 is the runner\'s second argument)'], `${part} ${r.err}`);
     assert.equal(r.code, 1); assert.equal(r.calls, '');
   }
   // Part 2 of a tiny plan: only its cells are planned, numbered by their lines; the cell stand-in writes one record; the
@@ -1236,7 +1263,7 @@ test('(5) the runner: the part by name to the two budgeted checks only, refused 
   assert.equal(partRefusal('long-echo', undefined), null);
   // Ruling 285-26 (2): the runner's positions; every argument it does not know is refused before the build.
   assert.deepEqual(positions(['long-echo', '-1']), { check: 'long-echo', part: '-1', refused: "[live] a part is taken only by long-echo-ends and long-echo-roads: 'long-echo' was given one; nothing was started" });
-  assert.equal(positions(['long-echo-ends', '-1']).refused, "[live] 'long-echo-ends' takes one part of its plan, exactly one of 1, 2, 3, 4; that was not one; nothing was started");
+  assert.equal(positions(['long-echo-ends', '-1']).refused, "[live] 'long-echo-ends' takes one part of its plan, exactly one of 1, 2, 3, 4, 5; that was not one; nothing was started");
   assert.equal(positions(['long-echo-roads']).refused, "[live] 'long-echo-roads' takes one part of its plan, exactly one of 1, 2, 3, 4, 5, 6, 7, 8, 9, 10; none was given; nothing was started");
   for (const part of ['0', '11', '01', '+1', '', '99999999999999999999']) assert.ok(positions(['long-echo-roads', part]).refused, part);
   assert.equal(positions(['long-echo-roads', '10']).refused, null);
@@ -1282,7 +1309,7 @@ test('(5) the real child on every road: step_b, run_cell, cell_unit, fresh, with
   assert.equal(r.harness, 'file 4 finished\n', `the check ended 0, four cells finished: ${r.harness}\n${r.lines.join('\n')}\n${r.err}`);
   // EVERY line the check wrote, stdout whole and unfiltered by the row (a line without the prefix fails below).
   const own = r.lines;
-  for (const want of ['part 1 of 1: 4 cells', 'ledger: planned 2: codex the bound 16364 (its body sized at the cell) one under, flagged for the extra Enter', 'le-codex-01: the launch line holds the paste-burst switch: no', 'codex under-bound candidate: body 16057 characters; predicted command 16348 bytes against the limit 16364']) assert.ok(own.some((l) => l.startsWith(`live-check: long-echo-roads: ${want}`)), `${want}\n${own.join('\n')}`);
+  for (const want of ['part 1 of 1: 4 cells', 'ledger: planned 2: codex the bound 16364 (its body sized at the cell) one under, flagged for the extra Enter', 'le-codex-01: the launch line holds the paste-burst switch: no', "codex under-bound candidate: body 16057 characters, sized as for keys (a reference only: codex's deliveries are pasted"]) assert.ok(own.some((l) => l.startsWith(`live-check: long-echo-roads: ${want}`)), `${want}\n${own.join('\n')}`);
   assert.equal(own.filter((l) => / the screen: tag seen in final viewport$/u.test(l)).length, 4, own.join('\n'));
   assert.equal(own.filter((l) => /: no extra Enter: the tap holds a prompt of the line$/u.test(l)).length, 3, own.join('\n'));
   // The eligible one (no prompt, reported unconfirmed): its quiet window ran, and the sight's edge is the post's answer.

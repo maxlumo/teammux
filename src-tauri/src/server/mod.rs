@@ -19,6 +19,8 @@ mod download;
 pub mod keys;
 mod upload;
 mod hub_rpc;
+#[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
+pub(crate) use hub_rpc::delivered_chat_line;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod hub_push;
 #[cfg(all(unix, not(any(target_os = "android", target_os = "ios"))))]
