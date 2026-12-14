@@ -731,7 +731,7 @@
       agents = adopt(agents, got);
       rosterOf = s;
       stoppedTeams = adopt(stoppedTeams, r.stopped_teams ?? {});
-      if (Array.isArray(r.labels)) labelsBy = { ...labelsBy, [s]: adopt(labelsBy[s] ?? [], r.labels) };
+      if (Array.isArray(r.labels)) labelsBy = adopt(labelsBy, { ...labelsBy, [s]: adopt(labelsBy[s] ?? [], r.labels) });
       // The sidebar chips share this truth (board #8): the roster is the
       // freshest reading for THIS project, so its states overwrite the
       // 20s-cadence snapshot's keys instead of disagreeing beside them.

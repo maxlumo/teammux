@@ -52,6 +52,7 @@ test('Hub adopts every poll answer it stores (#444)', () => {
     'trash = adopt(trash, all.filter((r) => r.project.archived));',
     'rows = adopt(rows, sortRows(all.filter((r) => !r.project.archived), talk));',
     'panes = adopt(panes, sp.panes ?? []);',
+    'if (Array.isArray(r.labels)) labelsBy = adopt(labelsBy, { ...labelsBy, [s]: adopt(labelsBy[s] ?? [], r.labels) });',
   ]) assert.ok(src.includes(line), line);
   assert.doesNotMatch(src, /^\s*agents = got;/mu, 'the raw roster assignment is gone');
 });
