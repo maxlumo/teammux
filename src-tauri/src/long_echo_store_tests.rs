@@ -285,7 +285,7 @@ fn the_tools_verdict_reads_the_receipt_after_a_wrapped_whole_line_and_a_pending_
         std::fs::write(&body, &line).unwrap();
         let ask = |snap: &std::path::Path| {
             let mut v = std::process::Command::new("node");
-            v.arg(&comparator).arg("verdict").arg(snap).arg(&body).args([marker, t, &format!("msg:{msg}")]).arg(&db).arg(win).arg(since.to_string()).args(["codex", session.as_str()]);
+            v.arg(&comparator).arg("verdict").arg(snap).arg(&body).args([marker, t, &format!("msg:{msg}")]).arg(&db).arg(win).arg(since.to_string()).args(["omp", session.as_str()]);
             run("node", v)
         };
         let empty = dir.join(format!("{t}-empty"));

@@ -372,21 +372,21 @@ test('(2) a tool-typed cell prints the road\'s words, the one judge\'s word with
   {
     const { lines, err } = await drive({}, 'paste');
     assert.deepEqual(lines, [
-      "live-check: long-echo: timed out after 3 s: lecodex2's 1500 paste line in the tap",
+      "live-check: long-echo: timed out after 3 s: lecodex2's 1500 one paste line in the tap",
       line(paste, 'the tap holds no prompt', 0), `file cell codex the tap holds no prompt; ${tail}; ${agrees(0)}|`,
     ], err);
   }
   {
     const { lines, asked, err } = await drive({ echoAt: 1, mode: ['1'] }, 'paste');
     assert.deepEqual(lines, [
-      'live-check: long-echo: codex: not-measured not-bound-or-in-a-mode before its 1500 paste line',
-      'file not-measured codex not-bound-or-in-a-mode before its 1500 paste line|',
+      'live-check: long-echo: codex: not-measured not-bound-or-in-a-mode before its 1500 one paste line',
+      'file not-measured codex not-bound-or-in-a-mode before its 1500 one paste line|',
     ], err);
     assert.deepEqual(asked, [], 'no key was written');
   }
   {
     const { lines, asked, err } = await drive({ refuse: true }, 'paste');
-    assert.deepEqual(lines.slice(0, 1), ['live-check: long-echo: codex: not-measured refused 1 of 2 in its 1500 paste line'], err);
+    assert.deepEqual(lines.slice(0, 1), ['live-check: long-echo: codex: not-measured refused 1 of 2 in its 1500 one paste line'], err);
     assert.deepEqual(asked, ['paste_text']);
   }
   {
@@ -394,9 +394,9 @@ test('(2) a tool-typed cell prints the road\'s words, the one judge\'s word with
     // at the pace yes'; at the wait's deadline, not measured by name.
     const { lines, err } = await drive({ echoAt: 1, noRow: true }, 'paste');
     assert.deepEqual(lines, [
-      "live-check: long-echo: timed out after 3 s: lecodex2's 1500 paste line's prompt row",
-      'live-check: long-echo: codex: not-measured the product recorded no prompt of the line after its 1500 paste line',
-      'file not-measured codex the product recorded no prompt of the line after its 1500 paste line|',
+      "live-check: long-echo: timed out after 3 s: lecodex2's 1500 one paste line's prompt row",
+      'live-check: long-echo: codex: not-measured the product recorded no prompt of the line after its 1500 one paste line',
+      'file not-measured codex the product recorded no prompt of the line after its 1500 one paste line|',
     ], err);
   }
   {
@@ -404,19 +404,19 @@ test('(2) a tool-typed cell prints the road\'s words, the one judge\'s word with
     // not this cell's: not measured by the same name as no row at all. Mutant: a reader by the window name alone.
     const { lines, err } = await drive({ echoAt: 1, otherSession: true }, 'paste');
     assert.deepEqual(lines, [
-      "live-check: long-echo: timed out after 3 s: lecodex2's 1500 paste line's prompt row",
-      'live-check: long-echo: codex: not-measured the product recorded no prompt of the line after its 1500 paste line',
-      'file not-measured codex the product recorded no prompt of the line after its 1500 paste line|',
+      "live-check: long-echo: timed out after 3 s: lecodex2's 1500 one paste line's prompt row",
+      'live-check: long-echo: codex: not-measured the product recorded no prompt of the line after its 1500 one paste line',
+      'file not-measured codex the product recorded no prompt of the line after its 1500 one paste line|',
     ], err);
   }
   {
     // Ruling 285-11 (2): a typing program that ends with no line is not a refusal.
     const { lines, err } = await drive({ dies: true }, 'paste');
-    assert.deepEqual(lines.slice(0, 1), ['live-check: long-echo: codex: not-measured the typing program ended without its line (exit 1) in its 1500 paste line'], err);
+    assert.deepEqual(lines.slice(0, 1), ['live-check: long-echo: codex: not-measured the typing program ended without its line (exit 1) in its 1500 one paste line'], err);
   }
   // Ruling 285-11 (1) as made exact (notes 214, 217, 218): the fence is the store's order, never the room's word. The
   // room says idle in every case below; the turn's word is a printed fact (ruling 285-13 (1): no cell keeps its agent).
-  const timedEnd = "live-check: long-echo: timed out after 3 s: lecodex2's turn's end after its 1500 paste line";
+  const timedEnd = "live-check: long-echo: timed out after 3 s: lecodex2's turn's end after its 1500 one paste line";
   for (const [cli, end, , timed] of [
     [{ echoAt: 1 }, 'not ended at the final read', 1, true], // the row, the room at its stale idle, no end
     [{ echoAt: 1, end: 'failed' }, 'failed', 1, false],
@@ -454,7 +454,7 @@ test('(2) a tool-typed cell prints the road\'s words, the one judge\'s word with
   }
   // Ruling 285-12 (3): the line is evidence only in the form for the road that was ASKED, its count the program's own
   // plan, a refusal's steps the asked road's; anything else ended without its line.
-  const ended = (code: number) => `live-check: long-echo: codex: not-measured the typing program ended without its line (exit ${code}) in its 1500`;
+  const ended = (code: number) => `live-check: long-echo: codex: not-measured the typing program ended without its line (exit ${code}) in its 1500 one`;
   for (const [stub, road] of [
     [{ line: 'typed paste', code: 0 }, 'keys'], [{ line: 'typed enter', code: 0 }, 'paste'], [{ line: 'refused 9 of 1', code: 1 }, 'paste'],
     [{ line: 'refused 3 of 2', code: 1 }, 'paste'], [{ line: 'typed keys 2', code: 0, plan: '1' }, 'keys'], [{ line: 'refused 1 of 2', code: 1, plan: '2' }, 'keys'],
@@ -482,12 +482,12 @@ test('(2) a tool-typed cell prints the road\'s words, the one judge\'s word with
     [{ door: { 1: 'ack-close' } }, 'keys', 'stopped after 1 of 2 steps, none outstanding'],
   ] as [Cli, string, string][]) {
     const { lines, err } = await drive(cli, road);
-    assert.deepEqual(lines.slice(0, 1), [`live-check: long-echo: codex: not-measured ${want} in its 1500 ${road} line`], `${JSON.stringify(cli)} ${err}`);
+    assert.deepEqual(lines.slice(0, 1), [`live-check: long-echo: codex: not-measured ${want} in its 1500 one ${road} line`], `${JSON.stringify(cli)} ${err}`);
   }
   {
     // A refusal in its asked road's own steps is the product's: 'refused S of T'.
     const { lines, err } = await drive({ stub: { line: 'refused 2 of 3', code: 1, plan: '2' } }, 'keys');
-    assert.deepEqual(lines.slice(0, 1), ['live-check: long-echo: codex: not-measured refused 2 of 3 in its 1500 keys line'], err);
+    assert.deepEqual(lines.slice(0, 1), ['live-check: long-echo: codex: not-measured refused 2 of 3 in its 1500 one keys line'], err);
   }
 });
 
@@ -507,7 +507,7 @@ test('(3) the extra Enter never says receipt: its outcome is its own key\'s repl
 });
 
 test('(3) the extra Enter: eligibility said positively, the three reads right before one key, three outcomes after its RPC, the sight judged after the product\'s row; the first attempt sealed (#285)', async () => {
-  const first = "live-check: long-echo: timed out after 3 s: lecodex2's 1500 paste line in the tap";
+  const first = "live-check: long-echo: timed out after 3 s: lecodex2's 1500 one paste line in the tap";
   const quiet = "live-check: long-echo: timed out after 3 s: lecodex2's 1500 one paste line, no key";
   const second = "live-check: long-echo: timed out after 3 s: lecodex2's 1500 one paste line after the extra Enter";
   const none = line(paste, 'the tap holds no prompt', 0);
@@ -580,8 +580,8 @@ test('(3) the extra Enter: eligibility said positively, the three reads right be
     // Not eligible, each by name, no key.
     [{ echoAt: 1 }, 'no extra Enter: the tap holds a prompt of the line', no, 'none', [line(paste, 'whole', 1, turn('not ended at the final read'))]],
     [{ fragAt: 1 }, 'no extra Enter: the tap holds a prompt of the line', no, 'none', []],
-    [{ refuse: true }, 'no extra Enter: the first attempt was not measured: refused 1 of 2 in its 1500 paste line', ['paste_text'], 'none', []],
-    [{ plant: { at: 1, junk: true } }, 'no extra Enter: the first attempt was not measured: the tap could not be read after its 1500 paste line', no, 'none', []],
+    [{ refuse: true }, 'no extra Enter: the first attempt was not measured: refused 1 of 2 in its 1500 one paste line', ['paste_text'], 'none', []],
+    [{ plant: { at: 1, junk: true } }, 'no extra Enter: the first attempt was not measured: the tap could not be read after its 1500 one paste line', no, 'none', []],
     [{ room: 'running' }, 'no extra Enter: the agent was not idle at the pace', no, 'none', []],
     [{ mode: ['0', '1'] }, "no extra Enter: the pane is not the agent's or is in a mode", no, 'none', [first, none]],
   ] as [Cli, string, string[], string, string[]][]) {
@@ -1154,8 +1154,9 @@ test('(5) cell_unit: the fresh agent, then the cell by its road, the extra Enter
 // the product cell's of the same backend, length, shape and tag, its line ends counted from the bytes the typing
 // program is given; the judge's word for those line ends kept and dropped.
 test('(5) a many-line body: refused by keys where the plan is read, the run failing before any cell; by paste the product cell\'s own body, its line ends counted (#285, ruling 285-40)', async () => {
-  // The planted plan: a good line in the same part before it. Mutant: the refusal in cell_unit (a cell would start).
-  const plant = 'bad() { echo "live-check: $check: FAIL ($1)"; }\nplanted() { printf "%s\\n" "codex 1500 one paste no 1" "omp 1500 many keys no 1"; }\ncell_unit() { echo "cell $*" >> <D>/harness; }\nentry_age() { echo 40000; }';
+  // The planted plan: a good line in the same part before it; the FAIL line is the lib's own bad, its real prefix.
+  // Mutant: the refusal in cell_unit (a cell would start).
+  const plant = 'planted() { printf "%s\\n" "codex 1500 one paste no 1" "omp 1500 many keys no 1"; }\ncell_unit() { echo "cell $*" >> <D>/harness; }\nentry_age() { echo 40000; }';
   const r = await stepB(`${plant}\nstep_b planted`, { check: 'long-echo-roads', TMM_LIVE_LIFETIME_S: '2700', TMM_LIVE_PART: '1' });
   assert.equal(r.code, 1, r.err);
   assert.equal(r.lines.at(-1), "live-check: long-echo-roads: FAIL (the plan's line 2: a many-line body is typed by paste only, never by keys)", r.lines.join('\n'));

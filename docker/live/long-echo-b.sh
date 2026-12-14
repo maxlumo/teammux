@@ -183,39 +183,39 @@ JS
     RECORD_AT=$(wc -c < "$cells"); IDLE=2; SENT=""
     n=$((n + 1)); tag=$(printf '%02d' "$n")
     marker="LE279-$b-$len-$shape-t$tag"
-    node /work/le/long-echo.mjs body "$marker" "$tag" "$len" "$shape" > "/work/le/$marker.tool" || { not_measured "$b" "the body could not be made in its $len $road line"; return 0; }
-    real=$(node -e 'process.stdout.write(String([...require("node:fs").readFileSync(process.argv[1], "utf8")].length))' "/work/le/$marker.tool") || { not_measured "$b" "the body could not be read in its $len $road line"; return 0; }
-    tapped || { not_measured "$b" "no-tap before its $len $road line"; return 0; }
+    node /work/le/long-echo.mjs body "$marker" "$tag" "$len" "$shape" > "/work/le/$marker.tool" || { not_measured "$b" "the body could not be made in its $len $shape $road line"; return 0; }
+    real=$(node -e 'process.stdout.write(String([...require("node:fs").readFileSync(process.argv[1], "utf8")].length))' "/work/le/$marker.tool") || { not_measured "$b" "the body could not be read in its $len $shape $road line"; return 0; }
+    tapped || { not_measured "$b" "no-tap before its $len $shape $road line"; return 0; }
     rm -f "$tap"/*.json
-    num point || { not_measured "$b" "the store could not be read before its $len $road line"; return 0; }
+    num point || { not_measured "$b" "the store could not be read before its $len $shape $road line"; return 0; }
     since=$NUM
     r=0; pane_fit "$p" "$w" || r=$?
-    [ $r = 0 ] || { not_measured "$b" "$(gone $r pane not-bound-or-in-a-mode) before its $len $road line"; return 0; }
+    [ $r = 0 ] || { not_measured "$b" "$(gone $r pane not-bound-or-in-a-mode) before its $len $shape $road line"; return 0; }
     r=0; tool_type "$road" "$p" "/work/le/$marker.tool" || r=$?
-    [ $r = 0 ] || { not_measured "$b" "$TYPED in its $len $road line"; return 0; }
+    [ $r = 0 ] || { not_measured "$b" "$TYPED in its $len $shape $road line"; return 0; }
     SENT=$SECONDS
     words=$(road_words "$road" "$PLANNED")
-    r=0; await "$first_secs" "$w's $len $road line in the tap" tap seen "$marker" "$tag" "$b" || r=$?
-    [ $r = 2 ] && { not_measured "$b" "the tap could not be read after its $len $road line"; return 0; }
+    r=0; await "$first_secs" "$w's $len $shape $road line in the tap" tap seen "$marker" "$tag" "$b" || r=$?
+    [ $r = 2 ] && { not_measured "$b" "the tap could not be read after its $len $shape $road line"; return 0; }
     if [ $r = 0 ]; then
       # A prompt in the tap: the product's own prompt row of the line, then a look, bounded by turn_secs, for its turn's
       # end; the word printed is the verdict mode's below. The room's word is read once and printed beside it.
-      r=0; await "$first_secs" "$w's $len $road line's prompt row" store prompt_row "$w" "$since" "$marker" || r=$?
-      [ $r = 0 ] || { not_measured "$b" "$(gone $r store "the product recorded no prompt of the line") after its $len $road line"; return 0; }
-      await "$turn_secs" "$w's turn's end after its $len $road line" store turn_ended "$w" "$since" "$marker" || true
+      r=0; await "$first_secs" "$w's $len $shape $road line's prompt row" store prompt_row "$w" "$since" "$marker" || r=$?
+      [ $r = 0 ] || { not_measured "$b" "$(gone $r store "the product recorded no prompt of the line") after its $len $shape $road line"; return 0; }
+      await "$turn_secs" "$w's turn's end after its $len $shape $road line" store turn_ended "$w" "$since" "$marker" || true
       r=0; idle "$w" || r=$?
       case $r in 0) after="the room said idle" ;; 1) after="the room said not idle" ;; *) after="the room could not be read" ;; esac
     else
       # No prompt of the line: nothing in the store can show a turn; the room's pace, as for every cell before it.
       r=0; pace "$w" || r=$?
-      [ $r = 2 ] && { not_measured "$b" "the room could not be read after its $len $road line"; return 0; }
+      [ $r = 2 ] && { not_measured "$b" "the room could not be read after its $len $shape $road line"; return 0; }
       IDLE=$r; after="idle at the pace yes"; [ $r = 0 ] || after="idle at the pace no"
     fi
-    tapped || { not_measured "$b" "no-tap after its $len $road line"; return 0; }
+    tapped || { not_measured "$b" "no-tap after its $len $shape $road line"; return 0; }
     snap="/work/le/$marker.tap"
-    [ "$(node /work/le/long-echo.mjs snapshot "$tap" "$snap")" = ok ] || { not_measured "$b" "snapshot in its $len $road line"; return 0; }
-    v=$(node /work/le/long-echo.mjs verdict "$snap" "/work/le/$marker.tool" "$marker" "$tag" tool "$cfg/state.db" "$w" "$since" "$b" "$session") || { not_measured "$b" "the comparator failed in its $len $road line"; return 0; }
-    case "$v" in not-measured\ *) not_measured "$b" "${v#not-measured } in its $len $road line"; return 0 ;; esac
+    [ "$(node /work/le/long-echo.mjs snapshot "$tap" "$snap")" = ok ] || { not_measured "$b" "snapshot in its $len $shape $road line"; return 0; }
+    v=$(node /work/le/long-echo.mjs verdict "$snap" "/work/le/$marker.tool" "$marker" "$tag" tool "$cfg/state.db" "$w" "$since" "$b" "$session") || { not_measured "$b" "the comparator failed in its $len $shape $road line"; return 0; }
+    case "$v" in not-measured\ *) not_measured "$b" "${v#not-measured } in its $len $shape $road line"; return 0 ;; esac
     echo "cell $b $v" >> "$cells"
     say "$b $len $shape $words: body $real characters: $v; $after"
   }
