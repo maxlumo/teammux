@@ -1426,6 +1426,70 @@ pnpm run test:live:docker codex-picker     # board #66: a delivery waits while c
   in its wiring commit. Every other `tmm agent list` line is display
   only (its output read again by nothing but the tripwire's count), named in
   `scripts/agent-idle.test.ts`.
+- **The room is read by ONE bounded reader** (board #293, ruling 293-1 with its
+  precisions; delivery D1). `tmm_read <bound> <tmm arguments>` (agent-idle.sh) runs
+  one tmm read as a child under timeout's KILL form (a real limit: validator-2
+  measured a plain bound returning 124 only after 357 ms around an 80 ms figure
+  for a child that ignores TERM), its output into a FILE made for that call and
+  removed on every path, read once after the child ENDED: a substitution or a
+  pipe would wait for every holder of the output, and a process that leaves the
+  tool's group (setsid) outlives the bound (the row plants one and holds that
+  the reader returns by its bound; with a substitution it returned after 20 s).
+  The bound is `tmm_secs`, 30 s, above the sum of tmm's own configured limits,
+  22 s (CONNECT_TIMEOUT 2 s, RPC_TIMEOUT 10 s twice, src-tauri/src/bin/tmm.rs; a
+  sum of figures, not a measured maximum). `room_has <bound> <limit> [-F]
+  <pattern>` is tmm_read of `tmm log` and the site's OWN pattern and flags
+  matched over a here-string of a finished read: 0 seen (ROOM, MATCH, COUNT),
+  1 read and not seen (COUNT 0), and not read by its own code: 2 the child
+  ended non-zero, 4 an argument refused, an empty pattern included (nothing
+  asked), 5 the match tool failed, 6 the file could not be made, opened
+  (by the reader itself on a descriptor BEFORE the child starts, so no child
+  figure is said of it) or read back. Each reader's FIRST statement
+  empties its slots; bytes reach them only after a success. THE CALL HAS ONE
+  FORM: `rh=0; room_has … || rh=$?; re=$TMM_END`, then a `case` on `rh`
+  (never a bare statement under set -e, never `if !` or `&& … ||`, where 1
+  and 2 become one answer); the end code is taken into a local beside the
+  code, so a later read cannot change the figure, and the decision is made on
+  the code, never on the slot. `tmm_said <code> <bound> <what> <end>` and
+  `room_said <code> <bound> <end>` say a not-read code with NO CAUSE: `the room was not read: it ended with <code>;
+  its bound <N> s` (whether the bound ended it is never said: a child can end
+  with the bounding tool's own code). Since D1 every room read that DECIDES
+  goes through it: the eleven that passed on an unread log (pi-start's two,
+  omp-resume's sub-agent final, write-guard's unconfirmed, undelivered and
+  steer, ctx-echo's report, codex-start's two, codex-picker's two 'answered
+  under' tests), the counts (pi-paste's two, codex-picker's two), the one that
+  failed as absent (omp-resume's final), the four restart lines a `case`
+  judges (omp-resume's two, codex-provider's two) and the ask list's read and
+  its `--all` dump (one line through text_fact); the ask list's parser takes
+  its own status and two TYPED questions (the document is an object that has
+  `asks`, and `asks` is a list), and the one value the site uses afterwards,
+  the matching record's `seq`, is held to digits in the shell, on TWO
+  channels: the parser's EXIT says the case (0 a record of the WHOLE list
+  matched, the first that did, and its seq is the output; 3, a code nothing
+  else answers, the list was read and no record matched; anything else not
+  usable, a record that is not an object included), so an empty or odd seq
+  of a match is never the absence: anything else,
+  no output included, is `the ask list was read and could not be used`, never
+  an end with no line. `no open ask by lask with its options` is said of a
+  list in which no record matched, and is true of every such list whatever
+  its records hold. NOT judged (ruling 293-3 (c)): the types of a record's
+  other fields; a read that succeeded is judged by the site's own match. An unread log now FAILS by name; a site that passes on
+  an absence passes only on the code 1; ctx-echo's verdict on an unread room
+  is `not-measured:the-room-could-not-be-read`, whatever an earlier line
+  found, never a measurement word. THE RULE OF THAT BLOCK (ruling 293-3): its
+  line says `measured-…` only when everything the verdict rests on was read;
+  the first thing not read is the word (`unread:<word>`, set once, replaced
+  neither by `changed` nor by a later not-read), and a difference that WAS
+  measured keeps its own line above. Its settle wait and its store read take
+  the rule in D4 and D3.
+  `scripts/live-room.test.ts` runs the readers over a stand-in tmm and every
+  changed site's own lines, cut from the file, three times (seen, not seen,
+  not read) with three outcomes; a site added or lost changes its count (22).
+  OPEN until #293's D4: the room's WAITS (27, thirteen of them in
+  `timeout … bash -c` strings) and its displays inside messages still read
+  `tmm log` directly; they fail closed (an unread log is "not yet" until the
+  deadline) but their FAIL lines do not say whether the last poll read the
+  log. The store (D3) and the process list, inbox and tmux lists (D2) follow.
 - **A new check polls, never sleeps** (process.md § 4, board #208): every
   state it relies on — the CLI ready, a turn running, a row confirmed, a
   reply recorded — is read from the pane, the log or state.db with a

@@ -500,10 +500,17 @@ if [ "$check" = asks ]; then
 Then reply with the single word asked. Later a chat line from human will answer that ask: when it does, reply with received- followed by the option KEY it names (for example received-A), nothing else." >/dev/null
   timeout 180 bash -c "until tmm log --project live --limit 40 | grep -q '] lask: asked'; do sleep 2; done" || { echo "live-check: asks: FAIL (pi never said asked)"; rc=1; }
   pane_note lask pi "after its answer"
-  list=$(tmm ask list --project live --output json)
+  rh=0; tmm_read "$tmm_secs" ask list --project live --output json || rh=$?; re=$TMM_END
+  [ $rh = 0 ] || { echo "live-check: asks: FAIL ($(tmm_said "$rh" "$tmm_secs" "the ask list" "$re"))"; exit 1; }
+  list=$OUT
   echo "live-check: asks: tmm ask list: $list"
-  seq=$(printf '%s' "$list" | python3 -c 'import json,sys; a=json.load(sys.stdin)["asks"]; print(a[0]["seq"] if a and a[0]["asker"]=="lask" and a[0]["question"]=="Live check 106: pick one" and [o["key"] for o in a[0]["options"]]==["A","B"] and a[0]["recommend"]=="A" else "")')
-  [ -n "$seq" ] || { echo "live-check: asks: FAIL (no open ask by lask with its options)"; exit 1; }
+  # The ask list's parser answers its CASE on its exit and only the matched record's seq on its output (board #293,
+  # ruling 293-4): 0 a record of the whole list matched (the first that did), 3 the list was read and no record matched
+  # (a code nothing else answers: python ends 1 on an error and 2 on its arguments, the shell 126, 127, 128 and more),
+  # anything else could not be used; the seq is then held to digits.
+  sq=0; seq=$(printf '%s' "$list" | python3 -c 'import json,sys; j=json.load(sys.stdin); sys.exit(1) if not isinstance(j, dict) or not isinstance(j.get("asks"), list) else None; a=j["asks"]; m=[r for r in a if r["asker"]=="lask" and r["question"]=="Live check 106: pick one" and [o["key"] for o in r["options"]]==["A","B"] and r["recommend"]=="A"]; print(m[0]["seq"]) if m else sys.exit(3)') || sq=$?
+  case $sq in 0) ;; 3) echo "live-check: asks: FAIL (no open ask by lask with its options)"; exit 1 ;; *) echo "live-check: asks: FAIL (the ask list was read and could not be used)"; exit 1 ;; esac
+  [[ $seq =~ ^[0-9]+$ ]] || { echo "live-check: asks: FAIL (the ask list was read and could not be used)"; exit 1; }
   echo "live-check: asks: pi's own tool call opened ask #$seq"
   answer() { node -e '
 const [tok, seq, opt] = process.argv.slice(1);
@@ -537,7 +544,8 @@ setTimeout(() => { console.log("TIMEOUT"); process.exit(1); }, 15000);
   elif [ "$SCREEN_AT" != read ]; then echo "live-check: asks: FAIL (the retry's effect not measured: the read after it: $SCREEN_AT)"; rc=1
   elif [ "$typed" = "$typed2" ] && [ "$alpha" = 0 ]; then echo "live-check: asks: the retry typed nothing (answer lines in the pane: $typed2)"
   else echo "live-check: asks: FAIL (the retry typed something)"; rc=1; fi
-  echo "live-check: asks: tmm ask list --all:"; tmm ask list --project live --all | sed 's/^/    /'
+  rh=0; tmm_read "$tmm_secs" ask list --project live --all || rh=$?; re=$TMM_END
+  if [ $rh = 0 ]; then text_fact "the ask list with --all" "$OUT"; else echo "live-check: asks: $(tmm_said "$rh" "$tmm_secs" "the ask list with --all" "$re")"; fi
   if [ $rc = 0 ]; then echo "live-check: asks: PASS"; fi
   exit $rc
 fi
@@ -696,7 +704,7 @@ if [ "$check" = pi-start ]; then
       tmm log --project live --limit 40 | grep -E "$w|ready" | sed 's/^/    log|/'
     fi
     if screen_at "$w" -S -200; then if grep -q 'Startup is still in progress' <<<"$SCREEN"; then bad "$w: pi refused an Enter during startup"; fi; else bad "$w: the startup refusal not checked: $SCREEN_AT"; fi
-    tmm log --project live --limit 80 | grep -q "\[tmm\] unconfirmed $w" && bad "$w: unconfirmed" || true
+    rh=0; room_has "$tmm_secs" 80 "\[tmm\] unconfirmed $w" || rh=$?; re=$TMM_END; case $rh in 0) bad "$w: unconfirmed" ;; 1) ;; *) bad "$w: unconfirmed reports not judged: $(room_said "$rh" "$tmm_secs" "$re")" ;; esac
     [ $i = 10 ] || tmm agent remove "$w" --project live >/dev/null   # the project's cap is 8 agents (spawn::SPAWN_CAP)
   done
   # A restart into a session longer than one screen (#88 note 21: pi then shows neither its header
@@ -719,7 +727,7 @@ if [ "$check" = pi-start ]; then
   after=$(users "$w")
   n=$(printf '%s\n' "$after" | grep -c "single word restarted\"$" || true)
   [ "$n" = 1 ] && [ "$(printf '%s\n' "$after" | grep -c . || true)" = $((before + 1)) ] && ok "$w: the line arrived once, as its own message" || bad "$w: after the restart: $after"
-  tmm log --project live --limit 80 | grep -q "\[tmm\] unconfirmed $w" && bad "$w: unconfirmed" || true
+  rh=0; room_has "$tmm_secs" 80 "\[tmm\] unconfirmed $w" || rh=$?; re=$TMM_END; case $rh in 0) bad "$w: unconfirmed" ;; 1) ;; *) bad "$w: unconfirmed reports not judged: $(room_said "$rh" "$tmm_secs" "$re")" ;; esac
   [ $rc = 0 ] && echo "live-check: pi-start: PASS"
   exit $rc
 fi
@@ -749,7 +757,6 @@ if [ "$check" = pi-paste ]; then
   settled() { [ "$(pending)" = 0 ]; }
   # The rows themselves: id, typed-at and the line's head, one per row.
   rows() { node --no-warnings -e 'const {DatabaseSync}=require("node:sqlite");const d=new DatabaseSync(process.argv[1],{readOnly:true});for(const r of d.prepare("SELECT id, ts, line FROM deliveries WHERE win = ? ORDER BY id").all("lpi"))console.log(`    row ${r.id} ts=${r.ts} ${String(r.line).slice(0,90)}`)' "$cfg/state.db"; }
-  unconfirmed() { tmm log --project live --limit 200 | grep -c '\[tmm\] unconfirmed lpi' || true; }
   # The room's reply row naming `$1`, and its recipients (`to`), from the room JSON.
   reply_to() { tmm log --project live --limit 80 --output json | node -e 'let t="";process.stdin.setEncoding("utf8").on("data",d=>t+=d).on("end",()=>{const j=JSON.parse(t);const rows=Array.isArray(j)?j:(j.messages||[]);const r=rows.filter(m=>m.from==="lpi"&&new RegExp("\\b"+process.argv[1]+"\\b").test(m.body||"")).pop();console.log(r?JSON.stringify(r.to):"none")})' "$1"; }
   # The incident's shape: `#81`, and a last token `` `…"..."`. ``. The quote is text, not a task.
@@ -926,7 +933,7 @@ else read(process.stdin, (msgs) => {
   said="state_said idle" until_ok 240 "the busy turn's end" is idle || true
   ok "busy: reply $(tmm log --project live --limit 40 | grep '] lpi: ' | tail -1 | cut -c1-100)"
   combined busy b1 b2 b3 b4 b5
-  [ "$(unconfirmed)" = 0 ] && ok "busy: no unconfirmed report" || bad "busy: $(unconfirmed) unconfirmed reports"
+  rh=0; room_has "$tmm_secs" 200 '\[tmm\] unconfirmed lpi' || rh=$?; re=$TMM_END; case $rh in 1) ok "busy: no unconfirmed report" ;; 0) bad "busy: $COUNT unconfirmed reports" ;; *) bad "busy: unconfirmed reports not counted: $(room_said "$rh" "$tmm_secs" "$re")" ;; esac
   # IDLE: the same five lines, each to an agent at rest: five turns, five replies, each to its sender.
   for i in 1 2 3 4 5; do
     said="state_said idle" until_ok 120 "lpi idle before i$i" is idle || true
@@ -938,7 +945,7 @@ else read(process.stdin, (msgs) => {
   done
   until_ok 120 "every idle delivery confirmed" settled && ok "idle: every delivery row confirmed ($(pending) pending)"
   apart idle i1 i2 i3 i4 i5
-  [ "$(unconfirmed)" = 0 ] && ok "idle: no unconfirmed report" || bad "idle: $(unconfirmed) unconfirmed reports"
+  rh=0; room_has "$tmm_secs" 200 '\[tmm\] unconfirmed lpi' || rh=$?; re=$TMM_END; case $rh in 1) ok "idle: no unconfirmed report" ;; 0) bad "idle: $COUNT unconfirmed reports" ;; *) bad "idle: unconfirmed reports not counted: $(room_said "$rh" "$tmm_secs" "$re")" ;; esac
   # A /command still reaches pi as a command, and a multi-line delivery keeps its break.
   said="state_said idle" until_ok 120 "lpi idle before /thinking" is idle || true
   tmm send --project live "@lpi /thinking high" >/dev/null
@@ -967,7 +974,6 @@ if [ "$check" = omp-resume ]; then
   rc=0; ok() { echo "live-check: omp-resume: $*"; }; bad() { echo "live-check: omp-resume: FAIL ($*)"; rc=1; }
   H=/work/live/.tmm/agents/lomp
   wait_idle() { state_wait lomp idle "${1:-180}" 2; }
-  said() { tmm log --project live --limit 40 | grep -F -- "$1"; }
   # A turn's wait that does not end idle still ends the check (its bare calls, as before), naming its last poll.
   turn() { tmm send --project live "@lomp $1" >/dev/null; sleep 5; local r=0; wait_idle 300 || r=$?; [ $r = 0 ] || ok "the turn's end: $(state_said idle)"; return $r; }
   slot() { node --no-warnings -e 'const {DatabaseSync}=require("node:sqlite");const d=new DatabaseSync(process.argv[1],{readOnly:true});console.log(d.prepare("SELECT agent_session_id AS id FROM slots WHERE window_name=?").get("lomp")?.id ?? "")' "$cfg/state.db"; }
@@ -986,9 +992,9 @@ if [ "$check" = omp-resume ]; then
   ok "sub-agent files: $(find "$H/sessions" -mindepth 3 -name '*.jsonl' | sed "s|$H/||" | tr '\n' ' ')"
   [ -n "$(find "$H/sessions" -mindepth 3 -name '*.jsonl')" ] || bad "no sub-agent ran (no nested session file)"
   own=$(top | head -1 | sed 's/.*_\(.*\)\.jsonl$/\1/'); ok "the window's conversation: $own ($(top | wc -l) top-level file)"
-  said "] lomp: done-177" >/dev/null && ok "the window's final is posted" || bad "no 'lomp: done-177' in the room"
+  rh=0; room_has "$tmm_secs" 40 -F "] lomp: done-177" || rh=$?; re=$TMM_END; case $rh in 0) ok "the window's final is posted" ;; 1) bad "no 'lomp: done-177' in the room" ;; *) bad "the window's final not judged: $(room_said "$rh" "$tmm_secs" "$re")" ;; esac
   pane_note lomp omp "after its first answer"
-  if said "] lomp: sub-done-177" >/dev/null; then bad "the sub-agent's final was posted as lomp's reply"; else ok "no sub-agent final in the room"; fi
+  rh=0; room_has "$tmm_secs" 40 -F "] lomp: sub-done-177" || rh=$?; re=$TMM_END; case $rh in 0) bad "the sub-agent's final was posted as lomp's reply" ;; 1) ok "no sub-agent final in the room" ;; *) bad "the sub-agent's final not judged: $(room_said "$rh" "$tmm_secs" "$re")" ;; esac
   s=$(slot_settled); [ "$s" = "$own" ] && ok "slot after the turn: $s (the window's)" || bad "slot after the turn is $s, not the window's $own"
 
   # 2. A4: the id survives a gateway restart, and a restart resumes it.
@@ -1005,8 +1011,8 @@ if [ "$check" = omp-resume ]; then
   ok "slot corrupted: $(slot)"
   tmm agent restart lomp --project live >/dev/null; sleep 5
   if wait_idle 120; then ok "back after the restart: $(screen_tail 2 lomp)"; else bad "after a restart on a missing id: $(state_said idle): $(screen_tail 4 lomp)"; fi
-  line=$(said "] lomp: [tmm] restarted lomp" | tail -1); ok "room: $line"
-  case "$line" in *"resumed its newest conversation ${own:0:8}: 01a20000 is not in its home"*) ;; *) bad "the room did not say it resumed the newest, by its id" ;; esac
+  rh=0; room_has "$tmm_secs" 40 -F "] lomp: [tmm] restarted lomp" || rh=$?; re=$TMM_END; line=""; [ $rh != 0 ] || line=${MATCH##*$'\n'}
+  case $rh in 0|1) ok "room: ${line:-no restart line}"; case "$line" in *"resumed its newest conversation ${own:0:8}: 01a20000 is not in its home"*) ;; *) bad "the room did not say it resumed the newest, by its id" ;; esac ;; *) bad "the room's restart line not judged: $(room_said "$rh" "$tmm_secs" "$re")" ;; esac
   turn "Reply with the single word again-177."
   s=$(slot_settled); [ "$s" = "$own" ] && [ "$(top | wc -l)" = 1 ] && ok "resumed its previous conversation: $s" || bad "after the missing-id restart: slot $s, $(top | wc -l) top-level files"
 
@@ -1020,8 +1026,8 @@ if [ "$check" = omp-resume ]; then
   setslot 01a20000-0000-7000-8000-000000000000; gw_start || bad "the gateway did not start"
   tmm agent restart lomp --project live >/dev/null; sleep 5
   if wait_idle 120; then ok "back, fresh: $(screen_tail 2 lomp)"; else bad "after a restart with no conversation for its directory: $(state_said idle): $(screen_tail 4 lomp)"; fi
-  line=$(said "] lomp: [tmm] restarted lomp" | tail -1); ok "room: $line"
-  case "$line" in *"fresh conversation: 01a20000 is not in its home, which holds none for this directory"*) ;; *) bad "the room did not say fresh for this directory" ;; esac
+  rh=0; room_has "$tmm_secs" 40 -F "] lomp: [tmm] restarted lomp" || rh=$?; re=$TMM_END; line=""; [ $rh != 0 ] || line=${MATCH##*$'\n'}
+  case $rh in 0|1) ok "room: ${line:-no restart line}"; case "$line" in *"fresh conversation: 01a20000 is not in its home, which holds none for this directory"*) ;; *) bad "the room did not say fresh for this directory" ;; esac ;; *) bad "the room's restart line not judged: $(room_said "$rh" "$tmm_secs" "$re")" ;; esac
   mkdir -p /work/omp-empty/agent; cp "$O/models.yml" "$O/config.yml" /work/omp-empty/agent/
   tmux new-window -d -t '=live:' -n bare -c /work/live "PI_CODING_AGENT_DIR=/work/omp-empty/agent omp --continue; echo EXITED-\$?; sleep 600"
   sleep 20; ok "measured: bare 'omp --continue' in a home with no conversation: $(screen_tail 3 bare)"
@@ -1255,9 +1261,8 @@ if [ "$check" = codex-provider ]; then
   echo "live-check: codex-provider: switched to ${provider}2 (sections: $(grep -c '^\[model_providers\.' "$cfg_file"))"
   tmm agent restart lcodex --project live >/dev/null
   sleep 25
-  line=$(tmm log --project live --limit 40 | grep '\[tmm\] restarted lcodex' | tail -1)
-  echo "live-check: codex-provider: cross-provider restart line: $line"
-  case "$line" in *"fresh conversation: its chat was started on $provider and codex is now on ${provider}2"*) ;; *) echo "live-check: codex-provider: FAIL (the room did not say why)"; rc=1 ;; esac
+  rh=0; room_has "$tmm_secs" 40 '\[tmm\] restarted lcodex' || rh=$?; re=$TMM_END; line=""; [ $rh != 0 ] || line=${MATCH##*$'\n'}
+  case $rh in 0|1) echo "live-check: codex-provider: cross-provider restart line: $line"; case "$line" in *"fresh conversation: its chat was started on $provider and codex is now on ${provider}2"*) ;; *) echo "live-check: codex-provider: FAIL (the room did not say why)"; rc=1 ;; esac ;; *) echo "live-check: codex-provider: FAIL (the cross-provider restart line not judged: $(room_said "$rh" "$tmm_secs" "$re"))"; rc=1 ;; esac
   # The command printed is the command judged: ONE read, decided on through its status (board #292 B2b).
   if c=$(pane_cmd lcodex); then echo "live-check: codex-provider: pane runs: $c"; case "$c" in bash|zsh|sh|dash) echo "live-check: codex-provider: FAIL (a shell, not codex)"; rc=1 ;; esac
   else echo "live-check: codex-provider: FAIL (its command: $c)"; rc=1; fi
@@ -1288,9 +1293,8 @@ if [ "$check" = codex-provider ]; then
   sed -i "s/^model_provider *=.*/model_provider = \"${provider}\"/" "$cfg_file"
   tmm agent restart lcodex --project live >/dev/null
   sleep 25
-  line=$(tmm log --project live --limit 40 | grep '\[tmm\] restarted lcodex' | tail -1)
-  echo "live-check: codex-provider: agreeing project and home restart line: $line"
-  case "$line" in *"fresh conversation: its chat was started on ${provider}2 and codex is now on ${provider}"*) ;; *) echo "live-check: codex-provider: FAIL (agreeing layers: no fresh start with its reason)"; rc=1 ;; esac
+  rh=0; room_has "$tmm_secs" 40 '\[tmm\] restarted lcodex' || rh=$?; re=$TMM_END; line=""; [ $rh != 0 ] || line=${MATCH##*$'\n'}
+  case $rh in 0|1) echo "live-check: codex-provider: agreeing project and home restart line: $line"; case "$line" in *"fresh conversation: its chat was started on ${provider}2 and codex is now on ${provider}"*) ;; *) echo "live-check: codex-provider: FAIL (agreeing layers: no fresh start with its reason)"; rc=1 ;; esac ;; *) echo "live-check: codex-provider: FAIL (the agreeing project and home restart line not judged: $(room_said "$rh" "$tmm_secs" "$re"))"; rc=1 ;; esac
   if c=$(pane_cmd lcodex); then case "$c" in bash|zsh|sh|dash) echo "live-check: codex-provider: FAIL (agreeing layers: a shell, not codex)"; rc=1 ;; esac
   else echo "live-check: codex-provider: FAIL (agreeing layers: its command: $c)"; rc=1; fi
   if ask gamma; then echo "live-check: codex-provider: agreeing layers: it answered gamma"; else echo "live-check: codex-provider: FAIL (agreeing layers: no answer)"; rc=1; fi
@@ -1380,8 +1384,8 @@ if [ "$check" = write-guard ]; then
     pace "$w"
     a=$(prompts "$w" "LONG-$b-117"); m=$(prompts "$w" "MULTI-$b-117")
     if [ "$a" = 1 ] && [ "$m" = 1 ] && [ "$(pending "$w")" = 0 ]; then ok "$b: the long line and the three-line line each arrived once, settled"; else bad "$b: prompts long=$a multi=$m, $(pending "$w") rows pending"; fi
-    if tmm log --project live --limit 80 | grep -q "\[tmm\] unconfirmed $w"; then bad "$b: unconfirmed"; fi
-    if tmm log --project live --limit 80 | grep -q "undelivered"; then bad "$b: undelivered: $(tmm log --project live --limit 80 | grep undelivered | tail -2)"; fi
+    rh=0; room_has "$tmm_secs" 80 "\[tmm\] unconfirmed $w" || rh=$?; re=$TMM_END; case $rh in 0) bad "$b: unconfirmed" ;; 1) ;; *) bad "$b: unconfirmed reports not judged: $(room_said "$rh" "$tmm_secs" "$re")" ;; esac
+    rh=0; room_has "$tmm_secs" 80 "undelivered" || rh=$?; re=$TMM_END; case $rh in 0) bad "$b: undelivered: $(tail -n 2 <<<"$MATCH")" ;; 1) ;; *) bad "$b: undelivered reports not judged: $(room_said "$rh" "$tmm_secs" "$re")" ;; esac
     pane_note "$w" "$b" "after its two lines"
     if [ $b = claude ]; then
       # A native slash command, typed verbatim through the same guarded write (hub_command):
@@ -1416,7 +1420,7 @@ if [ "$check" = write-guard ]; then
   pace "$w"
   st=$(steered "$w" "STEER-codex-117"); pr=$(prompts "$w" "STEER-codex-117")
   if [ "$st" = 1 ] && [ "$pr" = 1 ] && [ "$(pending "$w")" = 0 ]; then ok "codex steer: the line steered into the running turn once (steered 1, prompt 1, nothing pending)"; else bad "codex steer: steered=$st prompt=$pr pending=$(pending "$w")"; fi
-  if tmm log --project live --limit 80 | grep -q "\[tmm\] unconfirmed $w"; then bad "codex steer: unconfirmed"; fi
+  rh=0; room_has "$tmm_secs" 80 "\[tmm\] unconfirmed $w" || rh=$?; re=$TMM_END; case $rh in 0) bad "codex steer: unconfirmed" ;; 1) ;; *) bad "codex steer: unconfirmed reports not judged: $(room_said "$rh" "$tmm_secs" "$re")" ;; esac
   screen_fact "the agent's screen" "$w"
   [ $rc = 0 ] && echo "live-check: write-guard: PASS"
   exit $rc
@@ -1430,7 +1434,7 @@ if [ "$check" = ctx-echo ]; then
   # proves the hook was reached; without it the backend is 'not measured'. The report is closed: the
   # typed lines and the hook's text for THEM (found by their marker), JSON-quoted, and per backend its
   # version and ONE word of a closed set (measured-unchanged, measured-changed, not-measured:did-not-start,
-  # not-measured:no-credential, not-measured:no-echo); no byte of a pane is printed (ruling 258-3 (P2)).
+  # not-measured:no-credential, not-measured:no-echo, not-measured:the-room-could-not-be-read); no byte of a pane is printed (ruling 258-3 (P2)).
   [ -f "$HOME/.codex/config.toml" ] || { echo "live-check: ctx-echo: skipped: ~/.codex/config.toml not staged"; exit 2; }
   pi_user
   rc=0
@@ -1492,8 +1496,8 @@ if [ "$check" = ctx-echo ]; then
       ok "$b hook $n: the product's own field at the prompt's start: $(lead_field "$(printf '%s\n' "$got" | head -1)")"
       exact "$(printf '%s\n' "$got" | head -1)" "${!body}" "${!seg}" "$picker" || { ok "$b $n: the hook's text is NOT the typed line byte for byte"; verdict=changed; }
     done
-    if tmm log --project live --limit 80 | grep -q "\[tmm\] unconfirmed $w"; then ok "$b: an unconfirmed report"; verdict=changed; fi
-    verdict_line "$b" "$([ $verdict = yes ] && echo measured-unchanged || echo measured-changed)"
+    rh=0; room_has "$tmm_secs" 80 "\[tmm\] unconfirmed $w" || rh=$?; re=$TMM_END; case $rh in 0) ok "$b: an unconfirmed report"; [[ $verdict == unread:* ]] || verdict=changed ;; 1) ;; *) ok "$b: unconfirmed reports not judged: $(room_said "$rh" "$tmm_secs" "$re")"; [[ $verdict == unread:* ]] || verdict=unread:the-room-could-not-be-read ;; esac
+    case $verdict in yes) verdict_line "$b" measured-unchanged ;; unread:*) verdict_line "$b" "not-measured:${verdict#unread:}" ;; *) verdict_line "$b" measured-changed ;; esac
     pane_note "$w" "$b" "after its field lines"
     [ $verdict = yes ] || rc=1
     tmm agent remove "$w" --project live >/dev/null || true
@@ -1567,7 +1571,7 @@ if [ "$check" = codex-start ]; then
     [ -z "$burners" ] || kill $burners 2>/dev/null || true
     n=$(prompts "$w" "single word start$i")
     if [ "$n" = 1 ]; then ok "$w: its hook reported the line as one prompt"; else bad "$w: its hook reported the line $n times"; fi
-    if tmm log --project live --limit 80 | grep -q "\[tmm\] unconfirmed $w"; then bad "$w: unconfirmed"; fi
+    rh=0; room_has "$tmm_secs" 80 "\[tmm\] unconfirmed $w" || rh=$?; re=$TMM_END; case $rh in 0) bad "$w: unconfirmed" ;; 1) ;; *) bad "$w: unconfirmed reports not judged: $(room_said "$rh" "$tmm_secs" "$re")" ;; esac
     if [ $rc != $rc0 ] || [ $i = 1 ]; then frames_fact "$w"; fi
     tmm agent remove "$w" --project live >/dev/null || true   # the project's cap is 8 agents (spawn::SPAWN_CAP)
   done
@@ -1584,7 +1588,7 @@ if [ "$check" = codex-start ]; then
   until_ok 60 "$w's lines confirmed" settled "$w" || true
   a=$(prompts "$w" "single word busy-a"); b=$(prompts "$w" "single word busy-b")
   if [ "$a" = 1 ] && [ "$b" = 1 ]; then ok "$w: each line reported as one prompt"; else bad "$w: prompts busy-a $a, busy-b $b"; fi
-  if tmm log --project live --limit 80 | grep -q "\[tmm\] unconfirmed $w"; then bad "$w: unconfirmed"; fi
+  rh=0; room_has "$tmm_secs" 80 "\[tmm\] unconfirmed $w" || rh=$?; re=$TMM_END; case $rh in 0) bad "$w: unconfirmed" ;; 1) ;; *) bad "$w: unconfirmed reports not judged: $(room_said "$rh" "$tmm_secs" "$re")" ;; esac
   [ $rc = 0 ] && echo "live-check: codex-start: PASS"
   exit $rc
 fi
@@ -1626,13 +1630,12 @@ if [ "$check" = codex-picker ]; then
   if [ "$SCREEN_AT" != read ]; then echo "live-check: codex-picker: FAIL (the picker's state: $SCREEN_AT)"; rc=1
   elif grep -q 'enter select' <<<"$SCREEN"; then echo "live-check: codex-picker: the picker is still open, nothing typed into it"; else echo "live-check: codex-picker: FAIL (the picker was answered)"; rc=1; fi
   if ls -d /work/live/.tmm/agents/lcodex/codex/worktrees/* >/dev/null 2>&1; then echo "live-check: codex-picker: FAIL (a new worktree was created)"; rc=1; fi
-  if tmm log --project live --limit 10 | grep -q '] lcodex: picked'; then echo "live-check: codex-picker: FAIL (answered under the picker)"; rc=1; fi
+  rh=0; room_has "$tmm_secs" 10 '] lcodex: picked' || rh=$?; re=$TMM_END; case $rh in 0) echo "live-check: codex-picker: FAIL (answered under the picker)"; rc=1 ;; 1) ;; *) echo "live-check: codex-picker: FAIL (whether it answered under the picker not judged: $(room_said "$rh" "$tmm_secs" "$re"))"; rc=1 ;; esac
   # A person closes it (Escape: back, keeping the current chat); the capture tick types the line.
   tmux send-keys -t "$pane" Escape
   if timeout 120 bash -c "until tmm log --project live --limit 10 | grep -q '] lcodex: picked'; do sleep 2; done"; then echo "live-check: codex-picker: after Escape the held line was typed and answered"; else echo "live-check: codex-picker: FAIL (no answer after the picker closed)"; rc=1; fi
   shot "after Escape"
-  n=$(tmm log --project live --limit 20 | grep -c 'single word picked' || true)
-  [ "$n" = 1 ] || { echo "live-check: codex-picker: FAIL (the line is in the room $n times)"; rc=1; }
+  rh=0; room_has "$tmm_secs" 20 'single word picked' || rh=$?; re=$TMM_END; case $rh in 0|1) [ "$COUNT" = 1 ] || { echo "live-check: codex-picker: FAIL (the line is in the room $COUNT times)"; rc=1; } ;; *) echo "live-check: codex-picker: FAIL (the line in the room not counted: $(room_said "$rh" "$tmm_secs" "$re"))"; rc=1 ;; esac
   # Round 1 (validator's note 10): a menu whose footer leads with `space`, not `enter`.
   sleep 3
   tmux send-keys -t "$pane" -l /experimental; sleep 1; tmux send-keys -t "$pane" Enter; sleep 3; shot "/experimental opened"
@@ -1642,11 +1645,10 @@ if [ "$check" = codex-picker ]; then
   shot "a delivery sent while /experimental is open"
   if [ "$SCREEN_AT" != read ]; then echo "live-check: codex-picker: FAIL (the /experimental menu's state: $SCREEN_AT)"; rc=1
   elif grep -q 'esc save/close' <<<"$SCREEN"; then echo "live-check: codex-picker: /experimental is still open, nothing typed into it"; else echo "live-check: codex-picker: FAIL (the /experimental menu was answered)"; rc=1; fi
-  if tmm log --project live --limit 10 | grep -q '] lcodex: toggled'; then echo "live-check: codex-picker: FAIL (answered under /experimental)"; rc=1; fi
+  rh=0; room_has "$tmm_secs" 10 '] lcodex: toggled' || rh=$?; re=$TMM_END; case $rh in 0) echo "live-check: codex-picker: FAIL (answered under /experimental)"; rc=1 ;; 1) ;; *) echo "live-check: codex-picker: FAIL (whether it answered under /experimental not judged: $(room_said "$rh" "$tmm_secs" "$re"))"; rc=1 ;; esac
   tmux send-keys -t "$pane" Escape
   if timeout 120 bash -c "until tmm log --project live --limit 10 | grep -q '] lcodex: toggled'; do sleep 2; done"; then echo "live-check: codex-picker: after Escape on /experimental the held line was typed and answered"; else echo "live-check: codex-picker: FAIL (no answer after /experimental closed)"; rc=1; fi
-  n=$(tmm log --project live --limit 20 | grep -c 'single word toggled' || true)
-  [ "$n" = 1 ] || { echo "live-check: codex-picker: FAIL (the toggled line is in the room $n times)"; rc=1; }
+  rh=0; room_has "$tmm_secs" 20 'single word toggled' || rh=$?; re=$TMM_END; case $rh in 0|1) [ "$COUNT" = 1 ] || { echo "live-check: codex-picker: FAIL (the toggled line is in the room $COUNT times)"; rc=1; } ;; *) echo "live-check: codex-picker: FAIL (the toggled line in the room not counted: $(room_said "$rh" "$tmm_secs" "$re"))"; rc=1 ;; esac
   exit $rc
 fi
 

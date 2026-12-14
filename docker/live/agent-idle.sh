@@ -12,6 +12,37 @@
   # ended non-zero included: its bytes are dropped). Every read of an agent's state under
   # docker/live goes through it (a row in scripts/agent-idle.test.ts holds that).
   agent_state() { local l w; l=$(tmm agent list --project live --output json) || return 2; w=$(node -e 'let j; let a; try { j = JSON.parse(require("node:fs").readFileSync(0, "utf8")); a = j.agents; } catch { process.exit(2); } if (j === null || typeof j !== "object" || j.panes !== "ok") process.exit(2); const m = Array.isArray(a) ? a.filter((x) => x !== null && typeof x === "object" && x.name === process.argv[1]) : []; if (m.length !== 1 || !["running", "waiting", "idle", "starting", "exited"].includes(m[0].state)) process.exit(2); process.stdout.write(m[0].state);' "$1" <<<"$l") || return 2; [ -n "$w" ] || return 2; printf '%s' "$w"; }
+  # THE ONE BOUNDED tmm READ (board #293, ruling 293-1 and its precisions): tmm_read <bound> <tmm arguments...> runs
+  # ONE tmm read as a child under timeout's KILL form for <bound> seconds (a real limit), its output into a FILE made
+  # for this call alone and removed on every path, opened by the reader itself on a descriptor BEFORE the child starts
+  # (its own statement: a file that cannot be opened is 6, no child runs and no end code is said), the child writing to
+  # that descriptor; never a substitution or a pipe, which a process the child left
+  # could hold open past the bound: ruling 285-34's form), and reads the file once after the child ENDED. Its FIRST
+  # statement empties OUT and TMM_END; the bytes reach OUT only after the child ended with success. Answers: 0 read
+  # (OUT its output), 2 not read: the child ended non-zero, whatever it printed (TMM_END its code, for the sentence's
+  # figure only: no cause is named from a code, so whether the bound ended it is never said), 4 its bound was refused
+  # (one to four digits, not zero) and nothing was asked, 6 its file could not be made or read. tmm_said <code> <bound>
+  # <what> <end> words a code that is not 0, with the bound the call was given and the end code its caller took into a
+  # local beside the code, in the call's one form ('r=0; tmm_read ... || r=$?; e=$TMM_END'), so a later read of the
+  # kind cannot change the figure.
+  # THE ONE READ OF THE ROOM: room_has <bound> <limit> [-F] <pattern>: tmm_read of 'log --project live --limit
+  # <limit>', then the site's own pattern, basic or fixed (-F) as the site wrote it, matched over those bytes (a
+  # here-string of a finished read: no pipe from tmm log). Its FIRST statement empties ROOM, MATCH and COUNT. Answers:
+  # 0 seen (ROOM the log, MATCH the matching lines, COUNT their number), 1 read and not seen (MATCH empty, COUNT 0; a
+  # caller decides on the CODE, and reads COUNT only on 0 or 1), 2, 4 and 6 tmm_read's, 4 also a limit or an EMPTY
+  # pattern refused (an empty pattern matches every line, even of an empty room), 5 the room was read
+  # and its match failed (grep's own error). A count is a count only of a log that was read and matched.
+  # Both run in the caller's shell, never in a substitution or a pipeline (their slots would be set in a child and
+  # lost), and their caller takes the code first, 'r=0; room_has ... || r=$?', then decides on r (ruling 293-1 (1)); room_said
+  # <code> <bound> <end> words the room's codes.
+  # tmm_secs: the bound on one tmm read, 30 s, above the sum of tmm's own configured limits, 22 s (its connect, 2 s,
+  # its auth reply and its method's reply, 10 s each: CONNECT_TIMEOUT and RPC_TIMEOUT in src-tauri/src/bin/tmm.rs; a
+  # sum of figures, not a measured maximum): the effective KILL bound is what limits the read.
+  tmm_secs=30
+  tmm_read() { OUT=""; TMM_END=""; local b=${1-} o fd r=0; [[ $b =~ ^[1-9][0-9]{0,3}$ ]] || return 4; shift; o=$(mktemp 2>/dev/null) || return 6; { exec {fd}>"$o"; } 2>/dev/null || { rm -f -- "$o" 2>/dev/null; return 6; }; timeout -s KILL "${b}s" tmm "$@" >&"$fd" 2>/dev/null </dev/null || r=$?; exec {fd}>&-; if [ $r != 0 ]; then rm -f "$o"; TMM_END=$r; return 2; fi; OUT=$(<"$o") || { OUT=""; rm -f "$o"; return 6; }; rm -f "$o"; return 0; }
+  tmm_said() { case $1 in 2) echo "$3 was not read: it ended with ${4:-no code}; its bound ${2:-not given} s" ;; 4) echo "$3 was not asked: its read was refused" ;; 6) echo "$3 was not read: its output file could not be made or read" ;; *) echo "$3 was not read" ;; esac; }
+  room_has() { ROOM=""; MATCH=""; COUNT=""; local b=${1-} n=${2-} f="" r=0 m; [[ $n =~ ^[1-9][0-9]{0,3}$ ]] || { OUT=""; TMM_END=""; return 4; }; shift $(($# < 2 ? $# : 2)); [ "${1-}" = -F ] && { f=-F; shift; }; [ $# = 1 ] && [ -n "$1" ] || { OUT=""; TMM_END=""; return 4; }; tmm_read "$b" log --project live --limit "$n" || return $?; m=$(grep $f -e "$1" <<<"$OUT") || r=$?; case $r in 0) COUNT=$(grep -c '' <<<"$m") || { COUNT=""; return 5; }; ROOM=$OUT; MATCH=$m; return 0 ;; 1) ROOM=$OUT; COUNT=0; return 1 ;; *) return 5 ;; esac; }
+  room_said() { if [ "$1" = 5 ]; then echo "the room was read and its match failed"; else tmm_said "$1" "${2-}" "the room" "${3-}"; fi; }
   # state_is <agent> <word>: ONE poll: 0 the agent's state is <word>, 1 another of the five, 2 no reading; STATE holds
   # that poll's word ('' for no reading), so a wait's end can say what its LAST poll read.
   state_is() { STATE=$(agent_state "$1") || STATE=""; [ -n "$STATE" ] || return 2; [ "$STATE" = "$2" ]; }

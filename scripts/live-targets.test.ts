@@ -336,7 +336,7 @@ const checkOf = (file: string, text: string, line: number) => {
 test('#292 B2c: a screen a check does not print is one prefixed line the runner keeps; a display in a message says its word', async () => {
   const { lineFilter, prefixOf, scriptsOf, sharedState, vocabulary } = await import('./live-docker.mjs');
   const defs = [...['screen_said', 'capture_at', 'screen_at', 'screen_tail', 'text_fact', 'slot_fact', 'screen_fact'].map((n) => fnOf(idle, n)), fnOf(live(), 'frames_fact')].join('\n');
-  const stubs = 'ok() { echo "live-check: $check: $*"; }; bad() { echo "live-check: $check: FAIL ($*)"; rc=1; }; say() { echo "live-check: $check: $*"; }; wait_said() { echo w; }; answered() { return 1; }; state_said() { echo "its state could not be read"; }; wait_idle() { return 1; }; rc=0; rc0=1; i=1; seen=1; w=ps3; n=rpi; m=/model; f=""; id=i; cell=c; label=l; B=pi; L=l1; p=%1; pane=%1; shown=$(printf "kiro ready\\n\\nline two\\n"); mkdir -p /tmp; printf "screen\\nscreen\\nscreen\\n" > /tmp/screens-ps3; printf "unread\\nunread\\n" > /tmp/unread-ps3; printf "(x)\\n(x)\\n" > /tmp/unread-ps3; timeout() { return 1; }';
+  const stubs = 'ok() { echo "live-check: $check: $*"; }; bad() { echo "live-check: $check: FAIL ($*)"; rc=1; }; say() { echo "live-check: $check: $*"; }; wait_said() { echo w; }; answered() { return 1; }; state_said() { echo "its state could not be read"; }; wait_idle() { return 1; }; rc=0; rc0=1; i=1; seen=1; w=ps3; n=rpi; m=/model; f=""; id=i; cell=c; label=l; B=pi; L=l1; p=%1; pane=%1; shown=$(printf "kiro ready\\n\\nline two\\n"); rh=0; re=""; OUT=$shown; mkdir -p /tmp; printf "screen\\nscreen\\nscreen\\n" > /tmp/screens-ps3; printf "unread\\nunread\\n" > /tmp/unread-ps3; printf "(x)\\n(x)\\n" > /tmp/unread-ps3; timeout() { return 1; }';
   let facts = 0, tails = 0;
   for (const { file, text } of liveTexts()) {
     const lines = text.split('\n');
@@ -899,8 +899,9 @@ const WRAPPERS = 46;
 // The calls of screen_tail under docker/live (each inside a printed message), from the parse (B2c round 1).
 const SCREEN_TAIL_SITES = 13;
 // The calls that print a screen's fact in its place (screen_fact, slot_fact, text_fact, frames_fact; ruling 292-13
-// with its precision: ten sites), from the parse.
-const SCREEN_FACT_SITES = 10;
+// with its precision: ten sites), from the parse; and since #293 D1 the ask list's '--all' dump through text_fact (a
+// read that is not a screen, the same one-line form): eleven.
+const SCREEN_FACT_SITES = 11;
 // The literals on this tree (delivery B2b), from the parse's own output; no deciding class.
 const WRAPPER_CALLS = { 'status-tested': 88, printed: 106, 'compared-whole': 2, 'assigned:got': 3, 'assigned:st': 1, 'assigned:j': 1, 'assigned:verdict_of': 1 };
 // Every output of a wrapper ASSIGNED outside a status test: '<file>:<line> <wrapper> <variable>' from the parse, and
