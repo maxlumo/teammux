@@ -11,7 +11,12 @@
 //   phone-390/keyboard: at 390x508 (the keyboard SIMULATED by the viewport's height, not a device) the folded dock,
 //     the composer and the feed fit; opened with the focus in the dock's own box, the box and its Answer button are
 //     inside the viewport and the feed keeps at least FEED_MIN px; the composer's focus folds it;
-//   phone-390/black: under pure black the dock's edge against the black feed is 1px of --border, not black (#260).
+//   phone-390/black: under pure black the dock's edge against the black feed is 1px of --border, not black (#260);
+//   phone-390/skip, desktop-1280/skip (board #298, rulings 298-1 (5) and 298-2 (4), (5)): the open card's three acts
+//     and Discuss in both languages, light and dark (frames); at 390 the English acts row WRAPS (measured before the
+//     presses); then three asks behind each other, one REAL press each: Skip (and a second press at the SAME point,
+//     which closes nothing more), Won't answer, an option (the answer). Each close is judged by the door the page was
+//     asked through and the closed word the feed's record then reads; after each, the next ask folded, focus on the line.
 // Frames: dock-<case>-<state>.png in the run's frames/ (the owner is shown these).
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -25,7 +30,12 @@ export const ASK_DOCK_CASES = [
   { name: 'phone-390', id: 'phone-390/black' },
   { name: 'phone-390', id: 'phone-390/names' },
   { name: 'desktop-1280', id: 'desktop-1280/names' },
+  { name: 'phone-390', id: 'phone-390/skip' },
+  { name: 'desktop-1280', id: 'desktop-1280/skip' },
 ];
+/** The open card's acts row in each language (ruling 298-1 (3)), as the person reads it. */
+export const ACTS = { en: ['Skip', "Won't answer", 'Discuss in chat'], zh: ['跳过', '不回答', '在聊天里讨论'] };
+
 /** The asker names the line must hold (ruling 259-4): the longest agents.rs allows (MAX_NAME_LEN 64) and one letter. */
 export const NAMES = ['a'.repeat(64), 'x'];
 /** What of the feed must stay with the dock open and the focus in its own box, at 390x508 (asks.md § The dock). */
@@ -33,6 +43,8 @@ export const FEED_MIN = 120;
 
 const STYLE = { dark: `(() => { const h = document.documentElement; h.setAttribute('data-theme', 'dark'); h.removeAttribute('data-style'); return true; })()`,
   black: `(() => { const h = document.documentElement; h.setAttribute('data-theme', 'dark'); h.setAttribute('data-style', 'black'); return true; })()` };
+/** #298's frames: the app's default dark and its light theme. */
+const THEME = { dark: STYLE.dark, light: `(() => { const h = document.documentElement; h.setAttribute('data-theme', 'light'); h.removeAttribute('data-style'); return true; })()` };
 const settled = `!document.getAnimations().some((x) => x.playState === 'running')`;
 /** Every box the cases judge, in viewport px. */
 const READ = `(() => { const r = (e) => { if (!e) return null; const b = e.getBoundingClientRect(); return { top: Math.round(b.top), bottom: Math.round(b.bottom), height: Math.round(b.height), left: Math.round(b.left), right: Math.round(b.right) }; };
@@ -40,12 +52,41 @@ const READ = `(() => { const r = (e) => { if (!e) return null; const b = e.getBo
   return { vh: innerHeight, feed: r(q('.feed')), dock: r(q('.ask-dock')), line: r(line), card: r(q('.ask-dock .ask-card')), composer: r(q('.compose-shell')),
     record: r(q('.bubble [data-ask-seq="2"]')), opts: document.querySelectorAll('.ask-dock .ask-opts button').length, open: line?.getAttribute('aria-expanded') ?? null,
     who: q('.ask-dock-who')?.textContent ?? null, more: q('.ask-dock-more')?.textContent ?? null, count: q('.ask-dock-count')?.textContent ?? null,
+    acts: [...document.querySelectorAll('.ask-dock .ask-acts button')].map((b) => ({ text: b.textContent.trim(), ...r(b) })),
+    dockSeq: q('.ask-dock .ask-card')?.dataset.askSeq ?? null, closed: __askFix.closed(),
+    states: Object.fromEntries([...document.querySelectorAll('.bubble .ask-card')].map((c) => [c.dataset.askSeq, c.querySelector('.ask-state')?.textContent ?? null])),
     box: r(q('.ask-dock textarea')), answer: r([...document.querySelectorAll('.ask-dock .ask-answer button')].pop()), focused: document.activeElement?.className ?? '',
     chev: r([...document.querySelectorAll('.ask-dock-head button')].pop()), head: r(q('.ask-dock-head')), q: r(q('.ask-dock-q')), qLine: r(line),
     headPad: q('.ask-dock-head') ? parseFloat(getComputedStyle(q('.ask-dock-head')).paddingRight) : 0,
     vw: innerWidth, count2: r(q('.ask-dock-count')), whoBox: r(q('.ask-dock-who')),
     linePad: line ? parseFloat(getComputedStyle(line).paddingLeft) + parseFloat(getComputedStyle(line).paddingRight) : 0, bubble: r(q('.feed .msg .bubble')), cardBox: r(q('.ask-dock .ask-card')), cap: q('.ask-dock')?.style.maxHeight ?? '', closes: __askFix.closes() }; })()`;
 const inView = (b, vh) => !!b && b.top >= 0 && b.bottom <= vh;
+
+/** #298's three acts (rulings 298-1 (5), 298-2 (4)): the acts row in each language; at 390 the English row wraps
+ * before the presses; each real press closed ITS ask through ITS door and the feed's record reads its closed word; the
+ * second press at Skip's point closed nothing more; after each close the next ask folded with the focus on the line. */
+export const DONE = [['skip', 'Skipped'], ['dismiss', "Won't answer"], ['answer', 'Answered']];
+export function judgeSkip(seen, { phone = false } = {}) {
+  const why = [];
+  for (const [k, words] of Object.entries(ACTS)) for (const th of ['dark', 'light']) {
+    const got = seen[`${k}-${th}`]?.acts?.map((a) => a.text);
+    if (JSON.stringify(got) !== JSON.stringify(words)) why.push(`${k} ${th}: the acts row reads ${JSON.stringify(got)}, not ${JSON.stringify(words)}`);
+  }
+  const b = seen.before;
+  if (phone && new Set((b?.acts ?? []).map((a) => a.top)).size < 2) why.push('at 390 the English acts row did not wrap: the case proves nothing of the wrapped row');
+  // Open, the head counts the asks ('1 / 3'); folded, the line says '+2'.
+  if (!b?.more && !/ \/ [3-9]/u.test(b?.count ?? '')) why.push('fewer than three open asks behind each other: the case proves nothing');
+  const want = DONE.map(([door], i) => `${door}:${seen.seqs?.[i]}`);
+  if (JSON.stringify(seen.end?.closed) !== JSON.stringify(want)) why.push(`the page was asked ${JSON.stringify(seen.end?.closed)}, not ${JSON.stringify(want)}`);
+  for (const [i, [door, word]] of DONE.entries()) {
+    const st = seen.end?.states?.[seen.seqs?.[i]];
+    if (st !== word) why.push(`after ${door}, the feed's record of ask ${seen.seqs?.[i]} reads ${JSON.stringify(st)}, not ${JSON.stringify(word)}`);
+    const a = seen.after?.[i];
+    if (i < DONE.length - 1 && (a?.open !== 'false' || a?.opts)) why.push(`after ${door} the next ask did not show folded (expanded ${a?.open}, ${a?.opts} options)`);
+    if (i < DONE.length - 1 && !String(a?.focused ?? '').split(' ').includes('ask-dock-line')) why.push(`after ${door} the focus is on ${JSON.stringify(a?.focused)}, not the dock's line`);
+  }
+  return why;
+}
 
 /** The judge of a visible case's two reads (folded, then opened). */
 export function judgeVisible(folded, opened) {
@@ -200,6 +241,43 @@ export async function runAskDockCases({ pages, frames, log }) {
         await page.evaluate(`(document.activeElement?.blur(), true)`);
         await page.resize(390, 844);
         await page.until(`innerHeight === 844 && ${settled}`, 'the viewport back at 390x844');
+      } else if (c.id.endsWith('/skip')) {
+        // Three asks behind each other: the names case left two open; a third arrives.
+        await page.evaluate(`(__askFix.arrive(${c.name === 'phone-390' ? 90 : 95}, 'carol', 'And a third one?'), true)`);
+        await page.until(`document.querySelectorAll('.ask-dock-more').length && ${settled}`, 'three open asks docked');
+        if (await page.evaluate(`document.querySelector('.ask-dock-line').getAttribute('aria-expanded')`) !== 'true') await press(page, '.ask-dock-line', 'true');
+        for (const k of Object.keys(ACTS)) for (const th of ['dark', 'light']) {
+          await page.evaluate(`(__askFix.locale('${k}'), ${THEME[th]})`);
+          await page.until(`document.querySelector('.ask-dock .ask-acts button')?.textContent.trim() === ${JSON.stringify(ACTS[k][0])} && ${settled}`, `the card in ${k}, ${th}`);
+          seen[`${k}-${th}`] = { acts: (await read(page)).acts };
+          await shot(page, c.id, `open-${k}-${th}`);
+        }
+        await page.evaluate(`(__askFix.locale('en'), ${THEME.dark})`);
+        await page.until(`document.querySelector('.ask-dock .ask-acts button')?.textContent.trim() === 'Skip' && ${settled}`, 'back in English, dark');
+        seen.before = await read(page);
+        seen.seqs = []; seen.after = [];
+        const hand = async (x, y) => { await page.mouse('mousePressed', x, y); await page.mouse('mouseReleased', x, y); };
+        const mid = (x) => [Math.round((x.left + x.right) / 2), Math.round((x.top + x.bottom) / 2)];
+        const folded = (what) => page.until(`document.querySelector('.ask-dock-line')?.getAttribute('aria-expanded') !== 'true' && ${settled}`, what);
+        // 1. Skip, then a second real press at the same point.
+        const r1 = await read(page); seen.seqs.push(r1.dockSeq);
+        const at = mid(r1.acts.find((x) => x.text === 'Skip'));
+        await hand(...at); await folded('the skip folding the dock onto the next ask');
+        seen.after.push(await read(page));
+        await hand(...at); await page.until(settled, 'the second press, settled');
+        // 2. Won't answer, on the next ask, opened by the line.
+        await press(page, '.ask-dock-line', 'true');
+        const r2 = await read(page); seen.seqs.push(r2.dockSeq);
+        await hand(...mid(r2.acts.find((x) => x.text === "Won't answer"))); await folded('the dismissal folding the dock onto the last ask');
+        seen.after.push(await read(page));
+        // 3. An option (the answer), on the last ask.
+        await press(page, '.ask-dock-line', 'true');
+        const r3 = await read(page); seen.seqs.push(r3.dockSeq);
+        const opt = await page.evaluate(`(() => { const b = document.querySelector('.ask-dock .ask-opts button').getBoundingClientRect(); return { left: b.left, right: b.right, top: b.top, bottom: b.bottom }; })()`);
+        await hand(...mid(opt));
+        await page.until(`!document.querySelector('.ask-dock') && ${settled}`, 'the answer emptying the dock');
+        seen.end = await read(page);
+        why.push(...judgeSkip(seen, { phone: c.name === 'phone-390' }));
       } else if (c.id.endsWith('/names')) {
         // The longest legal asker name and a one-letter one (validator-2, note 36; ruling 259-4): what is VISIBLE.
         // Each is the oldest of two open asks, so the open head carries the count and previous/next too.

@@ -20,17 +20,18 @@ is the one thing the stream cannot hold: a question that is **open**.
   asker, asker home id, question, options, recommendation, issue, state,
   the closing message's seq and time, the chosen key, the delivery outcome,
   and `said`, the closing act in its own words without the quote of the ask
-  (`B · beta — keep 24px`, `dismissed: …`, `withdrawn: why — citing …`).
+  (`B · beta — keep 24px`, `dismissed: …`, `skipped: …`, `withdrawn: why — citing …`).
   `tmm ask list --all` prints `said` whole: an excerpt of the closing body
   spent itself on the quote of a long question and hid the answer, in the
   very list a stopped asker reads (validator F3).
   The question is in the row too, as structure, so a client never parses
   the body (leader, G4).
 - **The id is the message's seq.** `tmm ask` prints it; `tmm log` shows it.
-- **Four states, three terminal**: `open`, then exactly one of `answered`
-  (the person: an option and/or text), `dismissed` (the person: "I will not
-  answer this"), `withdrawn` (the asker, saying why, optionally citing a
-  room message).
+- **Five states, four terminal**: `open`, then exactly one of `answered`
+  (the person: an option and/or text), `skipped` (the person: no answer
+  needed, or already given in the conversation; board #298), `dismissed`
+  (the person: "I will not answer this"), `withdrawn` (the asker, saying
+  why, optionally citing a room message).
 
 ## Rules and their reasons
 
@@ -105,6 +106,53 @@ may see an answered or dismissed row with no delivery yet; the client says so in
 its own words (`no delivery recorded yet`) and reads again (hub-feed.md § the
 ask bubble).
 
+### A skip closes without a refusal, and is never an approval (board #298)
+
+Owner, 2026-12-14 01:29: "每次 ask 卡片里，有时候卡片其实信息我不需要回复或者在后边对话里已经说了，就可以怎么跳过，而不是 dismiss 的时候还说 我不回答这个问题". Before this, the
+only close for a card the person had nothing to add to was the dismissal, which tells the asker "I will not answer
+this". So the card offers three acts: **Answer**, **Skip** / 跳过, **Won't answer** / 不回答 (the dismissal, kept under
+its own words), with Discuss beside them, which closes nothing.
+
+- **Its own state and its own method.** `skipped` is a fifth state, not a kind of the dismissal: one field says one
+  thing, and every reader (`tmm ask list --all`, the card, the counts) shows it by its own word with no new logic.
+  `hub_ask_skip {seq}` is a new method, not a parameter of `hub_ask_dismiss`: an older server given an unknown
+  parameter would close the ask in the REFUSAL's words, silently, while an unknown method is refused by name, and the
+  card says so on its `Not sent: …` line. So no cap. It runs the same close as the dismissal (`close_by_person`: one
+  transaction, the asker's held line, its lifetime), so every rule above holds for it, the delivery words included.
+- **The words** (ruling 298-1 (2)), one sentence in the stored `said`, the line typed to the asker, the prompt and the
+  skill: `skipped: no answer needed, or already given in the conversation (not approval of your recommendation: read
+  the room since you asked; if you still need something, say it in ONE room message to the person; do not open the
+  same ask again)`. An asker that finds no answer in the room and still needs one says so once; it neither stalls nor
+  guesses nor asks the same again. The const is `SKIP_SAID` in `server/hub_rpc/asks.rs`.
+- **Schema v47 rebuilds `hub_asks`** (SQLite cannot change a CHECK in place). The table's ONE text is
+  `Store::hub_asks_sql` in `store/asks.rs`, used by the create and by the rebuild: the old table renamed aside, its
+  index dropped (an index keeps its name when its table is renamed, so `CREATE INDEX IF NOT EXISTS` would find the old
+  one), the new table made from the text, every row copied by column name, the old table dropped. The reference to the
+  message and its cascading delete come with the text. A state.db backup precedes the deploy.
+- **Old clients, a named limit and its window** (ruling 298-1 (6)): an app build older than this change has no Skip,
+  and its card shows an ask skipped from another client in the withdrawal's words ("Withdrawn by <asker>"): its closed
+  branch fell through to them for every state it did not name. No projection can be truthful for it (`dismissed` is
+  the refusal the owner does not mean). So the gateways and the new APK and Mac app go out in one step, and the owner
+  is told to install the apps before he skips from any client; until he does, a skip made on one client reads wrongly
+  on an old one. The new card names its closed states and shows `Closed` for any other, so a later state never reads
+  as a withdrawal again.
+- Pinned by `store/asks.rs` (`a_skip_racing_another_close_has_one_winner`, the skip in every closing-edge row, and
+  `v46_asks_are_rebuilt_with_the_skipped_state_and_keep_every_row`: a fresh and a migrated store hold the same table
+  text and index list, every row kept, `skipped` taken and an unknown word refused, the cascade kept);
+  `server/ask_tests.rs` (the door: the person's own close in its own words, a later close refused with the skip as the
+  winner, a wrong-typed `seq` refused); `roads_held_tests.rs` road 4 (a skip held across a stop is typed once at the
+  restart); `AskCard.mount.test.ts`, `asks.test.ts`, `Hub.ask-dock.mount.test.ts` (a double press on Skip with a second
+  ask behind it skips one, folds, focus on the line; a skip from another client on the close push) and
+  `Dashboard.mount.test.ts` (Needs you and its count follow a skip here and one pushed from elsewhere); and
+  test:browser's three-acts cases (`scripts/browser/ask-dock.mjs`, `phone-390/skip` and `desktop-1280/skip`): the acts
+  row read in both languages, frames `dock-*-skip-open-<en|zh>-<dark|light>.png`; at 390 the English row's wrap,
+  measured before the presses; then three asks behind each other, one REAL press each: Skip (and a second press at
+  the same point, which closes nothing more), Won't answer, an option. Each close is judged by the door the page was
+  asked through and the closed word the feed's record then reads; after each, the next ask folded with the focus on
+  the line. The two-connection race rows (`a_skip_racing_an_answer_or_a_withdrawal_has_one_winner_both_callers_see`,
+  a barrier) and the ordered ones are separate rows. At 390 in English the row wraps (Discuss in chat on a second row), and with the dock's cap the second row
+  is inside the card's own scroll: the person scrolls the card to reach it, as for any card taller than the cap.
+
 ### The asker is a lifetime, not a name (G1)
 
 An agent removed and created again under the same name is somebody else and
@@ -169,8 +217,8 @@ claimed. What the doors do enforce:
 
 - `hub_ask` refuses a `from` that is not a managed home of the project, and
   records that home's id.
-- `hub_ask_answer` and `hub_ask_dismiss` read no sender: they always record
-  `human`. `tmm` has no answer verb.
+- `hub_ask_answer`, `hub_ask_dismiss` and `hub_ask_skip` read no sender: they
+  always record `human`. `tmm` has no answer verb.
 - `hub_ask_withdraw` requires the asker's name AND its current home id to be
   the ask's. A cited `--re` message must be one of THIS room (leader, note 4).
 - Every supplied field has its one type, or the call is -32602 with nothing
@@ -221,7 +269,8 @@ could never be closed. The dashboard's read (#108) brings its own
 The shipped prompt block gains one bullet (a question only the person can
 answer goes through `tmm ask`, one question with options and a
 recommendation; never repeat an open ask; after a restart read
-`tmm ask list --all`), and the tmm-cli skill a section. Existing homes get
+`tmm ask list --all`; since #298, what a skipped ask asks of the asker, in the
+skip's own words), and the tmm-cli skill a section. Existing homes get
 the prompt at their next launch, as every prompt change.
 
 ## The dock: an open ask stays at the bottom of the message page (board #259)
@@ -234,7 +283,7 @@ above the feed's viewport at 1280x900 and at 390x844; the person had to scroll b
   shrinks and nothing covers it or the composer. It holds the room's OPEN asks (`AskBook.docked`, every
   open row of the room, oldest first, whether or not its message is in the loaded page) and draws the
   shown one with the SAME `AskCard` on the SAME book as the feed did: options, recommendation, the
-  free-text box, Dismiss, Discuss, the draft. Its edge against the feed is 1px of `--border`, so it holds
+  free-text box, Skip, Won't answer, Discuss, the draft. Its edge against the feed is 1px of `--border`, so it holds
   under pure black (#260). Its content keeps the feed's reading column: the feed's inline padding
   (`--feed-inline`, one definition on `:root` in app.css, 10px in the Hub's compact layout, worn by the feed
   too; at b1fb3702 it was defined in Hub, and a Feed mounted outside the Hub, test:browser's reading page,

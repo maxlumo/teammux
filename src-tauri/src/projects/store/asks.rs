@@ -14,6 +14,9 @@ use super::*;
 pub const ASK_OPEN: &str = "open";
 pub const ASK_ANSWERED: &str = "answered";
 pub const ASK_DISMISSED: &str = "dismissed";
+/// The person closed it without a refusal (board #298): no answer was needed, or it was
+/// already given in the conversation. Never an approval.
+pub const ASK_SKIPPED: &str = "skipped";
 pub const ASK_WITHDRAWN: &str = "withdrawn";
 
 /// One ask: its message's place in the room and its companion row.
@@ -125,29 +128,59 @@ fn ask_get_in(conn: &rusqlite::Connection, seq: i64) -> Result<Option<AskRow>, S
 }
 
 impl Store {
-    /// The v39 shape, also a heal floor: created only when absent.
+    /// The table's ONE text (board #298), for a fresh store and for the v47 rebuild alike: the
+    /// reference to its message with the cascading delete, the five states, and the index.
+    fn hub_asks_sql() -> &'static str {
+        "CREATE TABLE IF NOT EXISTS hub_asks (
+           seq          INTEGER PRIMARY KEY REFERENCES hub_msgs(seq) ON DELETE CASCADE,
+           asker        TEXT NOT NULL,
+           asker_home   TEXT NOT NULL,
+           question     TEXT NOT NULL,
+           options_json TEXT NOT NULL DEFAULT '[]',
+           recommend    TEXT,
+           issue        INTEGER,
+           state        TEXT NOT NULL DEFAULT 'open'
+                        CHECK (state IN ('open', 'answered', 'dismissed', 'skipped', 'withdrawn')),
+           closed_seq   INTEGER,
+           closed_at    INTEGER,
+           answer_key   TEXT,
+           delivery     TEXT,
+           said         TEXT
+         );
+         CREATE INDEX IF NOT EXISTS hub_asks_state ON hub_asks(state);"
+    }
+
+    /// The v39 shape (v47 since #298), also a heal floor: created only when absent.
     pub(super) fn ensure_hub_asks(&self) -> Result<(), String> {
+        self.conn.execute_batch(Self::hub_asks_sql()).map_err(|e| format!("ensure hub_asks: {e}"))
+    }
+
+    /// v46 -> v47 (board #298): the state's CHECK gains 'skipped'. SQLite cannot change a CHECK in
+    /// place, so the table is rebuilt from its one text: the old one renamed aside, its index
+    /// dropped (an index keeps its name when its table is renamed), the new one created, every row
+    /// copied by column name, the old one dropped. Nothing references `hub_asks`, so no other
+    /// table changes. Inside the ladder's one transaction.
+    pub(super) fn migrate_hub_asks_v47(&self) -> Result<(), String> {
+        // A store stamped past v39 whose table is gone (the heal floor's case; heal runs AFTER the
+        // ladder) has nothing to rebuild: the table is made from its text, as heal would.
+        let present: bool = self
+            .conn
+            .query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'hub_asks')", [], |r| r.get(0))
+            .map_err(|e| format!("inspect hub_asks: {e}"))?;
+        if !present {
+            return self.ensure_hub_asks();
+        }
+        const COLS: &str = "seq, asker, asker_home, question, options_json, recommend, issue, state, closed_seq, closed_at, answer_key, delivery, said";
         self.conn
-            .execute_batch(
-                "CREATE TABLE IF NOT EXISTS hub_asks (
-                   seq          INTEGER PRIMARY KEY REFERENCES hub_msgs(seq) ON DELETE CASCADE,
-                   asker        TEXT NOT NULL,
-                   asker_home   TEXT NOT NULL,
-                   question     TEXT NOT NULL,
-                   options_json TEXT NOT NULL DEFAULT '[]',
-                   recommend    TEXT,
-                   issue        INTEGER,
-                   state        TEXT NOT NULL DEFAULT 'open'
-                                CHECK (state IN ('open', 'answered', 'dismissed', 'withdrawn')),
-                   closed_seq   INTEGER,
-                   closed_at    INTEGER,
-                   answer_key   TEXT,
-                   delivery     TEXT,
-                   said         TEXT
-                 );
-                 CREATE INDEX IF NOT EXISTS hub_asks_state ON hub_asks(state);",
-            )
-            .map_err(|e| format!("ensure hub_asks: {e}"))
+            .execute_batch(&format!(
+                "ALTER TABLE hub_asks RENAME TO hub_asks_v46;
+                 DROP INDEX IF EXISTS hub_asks_state;
+                 {}
+                 INSERT INTO hub_asks ({COLS}) SELECT {COLS} FROM hub_asks_v46;
+                 DROP TABLE hub_asks_v46;",
+                Self::hub_asks_sql()
+            ))
+            .map_err(|e| format!("migrate hub_asks to 47: {e}"))
     }
 
     /// Record a new ask: its message and its companion row, in one
@@ -308,7 +341,7 @@ mod tests {
     /// message under the derived id, in the ask's room.
     #[test]
     fn each_closing_edge_writes_one_message_and_one_state() {
-        for (state, key, sender, to) in [(ASK_ANSWERED, Some("A"), "human", "[\"leader\"]"), (ASK_ANSWERED, None, "human", "[\"leader\"]"), (ASK_DISMISSED, None, "human", "[\"leader\"]"), (ASK_WITHDRAWN, None, "leader", "[]")] {
+        for (state, key, sender, to) in [(ASK_ANSWERED, Some("A"), "human", "[\"leader\"]"), (ASK_ANSWERED, None, "human", "[\"leader\"]"), (ASK_DISMISSED, None, "human", "[\"leader\"]"), (ASK_SKIPPED, None, "human", "[\"leader\"]"), (ASK_WITHDRAWN, None, "leader", "[]")] {
             let mut s = Store::open_memory().unwrap();
             let row = open_one(&mut s, "proj:a", "q1");
             let out = s.ask_close(&AskClose { seq: row.seq, state, answer_key: key, said: "closing", sender, to_json: to, body: "closing" }, 200, "s", |_, _| Vec::new()).unwrap();
@@ -328,7 +361,7 @@ mod tests {
         let mut s = Store::open_memory().unwrap();
         let row = open_one(&mut s, "proj:a", "q1");
         let won = s.ask_close(&answer(row.seq, Some("A"), "A · own row"), 200, "s", |_, _| Vec::new()).unwrap();
-        for (state, sender) in [(ASK_ANSWERED, "human"), (ASK_DISMISSED, "human"), (ASK_WITHDRAWN, "leader")] {
+        for (state, sender) in [(ASK_ANSWERED, "human"), (ASK_DISMISSED, "human"), (ASK_SKIPPED, "human"), (ASK_WITHDRAWN, "leader")] {
             let again = s.ask_close(&AskClose { seq: row.seq, state, answer_key: Some("B"), said: "late", sender, to_json: "[]", body: "late" }, 300, "s", |_, _| Vec::new()).unwrap();
             assert_eq!((again.applied, again.message.clone(), again.ask.clone()), (false, None, won.ask.clone()), "{state}");
         }
@@ -369,6 +402,141 @@ mod tests {
             .collect();
         let applied: Vec<bool> = handles.into_iter().map(|h| h.join().unwrap()).collect();
         assert_eq!(applied.iter().filter(|x| **x).count(), 1, "{applied:?}");
+    }
+
+    /// Board #298, ORDERED (one close returns before the other starts), on two connections: a close
+    /// after a skip, and a skip after a withdrawal, are refused and read the winner; one closing message.
+    #[test]
+    fn a_close_after_another_on_a_second_connection_is_refused_and_reads_the_winner() {
+        let scratch = crate::tmux::Scratch::new("store-asks-skip-race");
+        let path = std::path::Path::new(&scratch.path()).join("state.db");
+        let mut a = Store::open(&path).unwrap();
+        let mut b = Store::open(&path).unwrap();
+        let skip = |seq| AskClose { seq, state: ASK_SKIPPED, answer_key: None, said: "skipped", sender: "human", to_json: "[\"leader\"]", body: "skipped" };
+        let withdraw = |seq| AskClose { seq, state: ASK_WITHDRAWN, answer_key: None, said: "withdrawn", sender: "leader", to_json: "[]", body: "withdrawn" };
+        let q1 = open_one(&mut a, "proj:a", "q1").seq;
+        let first = a.ask_close(&skip(q1), 200, "s", |_, _| Vec::new()).unwrap();
+        let second = b.ask_close(&answer(q1, Some("A"), "A"), 201, "s", |_, _| Vec::new()).unwrap();
+        assert!(first.applied && !second.applied);
+        assert_eq!((second.ask.state.as_str(), &second.ask), (ASK_SKIPPED, &first.ask), "the answer reads the skip that won");
+        let q2 = open_one(&mut a, "proj:a", "q2").seq;
+        let first = b.ask_close(&withdraw(q2), 300, "s", |_, _| Vec::new()).unwrap();
+        let second = a.ask_close(&skip(q2), 301, "s", |_, _| Vec::new()).unwrap();
+        assert!(first.applied && !second.applied);
+        assert_eq!(second.ask.state, ASK_WITHDRAWN, "the skip reads the withdrawal that won");
+        for seq in [q1, q2] {
+            let n: i64 = a.conn.query_row("SELECT COUNT(*) FROM hub_msgs WHERE id = ?1", [ask_close_id(seq)], |r| r.get(0)).unwrap();
+            assert_eq!(n, 1, "one closing message of ask {seq}");
+        }
+    }
+
+    /// Board #298 (ruling 298-2 (3)): a skip RACING an answer, and a withdrawal racing a skip: two threads on two
+    /// connections released together by a barrier, both waiting on the write lock. ONE applies, and both callers
+    /// are shown the same winner; one closing message exists.
+    #[test]
+    fn a_skip_racing_an_answer_or_a_withdrawal_has_one_winner_both_callers_see() {
+        let scratch = crate::tmux::Scratch::new("store-asks-skip-barrier");
+        let path = std::path::Path::new(&scratch.path()).join("state.db");
+        let mut a = Store::open(&path).unwrap();
+        for (i, pair) in [[ASK_SKIPPED, ASK_ANSWERED], [ASK_WITHDRAWN, ASK_SKIPPED]].into_iter().enumerate() {
+            let seq = open_one(&mut a, "proj:a", &format!("race{i}")).seq;
+            let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+            let handles: Vec<_> = pair
+                .into_iter()
+                .map(|state| {
+                    let (path, barrier) = (path.clone(), barrier.clone());
+                    std::thread::spawn(move || {
+                        let mut s = Store::open(&path).unwrap();
+                        s.conn.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+                        let (key, sender) = match state { ASK_ANSWERED => (Some("A"), "human"), ASK_WITHDRAWN => (None, "leader"), _ => (None, "human") };
+                        barrier.wait();
+                        s.ask_close(&AskClose { seq, state, answer_key: key, said: state, sender, to_json: "[]", body: state }, 300, "s", |_, _| Vec::new()).unwrap()
+                    })
+                })
+                .collect();
+            let outs: Vec<AskClosed> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+            assert_eq!(outs.iter().filter(|o| o.applied).count(), 1, "{pair:?}: one applies");
+            assert_eq!(outs[0].ask, outs[1].ask, "{pair:?}: both callers are shown the same winner");
+            assert!(pair.contains(&outs[0].ask.state.as_str()), "{pair:?}: the winner is one of the two: {}", outs[0].ask.state);
+            let n: i64 = a.conn.query_row("SELECT COUNT(*) FROM hub_msgs WHERE id = ?1", [ask_close_id(seq)], |r| r.get(0)).unwrap();
+            assert_eq!(n, 1, "{pair:?}: one closing message");
+        }
+    }
+
+    /// Board #298: v46 -> v47 rebuilds `hub_asks` with 'skipped' in its CHECK. A fresh store and a
+    /// migrated one hold the SAME table text and index list (the reference to the message with its
+    /// cascading delete included); every row and seq is kept; 'skipped' is taken, an unknown word
+    /// is refused; deleting an ask's message still removes the ask.
+    #[test]
+    fn v46_asks_are_rebuilt_with_the_skipped_state_and_keep_every_row() {
+        // The v46 table, as main 9e70d1eb created it: the literal of that shape.
+        const V46: &str = "CREATE TABLE hub_asks (
+                   seq          INTEGER PRIMARY KEY REFERENCES hub_msgs(seq) ON DELETE CASCADE,
+                   asker        TEXT NOT NULL,
+                   asker_home   TEXT NOT NULL,
+                   question     TEXT NOT NULL,
+                   options_json TEXT NOT NULL DEFAULT '[]',
+                   recommend    TEXT,
+                   issue        INTEGER,
+                   state        TEXT NOT NULL DEFAULT 'open'
+                                CHECK (state IN ('open', 'answered', 'dismissed', 'withdrawn')),
+                   closed_seq   INTEGER,
+                   closed_at    INTEGER,
+                   answer_key   TEXT,
+                   delivery     TEXT,
+                   said         TEXT
+                 );
+                 CREATE INDEX hub_asks_state ON hub_asks(state);";
+        let shape = |s: &Store| -> (String, Vec<String>) {
+            let sql: String = s.conn.query_row("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'hub_asks'", [], |r| r.get(0)).unwrap();
+            let mut st = s.conn.prepare("SELECT name || ':' || sql FROM sqlite_master WHERE type = 'index' AND tbl_name = 'hub_asks' AND sql IS NOT NULL ORDER BY name").unwrap();
+            let idx = st.query_map([], |r| r.get::<_, String>(0)).unwrap().map(Result::unwrap).collect();
+            (sql, idx)
+        };
+        let fresh = shape(&Store::open_memory().unwrap());
+        assert!(fresh.0.contains("'skipped'") && fresh.0.contains("ON DELETE CASCADE"), "{}", fresh.0);
+        let scratch = crate::tmux::Scratch::new("store-asks-v47");
+        let path = std::path::Path::new(&scratch.path()).join("state.db");
+        let before = {
+            let mut s = Store::open(&path).unwrap();
+            let rows: Vec<i64> = (1..=4).map(|i| open_one(&mut s, "proj:a", &format!("q{i}")).seq).collect();
+            for (seq, state, sender) in [(rows[0], ASK_ANSWERED, "human"), (rows[1], ASK_DISMISSED, "human"), (rows[2], ASK_WITHDRAWN, "leader")] {
+                assert!(s.ask_close(&AskClose { seq, state, answer_key: None, said: state, sender, to_json: "[]", body: state }, 200, "s", |_, _| Vec::new()).unwrap().applied);
+            }
+            s.ask_set_delivery(rows[0], "found").unwrap();
+            let before = s.ask_list("proj:a", true).unwrap();
+            s.conn.execute_batch(&format!("ALTER TABLE hub_asks RENAME TO t46; DROP INDEX hub_asks_state; {V46} INSERT INTO hub_asks SELECT * FROM t46; DROP TABLE t46; PRAGMA user_version = 46;")).unwrap();
+            assert!(!shape(&s).0.contains("'skipped'"), "the v46 shape is planted");
+            before
+        };
+        let mut s = Store::open(&path).unwrap();
+        let v: i64 = s.conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(v, crate::projects::store::schema::SCHEMA_VERSION, "migrated");
+        assert_eq!(shape(&s), fresh, "one table text and index list, fresh or migrated");
+        assert_eq!(s.ask_list("proj:a", true).unwrap(), before, "every row and seq kept, each in its state");
+        let open = before.iter().find(|a| a.state == ASK_OPEN).unwrap().seq;
+        assert!(s.ask_close(&AskClose { seq: open, state: ASK_SKIPPED, answer_key: None, said: "skipped", sender: "human", to_json: "[]", body: "skipped" }, 300, "s", |_, _| Vec::new()).unwrap().applied);
+        assert_eq!(s.ask_get(open).unwrap().unwrap().state, ASK_SKIPPED);
+        let err = s.conn.execute("UPDATE hub_asks SET state = 'parked' WHERE seq = ?1", [open]).unwrap_err().to_string();
+        assert!(err.contains("CHECK"), "{err}");
+        assert_eq!(s.hub_delete("proj:a", &["q1".to_string()]).unwrap(), 1);
+        assert!(s.ask_get(before[0].seq).unwrap().is_none(), "the cascade holds in the migrated table");
+        drop(s);
+        // Opened again: already v47, nothing rebuilt, the rows as they were.
+        let again = Store::open(&path).unwrap();
+        let v: i64 = again.conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(v, crate::projects::store::schema::SCHEMA_VERSION, "the second open");
+        assert_eq!(shape(&again), fresh);
+        assert_eq!(again.ask_get(open).unwrap().unwrap().state, ASK_SKIPPED);
+        drop(again);
+        // A v46 stamp whose table is GONE (the heal floor's case; the ladder runs before heal): the store
+        // opens at v47 with the table made from its one text, never a failed open.
+        rusqlite::Connection::open(&path).unwrap().execute_batch("DROP TABLE hub_asks; PRAGMA user_version = 46;").unwrap();
+        let healed = Store::open(&path).unwrap();
+        let v: i64 = healed.conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(v, crate::projects::store::schema::SCHEMA_VERSION, "the open whose table was missing");
+        assert_eq!(shape(&healed), fresh, "the table made from its text");
+        assert!(healed.ask_list("proj:a", true).unwrap().is_empty());
     }
 
     /// I4: an open ask whose closing id is already taken is a broken record:

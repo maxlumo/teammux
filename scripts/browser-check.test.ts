@@ -215,7 +215,7 @@ test('the pure black cases: black at 1280 and 390, and the other three styles at
 
 test('the ask dock cases ride the pure black page; the visible judge fails main\'s page and an open dock by default (board #259)', async () => {
   const { ASK_DOCK_CASES, judgeVisible } = await import('./browser/ask-dock.mjs');
-  assert.deepEqual(ASK_DOCK_CASES.map((c: { id: string }) => c.id), ['desktop-1280/visible', 'desktop-1280/position', 'phone-390/visible', 'phone-390/keyboard', 'phone-390/black', 'phone-390/names', 'desktop-1280/names']);
+  assert.deepEqual(ASK_DOCK_CASES.map((c: { id: string }) => c.id), ['desktop-1280/visible', 'desktop-1280/position', 'phone-390/visible', 'phone-390/keyboard', 'phone-390/black', 'phone-390/names', 'desktop-1280/names', 'phone-390/skip', 'desktop-1280/skip']);
   // Measured on the dock's page at 1280 (the test:browser run of #259).
   const feed = { top: 42, bottom: 790, height: 748 }, composer = { top: 859, bottom: 893, height: 34 }, record = { top: -2921, bottom: -2869, height: 52 };
   const folded = { vh: 900, feed, dock: { top: 790, bottom: 819, height: 29 }, line: { top: 791, bottom: 819, height: 28 }, composer, record, opts: 0, open: 'false', who: 'alice', more: '+1', count: null };
@@ -238,6 +238,30 @@ test('the ask dock cases ride the pure black page; the visible judge fails main\
   assert.match(judgeSamePoint({ ...good, opened: { ...good.opened, cap: '' } }).join(), /no cap/u);
   // b1fb3702 at 390: the line stopped at the reading column, the question 14 characters wide.
   assert.match(judgeSamePoint({ ...good, second: { ...good.second, chev: { left: 1000, right: 1000 }, q: { left: 420, right: 520 } } }).join(), /not at the row's end.*under half/u);
+});
+
+// Board #298 (rulings 298-1 (5), 298-2 (4)): the three-acts case's judge. Each close by ITS door with the feed's
+// closed word, the 390 wrap before the presses, the next ask folded with the focus on the line; each failure by name.
+test('the three-acts case: each real press closes its ask by its own door; the 390 row wraps first (#298)', async () => {
+  const { judgeSkip } = await import('./browser/ask-dock.mjs');
+  const row = (texts: string[]) => ({ acts: texts.map((text) => ({ text })) });
+  const en = ['Skip', "Won't answer", 'Discuss in chat'], zh = ['跳过', '不回答', '在聊天里讨论'];
+  const folded = { open: 'false', opts: 0, focused: 'ask-dock-line svelte-x' };
+  const good = { 'en-dark': row(en), 'en-light': row(en), 'zh-dark': row(zh), 'zh-light': row(zh),
+    before: { count: '1 / 3', more: null, acts: [{ text: 'Skip', top: 657 }, { text: "Won't answer", top: 657 }, { text: 'Discuss in chat', top: 705 }] },
+    seqs: ['82', '83', '90'], after: [folded, folded],
+    end: { closed: ['skip:82', 'dismiss:83', 'answer:90'], states: { 82: 'Skipped', 83: "Won't answer", 90: 'Answered' } } };
+  assert.deepEqual(judgeSkip(good, { phone: true }), []);
+  // validator-2's control: a dismissal where the skip should be passed the round-1 judge.
+  const wrongDoor = { ...good, end: { closed: ['dismiss:82', 'dismiss:83', 'answer:90'], states: { 82: "Won't answer", 83: "Won't answer", 90: 'Answered' } } };
+  assert.match(judgeSkip(wrongDoor, { phone: true }).join(), /the page was asked \["dismiss:82".*after skip, the feed's record of ask 82 reads "Won't answer", not "Skipped"/u);
+  assert.match(judgeSkip({ ...good, end: { ...good.end, closed: ['skip:82', 'skip:82', 'dismiss:83', 'answer:90'] } }).join(), /the page was asked/u, 'a second close at the skip\'s point');
+  const flat = { ...good, before: { ...good.before, acts: good.before.acts.map((a) => ({ ...a, top: 657 })) } };
+  assert.match(judgeSkip(flat, { phone: true }).join(), /did not wrap/u);
+  assert.deepEqual(judgeSkip(flat), [], 'at 1280 the row need not wrap');
+  assert.match(judgeSkip({ ...good, after: [{ ...folded, focused: 'compose-text' }, folded] }).join(), /after skip the focus is on "compose-text"/u);
+  assert.match(judgeSkip({ ...good, before: { ...good.before, count: '1 / 2' } }).join(), /proves nothing/u);
+  assert.match(judgeSkip({ ...good, 'zh-light': row(['跳过', '不答', '在聊天里讨论']) }).join(), /zh light: the acts row reads/u);
 });
 
 test('the device-road cases: the road on a non-secure origin at 390, and a control without wasm-unsafe-eval at 1280 (board #236)', async () => {

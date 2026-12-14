@@ -468,6 +468,39 @@ test('an ask closed elsewhere (the chat, another client) repaints here on the se
   } finally { await app.close(); }
 });
 
+// Board #298 (ruling 298-1 (5)): a skip, here or on another client, takes the ask out of Needs you and its count on
+// the normal close push, with the card already mounted.
+test('a skip: here through its own door, and from another client on the close push, Needs you and its count follow (#298)', async (context) => {
+  const listeners: ((m: unknown) => void)[] = [];
+  const skips: number[] = [];
+  let open = [9, 10];
+  const app = await (await compiled).mount(context, {
+    props: { session: 'fixture', visible: true }, setup: setup(),
+    modules: [rpc({
+      getCaps: askCaps,
+      addTeamMessageListener: (fn: (m: unknown) => void) => { listeners.push(fn); },
+      removeTeamMessageListener: () => undefined,
+      dashboard: async () => dash({ asks: open.map((seq) => ({ seq, asker: 'lead', question: `q${seq}` })) }),
+      hubAskList: async () => ({ asks: [9, 10].map((seq) => askRow({ seq, question: `q${seq}`, ...(open.includes(seq) ? {} : { state: 'skipped', closed_at: 2000, said: 'skipped: no answer needed' }) })) }),
+      hubAskSkip: async (_s: string, seq: number) => { skips.push(seq); open = open.filter((x) => x !== seq); return { applied: true, ask: askRow({ seq, state: 'skipped', closed_at: 2000, said: 'skipped: no answer needed' }) }; },
+    })],
+  });
+  try {
+    await flush(app);
+    const d = app.document;
+    assert.match(d.querySelector('.dash-sec h2')?.textContent ?? '', /· 2$/u);
+    const skip = [...d.querySelectorAll<HTMLButtonElement>('.dash-asks .ask-card[data-ask-seq="9"] .ask-acts button')].find((b) => b.textContent?.trim() === 'Skip')!;
+    skip.click(); await flush(app);
+    assert.deepEqual(skips, [9], 'hub_ask_skip, as the chat s card calls it');
+    assert.match(d.querySelector('.dash-sec h2')?.textContent ?? '', /· 1$/u, 'skipped here: the count follows');
+    open = [];
+    for (const fn of listeners) fn({ room: 'proj:fixture', kind: 'msg', id: 'ask:10:close', seq: 12, from: 'human', body: 'skipped' });
+    await flush(app);
+    assert.equal(d.querySelectorAll('.dash-asks .ask-card').length, 0, 'skipped elsewhere: gone from Needs you on the push');
+    assert.match(d.querySelector('.dash-sec h2')?.textContent ?? '', /· 0$/u);
+  } finally { await app.close(); }
+});
+
 // The mount harness lays nothing out: a question is made to overflow its clamp, or not.
 const overflowing = (cut: boolean) => (w: { Element: { prototype: object }; HTMLElement: { prototype: object }; localStorage: Storage }) => {
   setup()(w);

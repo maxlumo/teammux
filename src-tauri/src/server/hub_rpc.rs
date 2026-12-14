@@ -765,14 +765,6 @@ fn dispatch_hub(req: &Request, notifications: Option<&crate::agent_notifications
             Ok(serde_json::json!({ "id": id, "cancelled": true }))
         }
 
-        // Asks (board #106; docs/design-docs/features/asks.md): an agent's
-        // question to the person, closed once by an explicit act. The answer
-        // or dismissal is typed after its commit through the composer's path.
-        "hub_ask" => asks::ask(session, &room, p),
-        "hub_ask_answer" => asks::answer(session, &room, p),
-        "hub_ask_dismiss" => asks::dismiss(session, &room, p),
-        "hub_ask_withdraw" => asks::withdraw(session, &room, p),
-        "hub_ask_list" => asks::list(session, &room, p),
         // The dashboard read (board #108): the roster is the ONE fold
         // `hub_agents` answers with, read once here.
         "hub_dashboard" => {
@@ -1108,7 +1100,8 @@ fn dispatch_hub(req: &Request, notifications: Option<&crate::agent_notifications
             Ok(result)
         }
 
-        other => Err(RpcError::MethodNotFound(format!("unknown hub method: {other}"))),
+        // Asks (board #106, asks.md): named once, in asks::dispatch (board #298); any other name is refused here.
+        other => asks::dispatch(other, session, &room, p).unwrap_or_else(|| Err(RpcError::MethodNotFound(format!("unknown hub method: {other}")))),
     }
 }
 

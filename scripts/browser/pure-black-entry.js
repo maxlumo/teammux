@@ -7,6 +7,7 @@
 import { mount } from 'svelte';
 import Hub from '../../src/lib/hub/Hub.svelte';
 import { testScopeContext } from '../../src/lib/test/server-scope-host.ts';
+import { setLocale } from '../../src/lib/core/i18n.svelte.ts';
 import '../../src/app.css';
 
 document.documentElement.setAttribute('data-theme', 'dark');
@@ -20,11 +21,14 @@ const line = (seq, from, body, kind = 'msg') => ({ seq, id: `m${seq}`, ts: T0 + 
 const messages = [line(2, 'alice', '@human [ask] Which border width should the drawer edge use?', 'ask'), line(3, 'bob', '@human [ask] Ship the dock today or after the owner look?', 'ask'),
   ...Array.from({ length: 50 }, (_, i) => line(10 + i, i % 2 ? 'bob' : 'alice', `@human progress line ${i + 1}: built and checked another piece of the work`))];
 const listeners = new Set();
-let closes = 0; // every answer or dismissal the page asked for (#259: a press that lands on Dismiss is counted)
+let closes = 0; // every answer, skip or dismissal the page asked for (#259: a press that lands on one is counted)
+const closed = []; // #298: WHICH door closed WHICH ask, in order (ruling 298-2 (4): the judge names the act)
 const close = (seq, patch) => { asks.set(seq, { ...asks.get(seq), ...patch, closed_at: T0 + 90000, delivery: 'found' }); return { applied: true, ask: asks.get(seq) }; };
 const push = (m) => { messages.push(m); for (const f of listeners) f(m); };
 globalThis.__askFix = {
   closes: () => closes,
+  closed: () => closed.map((c) => `${c.door}:${c.seq}`),
+  locale: (l) => (setLocale(l), true), // #298's frames in both languages, on the one load
   withdrawAll: () => { for (const [seq, a] of asks) if (a.state === 'open') globalThis.__askFix.withdraw(seq); },
   withdraw: (seq) => { close(seq, { state: 'withdrawn', said: 'withdrawn: moot' }); push({ ...line(900 + seq, asks.get(seq).asker, 'withdrawn'), id: `ask:${seq}:close` }); },
   arrive: (seq, asker, question) => { asks.set(seq, ask(seq, asker, question)); push(line(seq, asker, `@human [ask] ${question}`, 'ask')); },
@@ -41,8 +45,9 @@ const transport = {
   hubAgents: async () => ({ agents: [{ name: 'alice', window: 0, managed: true, agent: 'kiro', state: 'idle' }, { name: 'bob', window: 1, managed: true, agent: 'codex', state: 'idle' }] }),
   hubLog: async (session) => ({ messages: session === 'alpha' ? [...messages] : [], has_more: false }),
   hubAskList: async (session, all = true) => ({ asks: session === 'alpha' ? [...asks.values()].filter((a) => all || a.state === 'open') : [] }),
-  hubAskAnswer: async (_s, seq, option) => (closes++, close(seq, { state: 'answered', answer_key: option ?? null, said: option ?? '' })),
-  hubAskDismiss: async (_s, seq) => (closes++, close(seq, { state: 'dismissed', said: 'dismissed: no' })),
+  hubAskAnswer: async (_s, seq, option) => (closes++, closed.push({ door: 'answer', seq }), close(seq, { state: 'answered', answer_key: option ?? null, said: option ?? '' })),
+  hubAskDismiss: async (_s, seq) => (closes++, closed.push({ door: 'dismiss', seq }), close(seq, { state: 'dismissed', said: 'dismissed: no' })),
+  hubAskSkip: async (_s, seq) => (closes++, closed.push({ door: 'skip', seq }), close(seq, { state: 'skipped', said: 'skipped: no answer needed' })),
   hubActivity: async () => ({ events: [], has_more: false }),
   addTeamMessageListener: (f) => listeners.add(f), removeTeamMessageListener: (f) => listeners.delete(f),
   addAgentRenamedListener: () => {}, removeAgentRenamedListener: () => {},

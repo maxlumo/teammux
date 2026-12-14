@@ -68,7 +68,7 @@
   // lives on the connection, the calls on the api — both from the one read.
   const {
     projectList, projectUp, projectDown, projectDelete, projectArchive, projectCreate, projectRename, listSessionsWithPanes,
-    hubPost, hubCommand, hubAgentRename, modelsList, boardList, hubAskList, hubAskAnswer, hubAskDismiss, hubAgentSetTeam, hubLog, hubLogAround, hubSearch, hubFiles, hubRooms, hubUnread, hubRead, hubAgents, fsCwd, hubSpawn, hubSpawnTeam, teamsList, hubAgentStop, hubAgentRestart, hubAgentRelease, hubAgentFork, hubTeamRestart, hubTeamRemove, hubActivity, hubAgentRemove, hubAgentInterrupt, hubAgentInputMode, registryList,
+    hubPost, hubCommand, hubAgentRename, modelsList, boardList, hubAskList, hubAskAnswer, hubAskDismiss, hubAskSkip, hubAgentSetTeam, hubLog, hubLogAround, hubSearch, hubFiles, hubRooms, hubUnread, hubRead, hubAgents, fsCwd, hubSpawn, hubSpawnTeam, teamsList, hubAgentStop, hubAgentRestart, hubAgentRelease, hubAgentFork, hubTeamRestart, hubTeamRemove, hubActivity, hubAgentRemove, hubAgentInterrupt, hubAgentInputMode, registryList,
   } = scope.runtime.api;
   const { addTeamMessageListener, removeTeamMessageListener, addAgentRenamedListener, removeAgentRenamedListener } = scope.runtime.connection;
   // What this server's login says it can do (board #377 caps). Moving a
@@ -83,7 +83,7 @@
   const moveBlocked = $derived(lacksCap(loginCaps, AGENT_TEAM));
   // Board #107: the room's asks, drawn only once this server is KNOWN to have them.
   const asksOn = $derived(Array.isArray(loginCaps) && loginCaps.includes(ASKS));
-  const askBook = new AskBook({ hubAskList, hubAskAnswer, hubAskDismiss });
+  const askBook = new AskBook({ hubAskList, hubAskAnswer, hubAskDismiss, hubAskSkip });
   /* The context a card drag belongs to (board #384, reviewer P1-A): a NEW
      object whenever the project, the page's eligibility, the room's
      readiness or the server's capability changes (a $derived re-runs on any

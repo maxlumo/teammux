@@ -46,6 +46,7 @@ type Api = {
   hubAskList: (session: string, all?: boolean) => Promise<{ asks: AskRow[] }>;
   hubAskAnswer: (session: string, seq: number, option?: string, text?: string) => Promise<AskClose>;
   hubAskDismiss: (session: string, seq: number) => Promise<AskClose>;
+  hubAskSkip: (session: string, seq: number) => Promise<AskClose>;
 };
 
 /** The ONE merge of a newer read into a row this client holds: forward only (asks.md: open
@@ -59,11 +60,11 @@ export function mergeAsk(seen: AskRow | undefined, next: AskRow): AskRow {
   return next.delivery == null && seen.delivery != null ? { ...next, delivery: seen.delivery } : next;
 }
 
-/** An answered or dismissed ask whose delivery the server has not recorded yet (a withdrawn
- * one is the asker's own act and delivers nothing). */
+/** An answered, dismissed or skipped ask whose delivery the server has not recorded yet (a
+ * withdrawn one is the asker's own act and delivers nothing). */
 export type AskDraft = { text: string; tried?: string };
 
-export const noDeliveryYet = (r: AskRow): boolean => (r.state === 'answered' || r.state === 'dismissed') && r.delivery == null;
+export const noDeliveryYet = (r: AskRow): boolean => (r.state === 'answered' || r.state === 'dismissed' || r.state === 'skipped') && r.delivery == null;
 const NULL_READS = 3;
 
 /** One room's asks by seq. A read belongs to the room it was asked for: a late answer for a
@@ -314,5 +315,10 @@ export class AskBook {
   dismiss(seq: number): Promise<boolean> {
     const session = this.#session;
     return this.#close(seq, () => this.#api.hubAskDismiss(session, seq));
+  }
+
+  skip(seq: number): Promise<boolean> {
+    const session = this.#session;
+    return this.#close(seq, () => this.#api.hubAskSkip(session, seq));
   }
 }

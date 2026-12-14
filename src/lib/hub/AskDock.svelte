@@ -85,7 +85,7 @@
           {#key ask.seq}
             <AskCard {ask} {names} {asker} refused={book.refused[ask.seq] ?? ''} error={book.errors[ask.seq] ?? ''} stale={book.failed}
               draft={book.drafts[ask.seq]} ondraft={(d) => book.setDraft(ask.seq, d)} busy={!!book.busy[ask.seq]}
-              onanswer={(option, words) => book.answer(ask.seq, option, words)} ondismiss={() => book.dismiss(ask.seq)}
+              onanswer={(option, words) => book.answer(ask.seq, option, words)} ondismiss={() => book.dismiss(ask.seq)} onskip={() => book.skip(ask.seq)}
               ondiscuss={() => { if (asker !== 'gone') ondiscuss(ask); }} />
           {/key}
         </div>

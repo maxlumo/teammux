@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 (globalThis as any).$state = (v: unknown) => v;
-const { AskBook, isAsk, closingSeq, askerState, deliveryWord } = await import('./asks.svelte.ts');
+const { AskBook, isAsk, closingSeq, askerState, deliveryWord, noDeliveryYet } = await import('./asks.svelte.ts');
 
 const row = (seq: number, patch: Record<string, unknown> = {}) => ({
   seq, room: 'proj:p', ts: 1, asker: 'lead', question: 'q', options: [{ key: 'A', label: 'a' }, { key: 'B', label: 'b' }],
@@ -28,6 +28,7 @@ function server() {
       hubAskList: async () => ({ asks: [...asks.values()] }),
       hubAskAnswer: async (_s: string, seq: number, option?: string, text?: string) => close(seq, { state: 'answered', answer_key: option ?? null, said: [option, text].filter(Boolean).join(' — ') }),
       hubAskDismiss: async (_s: string, seq: number) => close(seq, { state: 'dismissed', said: 'dismissed: I will not answer this' }),
+      hubAskSkip: async (_s: string, seq: number) => close(seq, { state: 'skipped', said: 'skipped: no answer needed' }),
     },
   };
 }
@@ -47,6 +48,47 @@ test('two clients answer at once: one applies, the other is refused and repaints
   assert.equal(s.asks.get(7).answer_key, 'A', 'one close on the server');
   await two.dismiss(7);
   assert.equal(two.rows[7]!.state, 'answered', 'a dismiss of a closed ask is refused too');
+});
+
+// Board #298: a skip is a close of its own door; racing an answer, the first one wins and the other
+// client repaints with it.
+test('a skip closes through its own door; a skip racing an answer has one winner', async () => {
+  const s = server();
+  const one = new AskBook(s.api);
+  const two = new AskBook(s.api);
+  await one.load('p');
+  await two.load('p');
+  assert.equal(await one.skip(7), true);
+  assert.equal(one.rows[7]!.state, 'skipped');
+  await two.answer(7, 'B');
+  assert.equal(two.rows[7]!.state, 'skipped', 'the answer reads the skip that won');
+  assert.equal(two.refused[7], 'already answered at 08:41');
+  assert.equal(s.asks.get(7).state, 'skipped', 'one close on the server');
+});
+
+// Ruling 298-1 (4): a skipped row with no delivery recorded yet is "not yet" (its words and the re-read), as an
+// answer and a dismissal; a withdrawal delivers nothing; an open row is not closed.
+test('no delivery recorded yet covers a skipped row, as an answered and a dismissed one', () => {
+  for (const state of ['answered', 'dismissed', 'skipped']) {
+    assert.equal(noDeliveryYet(row(7, { state, delivery: null }) as never), true, state);
+    assert.equal(noDeliveryYet(row(7, { state, delivery: 'found' }) as never), false, `${state}: recorded`);
+  }
+  assert.equal(noDeliveryYet(row(7, { state: 'withdrawn', delivery: null }) as never), false);
+  assert.equal(noDeliveryYet(row(7) as never), false);
+});
+
+test('a skipped row whose delivery is not yet recorded is read again until it is', async () => {
+  const r = room([row(7)]);
+  const book = new AskBook(r.api as never);
+  await book.load('p');
+  r.set([row(7, { state: 'skipped', said: 'skipped: x', closed_at: 2, delivery: null })]);
+  r.calls.length = 0;
+  await book.reconcile('p');
+  assert.equal(book.rows[7]!.state, 'skipped');
+  assert.deepEqual(r.calls, [false, true], 'the open set, then a full read for the row with no delivery yet');
+  r.set([row(7, { state: 'skipped', said: 'skipped: x', closed_at: 2, delivery: 'found' })]);
+  await book.reconcile('p');
+  assert.equal(book.rows[7]!.delivery, 'found', 'the recorded word replaces the gap');
 });
 
 test('a late read for a room no longer shown is dropped; a failed read is not "no asks"', async () => {

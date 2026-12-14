@@ -538,10 +538,12 @@ Server and CLI only so far; the chat bubble (#107) and the dashboard (#108,
   them, the issue it belongs to. It is a room message addressed to the
   person, so an older client shows it as text with its options listed.
 - It stays **open** until one explicit act closes it, once: the person
-  answers (an option and/or text) or dismisses it, or the asker withdraws it
+  answers (an option and/or text), skips it (no answer needed, or already
+  given in the conversation; never an approval) or declines it (Won't
+  answer), or the asker withdraws it
   (`tmm ask close <id> "why" [--re <seq>]`). A "yes" typed in chat names no
   ask and closes nothing; a withdrawal citing it never marks it answered.
-- The answer or dismissal reaches the asker as a chat line from the person,
+- The answer, skip or dismissal reaches the asker as a chat line from the person,
   quoting the ask, through the one delivery path, after it is recorded: typed
   into a live pane, held for an exited CLI, nothing for a stopped one
   (`tmm ask list --all` after a restart), nothing for a removed or replaced

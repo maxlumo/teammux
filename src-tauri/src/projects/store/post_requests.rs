@@ -159,7 +159,7 @@ mod tests {
         s.conn.execute_batch("DROP TABLE hub_post_requests; PRAGMA user_version = 45;").unwrap();
         let s = Store::init(s.conn).unwrap();
         let v: i64 = s.conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
-        assert_eq!(v, 46);
+        assert_eq!(v, crate::projects::store::schema::SCHEMA_VERSION);
         let n: i64 = s.conn.query_row("SELECT COUNT(*) FROM hub_msgs WHERE room = 'proj:p'", [], |r| r.get(0)).unwrap();
         assert_eq!(n, 1, "the room kept");
         assert!(matches!(append(&s, "proj:p", "cid-0002", "hi", "d"), Requested::Recorded(_)));

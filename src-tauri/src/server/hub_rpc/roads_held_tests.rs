@@ -155,14 +155,14 @@ fn open_ask(rig: &Rig, asker: &str, marker: &str) -> i64 {
 }
 
 /// ROAD 4, the stop after the close's transaction (the closing message, the ask's state and the asker's held row),
-/// for an answer and for a dismissal. Red on the parent: no row stood between the close and the typing (#267 note 4).
+/// for an answer, a dismissal and a skip (#298). Red on the parent: no row stood between the close and the typing (#267 note 4).
 /// A repeat after the restart is refused (`applied` false) and holds nothing.
 #[test]
 fn a_stop_after_an_asks_close_types_its_line_once_after_the_restart() {
     let scope = GlobalSocket::hold();
     let server = PrivateTmux::start(&scope, "r267-ask");
     let rig = Rig::start(&server, "ask", &[("a1", None)]);
-    for (method, marker, said) in [("hub_ask_answer", "ANS-267", "ANS-267"), ("hub_ask_dismiss", "DIS-267", "dismissed: I will not answer this")] {
+    for (method, marker, said) in [("hub_ask_answer", "ANS-267", "ANS-267"), ("hub_ask_dismiss", "DIS-267", "dismissed: I will not answer this"), ("hub_ask_skip", "SKIP-298", "skipped: no answer needed")] {
         let seq = open_ask(&rig, "a1", marker);
         let p = if method == "hub_ask_answer" { serde_json::json!({ "seq": seq, "option": "A" }) } else { serde_json::json!({ "seq": seq }) };
         posted::STOP_AFTER_RECORD.with(|s| s.set(true));

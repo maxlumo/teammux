@@ -15,7 +15,7 @@
 
   let {
     ask, names = NO_LABELS, asker = 'live' as AskerState, refused = '', error = '', stale = false, busy = false, draft, ondraft,
-    onanswer = async (_option?: string, _text?: string) => false, ondismiss = () => {}, ondiscuss = () => {}, onopen = null,
+    onanswer = async (_option?: string, _text?: string) => false, ondismiss = () => {}, onskip = () => {}, ondiscuss = () => {}, onopen = null,
     compact = false, now = 0, ondock = null,
   }: {
     /** The Dashboard's form (board #109, leader note 88): the asker and the ask's age on the
@@ -26,7 +26,7 @@
      * on every change, so a card that unmounts mid-call comes back with it. */
     draft?: AskDraft; ondraft?: (draft: AskDraft) => void;
     /** Resolves true once the server answered; the Answer box is cleared only then. */
-    onanswer?: (option?: string, text?: string) => Promise<boolean> | void; ondismiss?: () => void; ondiscuss?: () => void;
+    onanswer?: (option?: string, text?: string) => Promise<boolean> | void; ondismiss?: () => void; onskip?: () => void; ondiscuss?: () => void;
     /** Board #150: on the Dashboard the asker line is a door to the ask's bubble in the chat
      * (the question keeps its own expand toggle). Absent: plain text, as in the feed. */
     onopen?: (() => void) | null;
@@ -53,6 +53,13 @@
   /** `said` is the closing act in its own words: `B · beta — text`, `dismissed: …`,
    * `withdrawn: why — citing …` (asks.md). The card shows it as it is. */
   const said = $derived((ask.said ?? '').replace(/^withdrawn:\s*/u, ''));
+  /** The closed states, each by its own word; a state this card does not know is closed in a
+   * neutral word, never another state's (board #298: an unnamed state read as a withdrawal). */
+  const closer = $derived(ask.state === 'withdrawn' ? who : ['answered', 'dismissed', 'skipped'].includes(ask.state) ? names.shown('human') : '');
+  const closedWord = $derived(
+    ask.state === 'answered' ? t('askAnswered') : ask.state === 'dismissed' ? t('askDismissed') : ask.state === 'skipped' ? t('askSkipped')
+      : ask.state === 'withdrawn' ? t('askWithdrawn').replace('{name}', who) : t('askClosed'),
+  );
   /** Compact: the question opens on a tap (a tap on a link inside it is the link's). */
   let qOpen = $state(false);
   /** Is the clamped question cut? Measured after layout and again on every resize; only a
@@ -143,6 +150,9 @@
       <CommandButton label={t('askAnswer')} variant="primary" icon="send" pending={mine('answer')} disabled={busy || !text.trim()} onclick={() => send()} />
     </div>
     <div class="ask-acts">
+      <!-- Board #298: the person's three acts are Answer (above), Skip (closed without a refusal: no
+           answer needed, or already given) and Won't answer (the refusal); Discuss closes nothing. -->
+      <CommandButton label={t('askSkip')} reserve pending={mine('skip')} disabled={busy} onclick={() => { if (busy) return; acting = 'skip'; onskip(); }} />
       <CommandButton label={t('askDismiss')} icon="x" pending={mine('dismiss')} disabled={busy} onclick={() => { if (busy) return; acting = 'dismiss'; ondismiss(); }} />
       <CommandButton label={t('askDiscuss')} disabled={busy} onclick={ondiscuss} />
     </div>
@@ -153,9 +163,10 @@
     {#if error}<p class="ask-note" role="alert">{t('askNotSent').replace('{why}', error)}</p>{/if}
   {:else}
     <p class="ask-out">
-      <span class="ask-state">{ask.state === 'answered' ? t('askAnswered') : ask.state === 'dismissed' ? t('askDismissed') : t('askWithdrawn').replace('{name}', who)}</span>
-      {#if ask.state !== 'dismissed' && said}<span class="ask-said">{said}</span>{/if}
-      <span class="ask-when">{ask.state === 'withdrawn' ? who : names.shown('human')} · {when(ask.closed_at)}</span>
+      <span class="ask-state">{closedWord}</span>
+      {#if (ask.state === 'answered' || ask.state === 'withdrawn') && said}<span class="ask-said">{said}</span>{/if}
+      <!-- Who closed it, for the states this card knows; for any other only when (#298: never a closer it cannot know). -->
+      <span class="ask-when">{closer ? `${closer} · ` : ''}{when(ask.closed_at)}</span>
     </p>
     {#if refused}<p class="ask-note" role="alert">{refused}</p>{/if}
   {/if}

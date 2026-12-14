@@ -7035,7 +7035,7 @@ test('a failed reconcile marks the card and recovers at the next boundary by its
     h.fail(false); h.set([h.ask(9, { state: 'dismissed', said: 'dismissed: no', closed_at: 1_800_000_060_000, delivery: 'found' })]);
     await h.app.setProps({ visible: false }); await h.settle();
     await h.app.setProps({ visible: true }); await h.settle();
-    assert.equal(h.card()?.querySelector('.ask-state')?.textContent, 'Dismissed', 'shown again: reconciled without waiting for a poll');
+    assert.equal(h.card()?.querySelector('.ask-state')?.textContent, "Won't answer", 'shown again: reconciled without waiting for a poll');
     assert.equal(h.card()?.querySelector('.ask-stale'), null);
   } finally { await h.app.close(); }
 });

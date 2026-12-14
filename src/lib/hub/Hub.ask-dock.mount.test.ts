@@ -22,6 +22,7 @@ function fixture(later = 50, askLines = true) {
     ...Array.from({ length: later }, (_, i) => line(10 + i, 'alice', `@human progress line ${i + 1}`))];
   const listeners = new Set<(m: any) => void>();
   const answers: [number, string | undefined][] = [];
+  const skips: number[] = [];
   const project = (session: string) => ({ project: { id: session, name: session, session, path: `/${session}` }, live: true, slots: [] });
   const close = (seq: number, patch: Record<string, unknown>) => {
     const a = asks.get(seq);
@@ -39,12 +40,13 @@ function fixture(later = 50, askLines = true) {
     hubAskList: async (s: string, all = true) => ({ asks: s === 'alpha' ? [...asks.values()].filter((a) => all || a.state === 'open') : [] }),
     hubAskAnswer: async (_s: string, seq: number, option?: string) => { answers.push([seq, option]); return close(seq, { state: 'answered', answer_key: option ?? null, said: `${option} · ${option === 'A' ? 'Alpha' : 'Beta'}` }); },
     hubAskDismiss: async (_s: string, seq: number) => close(seq, { state: 'dismissed', said: 'dismissed: no' }),
+    hubAskSkip: async (_s: string, seq: number) => { skips.push(seq); return close(seq, { state: 'skipped', said: 'skipped: no answer needed' }); },
     addTeamMessageListener: (f: any) => listeners.add(f), removeTeamMessageListener: (f: any) => listeners.delete(f),
     addAgentRenamedListener: () => {}, removeAgentRenamedListener: () => {},
     getCaps: () => ['board_dispatch', 'asks', 'agent_team'], onCaps: () => undefined,
   };
   const push = (m: any) => { msgs.push(m); for (const f of listeners) f(m); };
-  return { rpc, asks, answers, push, withdraw: (seq: number) => { asks.set(seq, { ...asks.get(seq), state: 'withdrawn', said: 'withdrawn: moot', closed_at: T0 + 950 }); push({ ...line(900 + seq, asks.get(seq).asker, 'withdrawn'), id: `ask:${seq}:close` }); } };
+  return { rpc, asks, answers, skips, push, skip: (seq: number) => { asks.set(seq, { ...asks.get(seq), state: 'skipped', said: 'skipped: no answer needed', closed_at: T0 + 960, delivery: 'found' }); push({ ...line(960 + seq, 'human', `@${asks.get(seq).asker} skipped`), id: `ask:${seq}:close` }); }, withdraw: (seq: number) => { asks.set(seq, { ...asks.get(seq), state: 'withdrawn', said: 'withdrawn: moot', closed_at: T0 + 950 }); push({ ...line(900 + seq, asks.get(seq).asker, 'withdrawn'), id: `ask:${seq}:close` }); } };
 }
 
 async function mount(context: TestContext, f: ReturnType<typeof fixture>, props: Record<string, unknown> = {}) {
@@ -136,6 +138,44 @@ test('a double press on an option answers that ask only; the next shows folded a
   } finally { await app.close(); }
 });
 
+// Board #298 (ruling 298-1 (5)): a double press on Skip, with a SECOND open ask behind it, skips that ask only; the
+// next shows folded; focus is on the line; the feed shows the skip.
+test('a double press on Skip skips that ask only; the next shows folded with focus on the line; the feed shows Skipped (#298)', { timeout: 60000 }, async (context) => {
+  const f = fixture();
+  const app = await mount(context, f);
+  try {
+    const d = app.document;
+    await press(app, lineOf(d));
+    const skip = [...d.querySelectorAll<HTMLButtonElement>('.ask-dock .ask-acts button')].find((b) => b.textContent!.trim() === 'Skip')!;
+    skip.focus();
+    skip.click(); skip.click();
+    await settle(app);
+    assert.deepEqual(f.skips, [2], 'ask 2 skipped once, ask 3 not at all');
+    assert.equal(f.asks.get(3).state, 'open');
+    assert.equal(lineOf(d).querySelector('.ask-dock-who')!.textContent, 'bob', 'the next ask took its place');
+    assert.equal(lineOf(d).getAttribute('aria-expanded'), 'false', 'folded');
+    assert.equal(d.activeElement, lineOf(d), 'focus on the line, not on a control that closes');
+    const record = d.querySelector('.bubble .ask-card[data-ask-seq="2"]')!;
+    assert.equal(record.querySelector('.ask-state')!.textContent, 'Skipped', 'the feed shows the skip');
+  } finally { await app.close(); }
+});
+
+// Ruling 298-1 (5): a skip made on ANOTHER client reaches this mounted Hub by the normal close push: the dock and the
+// feed's record both change without a reload.
+test('a skip from another client: the close push takes the ask out of the dock and the feed shows Skipped (#298)', { timeout: 60000 }, async (context) => {
+  const f = fixture();
+  const app = await mount(context, f);
+  try {
+    const d = app.document;
+    assert.match(lineOf(d).textContent!, /alice/u);
+    f.skip(2);
+    await settle(app);
+    assert.equal(lineOf(d).querySelector('.ask-dock-who')!.textContent, 'bob', 'the skipped ask left the dock');
+    const record = d.querySelector('.bubble .ask-card[data-ask-seq="2"]')!;
+    assert.equal(record.querySelector('.ask-state')!.textContent, 'Skipped');
+  } finally { await app.close(); }
+});
+
 test('a withdrawal and a dismissal remove the ask from the dock at once; an arrival into an empty dock shows folded (acceptance 4, ruling 259-2)', { timeout: 60000 }, async (context) => {
   const f = fixture();
   const app = await mount(context, f);
@@ -145,7 +185,7 @@ test('a withdrawal and a dismissal remove the ask from the dock at once; an arri
     await settle(app);
     assert.equal(lineOf(d).querySelector('.ask-dock-who')!.textContent, 'bob');
     await press(app, lineOf(d));
-    const dismiss = [...d.querySelectorAll<HTMLButtonElement>('.ask-dock .ask-acts button')].find((b) => b.textContent!.trim() === 'Dismiss')!;
+    const dismiss = [...d.querySelectorAll<HTMLButtonElement>('.ask-dock .ask-acts button')].find((b) => b.textContent!.trim() === "Won't answer")!;
     dismiss.focus();
     await press(app, dismiss);
     assert.equal(dock(d), null, 'no open ask: no dock');

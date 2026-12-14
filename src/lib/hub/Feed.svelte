@@ -1095,7 +1095,7 @@
               {#if asks && isAskMessage(m) && asks.rows[m.seq] && rawOpen !== key}
                 {@const row = asks.rows[m.seq]}
                 <AskCard ask={row} {names} asker={askerState(row.asker, agents, stopped)} refused={asks.refused[m.seq] ?? ''} error={asks.errors?.[m.seq] ?? ''} stale={asks.failed} draft={asks.drafts?.[m.seq]} ondraft={(d) => asks.setDraft?.(m.seq, d)} busy={!!asks.busy[m.seq]}
-                  onanswer={(option, words) => asks.answer(m.seq, option, words)} ondismiss={() => asks.dismiss(m.seq)} ondock={asks.openDock ? () => asks.openDock(m.seq) : null}
+                  onanswer={(option, words) => asks.answer(m.seq, option, words)} ondismiss={() => asks.dismiss(m.seq)} onskip={() => asks.skip(m.seq)} ondock={asks.openDock ? () => asks.openDock(m.seq) : null}
                   ondiscuss={() => { if (askerState(row.asker, agents, stopped) !== 'gone') ondiscuss?.(m); }} />
               {:else if b.command && rawOpen !== key}
                 <!-- The command in the bubble's own atoms, as plain text (no

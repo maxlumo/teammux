@@ -7,12 +7,13 @@
 //! - `hub_ask` {from, question, options:[{key,label}], recommend?, issue?}
 //! - `hub_ask_answer` {seq, option?, text?}: always the person's
 //! - `hub_ask_dismiss` {seq}: always the person's
+//! - `hub_ask_skip` {seq}: always the person's (board #298): closed without a refusal
 //! - `hub_ask_withdraw` {seq, from, why, re?}: only the asker's same home
 //! - `hub_ask_list` {all?}
 
 use super::{quote_into, quote_when, RpcError};
 use crate::projects::asks;
-use crate::projects::store::asks::{AskClose, AskRow, ASK_ANSWERED, ASK_DISMISSED, ASK_OPEN, ASK_WITHDRAWN};
+use crate::projects::store::asks::{AskClose, AskRow, ASK_ANSWERED, ASK_DISMISSED, ASK_OPEN, ASK_SKIPPED, ASK_WITHDRAWN};
 use serde_json::{json, Value};
 
 // The wire door (validator F1, security.md § 1): every supplied field has its
@@ -184,6 +185,35 @@ pub(super) fn dismiss(session: &str, room: &str, p: &Value) -> Result<Value, Rpc
         return Ok(answer_json(session, &a, false));
     }
     close_by_person(session, &a, ASK_DISMISSED, None, "dismissed: I will not answer this".into())
+}
+
+/// The ask methods, the ONE list of their names (board #298, ruling 298-2 (F2)): the hub's dispatch
+/// asks here for any method it does not route itself; `None` is "not an ask's", refused there.
+pub(super) fn dispatch(method: &str, session: &str, room: &str, p: &Value) -> Option<Result<Value, RpcError>> {
+    Some(match method {
+        "hub_ask" => ask(session, room, p),
+        "hub_ask_answer" => answer(session, room, p),
+        "hub_ask_dismiss" => dismiss(session, room, p),
+        "hub_ask_skip" => skip(session, room, p),
+        "hub_ask_withdraw" => withdraw(session, room, p),
+        "hub_ask_list" => list(session, room, p),
+        _ => return None,
+    })
+}
+
+/// The skip's words (board #298, ruling 298-1 (2)): the stored close and the line typed to the
+/// asker. They differ from a refusal and from an approval; the prompt and the skill teach the same.
+pub(in crate::server) const SKIP_SAID: &str = "skipped: no answer needed, or already given in the conversation (not approval of your recommendation: read the room since you asked; if you still need something, say it in ONE room message to the person; do not open the same ask again)";
+
+/// The person closes an ask without a refusal (board #298): its own method, so an older server
+/// refuses it by name instead of closing it in the dismissal's words.
+pub(super) fn skip(session: &str, room: &str, p: &Value) -> Result<Value, RpcError> {
+    let seq = seq_of(p)?;
+    let a = ask_in_room(room, seq)?;
+    if a.state != ASK_OPEN {
+        return Ok(answer_json(session, &a, false));
+    }
+    close_by_person(session, &a, ASK_SKIPPED, None, SKIP_SAID.into())
 }
 
 pub(super) fn withdraw(session: &str, room: &str, p: &Value) -> Result<Value, RpcError> {

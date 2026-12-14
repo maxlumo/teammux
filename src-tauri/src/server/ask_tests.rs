@@ -382,6 +382,16 @@ fn the_doors_refuse_and_store_nothing_and_a_withdrawal_cites_this_room_only() {
     assert!(closing.contains("withdrawn: answered in chat — citing [re human ") && closing.contains("可以"), "{closing}");
     // An ask in another project's room is not this room's.
     assert!(rig.call("hub_ask_answer", json!({ "seq": seq + 1000, "text": "x" })).unwrap_err().contains("no ask"));
+    assert!(rig.call("hub_ask_skip", json!({ "seq": seq + 1000 })).unwrap_err().contains("no ask"));
+    // Board #298: the skip is the person's own close in its own words (a `from` is not read); a
+    // later close of the skipped ask is refused with the skip as the winner.
+    let skipped = rig.ask("dev").unwrap();
+    let k = rig.call("hub_ask_skip", json!({ "seq": skipped, "from": "dev" })).unwrap();
+    assert_eq!((k["applied"].as_bool(), k["ask"]["state"].as_str(), k["ask"]["said"].as_str()), (Some(true), Some("skipped"), Some(crate::server::hub_rpc::asks::SKIP_SAID)), "{k}");
+    let closing = k["ask"]["closing"].as_str().unwrap();
+    assert!(closing.starts_with("@dev [re dev ") && closing.ends_with("(not approval of your recommendation: read the room since you asked; if you still need something, say it in ONE room message to the person; do not open the same ask again)"), "{closing}");
+    let late = rig.call("hub_ask_dismiss", json!({ "seq": skipped })).unwrap();
+    assert_eq!((late["applied"].as_bool(), late["ask"]["state"].as_str()), (Some(false), Some("skipped")), "{late}");
 }
 
 /// L1/L2: the asks follow the room through a rename and an archive.
@@ -440,7 +450,27 @@ fn a_wrong_typed_field_is_refused_and_nothing_is_stored() {
         ("hub_ask_answer", json!({ "seq": seq, "option": 1 }), "option: a string"),
         ("hub_ask_answer", json!({ "seq": seq, "text": ["x"] }), "text: a string"),
         ("hub_ask_answer", json!({ "seq": true, "text": "x" }), "seq: an integer"),
+        ("hub_ask_skip", json!({ "seq": true }), "seq: an integer"),
         ("hub_ask_list", json!({ "all": "yes" }), "all: true or false"),
+    ] {
+        let e = rig.call(method, params.clone()).unwrap_err();
+        assert!(e.contains(want), "{method} {params}: {e}");
+    }
+    // Board #298 (ruling 298-2 (F2)): the ask methods are named ONCE, in asks::dispatch. This row holds that each of
+    // the six names is ROUTED there (it reaches an ask door's own type refusal) and that a name that is not an
+    // ask's falls through to the hub's refusal; four doors refuse a wrong-typed seq in the same words, so it cannot
+    // tell them apart. A swap of dismiss and skip in the list (a mutant, run once on 32fa5a65) is caught by three
+    // behaviour rows: an_answer_to_an_asker_whose_cli_exited_is_held_and_reaches_it_after_a_restart,
+    // the_doors_refuse_and_store_nothing_and_a_withdrawal_cites_this_room_only and roads_held_tests'
+    // a_stop_after_an_asks_close_types_its_line_once_after_the_restart. No other pair of the four was swapped.
+    for (method, params, want) in [
+        ("hub_ask", json!({ "from": "dev", "question": 42 }), "question: a string"),
+        ("hub_ask_answer", json!({ "seq": true }), "seq: an integer"),
+        ("hub_ask_dismiss", json!({ "seq": true }), "seq: an integer"),
+        ("hub_ask_skip", json!({ "seq": true }), "seq: an integer"),
+        ("hub_ask_withdraw", json!({ "seq": true }), "seq: an integer"),
+        ("hub_ask_list", json!({ "all": 1 }), "all: true or false"),
+        ("hub_ask_nope", json!({}), "unknown hub method: hub_ask_nope"),
     ] {
         let e = rig.call(method, params.clone()).unwrap_err();
         assert!(e.contains(want), "{method} {params}: {e}");

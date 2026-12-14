@@ -18,6 +18,7 @@ async function mount(context: import('node:test').TestContext, props: Record<str
       ask: open, ...props,
       onanswer: async (...a: unknown[]) => { calls.push(['answer', ...a]); return true; },
       ondismiss: () => calls.push(['dismiss']),
+      onskip: () => calls.push(['skip']),
       ondiscuss: () => calls.push(['discuss']),
     },
     modules: [],
@@ -25,21 +26,20 @@ async function mount(context: import('node:test').TestContext, props: Record<str
   return { app, calls, doc: app.document };
 }
 
-test('an open ask: the question rendered, the options in focus order with the recommended one marked, Answer, Dismiss, Discuss', async (context) => {
+test('an open ask: the question rendered, the options in focus order with the recommended one marked, Answer, Skip, Won\'t answer, Discuss (#298)', async (context) => {
   const { app, calls, doc } = await mount(context, {});
   try {
     assert.equal(doc.querySelector('.ask-q strong')?.textContent, 'layout', 'markdown through core/markdown');
     const buttons = [...doc.querySelectorAll('button')].map((b) => b.textContent?.trim());
     assert.deepEqual(buttons.slice(0, 2), ['A · own row', 'B · disk to the card'], 'options first, in their order');
-    assert.ok(buttons.includes('Answer') && buttons.includes('Dismiss') && buttons.includes('Discuss in chat'), `${buttons}`);
+    assert.deepEqual(buttons.slice(2), ['Answer', 'Skip', "Won't answer", 'Discuss in chat'], 'the three acts and Discuss, in this order');
     const rec = doc.querySelectorAll('.ask-opt')[0]!;
     assert.equal(rec.querySelector('.ask-rec')?.textContent, 'recommended');
     assert.equal(doc.querySelectorAll('.ask-opt')[1]!.querySelector('.ask-rec'), null, 'only the recommended one is marked');
     (doc.querySelectorAll('.ask-opt button')[1] as HTMLButtonElement).click();
-    (doc.querySelector('.ask-acts button') as HTMLButtonElement).click();
-    ([...doc.querySelectorAll('.ask-acts button')][1] as HTMLButtonElement).click();
+    for (const b of doc.querySelectorAll<HTMLButtonElement>('.ask-acts button')) b.click();
     await app.flush();
-    assert.deepEqual(calls, [['answer', 'B', undefined], ['dismiss'], ['discuss']], 'an option with no comment typed');
+    assert.deepEqual(calls, [['answer', 'B', undefined], ['skip'], ['dismiss'], ['discuss']], 'each act calls its own door; an option with no comment typed');
     assert.equal(doc.querySelector('.ask-note'), null, 'a live asker: no note');
   } finally { await app.close(); }
 });
@@ -81,7 +81,13 @@ test('closed asks show the outcome and no live controls; the delivery state sits
     [{ state: 'answered', said: 'A · own row', closed_at: at, delivery: 'stopped' }, 'Answered', 'A · own row', 'not delivered: lead is stopped'],
     [{ state: 'answered', said: 'A · own row', closed_at: at, delivery: 'gone' }, 'Answered', 'A · own row', 'lead is gone'],
     [{ state: 'answered', said: 'A · own row', closed_at: at, delivery: 'unchecked' }, 'Answered', 'A · own row', 'delivery unconfirmed'],
-    [{ state: 'dismissed', said: 'dismissed: I will not answer this', closed_at: at, delivery: 'found' }, 'Dismissed', null, 'Sent to lead'],
+    [{ state: 'dismissed', said: 'dismissed: I will not answer this', closed_at: at, delivery: 'found' }, "Won't answer", null, 'Sent to lead'],
+    // Board #298: a skip shows its own word, not its said line, and the delivery words as every close.
+    [{ state: 'skipped', said: 'skipped: no answer needed', closed_at: at, delivery: 'found' }, 'Skipped', null, 'Sent to lead'],
+    [{ state: 'skipped', said: 'skipped: no answer needed', closed_at: at, delivery: null }, 'Skipped', null, 'no delivery recorded yet'],
+    [{ state: 'skipped', said: 'skipped: no answer needed', closed_at: at, delivery: 'stopped' }, 'Skipped', null, 'not delivered: lead is stopped'],
+    // A state this card does not know is closed in a neutral word, never a withdrawal (ruling 298-1 (3)).
+    [{ state: 'parked', said: 'parked: x', closed_at: at, delivery: null }, 'Closed', null, null],
     [{ state: 'withdrawn', said: 'withdrawn: answered in chat — citing [re human 08:41: 「可以」]', closed_at: at, delivery: null }, 'Withdrawn by lead', 'answered in chat — citing [re human 08:41: 「可以」]', null],
   ] as const;
   for (const [patch, state, said, delivery] of cases) {
@@ -93,6 +99,8 @@ test('closed asks show the outcome and no live controls; the delivery state sits
       assert.equal(doc.querySelector('.ask-said')?.textContent ?? null, said, `${state}: ${patch.delivery}`);
       assert.equal(doc.querySelector('.ask-delivery')?.textContent ?? null, delivery, `${state}: ${patch.delivery}`);
       assert.ok(doc.querySelector('.ask-when')?.textContent, 'who and when');
+      if (state === 'Closed') assert.doesNotMatch(doc.querySelector('.ask-when')!.textContent!, /·/u, 'an unknown state names no closer, only when');
+      else assert.match(doc.querySelector('.ask-when')!.textContent!, / · /u, `${state}: its closer named`);
     } finally { await app.close(); }
   }
 });
@@ -167,20 +175,21 @@ test('a failed option tap keeps the comment and marks the option it tried (F2: t
 });
 
 test('the control that started a close shows the atom\'s pending state; its siblings are only unavailable (validator-2 F2 @ 612870ec)', async (context) => {
-  for (const pick of ['option', 'answer', 'dismiss'] as const) {
+  for (const pick of ['option', 'answer', 'skip', 'dismiss'] as const) {
     let release: (v: boolean) => void = () => {};
     let busy = false;
     const app = await (await compiled).mount(context, { props: {
       ask: open, busy: false,
       onanswer: () => { busy = true; return new Promise<boolean>((r) => { release = r; }); },
       ondismiss: () => { busy = true; },
+      onskip: () => { busy = true; },
     }, modules: [] });
     try {
       const doc = app.document;
       const ta = doc.querySelector('textarea')!;
       ta.value = 'words'; ta.dispatchEvent(new app.window.Event('input', { bubbles: true })); await app.flush();
       const target = pick === 'option' ? doc.querySelectorAll<HTMLButtonElement>('.ask-opt button')[1]!
-        : [...doc.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === (pick === 'answer' ? 'Answer' : 'Dismiss'))!;
+        : [...doc.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === ({ answer: 'Answer', skip: 'Skip', dismiss: "Won't answer" } as const)[pick])!;
       target.click(); await app.flush();
       assert.ok(busy);
       await app.setProps({ busy: true }); await app.flush();
@@ -214,7 +223,7 @@ test('found reads "Sent to", true whether the line was typed or held, never "del
   } finally { await app.close(); }
 });
 
-test('options carry no icon at rest; Answer keeps send and Dismiss x (leader note 53)', async (context) => {
+test('options and Skip carry no icon at rest; Answer keeps send and Won\'t answer x (leader note 53, #298)', async (context) => {
   const { app, doc } = await mount(context, {});
   try {
     for (const b of doc.querySelectorAll('.ask-opt button')) {
@@ -223,7 +232,9 @@ test('options carry no icon at rest; Answer keeps send and Dismiss x (leader not
     }
     const named = (label: string) => [...doc.querySelectorAll('button')].find((b) => b.textContent?.trim() === label)!;
     assert.ok(named('Answer').querySelector('.command-icon svg'));
-    assert.ok(named('Dismiss').querySelector('.command-icon svg'));
+    assert.ok(named("Won't answer").querySelector('.command-icon svg'));
+    assert.ok(named('Skip').querySelector('.command-icon'), 'Skip: the reserved pending slot');
+    assert.equal(named('Skip').querySelector('.command-icon svg'), null, 'Skip: nothing drawn at rest');
   } finally { await app.close(); }
 });
 

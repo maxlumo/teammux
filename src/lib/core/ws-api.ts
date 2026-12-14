@@ -512,6 +512,10 @@ export function createWsApi(connection: Connection) {
     call<AskClose>('hub_ask_answer', { session, seq, ...(option ? { option } : {}), ...(text ? { text } : {}) });
   const hubAskDismiss = (session: string, seq: number) =>
     call<AskClose>('hub_ask_dismiss', { session, seq });
+  /** Board #298: the person closes the ask without a refusal (its own method: an older server
+   * refuses it by name). */
+  const hubAskSkip = (session: string, seq: number) =>
+    call<AskClose>('hub_ask_skip', { session, seq });
   const boardGet = (session: string, id: number) =>
     call<BoardIssue>('hub_board_get', { session, id });
   /** Create (no id) or patch (id + only the fields to change). `who` records the
@@ -832,7 +836,7 @@ export function createWsApi(connection: Connection) {
     fsUploadBegin, fsUploadResume, fsUploadAbort, fsConvert, gitCmd, projectList, projectCreate, projectAdopt, projectUp,
     projectDown, projectRename, projectArchive, projectDelete, projectAutostart, projectRestore, restoreLoss, devicesList, devicesDismiss, hubPost,
     hubCommand, hubLog, hubLogAround, hubSearch, hubFiles, hubMsgArchive, hubMsgRestore, hubMsgPurge, hubRooms,
-    hubUnread, hubRead, systemStatus, hubArchive, hubAgents, boardList, boardCounts, askCounts, dashboard, hubAskList, hubAskAnswer, hubAskDismiss,
+    hubUnread, hubRead, systemStatus, hubArchive, hubAgents, boardList, boardCounts, askCounts, dashboard, hubAskList, hubAskAnswer, hubAskDismiss, hubAskSkip,
     boardGet, boardSave, boardNote, boardDelete, boardBlock, hubActivity, hubSpawn, hubSpawnTeam,
     hubAgentStop, hubAgentRemove, hubAgentInterrupt, hubAgentInputMode, hubAgentSetTeam, hubAgentRestart, hubAgentRelease, hubAgentFork, hubAgentRename,
     hubTeamRestart, hubTeamRemove, registryList, registrySave, registryDelete, globalPromptGet,
@@ -853,7 +857,7 @@ export type AskOption = { key: string; label: string };
 export type AskRow = {
   seq: number; room: string; ts: number; asker: string; question: string;
   options: AskOption[]; recommend: string | null; issue: number | null;
-  state: 'open' | 'answered' | 'dismissed' | 'withdrawn';
+  state: 'open' | 'answered' | 'dismissed' | 'skipped' | 'withdrawn';
   closed_seq: number | null; closed_at: number | null; answer_key: string | null;
   said?: string | null; closing: string | null; delivery: string | null;
 };
@@ -906,7 +910,7 @@ export const RPC_KIND = {
   hubRooms: 'read', hubUnread: 'read', hubRead: 'write', systemStatus: 'read',
   hubArchive: 'write', hubAgents: 'read',
   boardList: 'read', boardCounts: 'read', askCounts: 'read', dashboard: 'read', boardGet: 'read',
-  hubAskList: 'read', hubAskAnswer: 'write', hubAskDismiss: 'write',
+  hubAskList: 'read', hubAskAnswer: 'write', hubAskDismiss: 'write', hubAskSkip: 'write',
   boardSave: 'write', boardNote: 'write', boardDelete: 'write', boardBlock: 'write',
   hubActivity: 'read', hubSpawn: 'write', hubSpawnTeam: 'write',
   hubAgentStop: 'write', hubAgentRemove: 'write', hubAgentInterrupt: 'write', hubAgentInputMode: 'write', hubAgentSetTeam: 'write',

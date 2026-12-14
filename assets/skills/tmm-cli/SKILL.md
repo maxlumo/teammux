@@ -109,8 +109,12 @@ tmm ask close <id> "why" [--re <seq>]  # withdraw it; --re cites a room message
 
 - One question, up to 6 options (`KEY=label`, KEY 1-8 letters or digits), your
   recommendation, and the issue it belongs to. It prints the id.
-- It stays open on the person's dashboard until the person answers or
-  dismisses it, or you withdraw it. **Never repeat an open ask.**
+- It stays open on the person's dashboard until the person answers, skips
+  or dismisses it, or you withdraw it. **Never repeat an open ask.**
+- A skipped ask arrives as `skipped: …`. A skipped ask has no answer and is
+  not approval of your recommendation: read the room since you asked; if you
+  still need something, say it in ONE room message to the person; do not open
+  the same ask again.
 - The answer arrives in your pane as a chat line from `human`, quoting the
   ask. If you were stopped when it came, nothing is queued: after a restart,
   read `tmm ask list --all`.

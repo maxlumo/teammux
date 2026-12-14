@@ -185,7 +185,7 @@ server behind its scope.
   is plain text again, note 95), a toggle opened by a tap on it (a tap on a link inside is
   the link's) wearing the one shared focus ring (`[role=button]` joins it in
   app.css); a question that fits is plain text, no role and no tab stop, options,
-  Answer, Dismiss, Discuss and the closed and delivery wording as in the chat, over the view's
+  Answer, Skip, Won't answer, Discuss and the closed and delivery wording as in the chat, over the view's
   own `AskBook` for the project it shows (the store the Hub uses). It follows
   the room at the view's read boundaries (`ensure`, else `reconcile`) and on
   the server's push of an ask or of the line that closed one (the Hub's own

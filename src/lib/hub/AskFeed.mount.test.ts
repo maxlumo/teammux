@@ -89,6 +89,7 @@ test('two clients answer one ask: the second is refused and its card repaints wi
     hubAskList: async () => ({ asks: [stored] }),
     hubAskAnswer: async (_s: string, _q: number, option?: string) => close({ state: 'answered', answer_key: option, said: option === 'A' ? 'A · own row' : 'B · disk to the card' }),
     hubAskDismiss: async () => close({ state: 'dismissed', said: 'dismissed: I will not answer this' }),
+    hubAskSkip: async () => close({ state: 'skipped', said: 'skipped: no answer needed' }),
   };
   const books = [new AskBook(api), new AskBook(api)];
   await Promise.all(books.map((b) => b.load('p')));

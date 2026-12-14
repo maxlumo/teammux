@@ -42,6 +42,7 @@
     hubAskList: (session: string, all?: boolean) => Promise<{ asks: AskRow[] }>;
     hubAskAnswer: (session: string, seq: number, option?: string, text?: string) => Promise<AskClose>;
     hubAskDismiss: (session: string, seq: number) => Promise<AskClose>;
+    hubAskSkip: (session: string, seq: number) => Promise<AskClose>;
     pageLoad?: (session: string, rev?: number) => Promise<any>;
     hubPost?: (session: string, body: string, from?: string, re?: string, expectTo?: readonly string[]) => Promise<unknown>;
     hubAgents?: (session: string) => Promise<any>;
@@ -216,6 +217,7 @@
     hubAskList: (s, all) => api.hubAskList(s, all),
     hubAskAnswer: (s, seq, option, text) => api.hubAskAnswer(s, seq, option, text),
     hubAskDismiss: (s, seq) => api.hubAskDismiss(s, seq),
+    hubAskSkip: (s, seq) => api.hubAskSkip(s, seq),
   });
   // A push while the view is hidden reads nothing (L6, every origin; leader note 76): it
   // marks the book stale, and the next showing's entry read (L4) reads it in full.
@@ -248,6 +250,9 @@
   }
   async function dismiss(seq: number) {
     if (await book.dismiss(seq)) void loader();
+  }
+  async function skip(seq: number) {
+    if (await book.skip(seq)) void loader();
   }
   // A new project: forget the old one's data at once (no stale rows under a
   // new name), then read.
@@ -326,7 +331,7 @@
           {#if row}
             <AskCard compact {now} ask={row} names={labels} asker={askerState(row.asker, roster, stopped)} refused={book.refused[a.seq] ?? ''} error={book.errors[a.seq] ?? ''} stale={book.failed}
               draft={book.drafts[a.seq]} ondraft={(dr) => book.setDraft(a.seq, dr)} busy={!!book.busy[a.seq]}
-              onanswer={(option, words) => answer(a.seq, option, words)} ondismiss={() => dismiss(a.seq)}
+              onanswer={(option, words) => answer(a.seq, option, words)} ondismiss={() => dismiss(a.seq)} onskip={() => skip(a.seq)}
               ondiscuss={() => onJump({ seq: a.seq, discuss: true })} onopen={() => onJump({ seq: a.seq })} />
           {:else}
             <!-- Not loaded (yet, folded, or its read failed): who asks what, never a second card;

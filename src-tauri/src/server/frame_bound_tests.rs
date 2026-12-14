@@ -173,6 +173,7 @@ const WITHIN: &[&str] = &[
     "hub_msg_archive", "hub_msg_purge", "hub_msg_restore", "hub_spawn", "hub_spawn_team", "hub_team_remove", "hub_team_restart",
     "hub_agent_engine", "hub_agent_fork", "hub_agent_input_mode", "hub_agent_interrupt", "hub_agent_release", "hub_agent_remove",
     "hub_agent_rename", "hub_agent_restart", "hub_agent_set_team", "hub_agent_stop", "hub_ask", "hub_ask_answer", "hub_ask_dismiss",
+    "hub_ask_skip",
     "hub_ask_withdraw", "hub_board_block", "hub_board_delete", "hub_board_note", "hub_board_save", "hub_wake_add", "hub_wake_cancel",
     "backend_settings_save", "devices_pair", "devices_revoke", "devices_admin", "devices_dismiss", "devices_announce", "devices_enrol",
     // one record, or a piece within the bound
@@ -208,6 +209,8 @@ fn dispatched() -> std::collections::BTreeSet<String> {
     };
     take(&region("rpc.rs", "fn dispatch(req: &Request", "pub(super) fn handle_request"));
     take(&region("hub_rpc.rs", "fn dispatch_hub(", "pub(super) fn handle_hub_request"));
+    // Board #298: the ask methods are named once, in the hub's fall-through to asks::dispatch.
+    take(&region("hub_rpc/asks.rs", "pub(super) fn dispatch(", "_ => return None"));
     take(&region("connection.rs", "let response = match method.as_str() {", "super::answer::send("));
     take(&region("devices.rs", "pub(super) fn dispatch(&self, method: &str", "#[path = \"devices_tests.rs\"]"));
     for m in super::backend_settings_rpc::METHODS { out.insert(m.to_string()); }
