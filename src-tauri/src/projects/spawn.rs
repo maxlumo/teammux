@@ -3035,26 +3035,26 @@ mod tests {
     #[test]
     fn omp_config_carries_the_user_model_roles_and_nothing_else() {
         use crate::backends::omp::{omp_config_yml, omp_model_roles};
-        let from = |user: Option<&str>, model: &str| omp_config_yml(&omp_model_roles(user, model), true);
+        let from = |user: Option<&str>, model: &str| omp_config_yml(&omp_model_roles(user, model), true).unwrap();
         let user = "setupVersion: 2\ntheme: dark\nmodelRoles:\n  default: ust/claude-opus-5-5-kiro\n  smol: ust/claude-haiku-5-5-kiro\n";
         let roles = |yml: &str| -> serde_yaml_ng::Mapping {
             let root: serde_yaml_ng::Mapping = serde_yaml_ng::from_str(yml).unwrap();
-            assert_eq!(root.len(), 1, "only modelRoles carry: {yml}");
+            assert_eq!(root.keys().filter_map(|k| k.as_str()).collect::<Vec<_>>(), ["modelRoles", "paste"], "only modelRoles carry, beside the paste threshold: {yml}");
             root["modelRoles"].as_mapping().unwrap().clone()
         };
 
-        let r = roles(&from(Some(user), "").unwrap());
+        let r = roles(&from(Some(user), ""));
         assert_eq!(r["default"].as_str(), Some("ust/claude-opus-5-5-kiro"), "unpinned = the user's default");
         assert_eq!(r["smol"].as_str(), Some("ust/claude-haiku-5-5-kiro"));
 
-        let r = roles(&from(Some(user), " anthropic/claude-opus-4-6 ").unwrap());
+        let r = roles(&from(Some(user), " anthropic/claude-opus-4-6 "));
         assert_eq!(r["default"].as_str(), Some("anthropic/claude-opus-4-6"), "a pin wins the default role");
         assert_eq!(r["smol"].as_str(), Some("ust/claude-haiku-5-5-kiro"), "the user's other roles stay");
 
-        assert_eq!(from(None, ""), None, "no user file, no pin: omp's own default");
-        assert_eq!(from(Some("theme: dark\n"), ""), None, "no roles to carry");
-        assert_eq!(from(Some(": not yaml ["), ""), None, "an unreadable file carries nothing");
-        assert!(from(None, "x/y").unwrap().contains("default: x/y"));
+        assert!(!from(None, "").contains("modelRoles"), "no user file, no pin: omp's own default");
+        assert!(!from(Some("theme: dark\n"), "").contains("modelRoles"), "no roles to carry");
+        assert!(!from(Some(": not yaml ["), "").contains("modelRoles"), "an unreadable file carries nothing");
+        assert!(from(None, "x/y").contains("default: x/y"));
     }
 
     /// The model catalog is what makes an ISOLATED grok home able to answer at

@@ -492,6 +492,24 @@ JS
     fi
     say "$b under-bound candidate: body $UNDER_LEN characters; predicted command $((door_limit - door_slack)) bytes against the limit $door_limit (the overhead $o measured in the run of 2026-12-13; margins: the context field $f, the name $nm, the pane ids $pn, the pids $pd, the slack $door_slack); read: the name ${#W} characters, the pane id $P, the server pid ${#spid} digits, the pane pid ${#ppid} digits, the window index $win (not a term: the guard writes the pane id); a candidate below the bound: no threshold is established"
   }
+  # THE omp HOME's PASTE THRESHOLD (board #285 C2, ruling 285-51 (5) with note 943): before an omp cell, ONE fact about
+  # the fresh agent's home config.yml, by the key's NAME and a count, never the file's content, in three closed answers;
+  # and whether the workspace holds omp's PROJECT layer file, which outranks the home. A fact of the file at this read:
+  # that omp applied it rests on the cell's first-Enter prompt and receipt. It matches the line 'paste:' and the line
+  # '  largeMenuThreshold: 0' ANYWHERE in the file, the key's name once, not the key UNDER paste (the renderer writes
+  # no other shape). EVERY read's own status is taken (grep: 0 a match, 1 read and none, anything else NOT READ, a
+  # directory of that name included, which still prints 0): 'does not hold' only of a file every read of which succeeded.
+  omp_home_fact() {
+    local f="/work/live/.tmm/agents/$W/config.yml" p="/work/live/.omp/config.yml" k=x st=0 a=0 c=0 word proj
+    k=$(grep -c 'largeMenuThreshold' "$f" 2>/dev/null) || st=$?
+    grep -qx 'paste:' "$f" 2>/dev/null || a=$?
+    grep -qx '  largeMenuThreshold: 0' "$f" 2>/dev/null || c=$?
+    if [ "$st" -gt 1 ] || [ "$a" -gt 1 ] || [ "$c" -gt 1 ] || ! [[ $k =~ ^[0-9]+$ ]]; then word="could not be read"
+    elif [ "$k" = 1 ] && [ "$a" = 0 ] && [ "$c" = 0 ]; then word="holds paste.largeMenuThreshold once, the renderer's 0"
+    else word="does not hold paste.largeMenuThreshold once at the renderer's 0"; fi
+    if [ -e "$p" ]; then proj=present; elif [ -d /work/live ]; then proj=absent; else proj="could not be read"; fi
+    say "$W: the home's config.yml $word; the workspace's .omp/config.yml $proj"
+  }
   # cell_unit <backend> <length> <shape> <road> <flagged>: ONE planned cell, in run_cell's child: its fresh agent, the
   # cell by its road, its extra Enter when flagged (the one predicate decides; a decision line either way), the screen.
   # Every cell's decision and screen lines carry its shape (ruling 285-40, the last precisions (b)): one form.
@@ -500,6 +518,7 @@ JS
     case $b in codex|omp|pi) picker=yes ;; esac
     fresh "$b" "$((n + 1))"
     [ "$FRESH" = ok ] || return 0
+    [ "$b" != omp ] || omp_home_fact
     case $road in
       product|under)
         if [ "$road" = under ]; then

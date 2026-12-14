@@ -1166,7 +1166,8 @@ test('(5) cell_unit: the fresh agent, then the cell by its road, the extra Enter
     ['cell_unit codex 16364 one under no', ['product codex le-codex-5 16057 one yes', 'screen codex 16057 one']],
     // Ruling 285-40 (2): the plan's shape is passed to the tool cell, and its decision and screen lines carry it.
     ['cell_unit claude 65536 one keys yes', ['tool claude le-claude-5 %12 65536 keys one', 'enter claude le-claude-5 %12 65536 one keys the first typing reply <le>/m.tool tool', 'screen claude 65536 one']],
-    ['cell_unit omp 16384 many paste yes', ['tool omp le-omp-5 %12 16384 paste many', 'enter omp le-omp-5 %12 16384 many paste the first typing reply <le>/m.tool tool', 'screen omp 16384 many']],
+    // Board #285 C2: an omp cell's home fact first (no home and no workspace in this row: could not be read).
+    ['cell_unit omp 16384 many paste yes', [P("le-omp-5: the home's config.yml could not be read; the workspace's .omp/config.yml could not be read"), 'tool omp le-omp-5 %12 16384 paste many', 'enter omp le-omp-5 %12 16384 many paste the first typing reply <le>/m.tool tool', 'screen omp 16384 many']],
     ['cell_unit dsh 16384 one paste no', ['tool dsh le-dsh-5 %12 16384 paste one', 'screen dsh 16384 one']],
     ['FR=lost cell_unit codex 1500 one product yes', []],
   ];
@@ -1227,6 +1228,29 @@ test('(5) the sight\'s line: a product cell\'s word with the verdict\'s four fac
     const r = await stepB(`await() { return 0; }\nnode() { case "$2" in snapshot) echo ok ;; verdict) echo ${JSON.stringify(v)} ;; *) command node "$@" ;; esac; }\nmarker=m; tag=05; SINCE=0; BODY_FILE=x; OUTCOME=${outcome}; session=s1\nsighted omp le-omp-05 enter; echo "judged $JUDGED"`);
     assert.deepEqual(r.lines, [`judged ${want}`], `${outcome} ${v} ${r.err}`);
   }
+});
+
+// Board #285 C2 (ruling 285-51 (5) with note 943): the omp home's paste threshold in three closed answers, by the
+// key's name and a count, never the file's content; and the workspace's project-layer file, which outranks the home.
+test('(5) the omp home fact: holds the threshold once at 0, does not (another value, twice, absent), or could not be read; the project layer named (#285 C2)', async () => {
+  const home = '<D>/live/.tmm/agents/le-omp-07';
+  const fact = (setup: string) => stepB(`mkdir -p ${home}\n${setup}\nW=le-omp-07; omp_home_fact`);
+  const cases: [string, string][] = [
+    [`printf 'paste:\\n  largeMenuThreshold: 0\\n' > ${home}/config.yml`, "holds paste.largeMenuThreshold once, the renderer's 0"],
+    [`printf 'modelRoles:\\n  default: x/y\\npaste:\\n  largeMenuThreshold: 0\\n' > ${home}/config.yml`, "holds paste.largeMenuThreshold once, the renderer's 0"],
+    [`printf 'paste:\\n  largeMenuThreshold: 100\\n' > ${home}/config.yml`, "does not hold paste.largeMenuThreshold once at the renderer's 0"],
+    [`printf 'paste:\\n  largeMenuThreshold: 0\\n  largeMenuThreshold: 0\\n' > ${home}/config.yml`, "does not hold paste.largeMenuThreshold once at the renderer's 0"],
+    [`printf 'plan:\\n  enabled: false\\n' > ${home}/config.yml`, "does not hold paste.largeMenuThreshold once at the renderer's 0"],
+    [':', 'could not be read'],
+    // A config.yml that is there and is not a file (validator's plant): grep prints 0 and ends 2: never 'does not'.
+    [`mkdir -p ${home}/config.yml`, 'could not be read'],
+  ];
+  for (const [setup, word] of cases) {
+    const r = await fact(setup);
+    assert.deepEqual(r.lines, [P(`le-omp-07: the home's config.yml ${word}; the workspace's .omp/config.yml absent`)], `${setup} ${r.err}`);
+  }
+  const proj = await fact(`printf 'paste:\\n  largeMenuThreshold: 0\\n' > ${home}/config.yml; mkdir -p <D>/live/.omp; : > <D>/live/.omp/config.yml`);
+  assert.deepEqual(proj.lines, [P("le-omp-07: the home's config.yml holds paste.largeMenuThreshold once, the renderer's 0; the workspace's .omp/config.yml present")], proj.err);
 });
 
 test('(5) the preflight: every line the tool printed in these rows passes the runner\'s REAL filter whole for both step B checks; no printed figure is joined to a letter (#285)', () => {

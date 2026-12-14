@@ -307,10 +307,10 @@ pub(crate) fn render_omp(
     // can read (kiro's lesson). The user's own `modelRoles` carry (kimi's
     // `default_model` lesson): an empty registry model is the USER's default,
     // not omp's bundled one, which on a host without its provider key is a
-    // 403 (2026-11-03). Nothing to write removes the previous render's file.
+    // 403 (2026-11-03). The file is always written (the paste threshold).
     let user_config = std::fs::read_to_string(omp_user_agent_dir().join("config.yml")).ok();
     let roles = omp_model_roles(user_config.as_deref(), &def.model);
-    shared::write_owned(&home.join("config.yml"), omp_config_yml(&roles, def.omp_tools).as_deref())?;
+    shared::write_owned(&home.join("config.yml"), Some(&omp_config_yml(&roles, def.omp_tools)?))?;
     // ...and the same `default` role rides `--model` (omp 18.15.0, measured
     // 2026-11-03): a resumed session restores the model it last ran
     // (`model_change` in its jsonl) over config.yml, so a restart after a
@@ -402,10 +402,18 @@ pub(crate) fn omp_model_roles(user_config: Option<&str>, model: &str) -> serde_y
 /// `ask: {enabled: false}`.
 pub(crate) const OWN_TOOLS: &[&str] = &["plan", "ask", "goal", "out"];
 
-/// The isolated home's `config.yml`: those roles, and with `own_tools` off
-/// each of `OWN_TOOLS` disabled. `None` (no file) when there is nothing to say.
+/// The isolated home's `config.yml`: those roles, with `own_tools` off each of
+/// `OWN_TOOLS` disabled, and ALWAYS the large-paste menu off (board #285, step C2):
+/// `paste.largeMenuThreshold: 0`, omp's own setting, whose text at 18.22.2 says
+/// '0 disables the menu (large pastes still collapse to a [Paste] marker)'. A
+/// delivery of 100 lines or more otherwise opens that menu, and the first Enter
+/// answers it instead of submitting. So every managed home has a file. A failed
+/// serialization is the caller's error text, never a panic on an omp start. The roles are
+/// parsed user input (the user's config.yml), but a value serde_yaml_ng parsed serializes
+/// again, and no real input was found that fails it without a seam that exists only for
+/// tests: that path is held by source, not by a row.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-pub(crate) fn omp_config_yml(roles: &serde_yaml_ng::Mapping, own_tools: bool) -> Option<String> {
+pub(crate) fn omp_config_yml(roles: &serde_yaml_ng::Mapping, own_tools: bool) -> Result<String, String> {
     use serde_yaml_ng::{Mapping, Value};
     let mut root = Mapping::new();
     if !roles.is_empty() {
@@ -418,7 +426,10 @@ pub(crate) fn omp_config_yml(roles: &serde_yaml_ng::Mapping, own_tools: bool) ->
             root.insert((*tool).into(), Value::Mapping(off));
         }
     }
-    (!root.is_empty()).then(|| serde_yaml_ng::to_string(&root).ok()).flatten()
+    let mut paste = Mapping::new();
+    paste.insert("largeMenuThreshold".into(), Value::Number(0.into()));
+    root.insert("paste".into(), Value::Mapping(paste));
+    serde_yaml_ng::to_string(&root).map_err(|e| format!("the managed omp home's config.yml could not be made: {e}"))
 }
 
 /// Where the user's own omp agent state lives. Only read, never written.
@@ -715,8 +726,9 @@ mod tests {
 
     /// Board #72: with omp's own tools off (the default), the home's
     /// config.yml turns off plan, ask, goal and out by omp's own settings, as
-    /// nested paths, beside any model roles; on writes none of them, so with
-    /// no roles there is no file at all and omp's defaults apply.
+    /// nested paths, beside any model roles; on writes none of them. Board #285
+    /// (C2): every file holds the large-paste threshold 0, so a home with tools
+    /// on and no roles gets a file for the first time, holding only that.
     #[test]
     fn omp_own_tools_are_off_unless_the_definition_opts_in() {
         let mut roles = serde_yaml_ng::Mapping::new();
@@ -728,9 +740,25 @@ mod tests {
         assert_eq!(off["modelRoles"]["default"].as_str(), Some("ust/claude-opus-5-5"), "roles stay beside them");
         assert!(off.get("todo").is_none() && off.get("task").is_none(), "only the four the owner named");
         let on: serde_yaml_ng::Mapping = serde_yaml_ng::from_str(&omp_config_yml(&roles, true).unwrap()).unwrap();
-        assert_eq!(on.len(), 1, "on: nothing but the roles: {on:?}");
-        assert_eq!(omp_config_yml(&serde_yaml_ng::Mapping::new(), true), None, "on, no roles: no file");
-        assert!(omp_config_yml(&serde_yaml_ng::Mapping::new(), false).is_some(), "off, no roles: the file still turns them off");
+        assert_eq!(on.len(), 2, "on: the roles and the paste threshold: {on:?}");
+        assert_eq!(omp_config_yml(&serde_yaml_ng::Mapping::new(), true).unwrap(), "paste:\n  largeMenuThreshold: 0\n", "on, no roles: a file of the threshold alone");
+        let bare: serde_yaml_ng::Mapping = serde_yaml_ng::from_str(&omp_config_yml(&serde_yaml_ng::Mapping::new(), false).unwrap()).unwrap();
+        assert_eq!(bare["plan"]["enabled"].as_bool(), Some(false), "off, no roles: the file still turns them off");
+    }
+
+    /// Board #285 (C2, ruling 285-51): EVERY managed home's config.yml holds
+    /// `paste.largeMenuThreshold` exactly once, the NUMBER 0 (not the text
+    /// "0"), whatever the roles and the own-tools switch.
+    #[test]
+    fn every_managed_home_holds_the_large_paste_threshold_zero_once() {
+        let mut roles = serde_yaml_ng::Mapping::new();
+        roles.insert("default".into(), "ust/claude-opus-5-5".into());
+        for (r, tools) in [(roles.clone(), false), (roles, true), (serde_yaml_ng::Mapping::new(), false), (serde_yaml_ng::Mapping::new(), true)] {
+            let text = omp_config_yml(&r, tools).unwrap();
+            let root: serde_yaml_ng::Mapping = serde_yaml_ng::from_str(&text).unwrap();
+            assert_eq!(root["paste"]["largeMenuThreshold"].as_u64(), Some(0), "{tools}: {text}");
+            assert_eq!(text.matches("largeMenuThreshold").count(), 1, "{tools}: once: {text}");
+        }
     }
 
     /// Run the generated telemetry extension under node with a stand-in
