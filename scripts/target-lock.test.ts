@@ -1,3 +1,4 @@
+import './test-preload.mjs'; // first: the host refusal before any body (board #282)
 // Board #35 (retro, reviewer on #25): a Rust test run was spoiled twice on
 // 2026-11-05 by another command in the same build directory, a
 // `check:android` running alongside it (validator-2: 5 current_exe ENOENT

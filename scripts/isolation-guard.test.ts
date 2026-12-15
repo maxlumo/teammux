@@ -1,3 +1,4 @@
+import './test-preload.mjs'; // first: the host refusal before any body (board #282)
 // Board #137: every test entry refuses outside the isolated runner, starting nothing, and names the command
 // to use. These run INSIDE the runner (pnpm test there); the refusal is shown by spawning each entry with
 // the runner's marker REMOVED from its environment, never by running anything on the host.

@@ -1,3 +1,4 @@
+import './test-preload.mjs'; // first: the host refusal before any body (board #282)
 // Board #33: the root project's resolved versions, read from pnpm-lock.yaml.
 import test from 'node:test';
 import assert from 'node:assert/strict';

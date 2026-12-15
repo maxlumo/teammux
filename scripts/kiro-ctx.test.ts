@@ -1,7 +1,7 @@
 // Board #258 (c), rulings 258-K1, K2, K3: the kiro-ctx check run INERT on kiro-v3's road (stand-in tmm, kiro-cli, tmux
 // and ps first on PATH, a fixture store; nothing real is reached: no gateway, no tmux server, no key), its export's
 // grammar, and every door of the runner that selects by the check's name.
-import './test-git-env.mjs'; // first: no inherited GIT_ variable reaches this file's git (board #253)
+import './test-preload.mjs'; // first: no inherited GIT_ variable reaches this file's git (board #253)
 import assert from 'node:assert/strict';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';

@@ -17,7 +17,7 @@ export function withoutRedirects(env = process.env) {
 /** THE TESTS' rule (a fixture owns its repository entirely, the convention isolated.mjs's target() and #251's own row
  * already keep): EVERY variable whose name starts with GIT_ is removed from `env`, IN PLACE, and the global and system
  * config are the null device, so a fixture's commit does not read the person's signing, hooks path or identity (a
- * test does not read the machine it runs on). Called once per test process by test-git-env.mjs. */
+ * test does not read the machine it runs on). Called once per test process by test-preload.mjs. */
 export function forTests(env = process.env) {
   for (const k of Object.keys(env)) if (k.startsWith('GIT_')) delete env[k];
   env.GIT_CONFIG_GLOBAL = devNull;

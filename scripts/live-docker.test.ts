@@ -2,7 +2,7 @@
 // rig proves it left this host alone by hashing an ALLOW-LIST of the user's config, credential and
 // link paths before and after (orchestrator 15:15: not "everything minus exclusions", which the
 // user's own CLIs' session and history writes would turn into false alarms).
-import './test-git-env.mjs'; // first: no inherited GIT_ variable reaches this file's git (board #253)
+import './test-preload.mjs'; // first: no inherited GIT_ variable reaches this file's git (board #253)
 import assert from 'node:assert/strict';
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';

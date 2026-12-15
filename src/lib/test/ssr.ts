@@ -1,3 +1,4 @@
+import '../../../scripts/test-preload.mjs'; // first: the host refusal before any body (board #282)
 // The ONE way a render test compiles a component through Vite SSR
 // (docs/conventions/testing.md § render tests; boards #177, #178).
 //

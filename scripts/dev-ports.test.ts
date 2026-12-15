@@ -1,3 +1,4 @@
+import './test-preload.mjs'; // first: the host refusal before any body (board #282)
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {

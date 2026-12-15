@@ -1,3 +1,4 @@
+import './test-preload.mjs'; // first: the host refusal before any body (board #282)
 // The Docker multi-gateway environment (board #352): the harness's judgement
 // and the shape of the compose/Dockerfile pair, pinned without Docker. The
 // environment itself is exercised by `pnpm run test:e2e:docker`.

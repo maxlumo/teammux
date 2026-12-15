@@ -1,7 +1,7 @@
 // Board #281 (delivery C, step 1, a move): the live rig's rows of #281 (the image the run uses, the tree it was
 // built from, the pins, the pane read and its printed line, pi-start's readers, codex-limit's turns), moved out of
 // live-docker.test.ts whole and in order. The runner's table row (284-1 (2)) stays there.
-import './test-git-env.mjs'; // first: no inherited GIT_ variable reaches this file's git (board #253)
+import './test-preload.mjs'; // first: no inherited GIT_ variable reaches this file's git (board #253)
 import assert from 'node:assert/strict';
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';

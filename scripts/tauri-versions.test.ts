@@ -1,3 +1,4 @@
+import './test-preload.mjs'; // first: the host refusal before any body (board #282)
 // Board #33 (orchestrator's condition a). `tauri android build` refuses when
 // an @tauri-apps/* npm package is on another major.minor than its Rust crate
 // ("Found version mismatched Tauri packages"). That stopped the owner's build

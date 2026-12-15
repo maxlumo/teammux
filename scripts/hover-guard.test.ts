@@ -1,3 +1,4 @@
+import './test-preload.mjs'; // first: the host refusal before any body (board #282)
 // A hover is a pointer's paint, a press is a finger's (board #392).
 //
 // Owner: "应用里还是有很多按钮，点击的时候背景不太对…现在经常点击下去，背景就是一片非常大的方框，看起来非常丑，

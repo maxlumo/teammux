@@ -1,3 +1,4 @@
+import './test-preload.mjs'; // first: the host refusal before any body (board #282)
 // Board #143: `pnpm run check:mac`. The prepared sets are keyed by what they
 // were made from and published by one rename, so a shared copy is never stale
 // and two preparers never leave half a set. Expected values come from literals

@@ -1,3 +1,4 @@
+import './test-preload.mjs'; // first: the host refusal before any body (board #282)
 // The brand files at the repository's head (board #197; design-language.md § the brand's own colours).
 // They are generated; these rows pin what the owner asked of them, so a hand edit or a regeneration
 // that loses one of them fails here.

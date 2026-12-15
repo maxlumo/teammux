@@ -1,3 +1,4 @@
+import '../../../scripts/test-preload.mjs'; // first: the host refusal before any body (board #282)
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';

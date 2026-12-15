@@ -1,3 +1,4 @@
+import './test-preload.mjs'; // first: the host refusal before any body (board #282)
 // The dev-client patch RUN, not read (board #393, reviewer P1-A on 08293c0e).
 //
 // vite.config.js patches Vite's own dev client (`quietDevReconnect`) so a lost HMR

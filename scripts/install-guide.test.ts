@@ -1,3 +1,4 @@
+import './test-preload.mjs'; // first: the host refusal before any body (board #282)
 // Board #216 (acceptance 3): INSTALL.md is the one install guide, and an agent follows it word for word, so the
 // guide cannot drift from the product silently. Every `tmm` command it names is a command `tmm --help` lists, every
 // flag it passes is one tmm knows, the team file it points at exists, and the token is never read by the agent.

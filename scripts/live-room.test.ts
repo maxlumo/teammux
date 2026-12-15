@@ -1,3 +1,4 @@
+import './test-preload.mjs'; // first: the host refusal before any body (board #282)
 // Board #293 D1 (ruling 293-1 and its precisions, the contract of note 29): THE ONE BOUNDED tmm READ (tmm_read), THE
 // ONE READ OF THE ROOM (room_has) and their sayers, run as docker/live/agent-idle.sh holds them over a stand-in tmm,
 // inert (no gateway, no key, no tmux); then EVERY changed site's own lines, cut from live-check.sh as they stand, run

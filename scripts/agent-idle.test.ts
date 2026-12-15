@@ -1,3 +1,4 @@
+import './test-preload.mjs'; // first: the host refusal before any body (board #282)
 // Board #291 (ruling 291-1): the ONE reader of an agent's state under docker/live (agent_state, and idle, state_is,
 // state_wait, state_said on it), run as the file holds it over a stand-in tmm, inert: no gateway, no key, no tmux.
 // The clock is the row's (rulings 285-7, 285-8): SECONDS is unset, then set, so it is a plain variable, and the

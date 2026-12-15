@@ -1182,8 +1182,9 @@ they exit 96, start nothing, and print the command to use
 PERSON at this terminal who means to run a suite here, is
 `TEAMMUX_HOST_TESTS=i-am-the-human-at-this-terminal` in the environment of
 that one command (no default, never read from a file). **Agents never set
-it.** A bare `node --test <file>` is Node's own and cannot be guarded: it is
-covered by the rule above, not by the guard. `pnpm run check`,
+it.** A direct `node --test <file>` of a test file of #282's class meets the
+same guard through its first import (testing.md § the isolated runner); any
+other test file is covered by the rule above, not by the guard. `pnpm run check`,
 `pnpm run check:android`, `pnpm run check:mac` (its check step refuses outside
 the runner) and the Docker entries (`test:e2e:docker`,
 `test:live:docker`, which build their own containers) are not guarded.
@@ -1606,6 +1607,7 @@ pnpm run test:live:docker codex-picker     # board #66: a delivery waits while c
   `src/`, `src-tauri/`, `crates/noise-frame` or `assets/skills`. The image carries `/etc/teammux-live-rig`, the
   only place `scripts/scratch-env.mjs` agrees to run (with `/.dockerenv`); on
   the host it refuses and names this command.
+  A check body live-check.sh sources, run directly: testing.md (#282).
 - **Credentials** (owner, 15:26: copy or map them from this system). Only the
   measured files are bind-mounted, each READ-ONLY, under `/stage`:
   `~/.codex/config.toml` and its `*.config.toml` layers, `auth.json` and

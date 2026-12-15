@@ -1,3 +1,4 @@
+import './test-preload.mjs'; // first: the host refusal before any body (board #282)
 // Board #14 (incident 2026-11-05 08:06, builder-3): a scratch gateway started
 // from an agent's pane inherited TMUX/TMUX_PANE and drove the LIVE tmux server
 // (tmux.rs reads $TMUX before TMUX_TMPDIR); its UI listed the live sessions.

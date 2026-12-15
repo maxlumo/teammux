@@ -1,3 +1,4 @@
+import './test-preload.mjs'; // first: the host refusal before any body (board #282)
 // Board #292 (ruling 292-1): THE INVENTORY of every tmux target under docker/live: each -t target of a tmux call (the
 // plain `tmux`, `command tmux` and the #220 checks' `T` forms), by verb and by the class of what it comes from. It is
 // LEXICAL (a text parse, nothing run): a target built some other way (eval, an array) is not seen, and a binding is

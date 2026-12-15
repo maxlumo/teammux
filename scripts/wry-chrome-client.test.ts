@@ -1,3 +1,4 @@
+import './test-preload.mjs'; // first: the host refusal before any body (board #282)
 // Board #454: the fullscreen wrapper must cover every method wry's
 // RustWebChromeClient overrides — by signature, each forwarding from its own
 // body — and the check fails closed (review P1-B).

@@ -1,3 +1,4 @@
+import './test-preload.mjs'; // first: the host refusal before any body (board #282)
 // Board #285, step B (ruling 285-6 as amended, order (b)): the rows of long-echo's inert work that need no built
 // binary (the store query's row is Rust: long_echo_store_tests, ruling 285-9). They live here, apart from
 // scripts/live-docker.test.ts. Each row runs the tool's OWN text (the sourced shell files and the programs their

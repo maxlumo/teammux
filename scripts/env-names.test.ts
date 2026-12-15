@@ -1,3 +1,4 @@
+import './test-preload.mjs'; // first: the host refusal before any body (board #282)
 // Renamed environment variables (board #472, phase B2): TMUX_MOBILE_X is now TEAMMUX_X.
 // Acceptance, from the reviewer: the NEW name decides the source by being PROVIDED (even
 // empty); an invalid new value never falls back to the old one; both set and different

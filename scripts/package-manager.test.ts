@@ -1,3 +1,4 @@
+import './test-preload.mjs'; // first: the host refusal before any body (board #282)
 // Board #33: pnpm is the one package manager, so every place a build runs a
 // package manager on its own says pnpm. A second one ignores pnpm-lock.yaml
 // and resolves its own versions (the incident in development.md § package

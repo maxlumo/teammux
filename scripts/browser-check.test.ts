@@ -1,3 +1,4 @@
+import './test-preload.mjs'; // first: the host refusal before any body (board #282)
 // Board #93: `pnpm run test:browser`. What can be checked without a browser is checked here: the set
 // is never skipped (a missing image refuses by name and publishes nothing), an existing set is used
 // without docker, the on-demand round-2 control refuses when its lines moved, and the matrix is the

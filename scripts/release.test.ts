@@ -1,3 +1,4 @@
+import './test-preload.mjs'; // first: the host refusal before any body (board #282)
 // Board #232: the release command's pure parts, and the rules ruling 232-1/232-2 put on it. The builds themselves
 // (Docker on Linux, cargo on a Mac) are measured on the issue, not run here.
 import test from 'node:test';
