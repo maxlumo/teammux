@@ -7,6 +7,7 @@ import { personDetailWords } from '../hub/detail-words.ts';
 import { composerWords } from '../hub/composer-words.ts';
 import { askWords } from '../hub/ask-words.ts';
 import { dashWords } from '../hub/dash-words.ts';
+import { boardThreadWords } from '../hub/board-thread-words.ts';
 
 const i18n = $state({ lang: localStorage.getItem('tmux_locale') || (navigator.language?.startsWith('zh') ? 'zh' : 'en') });
 
@@ -191,12 +192,6 @@ const msgs: Record<string, Record<string, string>> = {
     boardAddBlocker: 'Add a blocker',
     boardRemoveBlocker: 'Remove #{n} as a blocker',
     boardBlocksOldServer: 'This server is older than the app. Update the server to edit blockers.',
-    boardAgreementCurrent: 'Current agreement',
-    boardAgreementNote: 'note {n}',
-    boardAgreement: 'agreement',
-    boardAgreementSuperseded: 'agreement, superseded by note {n}',
-    boardPostAgreement: 'As the current agreement',
-    boardAgreementOldServer: 'This server is older than the app and cannot keep an agreement. Turn this off to post it as a plain note.',
     boardBy: 'by',
     skillsBuiltin: 'Built-in — ships with the app; refresh re-syncs it from the running build.',
     hubFullscreen: 'Full screen',
@@ -632,6 +627,7 @@ const msgs: Record<string, Record<string, string>> = {
     ...composerWords.en,
     ...askWords.en,
     ...dashWords.en,
+    ...boardThreadWords.en,
     settingsBackendsHint: 'Whether each agent CLI is installed and set up on this server',
     skillsNew: 'New skill',
     skillsSource: 'Source',
@@ -1209,12 +1205,6 @@ const msgs: Record<string, Record<string, string>> = {
     boardAddBlocker: '添加阻塞项',
     boardRemoveBlocker: '移除阻塞项 #{n}',
     boardBlocksOldServer: '这台服务器版本较旧，请先更新服务器再编辑阻塞项。',
-    boardAgreementCurrent: '当前约定',
-    boardAgreementNote: '第 {n} 条',
-    boardAgreement: '约定',
-    boardAgreementSuperseded: '约定，已被第 {n} 条取代',
-    boardPostAgreement: '作为当前约定',
-    boardAgreementOldServer: '这台服务器版本较旧，无法保存约定。关闭此开关即可作为普通 note 发布。',
     boardBy: 'by',
     skillsBuiltin: '内置 — 随应用发布；刷新会从当前运行的版本重新同步。',
     hubFullscreen: '全屏',
@@ -1644,6 +1634,7 @@ const msgs: Record<string, Record<string, string>> = {
     ...composerWords.zh,
     ...askWords.zh,
     ...dashWords.zh,
+    ...boardThreadWords.zh,
     settingsBackendsHint: '各 agent CLI 在这台服务器上是否已安装、已配置',
     skillsNew: '新建 skill',
     skillsSource: '来源',

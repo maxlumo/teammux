@@ -41,7 +41,8 @@
   import { scheduleCompletion } from '../ui/feedback-lifetime.ts';
   import { ASKS, BOARD_AGREEMENT, BOARD_BLOCKS, BOARD_DISPATCH, DASHBOARD, DASHBOARD_PAGE, PAGE_ACTIONS, lacksCap, whenOnline } from '../core/login-caps.ts';
   import { keepBoardDrafts, type IssueRecord, type NewRecord } from './board-drafts.svelte.ts';
-  import { draftOf, draftDirty, draftValid, draftPatch, isSubmitChord, issueRef, countsOf, applyCounts, visibleBoards, roomOf, boardTitle, chipCols, assigneeView, rememberBackends, countColor } from './board.ts';
+  import { draftOf, draftDirty, draftValid, draftPatch, autoGrow, onChord, blockList, issueRef, countsOf, applyCounts, visibleBoards, roomOf, boardTitle, chipCols, assigneeView, rememberBackends, countColor } from './board.ts';
+  import { threadOf, withEarlier, hasEarlier, earlierCursor, highestNote, actsHeld, type ThreadIssue } from './board-thread.ts';
   import { messageActsSet, messageActsCopyLanded, messageActsCopyFailed, messageActsExpired, MESSAGE_ACTS_IDLE, type MessageActsState } from './message-actions.ts';
   import { scrollFade } from '../core/scrollFade.ts';
   import { flip } from 'svelte/animate';
@@ -93,8 +94,6 @@
   /** Board #44: is this server KNOWN to be too old to keep an agreement note?
    * Then the toggle is absent; `ws-api.boardNote` refuses on its own. */
   const agreementLocked = () => lacksCap(loginCaps, BOARD_AGREEMENT);
-  /** `#1, #2`: an issue's blockers as the card and the room say them. */
-  const blockList = (i: BoardIssue) => (i.blocked_by ?? []).map((n) => `#${n}`).join(', ');
   /** A hand-off that was saved but not delivered, and the action that fixes
    * it: Reassign sends the same assignee again (board #377). It is an ACTION OF
    * ONE ISSUE IN ONE PROJECT, so it carries the project it was born in
@@ -473,7 +472,7 @@
   }
   let err = $state('');
   // view: the list, one issue (with its note thread), or the new-issue form.
-  let sel = $state<BoardIssue | null>(null);
+  let sel = $state<ThreadIssue | null>(null);
   let creating = $state(false);
   const dashShown = $derived(dashOffered && boardView === 'dashboard' && !sel && !creating && !!cur);
   // Drill motion (design-language.md §1 navigation grammar, motion.md): on a
@@ -502,10 +501,10 @@
   });
   let wasDrilled = false;
   $effect(() => { if (drilled !== wasDrilled) { drillAnim = drilled ? 'fwd' : 'back'; wasDrilled = drilled; } });
-  /** How many notes the open issue had when it was opened (motion.md
+  /** The highest note number read when the issue was opened (motion.md
    * principle 13): only a note that ARRIVES afterwards fades in — the
-   * thread itself is history. Notes append and are never removed in the
-   * UI, so the count is a stable gate. */
+   * thread itself is history, earlier pages too (#269 row 2). Notes append
+   * and are never removed, so the number is a stable gate. */
   let notesBase = $state(0);
   // The editors' fields are VIEWS of the one record (#148): every instance that shows the same
   // editor renders and edits the same object, through one edit door per part; nothing is copied.
@@ -717,20 +716,6 @@
     untrack(() => setNoteActions(-1));
   });
 
-  /** The editor boxes ADAPT to their content (owner, 2026-08-29: "有的框很大
-   * 有空白 应该自适应"): height follows scrollHeight on input and whenever the
-   * bound value changes programmatically (opening an issue swaps the draft).
-   * The CSS min-height is the floor; manual resize stays available. */
-  function autoGrow(el: HTMLTextAreaElement, _value: string) {
-    const fit = () => { el.style.height = 'auto'; el.style.height = `${el.scrollHeight + 2}px`; };
-    el.addEventListener('input', fit);
-    fit();
-    return {
-      update: (_v: string) => fit(),
-      destroy: () => el.removeEventListener('input', fit),
-    };
-  }
-
   // ── The status slider (board #15): one segmented track, slide or tap ──
   // It edits the DRAFT — nothing reaches the server until the ✓ confirms
   // ("避免手动手滑随便一点就改变了状态"). Pointer capture makes a swipe from
@@ -764,12 +749,13 @@
     opening = { token, session, id };
     const current = () => alive && opens.live(token);
     try {
-      const got = await boardGet(session, id);
+      const got = await boardGet(session, id, {});
       if (!current()) return;
-      sel = got;
+      sel = threadOf(got, []);
       drafts.observe(session, id, draftOf(got), got.updated_at); // the record's base, forward only (#148)
-      notesBase = Array.isArray(sel.notes) ? sel.notes.length : 0;
+      notesBase = Array.isArray(sel.notes) ? highestNote(sel.notes) : 0;
       setNoteActions(-1); // a different issue, a fresh slate (board #46)
+      earlierAt = null;
       err = '';
     } catch (e) { if (current()) err = String((e as Error)?.message ?? e); }
   }
@@ -778,25 +764,43 @@
     editor: () => (creating ? 'new' : sel?.id ?? null), occupied: () => !!opening || creating || !!sel,
     resume: (ed) => { if (ed === 'new') toCreate(); else void openIssue(ed); },
   });
-  // Shown again with an issue open, the instance reads it: the record's base follows the server NOW (#148).
-  let shownWas = untrack(() => visible);
-  $effect(() => { const v = visible; if (v !== shownWas) { shownWas = v; if (v && sel) untrack(() => void refetchSel()); } });
+  // Eligible again with an issue open (shown again, or the host's binding back), it reads it: the record's base follows
+  let shownWas = untrack(() => eligible()); // the server NOW (#148), and every token edge that leaves it shown re-reads (#269)
+  $effect(() => { const v = eligible(); if (v !== shownWas) { shownWas = v; if (v && sel) untrack(() => void refetchSel()); } });
   // A twin's issue deleted (here or elsewhere): its editor closes in the same tick (#148, ruling 21).
   $effect(() => { if (sel && cur && drafts.isGone(cur, sel.id)) untrack(() => { sel = null; }); });
   /** Re-fetch the open issue and REBASE the draft three-way: untouched
    * fields follow the server (an agent's new body shows up mid-edit),
-   * touched fields keep the user's text (#11 review). */
-  async function refetchSel(ctx: OpCtx = freeze()) {
+   * touched fields keep the user's text (#11 review). The view writes only while the issue it was asked for is the
+   * one shown under the ownership token live at the ask (`shows`, #269 row 2 round 2): never into another issue. */
+  const shows = (ctx: OpCtx, token: number) => owns(ctx) && opens.live(token) && sel?.id === ctx.id && cur === ctx.session;
+  async function refetchSel(ctx: OpCtx = freeze(), token = opens.current()) {
     if (sel && ctx.id != null) {
       try {
-        const fresh = await boardGet(ctx.session, ctx.id);
+        const fresh = await boardGet(ctx.session, ctx.id, {});
         drafts.observe(ctx.session, ctx.id, draftOf(fresh), fresh.updated_at); // #11's rebase, in the store, forward only
-        if (!owns(ctx)) return; // another issue, project or server by now
-        sel = fresh;
+        if (!shows(ctx, token)) return; // another issue, a reopen, an away/back edge, project or server by now
+        sel = threadOf(fresh, sel?.notes); // the head as it arrives; the notes by the run rule (#269 row 2)
         err = '';
-      } catch (e) { if (owns(ctx)) err = String((e as Error)?.message ?? e); }
+      } catch (e) { if (shows(ctx, token)) err = String((e as Error)?.message ?? e); }
     }
     if (owns(ctx)) await load();
+  }
+  /** Board #269 row 2 (rulings 269-4, 269-6): the notes below the run; it writes notes only. It lands while the
+   * ownership token of the PRESS is live (read, not minted: an open in flight is not cancelled) and the issue it was
+   * pressed on is the one shown; an away/back edge, a reopen or another issue drops it. A page the run moved away
+   * from meanwhile is dropped silently: no error, nothing added. */
+  let earlierAt = $state.raw<OpCtx | null>(null);
+  async function loadEarlier(ctx: OpCtx = freeze(), token = opens.current()) {
+    if (!sel || ctx.id == null || earlierAt || !Array.isArray(sel.notes)) return;
+    const held = () => (shows(ctx, token) && sel && Array.isArray(sel.notes) ? sel.notes : null);
+    earlierAt = ctx;
+    try {
+      const page = await boardGet(ctx.session, ctx.id, { before: earlierCursor(sel.notes) });
+      const run = held() && Array.isArray(page.notes) ? withEarlier(held()!, page.notes as Exclude<ThreadIssue['notes'], number>) : null;
+      if (run && sel) sel = { ...sel, notes: run };
+    } catch (e) { if (held()) err = String((e as Error)?.message ?? e); }
+    if (earlierAt === ctx) earlierAt = null;
   }
   // Assigning DOES something (owner, 2026-08-29: "Assign 给某个 Agent 去做"),
   // and the SERVER does it (board #377): `hub_board_save` records the change
@@ -1031,7 +1035,7 @@
     copyTrigger = null;
     acts = messageActsSet(acts, open);
   }
-  $effect(() => { if (!visible || !sel) untrack(() => setNoteActions(-1)); });
+  $effect(() => { if (!visible || !sel || !actsHeld(sel.notes, acts.open)) untrack(() => setNoteActions(-1)); });
   const noteSelectionClicks = selectionClickGuard();
   function toggleNoteActs(i: number) {
     if (noteSelectionClicks.consume(i)) return;
@@ -1083,12 +1087,6 @@
   // drawer's close sees it — same territory rule as the files partition.
   // (The note action row peels FIRST, via its own window-capture listener
   // above — it stops propagation, so this handler never sees that press.)
-  /** The submit chord of a field (board #36, #348): `run` is the field's own
-   * guarded save (createIssue / saveDraft hold their busy, blocked and
-   * not-contentless gates, so a chord is a trigger, never a second path). */
-  const onChord = (run: () => void) => (e: KeyboardEvent) => {
-    if (isSubmitChord(e)) { e.preventDefault(); run(); }
-  };
   function onKey(e: KeyboardEvent) {
     if (e.key !== 'Escape') return;
     if (shotView) return; // the Lightbox's own window handler closes it first
@@ -1424,8 +1422,10 @@
       {/if}
       <div class="notes" bind:this={notesEl}>
         {#if Array.isArray(sel.notes)}
-          {#each sel.notes as n, i (`${i}:${n.at}`)}
-            <div class="note" class:appear={i >= notesBase}>
+          {#if earlierAt}<div class="older-hint">{t('boardEarlierLoading')}</div>
+          {:else if hasEarlier(sel.notes)}<button class="older-hint older-more" onclick={() => void loadEarlier()}>{t('boardEarlierNotes')}</button>{/if}
+          {#each sel.notes as n (n.n)}
+            <div class="note" class:appear={n.n > notesBase}>
               <div class="n-head">
                 <span class="n-author">{names.shown(n.author)}</span>
                 {#if n.agreement}<span class="meta-bit">{n.superseded_by ? t('boardAgreementSuperseded').replace('{n}', String(n.superseded_by)) : t('boardAgreement')}</span>{/if}
@@ -1434,17 +1434,17 @@
                      bubble — so the time is a real borderless button, Chat's
                      meta-trailer pattern. -->
                 <button class="n-at" aria-label={t('hubMsgActions')}
-                  onclick={(e) => { e.stopPropagation(); setNoteActions(acts.open === i ? -1 : i); }}>{ago(n.at)}</button>
+                  onclick={(e) => { e.stopPropagation(); setNoteActions(acts.open === n.n ? -1 : n.n); }}>{ago(n.at)}</button>
               </div>
               <!-- fit-content relative wrapper: the overlay anchors to the
                    BUBBLE's corner, never the full row's far right. -->
               <div class="n-wrap">
                 <!-- svelte-ignore a11y_no_static_element_interactions, a11y_click_events_have_key_events -->
-                <div class="n-text" lang={hanLang(n.body)} oncontextmenu={(e) => { noteSelectionClicks.mark(e, i); }} onclick={() => toggleNoteActs(i)}>{withImages(n.body.trim()).text}</div>
-                {#if acts.open === i}
+                <div class="n-text" lang={hanLang(n.body)} oncontextmenu={(e) => { noteSelectionClicks.mark(e, n.n); }} onclick={() => toggleNoteActs(n.n)}>{withImages(n.body.trim()).text}</div>
+                {#if acts.open === n.n}
                   <div class="m-acts appear">
                     <CommandButton iconOnly icon={acts.copied ? 'check' : 'copy'}
-                      label={acts.copied ? t('hubCopied') : t('hubCopy')} onclick={(event) => copyNote(i, n.body, event.currentTarget)} />
+                      label={acts.copied ? t('hubCopied') : t('hubCopy')} onclick={(event) => copyNote(n.n, n.body, event.currentTarget)} />
                   </div>
                 {/if}
               </div>
@@ -1851,7 +1851,7 @@
   .c-assignee { color: var(--text2); }
 
   /* ── detail / new form ── */
-  .detail { display: flex; flex-direction: column; gap: 8px; min-height: 0; flex: 1; overflow-y: auto; max-width: 1100px; margin: 0 auto; width: 100%; box-sizing: border-box; }
+  .detail { display: flex; flex-direction: column; gap: 8px; min-height: 0; flex: 1; overflow-y: auto; overflow-anchor: none; max-width: 1100px; margin: 0 auto; width: 100%; box-sizing: border-box; }
   .d-head { display: flex; align-items: center; gap: 6px; }
   .d-id { font-family: var(--font-mono); font-size: var(--fs-meta); color: var(--text3); }
   .d-title { font-size: var(--fs-ui); font-weight: 600; color: var(--text); overflow-wrap: anywhere; }

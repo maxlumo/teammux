@@ -123,15 +123,17 @@ fn a_replacement_that_keeps_size_and_mtime_is_still_a_new_version() {
 }
 
 #[test]
-fn an_answer_over_the_bound_is_logged_with_its_method_and_size_only_once_a_minute() {
+fn an_answer_over_the_bound_is_logged_with_its_method_size_and_peer_kind_only_once_a_minute() {
     let mut last = HashMap::new();
     let t0 = Instant::now();
-    assert_eq!(over("fs_download", FRAME_BOUND, t0, &mut last), None, "at the bound: nothing");
-    let line = over("fs_download", FRAME_BOUND + 1, t0, &mut last).expect("over: a line");
-    assert_eq!(line, format!("⚠ outbound frame over the bound: fs_download {} B (bound {FRAME_BOUND} B)", FRAME_BOUND + 1));
-    assert_eq!(over("fs_download", 5 << 20, t0 + Duration::from_secs(30), &mut last), None, "quiet for a minute");
-    assert!(over("capture_pane", 5 << 20, t0 + Duration::from_secs(30), &mut last).is_some(), "per method");
-    assert!(over("fs_download", 5 << 20, t0 + Duration::from_secs(61), &mut last).is_some(), "and again after it");
+    assert_eq!(over("fs_download", "forwarded", FRAME_BOUND, t0, &mut last), None, "at the bound: nothing");
+    let line = over("fs_download", "forwarded", FRAME_BOUND + 1, t0, &mut last).expect("over: a line");
+    assert_eq!(line, format!("⚠ outbound frame over the bound: fs_download {} B (bound {FRAME_BOUND} B) to a forwarded peer", FRAME_BOUND + 1));
+    assert_eq!(over("fs_download", "forwarded", 5 << 20, t0 + Duration::from_secs(30), &mut last), None, "quiet for a minute");
+    assert!(over("capture_pane", "forwarded", 5 << 20, t0 + Duration::from_secs(30), &mut last).is_some(), "per method");
+    // Board #269 row 2: per method AND kind, so a local read does not hide a remote one within the minute.
+    assert!(over("fs_download", "local", 5 << 20, t0 + Duration::from_secs(30), &mut last).is_some_and(|l| l.ends_with("to a local peer")), "per kind");
+    assert!(over("fs_download", "forwarded", 5 << 20, t0 + Duration::from_secs(61), &mut last).is_some(), "and again after it");
 }
 
 // ── The classified methods (ruling 265-1 (4)) ───────────────────────────────────────────────────────────
@@ -153,7 +155,7 @@ const OVER: &[(&str, &str)] = &[
     ("skills_read", "a skill's file whole; no cap"),
     ("skills_file", "a skill's file whole; no cap"),
     ("hub_board_list", "its full form: every issue of a project with its body, no cap (the Board page, tmm); its view 'refs' (#269, the chat page) is paged within 127,000 B a result"),
-    ("hub_board_get", "one issue with every note; no cap on the notes"),
+    ("hub_board_get", "without a view one issue with every note, no cap (tmm, an older app); its view 'page' (#269 row 2, the Board) is paged within 127,000 B a result, except one note with the head that alone passes it"),
     ("hub_log", "a page of up to 1000 messages (the app asks 100: 42-92 KB measured on #264); bodies not capped"),
     ("hub_search", "a page of hits or files; its page is not counted in bytes"),
     ("review_list", "every review comment of a target; no cap"),
@@ -419,3 +421,7 @@ fn one_issue_with_a_title_of_200000_chars_answers_in_one_frame_within_the_figure
     assert!(roads(&pages[0]).into_iter().all(|n| n <= LIGHT_FRAME), "{:?}", roads(&pages[0]));
     assert_eq!(listed(&pages), [(id, format!("{}…", "标".repeat(crate::projects::ISSUE_TITLE_CHARS)), "todo".to_string())]);
 }
+
+// Board #269 row 2 (ruling 269-4): a thread read in pages, on this file's roads.
+#[path = "thread_page_tests.rs"]
+mod thread_page_tests;

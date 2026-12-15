@@ -45,6 +45,26 @@ export const draftValid = (draft: IssueDraft): boolean =>
 export const isSubmitChord = (e: { key: string; metaKey: boolean; ctrlKey: boolean; isComposing: boolean }): boolean =>
   e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !e.isComposing;
 
+/** The submit chord of a field (board #36, #348): `run` is the field's own
+ * guarded save (createIssue / saveDraft hold their busy, blocked and
+ * not-contentless gates, so a chord is a trigger, never a second path). */
+export const onChord = (run: () => void) => (e: KeyboardEvent) => {
+  if (isSubmitChord(e)) { e.preventDefault(); run(); }
+};
+/** The editor boxes ADAPT to their content (owner, 2026-08-29: "有的框很大
+ * 有空白 应该自适应"): height follows scrollHeight on input and whenever the
+ * bound value changes programmatically (opening an issue swaps the draft).
+ * The CSS min-height is the floor; manual resize stays available. */
+export function autoGrow(el: HTMLTextAreaElement, _value: string) {
+  const fit = () => { el.style.height = 'auto'; el.style.height = `${el.scrollHeight + 2}px`; };
+  el.addEventListener('input', fit);
+  fit();
+  return {
+    update: (_v: string) => fit(),
+    destroy: () => el.removeEventListener('input', fit),
+  };
+}
+
 /** The chars kept when a titleless issue is identified by its body. Mirrors
  * the Rust `projects::ISSUE_REF_CHARS` — the two ends of the same fallback. */
 export const ISSUE_REF_CHARS = 40;
@@ -119,10 +139,12 @@ export function rebaseDraft(
 // hide) — so the sidebar can react to a local create/delete instantly
 // instead of waiting out the poll.
 
-import type { BoardCountRow } from '../core/ws.ts';
+import type { BoardCountRow, BoardIssue } from '../core/ws.ts';
 import { stateIsLive, HUMAN, boardStatusColor } from './hub.ts';
 import type { BackendCatalog } from '../core/agents.ts';
 import { roomOf } from '../projects/projects.ts';
+/** `#1, #2`: an issue's blockers as the card and the room say them. */
+export const blockList = (i: BoardIssue) => (i.blocked_by ?? []).map((n) => `#${n}`).join(', ');
 
 /** The client's one room rule, re-exported for the Board (board #108). */
 export { roomOf };

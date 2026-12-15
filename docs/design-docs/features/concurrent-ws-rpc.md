@@ -152,8 +152,10 @@ as handed to the writer, before the sealed road's deflate. A file's bytes come u
   dispatcher added in another file is not seen until it is added to the row. Each method is in OVER (its cap, or why it is allowed) or WITHIN; a new method
   fails until it is listed, so a new large answer is a diff someone reads. It cannot know that a listed cap is true.
 - **The log line** at the place an answer is handed to the socket's writer (connection.rs): an answer over the bound
-  writes `⚠ outbound frame over the bound: <method> <bytes> B (bound 1048576 B)` to the gateway's log, the method and
-  the byte count only (no path, no content), at most once a minute per method. Nothing is refused (refusing a
+  writes `⚠ outbound frame over the bound: <method> <bytes> B (bound 1048576 B) to a <kind> peer` to the gateway's log,
+  the method, the byte count and the peer's KIND only (`local`, `tcp` or `forwarded`, `Peer::kind`; no address, no
+  path, no content), at most once a minute per method and kind, so a local read cannot hide a remote one (#269 row 2:
+  the log could not tell which population read #285's 1.7 MB thread). Nothing is refused (refusing a
   capture would break the terminal). It is what shows which answers are large in real use (#269 reads it).
 
 The OVER rows on main 8e76600e, sizes measured in the isolated runner (#265 note 17): `capture_pane` (500 lines of

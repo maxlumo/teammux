@@ -149,7 +149,7 @@ test('notes are a timeline: author + time header, content box below (reopened #1
   // trigger) but keeps its place and clothes: right of the author, one line.
   assert.match(source, /<div class="n-head">\s*<span class="n-author">\{names\.shown\(n\.author\)\}<\/span>[\s\S]*?<button class="n-at"/u,
     'author left, time right, one header line');
-  assert.match(source, /<div class="n-text"[\s\S]*?onclick=\{\(\) => toggleNoteActs\(i\)\}>\{withImages\(n\.body\.trim\(\)\)\.text\}<\/div>/u,
+  assert.match(source, /<div class="n-text"[\s\S]*?onclick=\{\(\) => toggleNoteActs\(n\.n\)\}>\{withImages\(n\.body\.trim\(\)\)\.text\}<\/div>/u,
     'the content is its own box below, trimmed');
   const style = source.slice(source.indexOf('<style>'));
   assert.match(style, /\.n-at \{[^}]*margin-left: auto/u, 'the time right-aligns');
@@ -305,7 +305,7 @@ test('the board embeds in the Hub drawer without its sidebar (board #13 follow-u
 test('the boxes ADAPT to their content (owner, 2026-08-29)', () => {
   // Editors grow with what is typed OR what openIssue swaps in; the display
   // box hugs its content instead of banding full-width blank.
-  assert.match(source, /function autoGrow\(el: HTMLTextAreaElement/u, 'one grow helper');
+  assert.match(boardTs, /export function autoGrow\(el: HTMLTextAreaElement/u, 'one grow helper');
   assert.match(source, /bind:value=\{\(\) => draft\.body, \(v\) => editIssue\('edit', \(r\) => \{ r\.draft\.body = v; \}\)\} use:autoGrow=\{draft\.body\}/u, 'the body editor wears it');
   // The create form's body does NOT autoGrow: it FILLS the leftover height
   // and scrolls inside itself (owner, 2026-08-29 follow-up).
@@ -509,7 +509,7 @@ test('the note reply wraps and grows — one autoGrow, chat keyboard semantics (
     'the reply is a one-line-at-rest textarea');
   assert.match(source, /class="note-input"(?:[^>]|=>)*use:autoGrow=\{noteText\}/su, 'it grows through the SHARED action');
   assert.ok(!/<input[^>]*noteText/su.test(source), 'the single-line input is gone');
-  assert.equal([...source.matchAll(/function autoGrow/g)].length, 1, 'ONE autoGrow — no second copy');
+  assert.equal([...source.matchAll(/function autoGrow/g)].length + [...boardTs.matchAll(/function autoGrow/g)].length, 1, 'ONE autoGrow — no second copy');
   // Keyboard: Enter sends, Shift+Enter is a real newline (no preventDefault
   // on that path), and an IME composition's Enter commits the composition,
   // never the note. preventDefault on the send path keeps the sent text free
@@ -522,7 +522,7 @@ test('the note reply wraps and grows — one autoGrow, chat keyboard semantics (
   // #148: the store's posted() resets the note in the record (board-drafts resetNote: r.note = ''), then the refetch.
   assert.match(source, /drafts\.posted\(ctx\.session, id, sent\);[^\n]*\n\s*if \(!owns\(ctx\)\) return;[^\n]*\n\s*await refetchSel\(ctx\);/u, 'send clears the value');
   assert.match(boardDrafts, /const resetNote = \(r: IssueRecord\) => \{ r\.note = '';/u);
-  assert.match(source, /update: \(_v: string\) => fit\(\)/u, 'the action refits when the bound value changes');
+  assert.match(boardTs, /update: \(_v: string\) => fit\(\)/u, 'the action refits when the bound value changes');
   // The dress is the input's own (shared rule with the create title), the
   // box never shows a scrollbar while measuring, and the send button rides
   // the LAST line instead of stranding mid-text.
@@ -566,8 +566,8 @@ test('the detail editor saves from the keyboard with the SAME chord as create: C
   const board = await readFile(new URL('./board.ts', import.meta.url), 'utf8');
   assert.match(board, /export const isSubmitChord = \(e: \{ key: string; metaKey: boolean; ctrlKey: boolean; isComposing: boolean \}\): boolean =>\s*e\.key === 'Enter' && \(e\.metaKey \|\| e\.ctrlKey\) && !e\.isComposing;/u,
     'metaKey OR ctrlKey, and an IME composition never submits');
-  assert.equal([...source.matchAll(/isSubmitChord\(/g)].length, 1, 'Board asks the chord in exactly one place');
-  assert.match(source, /const onChord = \(run: \(\) => void\) => \(e: KeyboardEvent\) => \{\s*if \(isSubmitChord\(e\)\) \{ e\.preventDefault\(\); run\(\); \}\s*\};/u);
+  assert.equal([...source.matchAll(/isSubmitChord\(/g)].length + [...boardTs.matchAll(/isSubmitChord\(e\)/g)].length, 1, 'Board asks the chord in exactly one place');
+  assert.match(boardTs, /export const onChord = \(run: \(\) => void\) => \(e: KeyboardEvent\) => \{\s*if \(isSubmitChord\(e\)\) \{ e\.preventDefault\(\); run\(\); \}\s*\};/u);
   // Both edit fields (the title input and the body textarea) bind it to the
   // same guarded saveDraft the ✓ button runs — a trigger, not a second save.
   assert.match(source, /<input class="d-title-input"(?:[^>]|=>)*onkeydown=\{onChord\(saveDraft\)\}/su, 'the detail title input saves on the chord');
@@ -833,12 +833,12 @@ test('a note bubble reveals ONE Copy action in Chat\u2019s own dialect (board #4
   // (review blocker: a global boolean let Copy A's stale timeout close
   // Copy B's row — the race is replayed executable in message-actions.test.ts).
   assert.match(source, /let acts = \$state<MessageActsState>\(MESSAGE_ACTS_IDLE\);/u, 'one open-row state');
-  assert.equal(source.split('{#if acts.open === i}').length - 1, 1, 'exactly one action-row render site');
+  assert.equal(source.split('{#if acts.open === n.n}').length - 1, 1, 'exactly one action-row render site');
   assert.match(source, /setNoteActions\(acts\.open === i \? -1 : i\);/u, 'tap the same note to close, another to switch');
 
   // The clipboard gets the RAW n.body — the display trims, the record does
   // not (the #43 verbatim rule, applied to what leaves the app).
-  assert.match(source, /onclick=\{\(event\) => copyNote\(i, n\.body, event\.currentTarget\)\}/u, 'copy carries identity, raw body and the live trigger');
+  assert.match(source, /onclick=\{\(event\) => copyNote\(n\.n, n\.body, event\.currentTarget\)\}/u, 'copy carries identity, raw body and the live trigger');
   assert.ok(!source.includes('copyNote(n.body.trim()'), 'never the trimmed rendering');
   assert.match(source, /await copyText\(body \?\? ''\)/u, '#167 uses the shared fallback rather than a private writer');
   assert.doesNotMatch(source, /navigator\.clipboard\.writeText/u);
@@ -916,7 +916,7 @@ test('a Board note long-press stays native and never opens its Copy overlay (boa
   assert.match(source, /import \{ selectionClickGuard \} from '\.\.\/ui\/native-context-menu\.ts';/u);
   assert.match(source, /const noteSelectionClicks = selectionClickGuard\(\);/u);
   assert.match(source,
-    /<div class="n-text" lang=\{hanLang\(n\.body\)\} oncontextmenu=\{\(e\) => \{ noteSelectionClicks\.mark\(e, i\); \}\} onclick=\{\(\) => toggleNoteActs\(i\)\}>/u,
+    /<div class="n-text" lang=\{hanLang\(n\.body\)\} oncontextmenu=\{\(e\) => \{ noteSelectionClicks\.mark\(e, n\.n\); \}\} onclick=\{\(\) => toggleNoteActs\(n\.n\)\}>/u,
     'the note only marks contextmenu; it never preventDefaults the native hold');
   const toggle = source.match(/function toggleNoteActs\(i: number\) \{[\s\S]*?\n  \}/u)?.[0] ?? '';
   assert.match(toggle, /if \(noteSelectionClicks\.consume\(i\)\) return;/u,

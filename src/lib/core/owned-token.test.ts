@@ -40,3 +40,16 @@ test('retire ends whatever is pending (the host\u2019s end)', () => {
   ops.retire();
   assert.equal(ops.live(t), false);
 });
+
+test('reading the live token retires nothing; it dies by the same edges as the one it reads (#269 row 2)', () => {
+  const ops = new OwnedToken();
+  const open = ops.begin('on|p');
+  const read = ops.current();
+  assert.deepEqual([read, ops.live(open), ops.live(read)], [open, true, true], 'the open in flight lives on');
+  ops.own('off|p'); ops.own('on|p');
+  assert.equal(ops.live(read), false, 'away and back: dead');
+  const again = ops.current();
+  assert.equal(ops.live(again), true, 'a read after the edge is live');
+  ops.begin('on|p');
+  assert.equal(ops.live(again), false, 'a newer open retires it');
+});

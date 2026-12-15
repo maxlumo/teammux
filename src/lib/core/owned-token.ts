@@ -29,6 +29,12 @@ export class OwnedToken {
     return true;
   }
 
+  /** The token live now, read without retiring anything (#269 row 2: a press that must not cancel an open in
+   * flight takes the token of its moment, and lands only while it is still live). */
+  current(): number {
+    return this.#token;
+  }
+
   /** Is `token` still the current, unretired operation? */
   live(token: number): boolean {
     return token === this.#token;

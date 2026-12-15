@@ -15,27 +15,29 @@ use std::time::{Duration, Instant};
 pub const FRAME_BOUND: usize = 1 << 20;
 const QUIET: Duration = Duration::from_secs(60);
 
-/// The line written for an answer of `bytes` to `method`, or None when it is within the bound or the method already
-/// said so within the last minute.
-pub(super) fn over(method: &str, bytes: usize, now: Instant, last: &mut HashMap<String, Instant>) -> Option<String> {
+/// The line written for an answer of `bytes` to `method` read by a peer of `kind` (`Peer::kind`: local, tcp,
+/// forwarded; never an address, board #269 row 2), or None when it is within the bound or that method and kind
+/// already said so within the last minute (so a local read cannot hide a remote one).
+pub(super) fn over(method: &str, kind: &str, bytes: usize, now: Instant, last: &mut HashMap<String, Instant>) -> Option<String> {
     if bytes <= FRAME_BOUND {
         return None;
     }
-    if last.get(method).is_some_and(|t| now.duration_since(*t) < QUIET) {
+    let key = format!("{method} {kind}");
+    if last.get(&key).is_some_and(|t| now.duration_since(*t) < QUIET) {
         return None;
     }
-    last.insert(method.to_string(), now);
-    Some(format!("⚠ outbound frame over the bound: {method} {bytes} B (bound {FRAME_BOUND} B)"))
+    last.insert(key, now);
+    Some(format!("⚠ outbound frame over the bound: {method} {bytes} B (bound {FRAME_BOUND} B) to a {kind} peer"))
 }
 
 /// Called with every answer as it is handed to the socket's writer.
-pub(super) fn note(method: &str, bytes: usize) {
+pub(super) fn note(method: &str, kind: &str, bytes: usize) {
     static LAST: Mutex<Option<HashMap<String, Instant>>> = Mutex::new(None);
     if bytes <= FRAME_BOUND {
         return;
     }
     let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(line) = over(method, bytes, Instant::now(), last.get_or_insert_with(HashMap::new)) {
+    if let Some(line) = over(method, kind, bytes, Instant::now(), last.get_or_insert_with(HashMap::new)) {
         eprintln!("{line}");
     }
 }

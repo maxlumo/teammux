@@ -1717,10 +1717,4 @@
   /* The right column: a plain flex child after the scroller, always at the lane's
      right edge no matter how far the argument is panned. */
   .step .st-ts { flex: none; opacity: 0.55; }
-
-  /* Paging feedback: a whisper at the very top of the scrollback, never a
-     component — it shares the sys-line grey and costs one line. */
-  .older-hint { text-align: center; color: var(--text3); font-size: var(--fs-micro); padding: 2px 0 6px; }
-  .older-more { display: block; width: 100%; background: none; border: none; cursor: pointer; transition: color var(--t-fast); }
-  .older-more:hover { color: var(--accent); }
 </style>

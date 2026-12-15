@@ -6,11 +6,11 @@
 use super::rpc::Response;
 use super::Outbound;
 
-/// Queue `response` to `method` (produced since `started`; `post_id` a post's client id, #266) on `out`, then run
-/// its typing, and log what the typing says.
-pub(super) async fn send(out: &tokio::sync::mpsc::UnboundedSender<Outbound>, method: &str, started: std::time::Instant, post_id: Option<&str>, mut response: Response) {
+/// Queue `response` to `method` (produced since `started`; `post_id` a post's client id, #266; `kind` the peer's,
+/// `Peer::kind`) on `out`, then run its typing, and log what the typing says.
+pub(super) async fn send(out: &tokio::sync::mpsc::UnboundedSender<Outbound>, method: &str, kind: &str, started: std::time::Instant, post_id: Option<&str>, mut response: Response) {
     let body = serde_json::to_string(&response).unwrap();
-    super::frame_bound::note(method, body.len());
+    super::frame_bound::note(method, kind, body.len());
     super::frame_bound::slow(method, started.elapsed(), post_id, &response);
     let _ = out.send(Outbound::Encrypted(body));
     let typing = std::mem::take(&mut response.typing);

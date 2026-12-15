@@ -829,7 +829,7 @@ ref). About 149 B an issue: 39,650 B at 270 issues, 149,211 B at 1,000.
 **No page passes 128,000 B on the wire, at any board size** (ruling 269-2): #265's figure for what may stand ahead
 of a small answer at the lowest supported rate (5 s at 25 KiB/s, ruling 265-4). A title has no length cap, so the
 page cannot be a count derived from a maximum ref; it is a BYTE BUDGET (ruling 269-3): issues in number order fill
-a page while its encoded result stays within `REFS_PAGE_BYTES` = 127,000 B (board.rs), the frame around it counted
+a page while its encoded result stays within `PAGE_BYTES` = 127,000 B (board.rs; row 2's thread pages use the same one figure, board.md § A thread is read in pages), the frame around it counted
 first (`{"issues":[` … `],"next":` and 20 digits); the 1,000 B left cover the JSON-RPC envelope and the sealed
 roads' overhead (deflate, AES-GCM, Noise); the 1,000-issue row checks every page on all three roads. A page holds at least one issue, and one issue
 always fits: a ref is at most 1,001 chars, each at most 6 B as JSON writes it. `next` is the page's last number when

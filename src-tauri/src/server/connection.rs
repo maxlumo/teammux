@@ -230,6 +230,15 @@ pub enum Peer {
 }
 
 impl Peer {
+    /// The peer's KIND as one word, no address (board #269 row 2): what the frame log says of who read.
+    pub(super) fn kind(&self) -> &'static str {
+        match self {
+            Peer::Tcp(_) => "tcp",
+            Peer::Forwarded { .. } => "forwarded",
+            Peer::Local => "local",
+        }
+    }
+
     /// The lockout's key, for the peers it applies to.
     fn tracked_ip(&self) -> Option<std::net::IpAddr> {
         match self {
@@ -873,6 +882,7 @@ where
                 let doors_c = doors.clone();
                 let notifications_c = notifications.clone();
                 let who_c = who.clone();
+                let kind = peer.kind();
                 tokio::spawn(async move {
                     // Every handler below that touches SQLite, spawns tmux, or
                     // sleeps (send_command settles 200 ms per delivery) is
@@ -950,7 +960,7 @@ where
                             .unwrap_or_else(|e| Response::err(None, ERR_INTERNAL, format!("task panic: {}", e))),
                     };
                     // The one exit (board #263): the answer's frame, then the typing its request owes.
-                    super::answer::send(&out_tx_c, &method, started, post_id.as_deref(), response).await;
+                    super::answer::send(&out_tx_c, &method, kind, started, post_id.as_deref(), response).await;
                 });
             continue; // data frame handled
         }

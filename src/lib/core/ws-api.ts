@@ -520,8 +520,11 @@ export function createWsApi(connection: Connection) {
    * the read `tmm wake list --all` makes. A store that could not be read is an error, never []. */
   const hubWakeList = (session: string, all = true) =>
     call<{ wakes: WakeRow[] }>('hub_wake_list', { session, all });
-  const boardGet = (session: string, id: number) =>
-    call<BoardIssue>('hub_board_get', { session, id });
+  /** Board #269 row 2: `page` asks for the thread in pages (view 'page'): the head with its newest notes, or with
+   * `before` only the notes below that number (`{notes}`). An older gateway ignores the view and answers the whole
+   * thread, which the Board shows as before. */
+  const boardGet = (session: string, id: number, page?: { before?: number }) =>
+    call<BoardIssue>('hub_board_get', page ? { session, id, view: 'page', ...(page.before ? { before: page.before } : {}) } : { session, id });
   /** Create (no id) or patch (id + only the fields to change). `who` records the
    * actor; the UI always says 'human'. */
   type BoardFields = { id?: number; title?: string; body?: string; status?: string; assignee?: string; dispatch?: boolean };

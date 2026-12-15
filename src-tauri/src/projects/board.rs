@@ -65,13 +65,13 @@ pub fn board_list(session: &str) -> Result<Value, String> {
     with_store(|store| Ok(json!({ "issues": store.issues_list(session)?, "statuses": BOARD_STATUSES })))
 }
 
-/// The most bytes a page of the light list's RESULT holds (board #269, ruling 269-3): #265's figure for what may
+/// The most bytes a page's RESULT holds, the light list's and a thread's (board #269, rulings 269-3, 269-4): #265's figure for what may
 /// stand ahead of a small answer at the lowest supported rate is 128,000 B on the wire (5 s at 25 KiB/s, ruling
 /// 265-4); the JSON-RPC envelope around a result (`{"jsonrpc":"2.0","id":…,"result":…}`) and the sealed roads'
 /// overhead (deflate's few bytes a block where it does not help, AES-GCM's nonce and tag, Noise's frames) take
 /// far less than the 1,000 B left. One issue always fits: its ref is at most ISSUE_TITLE_CHARS + 1 chars, at most
 /// 6 B each as JSON escapes them, about 6 KB.
-pub const REFS_PAGE_BYTES: usize = 127_000;
+pub const PAGE_BYTES: usize = 127_000;
 
 /// `hub_board_list`'s answer (board #269): with `view: "refs"` a page of the chat page's light list; without it
 /// today's full board, given to `labelled` (the RPC's one way to add the project's labels, hub_rpc.rs).
@@ -98,7 +98,7 @@ fn board_view(p: &Value) -> Result<Option<i64>, String> {
 }
 
 /// One page of the chat page's light list (board #269): `{issues: [{id, ref, status}], next?}` in number order,
-/// issues added while the encoded result stays within REFS_PAGE_BYTES, at least one a page; `next` is the page's
+/// issues added while the encoded result stays within PAGE_BYTES, at least one a page; `next` is the page's
 /// last number when more follow, absent at the end. The ref is `issue_ref`, the one definition.
 fn board_refs(session: &str, after: i64) -> Result<Value, String> {
     with_store(|store| store.issue_heads(session, after, refs_page))
@@ -112,7 +112,7 @@ fn refs_page(heads: &mut dyn Iterator<Item = (i64, String, String, String)>) -> 
     for (id, title, body, status) in heads {
         let entry = json!({ "id": id, "ref": issue_ref(&title, &body, id), "status": status });
         let n = entry.to_string().len() + usize::from(!issues.is_empty());
-        if !issues.is_empty() && used + n > REFS_PAGE_BYTES {
+        if !issues.is_empty() && used + n > PAGE_BYTES {
             more = true;
             break;
         }
@@ -176,6 +176,63 @@ pub fn board_get(session: &str, id: i64) -> Result<Value, String> {
             .issue_get(session, id)?
             .ok_or_else(|| format!("no issue #{id} on this board"))
     })
+}
+
+/// `hub_board_get`'s answer (board #269 row 2, ruling 269-4): without a view today's whole issue, given to `labelled`
+/// (the RPC's one way to add the project's labels); with `view: "page"` the same head and only its NEWEST notes, and
+/// with `before` (a note number) only the notes below it, each page within PAGE_BYTES (`thread_page`).
+pub fn board_get_answer(session: &str, p: &Value, labelled: impl FnOnce(Value) -> Value) -> Result<Value, String> {
+    let id = p.get("id").and_then(|v| v.as_i64()).ok_or("id required")?;
+    let page = thread_view(p)?;
+    let issue = board_get(session, id)?;
+    Ok(match page {
+        None => labelled(issue),
+        Some(None) => thread_page(labelled(issue), None),
+        Some(Some(before)) => thread_page(issue, Some(before)),
+    })
+}
+
+/// What `hub_board_get` is asked for (board #269 row 2): `None` for the whole issue (an older app, `tmm`),
+/// `Some(None)` for the newest page, `Some(Some(n))` for the notes below note `n`. Validated here, once.
+fn thread_view(p: &Value) -> Result<Option<Option<i64>>, String> {
+    let before = p.get("before").filter(|b| !b.is_null());
+    match p.get("view").filter(|v| !v.is_null()) {
+        None if before.is_some() => Err("before is a cursor of view 'page'".into()),
+        None => Ok(None),
+        Some(v) if v == "page" => match before {
+            None => Ok(Some(None)),
+            Some(b) => b.as_i64().filter(|n| *n >= 1).map(|n| Some(Some(n))).ok_or_else(|| format!("before must be a note number — got {b}")),
+        },
+        Some(v) => Err(format!("view must be 'page' — got {v}")),
+    }
+}
+
+/// One page of a thread (board #269 row 2): `issue`'s notes (all of them, ascending by `n`) cut to the newest ones
+/// below `before` (all when `None`), added newest first while the ENCODED result stays within PAGE_BYTES, and at least
+/// one when any is there. With `before` the answer is `{notes}` alone; without it, the head with those notes. A note,
+/// or the head and one note, larger than PAGE_BYTES is still sent whole: the row's named limit (board.md § A
+/// thread is read in pages).
+fn thread_page(mut issue: Value, before: Option<i64>) -> Value {
+    let notes = match issue.get_mut("notes").map(Value::take) {
+        Some(Value::Array(notes)) => notes,
+        _ => Vec::new(),
+    };
+    let below: Vec<Value> = notes.into_iter().filter(|n| before.map_or(true, |b| n["n"].as_i64().is_some_and(|k| k < b))).collect();
+    let mut page = if before.is_some() { json!({ "notes": [] }) } else { issue };
+    page["notes"] = json!([]);
+    // The page's frame with an empty thread, then each note's own encoding and its comma.
+    let mut used = page.to_string().len();
+    let mut start = below.len();
+    while start > 0 {
+        let n = below[start - 1].to_string().len() + usize::from(start < below.len());
+        if start < below.len() && used + n > PAGE_BYTES {
+            break;
+        }
+        used += n;
+        start -= 1;
+    }
+    page["notes"] = Value::Array(below.into_iter().skip(start).collect());
+    page
 }
 
 #[allow(clippy::too_many_arguments)]

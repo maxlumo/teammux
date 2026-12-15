@@ -120,13 +120,13 @@ fn the_tail_types_after_the_answer_with_the_socket_gone() {
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
     let (open, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let r = rig.post_unrun(serde_json::json!({ "from": "human", "body": "@a1 OPEN-263" }));
-    rt.block_on(crate::server::answer::send(&open, "hub_post", std::time::Instant::now(), None, r));
+    rt.block_on(crate::server::answer::send(&open, "hub_post", "local", std::time::Instant::now(), None, r));
     assert!(matches!(rx.try_recv(), Ok(crate::server::Outbound::Encrypted(_))), "the answer was queued");
     assert_eq!(rig.submits("a1", "OPEN-263"), 1, "the positive control: typed through the tail");
     let (gone, rx) = tokio::sync::mpsc::unbounded_channel();
     drop(rx);
     let r = rig.post_unrun(serde_json::json!({ "from": "human", "body": "@a2 GONE-263" }));
-    rt.block_on(crate::server::answer::send(&gone, "hub_post", std::time::Instant::now(), None, r));
+    rt.block_on(crate::server::answer::send(&gone, "hub_post", "local", std::time::Instant::now(), None, r));
     assert_eq!(rig.submits("a2", "GONE-263"), 1, "typed with the socket gone");
 }
 
