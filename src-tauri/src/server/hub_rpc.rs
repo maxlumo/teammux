@@ -279,7 +279,7 @@ fn dispatch_hub(req: &Request, notifications: Option<&crate::agent_notifications
                 // alone at its idle edge (`delivery::command_when_idle`), which
                 // also waits out a restore hold or a start instead of refusing.
                 if when_idle {
-                    match crate::projects::delivery::command_when_idle(session, &pane.window_name, &target, text, &msg_id) {
+                    match crate::projects::delivery::command_when_idle(session, &pane.window_name, &target, text, &msg_id, from) {
                         Ok(crate::projects::delivery::WhenIdle::Typed) => sent.push(pane.window_name.clone()),
                         Ok(crate::projects::delivery::WhenIdle::Waiting(id)) => waiting.push((pane.window_name.clone(), id)),
                         Err(e) => refused.push(format!("{}: {}", pane.window_name, e.trim())),

@@ -17,8 +17,8 @@ pub(super) fn lifetime_of(session: &str, window: &str) -> Result<Option<String>,
 
 /// What a write aimed at another lifetime says, and the reason the feed's
 /// `undelivered (…)` row gives: nothing was typed, and the line is NOT kept
-/// for the window's new owner.
-pub(crate) const REPLACED: &str = "the agent it was meant for was removed or replaced";
+/// for the window's new owner. Its outcome is `WriteFailed::Replaced` (#288).
+pub(crate) const REPLACED: &str = crate::tmux::REPLACED;
 pub(super) const REPLACED_REASON: &str = REPLACED;
 /// A lifetime that could not be read AT THE WRITE: nothing was typed, the
 /// line is kept (`kept_at_write`).
@@ -92,13 +92,14 @@ pub fn bind_lifetime(session: &str, window: &str, given: Option<&str>) -> Result
     }
 }
 
-/// Is the window still the lifetime `expect` names? `None` asks nothing.
-pub(super) fn lifetime_matches(session: &str, window: &str, expect: Option<&str>) -> Result<(), String> {
+/// Is the window still the lifetime `expect` names? `None` asks nothing. Another lifetime is the ONE place the typed
+/// outcome `Replaced` is made (board #288); an unreadable one is refused before any write, kept.
+pub(super) fn lifetime_matches(session: &str, window: &str, expect: Option<&str>) -> Result<(), crate::tmux::WriteFailed> {
     let Some(expect) = expect else { return Ok(()) };
     match lifetime_of(session, window) {
         Ok(Some(now)) if now == expect => Ok(()),
-        Ok(_) => Err(REPLACED.to_string()),
-        Err(e) => Err(format!("{UNCHECKED_LIFETIME}{e}")),
+        Ok(_) => Err(crate::tmux::WriteFailed::Replaced),
+        Err(e) => Err(crate::tmux::WriteFailed::Before(format!("{UNCHECKED_LIFETIME}{e}"))),
     }
 }
 
@@ -117,15 +118,15 @@ pub(super) struct Observed {
     pub(super) ordinary: bool,
 }
 
-pub(super) fn observe(session: &str, window: &str, target: &str, expect: Option<&str>) -> Result<Observed, String> {
+pub(super) fn observe(session: &str, window: &str, target: &str, expect: Option<&str>) -> Result<Observed, crate::tmux::WriteFailed> {
     // A faked pane (the unit tests' typing seam) has no pane to observe.
     #[cfg(test)]
     if super::TYPED.with(|t| t.borrow().is_some()) {
         lifetime_matches(session, window, expect)?;
         return Ok(Observed { pane: target.to_string(), guard: None, ordinary: true });
     }
-    let bound = super::gate(session, window, target, false)?;
-    let (pane, seen) = super::final_pane(session, window, target)?;
+    let bound = super::gate(session, window, target, false).map_err(crate::tmux::WriteFailed::Before)?;
+    let (pane, seen) = super::final_pane(session, window, target).map_err(crate::tmux::WriteFailed::Before)?;
     lifetime_matches(session, window, expect)?;
     let ordinary = bound.is_none();
     Ok(Observed { pane, guard: Some(bound.unwrap_or(seen)), ordinary })
@@ -816,3 +817,8 @@ mod too_long_tests;
 #[cfg(test)]
 #[path = "tests/paste_road_tests.rs"]
 mod paste_road_tests;
+
+// Board #288: a held /command whose write fails, before any key or after its write began, on this file's rig.
+#[cfg(test)]
+#[path = "tests/held_command_write_tests.rs"]
+mod held_command_write_tests;

@@ -26,3 +26,16 @@ fn held_lines_of_a_window_that_is_gone_are_reported_undelivered() {
     telemetry::retain_windows(&s, &["other".to_string()]);
     assert_eq!(warns(&s).iter().filter(|w| w.starts_with("undelivered (its window closed)")).count(), 3, "once");
 }
+
+/// Ruling 288-4 (1): `retire_as` reads each row's message ONCE, and that one read decides both the unconfirmed
+/// refusal and the map the lines are built from. No seam fails a second read alone without a property that exists
+/// only for tests (the failed-read row's stored time fails every read), so the one read is pinned in the source: one
+/// call of the read, as the scrutinee of the loop's match, and no other store scope than it and the retirement's.
+#[test]
+fn retire_as_reads_each_message_once() {
+    let src = include_str!("undelivered.rs");
+    let body = src.split("pub(crate) fn retire_as(").nth(1).and_then(|b| b.split("\n}\n").next()).expect("retire_as is in undelivered.rs");
+    assert_eq!(body.matches("hub_message_by_id").count(), 1, "one read of a message");
+    assert_eq!(body.matches("match super::super::with_store(|s| s.hub_message_by_id(").count(), 1, "the read is the match's own scrutinee");
+    assert_eq!(body.matches("with_store(").count(), 2, "the read and the retirement, no other store scope");
+}

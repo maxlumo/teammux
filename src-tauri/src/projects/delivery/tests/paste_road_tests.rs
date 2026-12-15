@@ -126,7 +126,7 @@ fn every_kind(backend: &str, at_sign: &str, delivery_pasted: bool, verbatim_past
     check("a verbatim line that is not a command", &at, &file, road("continue", verbatim_pasted));
     let (t, at, file) = recorder(&server, &format!("{backend}-held-cmd"), backend, "queue");
     busy(&t.s, "dev");
-    assert!(matches!(command_when_idle(&t.s, "dev", &t.target(), "/cost", "m1"), Ok(WhenIdle::Waiting(_))), "held for the turn's end");
+    assert!(matches!(command_when_idle(&t.s, "dev", &t.target(), "/cost", "m1", "human"), Ok(WhenIdle::Waiting(_))), "held for the turn's end");
     end(&t.s, "dev");
     flush(&t.s, "dev");
     check("a held command", &at, &file, road("/cost", verbatim_pasted));

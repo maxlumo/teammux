@@ -109,11 +109,14 @@ pub enum WhenIdle {
 /// at the window's idle edge (`release_command`). The decision is made under
 /// the window lock and the turn-fact lock, in the same step as the typing, so
 /// no delivery can start a turn between "is it idle?" and the keys. `msg_id`
-/// is its room line's id: its sender is read from that line. `Err`: the row
+/// is its room line's id: its sender is read from that line; `from` is that sender, for the answer when the
+/// write began and failed (board #288). `Err`: the row
 /// could not be written (`not held: …`), or the door refused it for good when
 /// it was released at once (its reason, board #286: too long for one tmux
-/// command, retired and said undelivered); nothing is typed.
-pub fn command_when_idle(session: &str, window: &str, target: &str, command: &str, msg_id: &str) -> Result<WhenIdle, String> {
+/// command, retired and said undelivered), both before any key; or, released
+/// at once, its write began and failed (the unconfirmed sentence: its text may
+/// be in the composer, never submitted by us).
+pub fn command_when_idle(session: &str, window: &str, target: &str, command: &str, msg_id: &str, from: &str) -> Result<WhenIdle, String> {
     let lock = window_lock(session, window);
     let _guard = lock.lock().unwrap();
     let _order = telemetry::delivery_decision();
@@ -128,6 +131,9 @@ pub fn command_when_idle(session: &str, window: &str, target: &str, command: &st
     match row.map(|row| release_command(session, window, target, &row, false, Some(&_order), home.as_deref())) {
         Some(Released::Typed) => Ok(WhenIdle::Typed),
         Some(Released::Refused(why)) => Err(why),
+        // Its write began and failed (board #288, ruling 288-2 (1)): the unconfirmed line's own sentence, of THIS
+        // command, sent by `from` now.
+        Some(Released::Unconfirmed) => Err(super::unconfirmed_line(window, from, &super::short_when(chrono::Local::now().timestamp_millis(), chrono::Local::now()), &[])),
         Some(Released::Kept) | None => Ok(WhenIdle::Waiting(id)),
     }
 }
@@ -237,21 +243,50 @@ pub(super) fn release_command(session: &str, window: &str, target: &str, row: &s
             super::super::vitals::sniff_window_soon(session, window);
             Released::Typed
         }
+        // Board #288 (ruling 288-1): the write BEGAN and failed, so its text may be in the composer: decided by the
+        // variant BEFORE any store write, the command is never set back to waiting and never typed again (261-4, as
+        // for lines). Nothing ever says that no key landed.
+        Err(crate::tmux::WriteFailed::Invoked(e)) => {
+            eprintln!("⚠️  a held command's write to {session}:{window} failed after it began ({}); not typed again", e.trim());
+            if effect.is_some() {
+                // An EFFECT is the one thing that can still show it landed: the row stays typed for the existing
+                // road (retired when the effect is seen; 'has not taken effect' once, the tail held, as #45 requires).
+                if let Some(before) = before.flatten() {
+                    threads_before().lock().unwrap().insert(row.id, before);
+                }
+                return Released::Unconfirmed;
+            }
+            // No effect: nothing can confirm it later, so its held row leaves now. An ECHO receipt (a /goal) is KEPT,
+            // so a late echo can still settle it. Later: the one retire, in the unconfirmed line's own forms. Inside
+            // the request: the answer is the sentence, the row forgotten and the warn written (two writes: a named
+            // limit, agent-status.md).
+            typed_at().lock().unwrap().remove(&row.id);
+            if later {
+                super::undelivered::retire_as(session, window, std::slice::from_ref(row), super::undelivered::Retired::Unconfirmed);
+            } else {
+                telemetry::forget_delivery(row.id);
+                telemetry::record_warn(session, window, &super::undelivered::unconfirmed_warn(&row.line));
+            }
+            Released::Unconfirmed
+        }
         Err(failed) => {
+            // Nothing was typed (Before, TooLong, Replaced; ruling 288-2 (5)): one reset, then the variant decides.
             if let Some(id) = receipt {
                 telemetry::forget_delivery(id);
             }
             let _ = telemetry::set_command_typed(row.id, false);
             typed_at().lock().unwrap().remove(&row.id);
-            let too_long = matches!(failed, crate::tmux::WriteFailed::TooLong { .. });
+            // Too long for one tmux command (board #286: never typeable by keys), or another lifetime (board #116;
+            // its typed variant since #288): never typed, not kept. ONE form per refusal, by whether its caller is
+            // still there (ruling 286-2 (1), note 34; 286-3 for the lifetime): released later, the one retire (room
+            // line, sender told); inside the request, the plain road's form: the row deleted (the door a typed
+            // command with no effect leaves by), the feed's warn, the answer.
+            let refused = match &failed {
+                crate::tmux::WriteFailed::TooLong { .. } => Some(failed.clone().text()),
+                crate::tmux::WriteFailed::Replaced => Some(super::REPLACED_REASON.to_string()),
+                _ => None,
+            };
             let e = failed.text();
-            // Too long for one tmux command (board #286: never typeable by keys), or another lifetime by the keys
-            // (board #116; decided as flush_locked does, by equality with the constant: its own variant is #288's):
-            // never typed, not kept. ONE form per refusal, by whether its caller is still there (ruling
-            // 286-2 (1), note 34; 286-3 for the lifetime): released later, the one retire (room line, sender told);
-            // inside the request, the plain road's form: the row deleted (the door a typed command with no effect
-            // leaves by), the feed's warn, the answer.
-            let refused = if too_long { Some(e.clone()) } else { (e == super::REPLACED).then(|| super::REPLACED_REASON.to_string()) };
             if let Some(why) = refused {
                 if later {
                     super::retire_undelivered(session, window, std::slice::from_ref(row), &why);
@@ -277,6 +312,8 @@ pub(super) enum Released {
     Kept,
     /// Retired undelivered, never to be typed (too long for one tmux command; another lifetime): the reason said.
     Refused(String),
+    /// Its write began and failed (board #288): never typed again; the caller says it in the unconfirmed sentence.
+    Unconfirmed,
 }
 
 /// A room line about a held command, under the sender of the line it was
@@ -501,7 +538,7 @@ mod tests {
     fn a_command_for_a_busy_agent_waits_for_its_turn_end_and_goes_alone_before_later_lines() {
         let s = setup("idle-0738");
         busy(&s, "dev");
-        waiting(command_when_idle(&s, "dev", "t", "/clear", "m1"));
+        waiting(command_when_idle(&s, "dev", "t", "/clear", "m1", "human"));
         assert!(deliver_as(&s, "dev", "t", "[tmm chat 2026-11-05 07:38] orchestrator: @dev the #47 brief", "m2", false));
         assert!(typed().is_empty(), "nothing enters the running turn: {:?}", typed());
         age_rows(&s, HOLD_MAX_SECS + 60);
@@ -530,7 +567,7 @@ mod tests {
         let reply = "[tmm chat 2026-11-06 06:25] tmm: [board #47 reply] @dev CLEAR";
         assert!(deliver_as(&s, "dev", "t", reply, "m0", false));
         assert_eq!(typed(), [reply], "typed at once: the window was idle");
-        waiting(command_when_idle(&s, "dev", "t", "/clear", "m1"));
+        waiting(command_when_idle(&s, "dev", "t", "/clear", "m1", "human"));
         assert!(deliver_as(&s, "dev", "t", "[tmm chat 2026-11-06 06:26] orchestrator: @dev the next brief", "m2", false));
         assert_eq!(typed(), [reply], "neither the command nor the brief: the reply's turn is under way");
         record_prompt(&s, "dev", reply);
@@ -548,7 +585,7 @@ mod tests {
     #[test]
     fn a_command_for_an_idle_agent_is_typed_at_once() {
         let s = setup("idle-now");
-        assert_eq!(command_when_idle(&s, "dev", "t", "/compact", "m1"), Ok(WhenIdle::Typed));
+        assert_eq!(command_when_idle(&s, "dev", "t", "/compact", "m1", "human"), Ok(WhenIdle::Typed));
         assert_eq!(typed(), ["/compact"]);
         assert!(held_lines(&s, "dev").is_empty());
     }
@@ -564,7 +601,7 @@ mod tests {
         let a = "[tmm chat 2026-11-06 08:00] lead: @dev before";
         let b = "[tmm chat 2026-11-06 08:02] lead: @dev after";
         assert!(deliver_as(&s, "dev", "t", a, "m1", true));
-        waiting(command_when_idle(&s, "dev", "t", "/clear", "m2"));
+        waiting(command_when_idle(&s, "dev", "t", "/clear", "m2", "human"));
         assert!(deliver_as(&s, "dev", "t", b, "m3", true));
         end(&s, "dev");
         flush_at(&s, "dev", "t");
@@ -591,7 +628,7 @@ mod tests {
         fake();
         let brief = "[tmm chat 2026-11-06 09:00] lead: @cl the brief";
         busy(&s, "cl");
-        let id = waiting(command_when_idle(&s, "cl", "t", "/clear", "m1"));
+        let id = waiting(command_when_idle(&s, "cl", "t", "/clear", "m1", "human"));
         assert!(deliver_as(&s, "cl", "t", brief, "m2", false));
         end(&s, "cl");
         flush_at(&s, "cl", "t");
@@ -650,7 +687,7 @@ mod tests {
         std::fs::write(locks.join("01a1b0c7-0000-7000-8000-00000000000a.lock"), "").unwrap();
         assert!(crate::backends::Backend::Codex.current_thread(&home).is_some(), "the fixture names a thread");
         let brief = "[tmm chat 2026-11-06 09:10] lead: @cx the brief";
-        assert_eq!(command_when_idle(&s, "cx", "t", "/clear", "m1"), Ok(WhenIdle::Typed), "idle: typed at once");
+        assert_eq!(command_when_idle(&s, "cx", "t", "/clear", "m1", "human"), Ok(WhenIdle::Typed), "idle: typed at once");
         assert!(deliver_as(&s, "cx", "t", brief, "m2", true));
         check_command_effects();
         assert_eq!(held_lines(&s, "cx").len(), 2, "the same thread: no effect yet");
@@ -671,7 +708,7 @@ mod tests {
         agent_with_recipe(&scratch, &s, "cx", "codex", "queue");
         fake();
         crate::projects::delivery::picker_hold::COMPOSER_IN_TEST.with(|c| c.set(false));
-        assert!(matches!(command_when_idle(&s, "cx", "t", "/clear", "m1"), Ok(WhenIdle::Waiting(_))), "a screen that is not the composer: the reset waits");
+        assert!(matches!(command_when_idle(&s, "cx", "t", "/clear", "m1", "human"), Ok(WhenIdle::Waiting(_))), "a screen that is not the composer: the reset waits");
         assert!(typed().is_empty(), "nothing is typed while it waits");
     }
 
@@ -696,7 +733,7 @@ mod tests {
                 .filter_map(|m| m["body"].as_str().map(str::to_string)).filter(|b| b.starts_with("[tmm] /")).collect()
         };
         busy(&s, "cl");
-        waiting(command_when_idle(&s, "cl", "t", "/clear", "m1"));
+        waiting(command_when_idle(&s, "cl", "t", "/clear", "m1", "human"));
         assert!(deliver_as(&s, "cl", "t", brief, "m2", false));
         replace_cli(&s, "cl", None, || Ok(())).unwrap();
         assert_eq!(held_lines(&s, "cl"), [("/clear".to_string(), Some(Waiting)), (brief.to_string(), None)], "a restart keeps a waiting command");
@@ -708,11 +745,11 @@ mod tests {
         assert_eq!(held_lines(&s, "cl"), [(brief.to_string(), None)], "a typed one ends: its CLI is gone");
         assert_eq!(said(), ["[tmm] /clear → cl (its turn ended)", "[tmm] /clear → cl: cl was restarted before it took effect; it is not typed again"]);
         busy(&s, "cl");
-        waiting(command_when_idle(&s, "cl", "t", "/compact", "m3"));
+        waiting(command_when_idle(&s, "cl", "t", "/compact", "m3", "human"));
         stop_cli(&s, "cl", || Ok(())).unwrap();
         assert_eq!(held_lines(&s, "cl"), [(brief.to_string(), None)], "a stop ends a waiting one; the line stays");
         assert_eq!(said().last().map(String::as_str), Some("[tmm] /compact → cl was not typed: cl was stopped"));
-        waiting(command_when_idle(&s, "cl", "t", "/clear", "m4"));
+        waiting(command_when_idle(&s, "cl", "t", "/clear", "m4", "human"));
         interrupt(&s, "cl", || telemetry::record_interrupt(&s, "cl"));
         assert!(held_lines(&s, "cl").is_empty(), "an interrupt drops it with the held lines");
         assert_eq!(typed(), ["/clear"], "none of them was typed");
@@ -735,7 +772,7 @@ mod tests {
             let (s2, w) = (s.clone(), backend.to_string());
             std::thread::spawn(move || {
                 fake();
-                let got = command_when_idle(&s2, &w, "t", "/goal ship it", "m1");
+                let got = command_when_idle(&s2, &w, "t", "/goal ship it", "m1", "human");
                 let _ = tx.send((got, typed()));
             });
             let (got, typed) = rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap_or_else(|_| panic!("{backend}: command_when_idle hung"));
@@ -830,7 +867,7 @@ mod tests {
         let home = std::path::Path::new(&scratch.path()).join(".tmm/agents/cx");
         assert!(crate::backends::Backend::Codex.current_thread(&home).is_none(), "no thread can be read yet");
         let brief = "[tmm chat 2026-11-06 16:05] lead: @cx the brief";
-        assert_eq!(command_when_idle(&s, "cx", "t", "/new", "m1"), Ok(WhenIdle::Typed));
+        assert_eq!(command_when_idle(&s, "cx", "t", "/new", "m1", "human"), Ok(WhenIdle::Typed));
         assert!(deliver_as(&s, "cx", "t", brief, "m2", true));
         let locks = home.join("codex/thread-writer-locks");
         std::fs::create_dir_all(&locks).unwrap();
@@ -854,7 +891,7 @@ mod tests {
         fake();
         let brief = "[tmm chat 2026-11-06 16:10] lead: @cl the brief";
         busy(&s, "cl");
-        waiting(command_when_idle(&s, "cl", "t", "/compact", "m1"));
+        waiting(command_when_idle(&s, "cl", "t", "/compact", "m1", "human"));
         assert!(deliver_as(&s, "cl", "t", brief, "m2", false));
         replace_cli(&s, "cl", None, || Ok(())).unwrap();
         let started = now_ns();
@@ -931,7 +968,7 @@ mod tests {
             rig.prompt(prompt);
             assert!(telemetry::turn_busy(&rig.session, "dev"), "control: the turn runs");
             let target = super::super::agent_target(&rig.session, "dev").expect("dev is a managed agent window");
-            rig.held = waiting(command_when_idle(&rig.session, "dev", &target, "/compact", "m1"));
+            rig.held = waiting(command_when_idle(&rig.session, "dev", &target, "/compact", "m1", "human"));
             rig
         }
         fn hub(root: &std::path::Path, gate: Option<&std::sync::Arc<Gate>>) -> crate::agent_notifications::AgentNotificationHub {
@@ -1473,7 +1510,7 @@ mod tests {
         super::super::flush_on_start();
         assert_eq!(typed(), ["/compact"], "a start flush after the purge types nothing extra");
         let target = super::super::agent_target(&rig.session, "dev").unwrap();
-        assert_eq!(command_when_idle(&rig.session, "dev", &target, "/clear", "m9"), Ok(WhenIdle::Typed), "the idle agent gets a new command at once");
+        assert_eq!(command_when_idle(&rig.session, "dev", &target, "/clear", "m9", "human"), Ok(WhenIdle::Typed), "the idle agent gets a new command at once");
         assert_eq!(typed(), ["/compact", "/clear"]);
     }
 
@@ -1522,7 +1559,7 @@ mod tests {
         super::super::flush_on_start();
         assert_eq!(typed(), ["/compact"], "a start flush types nothing extra");
         let target = super::super::agent_target(&rig.session, "dev").unwrap();
-        assert_eq!(command_when_idle(&rig.session, "dev", &target, "/clear", "m9"), Ok(WhenIdle::Typed), "the idle agent gets a new command at once");
+        assert_eq!(command_when_idle(&rig.session, "dev", &target, "/clear", "m9", "human"), Ok(WhenIdle::Typed), "the idle agent gets a new command at once");
     }
 
     /// Ruling 67-3 (c): an end with no reply at all (nothing to post) releases the command at its flush.
@@ -1557,3 +1594,8 @@ mod tests {
         assert_eq!(rig.answered(), vec!["lead".to_string()], "the requester's line said once (the seam, not a pane)");
     }
 }
+
+/// Board #288: the lifetime refusal by its typed outcome at both consumers, in a file of its own.
+#[cfg(test)]
+#[path = "tests/replaced_variant_tests.rs"]
+mod replaced_variant_tests;

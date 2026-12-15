@@ -1254,7 +1254,7 @@ pub fn pane_in_mode(target: &str) -> Result<bool, String> {
 
 /// The write of a line, and where it failed (board #261).
 mod write;
-pub use write::{send_command_checked, send_command_with, WriteFailed};
+pub use write::{send_command_checked, send_command_with, WriteFailed, REPLACED};
 use write::PANE_WRITES;
 #[cfg(test)]
 pub(crate) use write::CALLS_IN_STORE;

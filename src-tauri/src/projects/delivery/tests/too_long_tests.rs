@@ -148,7 +148,7 @@ fn a_held_command_too_long_is_retired_once_and_not_held() {
     let t = rig(&server, "long-command");
     busy(&t.s, "dev");
     let command = format!("/CMD-286 {}", "a".repeat(16_384));
-    assert!(matches!(command_when_idle(&t.s, "dev", &t.target(), &command, ""), Ok(WhenIdle::Waiting(_))));
+    assert!(matches!(command_when_idle(&t.s, "dev", &t.target(), &command, "", "human"), Ok(WhenIdle::Waiting(_))));
     end(&t.s, "dev");
     flush(&t.s, "dev");
     flush(&t.s, "dev");
@@ -171,12 +171,12 @@ fn an_idle_when_idle_command_over_the_bound_answers_the_refusal_and_one_under_is
     let t = rig(&server, "long-when-idle");
     let file = raw_sink(&t);
     let over = format!("/CMD-OVER-286 {}", "a".repeat(16_384));
-    let answer = command_when_idle(&t.s, "dev", &t.target(), &over, "");
+    let answer = command_when_idle(&t.s, "dev", &t.target(), &over, "", "human");
     assert!(answer.as_ref().is_err_and(|e| e.starts_with("too long to type as one line: its command is ")), "{answer:?}");
     assert_eq!((held(&t.s, "dev"), pending(&t.s, "dev")), (0, 0), "retired, nothing owed");
     assert_eq!(too_long(&t).len(), 1, "said once: {:?}", warns(&t.s));
     let under = format!("/CMD-UNDER-286 {}", "b".repeat(16_000));
-    assert_eq!(command_when_idle(&t.s, "dev", &t.target(), &under, ""), Ok(WhenIdle::Typed));
+    assert_eq!(command_when_idle(&t.s, "dev", &t.target(), &under, "", "human"), Ok(WhenIdle::Typed));
     crate::test_wait::until("the control arrived", std::time::Duration::from_secs(10), || std::fs::read_to_string(&file).is_ok_and(|f| f.contains(&under)));
     let typed = std::fs::read_to_string(&file).unwrap_or_default();
     let _ = std::fs::remove_file(&file);
@@ -194,7 +194,7 @@ fn an_idle_when_idle_command_for_a_changed_lifetime_answers_the_refusal_without_
     let t = rig(&server, "long-life-286");
     let id_file = t.home_dir().join(crate::projects::asks::HOME_ID_FILE);
     *BEFORE_FINAL.lock().unwrap() = Some(Box::new(move || std::fs::write(&id_file, "another-lifetime-286").unwrap()));
-    let answer = command_when_idle(&t.s, "dev", &t.target(), "/LIFE-286", "");
+    let answer = command_when_idle(&t.s, "dev", &t.target(), "/LIFE-286", "", "human");
     *BEFORE_FINAL.lock().unwrap() = None;
     t.settle();
     assert_eq!(answer, Err(REPLACED_REASON.to_string()));
@@ -214,7 +214,7 @@ fn a_waiting_command_for_a_changed_lifetime_at_the_turns_end_is_the_one_retire()
     let server = crate::tmux::test_support::PrivateTmux::start(&scope, "lt-a_waiting_comma");
     let t = rig(&server, "long-later-286");
     busy(&t.s, "dev");
-    assert!(matches!(command_when_idle(&t.s, "dev", &t.target(), "/LATER-286", ""), Ok(WhenIdle::Waiting(_))));
+    assert!(matches!(command_when_idle(&t.s, "dev", &t.target(), "/LATER-286", "", "human"), Ok(WhenIdle::Waiting(_))));
     let id_file = t.home_dir().join(crate::projects::asks::HOME_ID_FILE);
     *BEFORE_FINAL.lock().unwrap() = Some(Box::new(move || std::fs::write(&id_file, "another-lifetime-286").unwrap()));
     end(&t.s, "dev");

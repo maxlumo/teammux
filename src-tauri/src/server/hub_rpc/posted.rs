@@ -559,3 +559,8 @@ pub(super) fn owe_live_read(session: &str) {
     }
     owe(typing);
 }
+
+/// Board #288: an idle held command whose write began and failed, through the real hub_command, on a private tmux.
+#[cfg(test)]
+#[path = "command_unconfirmed_tests.rs"]
+mod command_unconfirmed_tests;

@@ -36,7 +36,7 @@ pub use lifetime::{bind_lifetime, forget_removed, Unbound, UNCHECKED};
 #[cfg(test)]
 pub(crate) use lifetime::BEFORE_BIND;
 use crate::tmux::WriteFailed;
-use lifetime::{hold_bound, observe, Observed, NOT_OBSERVED, REPLACED, REPLACED_REASON, UNCHECKED_LIFETIME};
+use lifetime::{hold_bound, observe, Observed, NOT_OBSERVED, REPLACED_REASON, UNCHECKED_LIFETIME};
 #[cfg(test)]
 use lifetime::lifetime_matches;
 pub use when_idle::{accepted_line, cancel_command, check_command_effects, command_session_started, command_when_idle, is_reply_id, reply_id, self_command, self_refusal, WhenIdle};
@@ -1457,7 +1457,7 @@ fn flush_locked(session: &str, window: &str, target: &str, steered: Option<i64>,
             }
             super::vitals::sniff_window_soon(session, window)
         }
-        Err(WriteFailed::Before(e)) if e == REPLACED => lifetime::not_owed(session, window, batch),
+        Err(WriteFailed::Replaced) => lifetime::not_owed(session, window, batch),
         // Too long for one tmux command (board #286, ruling 286-1 (4)): nothing was typed and nothing ever can be by
         // keys, so the batch is retired undelivered through the one retire (room line, warn, sender), never re-held.
         Err(too_long @ WriteFailed::TooLong { .. }) => retire_undelivered(session, window, batch, &too_long.text()),
@@ -1594,7 +1594,7 @@ fn send_into_locked(session: &str, window: &str, target: &str, text: &str, expec
 }
 /// `send_into_locked`, saying where it failed: the observation writes nothing (`Before`); the write says its own.
 fn send_into_checked(session: &str, window: &str, target: &str, text: &str, expect: Option<&str>, door: crate::backends::WriteDoor) -> Result<(), WriteFailed> {
-    let observed = observe(session, window, target, expect).map_err(WriteFailed::Before)?;
+    let observed = observe(session, window, target, expect)?;
     write_observed(session, window, &observed, text, door)
 }
 
@@ -1636,8 +1636,8 @@ pub(crate) const RESTARTING: &str = "held: the window is restarting: ";
 /// says (round 4): nothing was written, and the line is kept held.
 pub(crate) const UNIDENTIFIED: &str = "held: the pane cannot be identified: ";
 
-/// Was this write refused at the final write (nothing was written; a
-/// delivery keeps its line held)?
+/// Was this write refused by an identity check at the write (a delivery keeps its line held)? Before the text nothing
+/// was written; at its Enter the text may have reached a process since replaced (#285 C1): kept, not owed to it.
 fn kept_at_write(e: &str) -> bool {
     e.starts_with(RESTARTING) || e.starts_with(UNIDENTIFIED) || e.starts_with(UNCHECKED_LIFETIME) || e.starts_with(NOT_OBSERVED)
 }
@@ -1721,7 +1721,7 @@ fn type_verbatim(session: &str, window: &str, target: &str, text: &str, expect: 
     if TYPED.with(|t| t.borrow().is_none()) {
         return send_into_checked(session, window, target, text, expect, crate::backends::WriteDoor::Verbatim);
     }
-    lifetime_matches(session, window, expect).map_err(WriteFailed::Before)?;
+    lifetime_matches(session, window, expect)?;
     VERBATIM_UNDER_TURN_LOCK.with(|v| v.borrow_mut().push(telemetry::turn_order_is_held()));
     if let Some(e) = REFUSE.with(|r| r.borrow().clone()) {
         return Err(WriteFailed::Before(e));
@@ -1742,7 +1742,7 @@ fn type_text_checked(session: &str, window: &str, target: &str, text: &str, ask_
     if !faked {
         return send_into_checked(session, window, target, text, expect, crate::backends::WriteDoor::Delivery);
     }
-    lifetime_matches(session, window, expect).map_err(WriteFailed::Before)?;
+    lifetime_matches(session, window, expect)?;
     if let Some(e) = REFUSE.with(|r| r.borrow().clone()) {
         return Err(WriteFailed::Before(e));
     }

@@ -2378,7 +2378,7 @@ pub fn sweep_deliveries(session: &str, report_for: &dyn Fn(&super::store::Delive
                         continue;
                     }
                 };
-                let warn = format!("unconfirmed: {}", truncate_chars(&row.shown(), 160));
+                let warn = super::delivery::undelivered::unconfirmed_warn(&row.shown());
                 let refs = vec![DeliveryRef::of(row)];
                 let refs_json = serde_json::to_string(&refs).unwrap_or_default();
                 let wrote = queue(|s| s.report_unconfirmed(row.id, session, &window, &warn, &refs_json, report.as_ref().map(|r| &r.line)));
@@ -2495,10 +2495,10 @@ fn truncate_chars(input: &str, max: usize) -> String {
     out
 }
 
-/// An auto-recovery action (`projects::recovery`) made visible: rendered as a
-/// `warn` row because it is ABOUT a window that needed intervention, and warns
-/// stay visible at every feed detail level.
-pub fn record_recovery(session: &str, window: &str, text: &str) {
+/// A `warn` row with its own words, ABOUT a window that needed intervention (warns stay visible at every feed detail
+/// level): an auto-recovery action (`projects::recovery`), a held command reported unconfirmed (board #288, whose
+/// words are the line state's own).
+pub fn record_warn(session: &str, window: &str, text: &str) {
     push_event(session, window, "warn", text.to_string());
 }
 

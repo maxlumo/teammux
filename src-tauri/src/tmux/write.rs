@@ -29,13 +29,21 @@ pub enum WriteFailed {
     /// the command's own bytes (`too_long`), never from tmux's error. Nothing was typed, and nothing ever can be by
     /// keys: the line is undelivered, never held again.
     TooLong { bytes: usize, limit: usize },
+    /// The window is another lifetime than the one the write is for (board #116; a typed variant since #288, so no
+    /// consumer reads it from words): decided by the delivery's observation BEFORE any write; nothing was typed, and
+    /// the line or command is not owed to the window's new owner.
+    Replaced,
 }
+
+/// What a write aimed at another lifetime says, and the reason the feed's `undelivered (…)` row gives.
+pub const REPLACED: &str = "the agent it was meant for was removed or replaced";
 
 impl WriteFailed {
     pub fn text(self) -> String {
         match self {
             WriteFailed::Before(e) | WriteFailed::Invoked(e) => e,
             WriteFailed::TooLong { bytes, limit } => format!("too long to type as one line: its command is {bytes} bytes; the limit is {limit}"),
+            WriteFailed::Replaced => REPLACED.to_string(),
         }
     }
 }
@@ -131,7 +139,7 @@ pub fn send_command_checked(target: &str, command: &str, paste: bool, before_ent
     send_command_counted(target, command, paste, before_enter).map_err(|e| match e {
         WriteFailed::Before(e) => WriteFailed::Before(e),
         WriteFailed::Invoked(e) => failed(e),
-        too_long @ WriteFailed::TooLong { .. } => too_long,
+        decided @ (WriteFailed::TooLong { .. } | WriteFailed::Replaced) => decided,
     })
 }
 

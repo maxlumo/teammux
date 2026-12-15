@@ -881,7 +881,7 @@ fn newest_request_id(backend: &str, capture: &str) -> Option<String> {
 /// (a tool call or a turn end the CLI sent, board #473), never on the
 /// continue's own prompt.
 fn say_took_effect(session: &str, window: &str) {
-    super::telemetry::record_recovery(session, window, &format!("auto-continue took effect — {window} is working again"));
+    super::telemetry::record_warn(session, window, &format!("auto-continue took effect — {window} is working again"));
 }
 
 fn now_secs() -> u64 {
@@ -1056,7 +1056,7 @@ pub fn check_once() {
                     tracker().lock().unwrap().undo_send(&project.session, &p.window_name, mark, now)
                 }
                 Decision::Send { attempt } => match super::delivery::send_into(&project.session, &p.window_name, &target, CONTINUE_LINE) {
-                    Ok(()) => super::telemetry::record_recovery(
+                    Ok(()) => super::telemetry::record_warn(
                         &project.session,
                         &p.window_name,
                         &format!("auto-continue {attempt}/{MAX_ATTEMPTS} — {why} in {}", p.window_name),
@@ -1066,7 +1066,7 @@ pub fn check_once() {
                 },
                 Decision::Confirmed { first: true } => say_took_effect(&project.session, &p.window_name),
                 Decision::GiveUp { first: true } => {
-                    super::telemetry::record_recovery(
+                    super::telemetry::record_warn(
                         &project.session,
                         &p.window_name,
                         &format!(
@@ -1076,7 +1076,7 @@ pub fn check_once() {
                     );
                 }
                 Decision::Capped { first: true } => {
-                    super::telemetry::record_recovery(
+                    super::telemetry::record_warn(
                         &project.session,
                         &p.window_name,
                         &format!(

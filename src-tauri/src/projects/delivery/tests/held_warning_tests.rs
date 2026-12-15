@@ -97,7 +97,7 @@ fn a_failed_rehold_with_a_held_tail_warns_for_the_tail_only() {
 fn a_held_command_refused_at_its_write_is_warned_once_and_typed_later() {
     let s = setup("held277-command");
     busy(&s, "dev");
-    assert!(matches!(command_when_idle(&s, "dev", "t", "/clear", "m1"), Ok(WhenIdle::Waiting(_))));
+    assert!(matches!(command_when_idle(&s, "dev", "t", "/clear", "m1", "human"), Ok(WhenIdle::Waiting(_))));
     end(&s, "dev");
     refuse(Some(crate::tmux::PANE_IN_MODE));
     flush_at(&s, "dev", "t");

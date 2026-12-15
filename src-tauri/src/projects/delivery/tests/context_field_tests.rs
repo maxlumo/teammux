@@ -105,7 +105,7 @@ fn a_start_a_session_start_and_a_typed_command_forget_the_reading() {
         ("a /command typed at the idle edge", &|s| {
             busy(s, "dev");
             end(s, "dev");
-            command_when_idle(s, "dev", "t", "/compact", "m0").unwrap();
+            command_when_idle(s, "dev", "t", "/compact", "m0", "human").unwrap();
             assert_eq!(typed(), ["/compact"], "typed verbatim, with no field");
         }),
     ];
