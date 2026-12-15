@@ -35,23 +35,33 @@ export function shellCommand(words) {
   return words.map(shellWord).join(' ');
 }
 
-/** `words`: the refused command's argv (e.g. ['pnpm', 'run', 'test:rust', '--lib', 'x']). */
-export function refusal(words) {
+/** `words`: the refused command's argv (e.g. ['pnpm', 'run', 'test:rust', '--lib', 'x']); `use`: what to type inside
+ * the runner instead, when it is not the same command (board #282: cargo's test harness is run through test:rust).
+ * With a `use` door the refused words are what was SEEN, not what was typed, so the override line echoes no command. */
+export function refusal(words, use = null) {
   const command = shellCommand(words);
   return [
     `refused: \`${command}\` runs tests, and tests run only inside the isolated runner (owner, 2026-11-06: no test on this host).`,
-    `  use: node scripts/isolated.mjs -- ${command}`,
-    `  a person at this terminal who means to run it here, and only a person: ${OVERRIDE}=${OVERRIDE_VALUE} ${command}`,
+    `  use: node scripts/isolated.mjs -- ${shellCommand(use ?? words)}`,
+    use
+      ? `  a person at this terminal who means to run it here, and only a person: set ${OVERRIDE}=${OVERRIDE_VALUE} on the command they typed`
+      : `  a person at this terminal who means to run it here, and only a person: ${OVERRIDE}=${OVERRIDE_VALUE} ${command}`,
   ].join('\n');
 }
 
 /** Returns when the entry may run; otherwise says why and exits `REFUSED`, having started nothing.
  * `words` is the entry's command as argv, never a joined string (its boundaries are kept). */
-export function requireIsolated(words, { env = process.env, dockerenv = '/.dockerenv', log = console.error, exit = process.exit } = {}) {
+export function requireIsolated(words, { env = process.env, dockerenv = '/.dockerenv', log = console.error, exit = process.exit, use = null } = {}) {
   if (insideRunner({ env, dockerenv }) || env[OVERRIDE] === OVERRIDE_VALUE) return;
-  log(refusal(words));
+  log(refusal(words, use));
   exit(REFUSED);
 }
 
 const isMain = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
-if (isMain) requireIsolated(process.argv.length > 2 ? process.argv.slice(2) : ['this test entry']);
+// The entry: `node isolation-guard.mjs <the command>`, or `--use <what to type> -- <the command>` (#282, the cargo runner).
+if (isMain) {
+  const argv = process.argv.slice(2);
+  const end = argv[0] === '--use' ? argv.indexOf('--') : -1;
+  const words = end > 0 ? argv.slice(end + 1) : argv;
+  requireIsolated(words.length ? words : ['this test entry'], end > 1 ? { use: argv.slice(1, end) } : {});
+}

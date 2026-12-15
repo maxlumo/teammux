@@ -385,18 +385,47 @@ with the runner's marker removed (inside the runner, never on the host).
 Every test file under `scripts/`, every test file #253's ROAD reader matches (a road to a process or to a scripts
 module) and every test harness (a non-test module under `src/lib/test/` that reaches vite or jsdom by a static import,
 a re-export or a dynamic `import()` of a string literal, as the TypeScript parser reads it: `mount.ts`, `ssr.ts`, which
-is reached only by a type import and two dynamic ones) has that import as its FIRST statement (`scripts/test-class.mjs`, one predicate, generated; pinned by
-`scripts/host-guard.test.ts`). So a direct `node --test <file>` or a plain `node <file>` of one, or of a test that
-imports a harness, exits 96 on the host before any body, naming what was typed (`node --test <file>` when node's test
-runner made the process, `node <file>` otherwise). Measured inside the runner by a child with only the runner's
-variable dropped: node's own `test:fail` event for that file carries the status 96 (the outer `node --test` ends with
-1). **A src test file outside the class typed on the host is STILL FORBIDDEN; it is merely not refused.** Named limits:
-the src test files outside the class that reach no harness (276 of 399 outside the class, by a generated count of their
-static relative imports; one, `hub.test.ts`, writes a temporary directory through a dynamic import); a test file that
-imports vite or jsdom itself and no harness (21 import one of them themselves); a harness whose specifier is not a
-string literal; a bare `node --test` on the
-host prints one refusal per file of the class it discovers and can load, and runs the rest; branches and worktrees older
-than the landing; a parse, a predicate or `node -e` (no test runner is involved); the person's override, on purpose.
+is reached only by a type import and two dynamic ones) has that import as its FIRST statement (`scripts/test-class.mjs`,
+one predicate, generated; pinned by `scripts/host-guard.test.ts`). So a direct `node --test <file>` or a plain
+`node <file>` of one, or of a test that imports a harness, is refused on the host before any body, naming what was
+typed (`node --test <file>` when node's test runner made the process, `node <file>` otherwise): the file's own process
+exits 96, and under `node --test` the outer runner ends with 1 (measured inside the runner by a child with only the
+runner's variable dropped: node's own `test:fail` event for that file carries the 96). **A src test file outside the
+class is STILL FORBIDDEN on the host: one that reaches a harness is refused through it; one that reaches none (276
+today) is merely not refused.** Named limits: those 276 (of 399 outside the class, by a generated count of their static
+relative imports; one, `hub.test.ts`, writes a temporary directory through a dynamic import); a test file that imports
+vite or jsdom itself and no harness (21 import one of them themselves); the harness arm reads import forms, so a
+`require()` of vite or jsdom is not seen (none exists today), nor a specifier that is not a string literal; a bare
+`node --test` on the host prints one refusal per file of the class it discovers and can load, and runs the rest;
+branches and worktrees older than the landing; a parse, a predicate or `node -e` (no test runner is involved); the
+person's override, on purpose.
+
+**A cargo test harness started on the host refuses too** (board #282, ruling 282-1 (7) to (12)): `.cargo/config.toml`
+at the repository root holds one table and one key, the runner for `x86_64-unknown-linux-gnu`,
+`scripts/cargo-runner.sh`. Cargo hands that script every executable it RUNS (`cargo test`, `cargo run`, `cargo
+bench`). An executable whose PARENT DIRECTORY is named `deps` (where cargo puts test and bench binaries, whatever the
+target directory or `--target`) asks the one guard through `isolation-guard.mjs`'s entry and, refused, ends with 96
+having started nothing; any other executable (`cargo run`'s app, `dev:server`'s server) is run unchanged. The refusal
+names the harness and its arguments as cargo handed them and says to use `node scripts/isolated.mjs -- pnpm run
+test:rust` (never a bare `cargo test` inside the runner, which would run the tmux rows in parallel); its override line
+says the person sets the variable on the command they typed and echoes no command. Measured on cargo
+1.99.1 in the runner with only the runner's variable dropped: `cargo test --offline --locked --manifest-path
+src-tauri/Cargo.toml --no-default-features --lib -- harness_layout_tests` printed the refusal and exited 96 through the
+runner with no test output; with the variable kept the same row passed. Rows: `scripts/cargo-runner.test.ts` (a
+stand-in in each target shape, the config, the two readers of a `.cargo` directory, no example target) and the Rust row
+`harness_layout_tests` (the running harness's own directory is named `deps`: red by name if cargo's layout changes).
+Where node is not on the PATH of the cargo run, a harness is not started and the run ends with the shell's status: it
+fails closed, not by name; the same where the script's own name holds no slash (the guard's module is not found; cargo
+hands an absolute path, cited). The class and the guard's path come from the shell's own expansion, so no program on
+PATH decides them (validator's measurement, note 67: a PATH without `dirname` and `basename` once let a harness
+through). A doubled separator right before the file's name gives an empty word and passes through: cargo hands exactly
+one separator after `deps` (measured, validator's note 71, three target shapes on cargo 1.99.1; doubled separators above
+it are kept and do not matter), so only a person typing the runner by hand could, as a harness typed by hand is. Named limits: a run from outside the checkout's ancestor chain with `--manifest-path` finds
+no config (silent and open; measured, validator's note 11);
+a harness binary run directly; an example target's tests (the crate has none, a row holds it) and doc tests; any other
+host triple (the Mac, another Linux architecture); a runner set in the environment overrides the file (cited from cargo's configuration documentation, not measured
+here); compiling on
+the host stays a rule; a worktree older than the landing inherits the main checkout's runner and script (a gain).
 
 ## A live check never edits an agent home's config in place (board #54)
 

@@ -1,0 +1,4 @@
+# Board #282 (ruling 282-1 (7)): every executable cargo RUNS on this host triple goes through scripts/cargo-runner.sh,
+# which refuses a test harness outside the isolated runner and runs everything else unchanged. One table, one key.
+[target.x86_64-unknown-linux-gnu]
+runner = "scripts/cargo-runner.sh"

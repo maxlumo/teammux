@@ -1188,6 +1188,16 @@ other test file is covered by the rule above, not by the guard. `pnpm run check`
 `pnpm run check:android`, `pnpm run check:mac` (its check step refuses outside
 the runner) and the Docker entries (`test:e2e:docker`,
 `test:live:docker`, which build their own containers) are not guarded.
+**Cargo on the host** (board #282 D2): a test harness that cargo runs on this
+host (`cargo test`, from the checkout or a worktree under it) meets the same
+guard through cargo's runner (`.cargo/config.toml`, `scripts/cargo-runner.sh`;
+testing.md § the isolated runner), and every other executable cargo runs is
+started unchanged. What it adds to a Rust run: one node start per harness,
+measured in the runner at 20 runs in 646 ms through the guard against 80 ms for
+a pass-through (about 28 ms a harness; counts of one run). Ruling 243-2 (any
+cargo command on the host is offline) is in the doors: `check:android` passes
+`--offline --locked` itself, as `check:mac` does, and the `cargo metadata` call
+beside it (`target-lock.mjs`, the target directory) already passes `--offline`.
 `pnpm run test:e2e:docker` (`scripts/e2e-docker.mjs`, board #138) runs every
 assertion INSIDE Docker: the host process only orchestrates (`docker compose`
 up, restart and down, `docker exec` reads inside the gateways, `docker network

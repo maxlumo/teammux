@@ -326,7 +326,7 @@ test('android-check: cargo checks the lib for aarch64-linux-android with the C t
   const root = fileURLToPath(new URL('..', import.meta.url));
   const bin = join(ndk, 'toolchains', 'llvm', 'prebuilt', prebuilt, 'bin');
   assert.deepEqual(r.lines, [
-    'check', '--manifest-path', join(root, 'src-tauri', 'Cargo.toml'), '--lib', '--target', 'aarch64-linux-android',
+    'check', '--offline', '--locked', '--manifest-path', join(root, 'src-tauri', 'Cargo.toml'), '--lib', '--target', 'aarch64-linux-android',
     '--target-dir', realpathSync(join(base, 'target')),
     `CC=${join(bin, 'aarch64-linux-android24-clang')}`, `AR=${join(bin, 'llvm-ar')}`,
   ], 'minSdk 24, as gen/android/app/build.gradle.kts');
