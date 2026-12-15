@@ -7,6 +7,17 @@ third environment, Docker, with its own smoke `pnpm run test:e2e:docker`
 (below). This file governs the frontend side, the one Rust rule below, and
 that environment.
 
+The frontend suite is read from node's own summary line, and in the isolated
+runner it reads `skipped 0`. The suite holds rows whose skip depends on the
+run's environment (git with a `main` ref, the runner itself, a non-root user,
+Linux or not Windows, not the live rig, the cargo home's wry source); in the
+runner none of them fires, so `skipped 0` means every such witness could see.
+A row node counts as skipped at a gate is a finding: a row that can never run
+is removed with its reason (board #230: the one that skipped needed two
+commits git had pruned) or given what it needs; a run whose environment made
+a witness skip gives no credit until it is repeated where the witness can
+see.
+
 Every change under `src-tauri/` also runs the Android compile check,
 `pnpm run check:android` (`cargo check --lib` for `aarch64-linux-android` with
 the NDK `build:android` uses; no emulator), and it must report zero errors. A

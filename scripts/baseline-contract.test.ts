@@ -75,6 +75,27 @@ test('the #142 round-1 incident: the pin\'s own row 2 -> 3 is a rise', () => {
     assert.match(out.stdout, /^ROSE src\/sleep_pin_tests\.rs: 2 -> 3$/mu);
   } finally { r.done(); }
 });
+// The same incident on this repository's own history was a row of its own until board #230:
+// #142's base 8824a82c and its round-1 tip 39ed81db (validator-2's temp/142/baseline-contract.py
+// found it then), where the script printed `ROSE src/sleep_pin_tests.rs: 2 -> 3` and
+// `total: 382 -> 377`, exit 1: a row rose although the TOTAL FELL. Git's automatic gc pruned
+// both commits on 2026-12-09 (unreachable since the 12-03 history rewrite); no clone or bundle
+// holds them and boards #142 and #159 record only those figures, not the two tables, so the
+// row could only skip. It was removed (ruling 230-1). Its shape, a rise caught while the total
+// FELL, is held by the next row on a staged table; only the real tables' figures are a record.
+
+// The script's first rule, 'a row that rises breaks the contract WHATEVER THE TOTAL' (#142's own
+// incident: the total fell while the pin's row rose). Every other rise row raises the total too,
+// so this is the one row that tells a rise from a rising total (board #230).
+test('a row that rises breaks the contract while the total falls (exit 1)', () => {
+  const r = judge([['src/a.rs', 3, 'test'], BASE[1], ['src/sleep_pin_tests.rs', 3, 'test']]);
+  assert.equal(r.status, 1, r.text);
+  assert.match(r.text, /^ROSE src\/sleep_pin_tests\.rs: 2 -> 3$/mu);
+  assert.match(r.text, /^lowered src\/a\.rs: 5 -> 3$/mu);
+  assert.match(r.text, /^total: 9 -> 8$/mu);
+  assert.match(r.text, /^BROKEN: the baseline rose between /mu);
+  assert.doesNotMatch(r.text, /TOTAL ROSE/u);
+});
 
 test('a move is accepted only with the sum conserved: a new row must be paid by lowerings', () => {
   const move = judge([['src/a.rs', 2, 'test'], BASE[1], BASE[2], ['src/a_tests.rs', 3, 'test']]);
@@ -160,18 +181,6 @@ test('on this repository: HEAD against its own working tree keeps the contract',
   assert.equal(out.status, 0, out.stdout + out.stderr);
   assert.match(out.stdout, /^total: \d+ -> \d+$/mu);
   assert.match(out.stdout, /^cfg\(test\) statics in production files: base \d+, tip \d+/mu);
-});
-
-// The same incident on this repository's own history: #142's base 8824a82c and its round-1 tip
-// 39ed81db (validator-2's temp/142/baseline-contract.py found it then). The total FELL, 382 -> 377;
-// the pin's own row rose. A clone without those commits skips this row, saying why.
-test('#142 round 1 on the real history: a row rose although the total fell', (t) => {
-  const has = (c: string) => spawnSync('git', ['cat-file', '-e', `${c}^{commit}`], { cwd: REPO }).status === 0;
-  if (!has('8824a82c') || !has('39ed81db')) { t.skip('this clone does not hold #142\'s commits'); return; }
-  const out = spawnSync(process.execPath, [SCRIPT, '8824a82c', '39ed81db'], { cwd: REPO, encoding: 'utf8' });
-  assert.equal(out.status, 1, out.stdout + out.stderr);
-  assert.match(out.stdout, /^ROSE src\/sleep_pin_tests\.rs: 2 -> 3$/mu);
-  assert.match(out.stdout, /^total: 382 -> 377$/mu);
 });
 
 // Reviewer and validator-2 on afd69bd4 (#159 notes 12-13): three ways it said less than it saw.
