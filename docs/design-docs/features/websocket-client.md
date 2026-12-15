@@ -97,22 +97,26 @@ reference to a session, pane, room, issue or project carries its `ServerId`
   — a ping every 1 s, no pong for 2 s, 1 s to log in — a client that logs in
   and never reads ends on `our ping deadline (no pong)`, one that never logs
   in on `our auth deadline`; a build that ships keeps 15 s, 45 s and 10 s).
-- RPC timeout is 6 s by default; a long-running method (`fs_download`)
-  passes `60_000` at the call site.
-- **3-consecutive-RPC-timeout disconnect is gated on `pending.size === 0`
-  AND inbound silence ≥ 10 s.** Two separate "link is actually alive"
-  signals suppress the breaker:
-  1. If a long RPC is still in flight, its single huge response frame is
-     almost certainly what's delaying the short polling RPCs behind it on
-     the shared WS send mutex — let the pollers fail individually.
+- RPC timeout is 6 s by default; a long-running call passes its own at the
+  call site: a file piece (`fs_download_range`) 30 s, an agent restart or
+  fork 60 s (`fs_download` has no caller in this app since #265).
+- **3-consecutive-RPC-timeout disconnect is gated on NO DECLARED LONG CALL
+  pending AND inbound silence ≥ 10 s** (the gate was `pending.size === 0`
+  until board #302; § The breaker, below). Two separate "link is actually
+  alive" signals suppress the breaker:
+  1. If a call that declared a timer above the default (a file piece, an
+     agent restart or fork) is still in flight, its answer may be what is
+     delaying the short polling RPCs behind it on the shared WS send mutex:
+     let the pollers fail individually.
   2. If any inbound message (pane_output push, RPC reply, handshake)
      arrived within the last 10 s (`TIMEOUT_DISCONNECT_INBOUND_SILENCE_MS`),
      the link is alive but slow — common on high-RTT cellular where 5–7 s
      round trips make 6 s RPC timeouts fire while server pushes keep
      arriving. Tearing down + re-handshaking on such a link makes things
      strictly worse. In this case the timeout counter resets to 0.
-  When nothing is pending and inbound has been silent past the threshold,
-  the disconnect fires as before.
+  When no declared long call is pending and inbound has been silent past
+  the threshold, the disconnect fires, whatever short calls (the Hub's
+  polls) are pending.
 - Auto-reconnect with exponential backoff
 - **Transport loss is reported even when no close event arrives.** Once a socket
   has authenticated, the first RPC that finds no current OPEN socket requests
@@ -2283,8 +2287,10 @@ doc already describes. Design decisions, in the order they bit:
   enough that 3 pollers time out before the download frame finishes —
   users saw the transfer abort "disconnected" halfway through. Fix:
   gate that disconnect on `pending.size === 0` so pollers failing
-  behind a long RPC don't kill the connection. When nothing is pending
-  and the link still silently fails, the disconnect still fires.
+  behind a long RPC don't kill the connection. That gate read ANY pending
+  call, and the Hub's own polls keep one pending at every instant, so a
+  silently dead socket was never closed while the Hub was shown (board #302);
+  the gate is now the declared long call (§ The breaker).
 
 ## Rules and their reasons
 
@@ -2292,7 +2298,23 @@ Each entry is a decision with the reason it was made; treat them as normative. T
 
 ### WebSocket lifecycle
 
-`connect()` cleans up existing. `onclose` rejects pending. `doDisconnect()` clears timers. Heartbeat ping every 15s; 2 consecutive RPC timeouts → auto-close → reconnect.
+`connect()` cleans up existing. `onclose` rejects pending. `doDisconnect()` clears timers. Heartbeat ping every 15s; 3 consecutive RPC timeouts in inbound silence → auto-close → reconnect (§ The breaker).
+
+### The breaker: a declared long call, not anything pending (#302, 2026-12-15)
+
+**The rule.** In a call's timer, the client closes its socket at the first expiry at which the count of consecutive expiries is at least three, inbound has been silent for 10 s or more (`TIMEOUT_DISCONNECT_INBOUND_SILENCE_MS`), and NO pending call declared a timer above the default (`RPC_TIMEOUT_MS`, 6 s; the entry's `long`). Everything else is as it was: an expiry counts whether or not its bytes were written, a successful answer to a pending call resets the count (an error answer or a late one moves the inbound clock but does not reset it), three expiries while frames still arrive reset it, a fresh socket zeroes it, and the idle probe is unchanged. The outcomes are #257's, unchanged: a timer's rejection is `unknown` even while its frame is queued; at a close a written entry is `unknown` and an unwritten one `unsent`. Ruling 302-1.
+
+**Why.** The page cannot see a dead socket any other way. The browser answers the server's protocol pings below the script, a silent drop leaves `readyState` OPEN, and the kernel takes the bytes, so `bufferedAmount` stays empty. The one fact the client reads is a message event (`lastInboundAt`). The gate `pending.size === 0` (4c812f80, for ONE huge download frame) read every pending call, and the Hub's polls (roster 5 s, activity 5 s, log 10 s) keep one pending at every instant. The owner's paste (#266's diagnostic, 12-14 22:36) showed a send timing out twice on a socket still OPEN after 33 s and 46 s without a frame, with 3 and then 8 calls pending; the gateway ended that connection on its ping deadline. Its journal had 56 unclean ends in about four hours on that path. Measured before the fix: with the Hub's polls running, the client kept a silent socket for all of 120 s of silence; with nothing pending, the idle probe and the breaker closed it.
+
+**The bound** is the definition above, at each page's own cadence. For the visible Hub it is GENERATED: the instant the path dies is swept across one poll cycle (10 s) in steps of 500 ms, and each answer's delay on the live link before it across the short timer in steps of 100 ms: 1,200 placements on an owned clock that moves in 100 ms steps, only the calls written after the login answered. Every placement closes, the earliest 10.0 s and the latest 19.9 s after the last frame received: 19.9 s is this sweep's sampled maximum, not a proven one (a 500 ms delay step read 19.5 s). The sweep does not print why a placement closes when it does; one case that can come late is three reads expiring together before 10 s of silence, so the count is reset and the close comes a cycle later (validator-2, #302 note 8). Another page follows the same definition at its cadence; with nothing pending, the idle probe acts as before. No bound is claimed for a dial while the network is still down.
+
+**Its price.** While a call with a declared long timer pends (a file piece 30 s, `fs_download_range`; an agent restart or fork 60 s), a silent drop is closed only when that call's own timer ends.
+
+**Its one regression, accepted (option A of ruling 302-1).** A call with the DEFAULT timer whose answer frame takes longer to arrive than the silence threshold. That call fails at its timer today as well. But today the socket stays and is usable again once that frame has arrived; with this rule the socket can be closed and redialled, work unrelated to that call is interrupted, and this can repeat for as long as the service stays that slow. The callers whose answers can pass the frame bound (`frame_bound_tests.rs` OVER), all on the default timer: `capture_pane`, `git`, `fs_convert`, `fs_read`, `fs_list`, `skills_read`, `skills_file`, `hub_board_list` (its full form), `hub_board_get`, `hub_log`, `hub_search`, `review_list`. How it would be seen: in the gateway's journal, one peer accepted again and again at short intervals, each connection ended by the client's own close. Nothing is built for it: it has not been observed, and the dead socket has. Exempting those calls would put a poll (`hub_log`) under the exemption and reopen the hole. A client copy of the server's list would be a second list. If the journal ever shows the case, the positive fact that removes it is the server announcing a large frame before it sends one.
+
+**After the close** (measured on the fake socket through the reconnect machine, a path still dead for the first dial and back for the second): the close and the recovery request in the same instant; the first dial at once; it times out (5 s, the WAN class) and after the 0.5 s backoff the second dial logs in; the first call is answered at the next poll. The post in flight rejects `unknown` (it was written); nothing resends by itself. The person's send again writes the same id once on the new socket, and the gateway records it once (`post_requests`, #257). A post the gateway had recorded clears its draft when the feed on the new connection shows its id.
+
+Pinned by `core/connection.liveness.test.ts`: acceptance 1's row (a socket silent for the paste's 46 s while the Hub polls is closed, red on main e5875ef0; its control with nothing pending); frames still arriving while the polls expire are kept; a declared long call pending past the threshold is kept, then answered, and a later call is answered; the generated placements and their latest close; the four edges of recovery with the post's outcome and its one write on the new socket; the price (a declared long call on a dead path holds the breaker until its own expiry, which closes the socket); #257's outcomes at the two queued boundaries (never written: its timer's expiry is `unknown`, its socket's close `unsent`). And by two rows in `hub/Hub.send-outcome.mount.test.ts` over a transport with generations (a post lost before the gateway recorded it, and one recorded whose answer was lost, each at the breaker's close; the dead generation cannot settle it, the new one's read or write does, each call counted with its generation). Live control: #266's diagnostic and the journal (acceptance 6).
 
 ### An RPC during a reconnect fails at once; an UPLOAD waits for the login (#184, 2026-11-27)
 

@@ -659,3 +659,73 @@ test('Discuss on a docked ask beside a returned unknown post is the person\'s: t
     assert.equal(r.line(), '', 'no old line');
   } finally { await r.app.close(); }
 });
+
+// Board #302 (acceptance 4): the post in flight when the client's breaker closes a silently dead socket. Its rejection
+// is the close's own (connection.ts rejectAllPending for a WRITTEN entry: `DISCONNECTED`, outcome unknown; pinned on
+// the connection by connection.liveness.test.ts), and nothing resends by itself. The transport here has GENERATIONS
+// (validator-2, #302 note 18; leader note 21): generation 1 answers until its path dies, and then every read on it is
+// lost and every post rejects as the breaker's close rejects it; generation 2 is the redial, logged in. The labels are
+// the stand-in's own bookkeeping (the mounted Hub holds no transport; which socket serves a call is the connection's,
+// pinned by connection.liveness.test.ts's recovery row): the rows hold what the PAGE does across the drop and the redial.
+const closedByBreaker = () => Object.assign(new Error('3 consecutive RPC timeouts'), { code: 'DISCONNECTED', outcome: 'unknown' });
+function generations(log: Msg[], recordsBeforeClose: boolean) {
+  const t = { gen: 1, dead: false, posts: [] as { id: string | undefined; gen: number }[], reads: [] as { gen: number; ok: boolean }[] };
+  const hubPost: Post = async (_s, body, _f, _re, _x, id) => {
+    t.posts.push({ id, gen: t.gen });
+    const record = () => { if (!log.some((m) => m.id === id)) log.push({ id: id!, seq: log.length + 1, ts: 100, from: 'human', body }); };
+    if (t.dead) { if (recordsBeforeClose) record(); throw closedByBreaker(); }
+    record();
+    return { seq: log.length };
+  };
+  const hubLog = async () => {
+    t.reads.push({ gen: t.gen, ok: !t.dead });
+    if (t.dead) throw lostAnswer();
+    return { messages: log, has_more: false };
+  };
+  return { t, hubPost, hubLog, die: () => { t.dead = true; }, redial: () => { t.gen = 2; t.dead = false; } };
+}
+
+test('#302: a post lost BEFORE the gateway recorded it, at the breaker\'s close: the line and the draft back; the person\'s send after the redial carries the same id on the new generation and the room holds it once', { timeout: 60000 }, async (context) => {
+  const log: Msg[] = [];
+  const g = generations(log, false);
+  const r = await room(context, g.hubPost, log, g.hubLog);
+  try {
+    g.die();
+    await r.send('LOST-302');
+    assert.match(g.t.posts[0]?.id ?? '', /^[A-Za-z0-9_-]{8,64}$/u, 'the first write carries its id');
+    assert.equal(r.input.value, 'LOST-302', 'the draft is back');
+    assert.match(r.line(), /Not confirmed: send again, it will not be sent twice/u, 'with the unknown line');
+    await r.poll();
+    assert.equal(g.t.posts.length, 1, 'nothing resent by itself');
+    g.redial();
+    await r.poll();
+    assert.equal(r.input.value, 'LOST-302', 'the new generation\'s feed does not show it: the draft stays');
+    await r.send('LOST-302');
+    await r.poll();
+    assert.deepEqual(g.t.posts.map((p) => [p.id, p.gen]), [[g.t.posts[0]?.id, 1], [g.t.posts[0]?.id, 2]], 'one more write, the same id, on generation 2');
+    assert.equal(log.filter((m) => m.body.includes('LOST-302')).length, 1, 'one room row');
+    assert.equal(r.input.value, '');
+  } finally { await r.app.close(); }
+});
+
+test('#302: a post the gateway RECORDED whose answer was lost at the breaker\'s close: the dead generation cannot settle it; the new generation\'s feed shows its id, the draft clears, no second write', { timeout: 60000 }, async (context) => {
+  const log: Msg[] = [];
+  const g = generations(log, true);
+  const r = await room(context, g.hubPost, log, g.hubLog);
+  try {
+    g.die();
+    await r.send('KEPT-302');
+    assert.match(g.t.posts[0]?.id ?? '', /^[A-Za-z0-9_-]{8,64}$/u, 'the write carries its id');
+    assert.equal(r.input.value, 'KEPT-302', 'the draft is back while the outcome is unknown');
+    await r.poll();
+    assert.ok(g.t.reads.some((x) => x.gen === 1 && !x.ok), 'a read on the dead generation was made and lost');
+    assert.equal(r.input.value, 'KEPT-302', 'the dead generation cannot settle it');
+    g.redial();
+    await r.poll();
+    assert.ok(r.inFeed('KEPT-302'), 'the first answered read after the redial shows it');
+    assert.equal(r.input.value, '', 'the matching draft clears');
+    assert.equal(r.line(), '', 'and its line goes');
+    assert.deepEqual(g.t.posts.map((p) => p.gen), [1], 'no second write');
+    assert.equal(log.length, 1);
+  } finally { await r.app.close(); }
+});

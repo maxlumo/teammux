@@ -116,8 +116,8 @@ const CONNECT_TIMEOUT_MS = 5000;
 // Default timeout for ordinary RPCs. A long-running method (fs_download)
 // overrides it with a much larger value at its call site.
 // Short default → consecutive timeouts feel a dead link quickly AND the
-// UI flips to "Reconnecting" fast. See call() for the interplay with
-// `pending.size` gating.
+// UI flips to "Reconnecting" fast. See call() for the breaker's exemption
+// of a call that declares a longer timer (board #302).
 const RPC_TIMEOUT_MS = 6000;
 const BASE64_CHUNK_SIZE = 8192;
 
@@ -386,7 +386,7 @@ export function createConnection(): Connection {
   let ws: AppSocket | null = null;
   let wsUrl: string | null = null;
   let requestId = 0;
-  const pending = new Map<number, { resolve: (v: any) => void; reject: (e: RpcClientError) => void; written?: boolean }>();
+  const pending = new Map<number, { resolve: (v: any) => void; reject: (e: RpcClientError) => void; written?: boolean; long?: boolean }>();
   // Board #266, TEMPORARY: what this socket was doing when an answer did not come (rpc-diag.ts; it only observes).
   const diag = createRpcDiag();
   // Per-target listener registries. Each mounted Terminal registers a callback
@@ -1049,16 +1049,12 @@ export function createConnection(): Connection {
         pending.delete(id);
         diag.timedOut(id, socket, [...pending.keys()]);
         rpcTimeouts++;
-        // Only tear down the connection when consecutive timeouts *and* there
-        // is nothing else still in flight. If another RPC is still pending
-        // (e.g. a big download), its single huge response frame is almost
-        // certainly what's delaying our little polling RPCs — the link is
-        // alive, just momentarily monopolized. We'd rather let the pollers
-        // fail individually and keep the connection open. Real dead-link
-        // scenarios still trip: once the long RPC also fails or completes,
-        // the next idle window will re-check.
+        // Torn down on consecutive timeouts in inbound silence unless a call that DECLARED a timer above the default
+        // still pends (board #302): its answer may be what holds the lane (4c812f80). Not 'anything pending': the
+        // Hub's own polls keep that set full, so a silently dead socket was kept (websocket-client.md § The breaker).
         const inboundSilenceMs = Date.now() - lastInboundAt;
-        if (rpcTimeouts >= 3 && pending.size === 0 && inboundSilenceMs >= TIMEOUT_DISCONNECT_INBOUND_SILENCE_MS) {
+        const longPending = [...pending.values()].some((e) => e.long);
+        if (rpcTimeouts >= 3 && !longPending && inboundSilenceMs >= TIMEOUT_DISCONNECT_INBOUND_SILENCE_MS) {
           forceDisconnect('3 consecutive RPC timeouts');
         } else if (rpcTimeouts >= 3 && inboundSilenceMs < TIMEOUT_DISCONNECT_INBOUND_SILENCE_MS) {
           // Server pushes are still arriving — the link is alive but slow
@@ -1070,9 +1066,10 @@ export function createConnection(): Connection {
         // Written or still queued to be: the server may act on it (board #257).
         reject(Object.assign(new Error('request timeout'), { outcome: 'unknown' as const }));
       }, timeoutMs);
-      const entry: { resolve: (v: any) => void; reject: (e: RpcClientError) => void; written?: boolean } = {
+      const entry: { resolve: (v: any) => void; reject: (e: RpcClientError) => void; written?: boolean; long?: boolean } = {
         resolve: (v) => { clearTimeout(timer); rpcTimeouts = 0; resolve(v); },
         reject: (e) => { clearTimeout(timer); reject(e); },
+        long: timeoutMs > RPC_TIMEOUT_MS,
       };
       pending.set(id, entry);
       const msg = JSON.stringify({ id, method, params });
