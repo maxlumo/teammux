@@ -145,6 +145,8 @@ import type { BackendCatalog } from '../core/agents.ts';
 import { roomOf } from '../projects/projects.ts';
 /** `#1, #2`: an issue's blockers as the card and the room say them. */
 export const blockList = (i: BoardIssue) => (i.blocked_by ?? []).map((n) => `#${n}`).join(', ');
+export const noteCount = (i: BoardIssue) => (typeof i.notes === 'number' ? i.notes : i.notes.length);
+export const CHIP_GAP_X = 10; // .side-wins column-gap in app.css
 
 /** The client's one room rule, re-exported for the Board (board #108). */
 export { roomOf };

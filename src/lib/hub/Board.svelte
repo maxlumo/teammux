@@ -11,7 +11,7 @@
   import type { BoardIssue, BoardCountRow, HubAgent } from '../core/ws.ts';
   import { projectAgeLabel, sortRows } from '../projects/projects.ts';
   import { ago, cardInfo, cardText, withImages } from './board-card.ts';
-  import { createStager, attachPaste, type Stager } from './attachments.svelte.ts';
+  import { createStager, attachPaste, holds, blocked, type Stager } from './attachments.svelte.ts';
   import AttachStrip from './AttachStrip.svelte';
   import ChatImage from './ChatImage.svelte';
   import Lightbox from '../ui/Lightbox.svelte';
@@ -41,7 +41,8 @@
   import { scheduleCompletion } from '../ui/feedback-lifetime.ts';
   import { ASKS, BOARD_AGREEMENT, BOARD_BLOCKS, BOARD_DISPATCH, DASHBOARD, DASHBOARD_PAGE, PAGE_ACTIONS, lacksCap, whenOnline } from '../core/login-caps.ts';
   import { keepBoardDrafts, type IssueRecord, type NewRecord } from './board-drafts.svelte.ts';
-  import { draftOf, draftDirty, draftValid, draftPatch, autoGrow, onChord, blockList, issueRef, countsOf, applyCounts, visibleBoards, roomOf, boardTitle, chipCols, assigneeView, rememberBackends, countColor } from './board.ts';
+  import { draftOf, draftDirty, draftValid, draftPatch, autoGrow, onChord, blockList, noteCount, CHIP_GAP_X, issueRef, countsOf, applyCounts, visibleBoards, roomOf, boardTitle, chipCols, assigneeView, rememberBackends, countColor } from './board.ts';
+  import { createErrorLine } from './board-errors.svelte.ts';
   import { threadOf, withEarlier, hasEarlier, earlierCursor, highestNote, actsHeld, type ThreadIssue } from './board-thread.ts';
   import { messageActsSet, messageActsCopyLanded, messageActsCopyFailed, messageActsExpired, MESSAGE_ACTS_IDLE, type MessageActsState } from './message-actions.ts';
   import { scrollFade } from '../core/scrollFade.ts';
@@ -470,7 +471,8 @@
     justLoaded = true;
     justLoadedTimer = setTimeout(() => { justLoaded = false; }, revealMs());
   }
-  let err = $state('');
+  const errs = createErrorLine(); // the page's one error line: three kinds, each cleared by its own edge (#307)
+  const begin = (lock = true) => { if (lock) { busy = true; submitting = true; } return errs.start(); }; // an act starts (#307)
   // view: the list, one issue (with its note thread), or the new-issue form.
   let sel = $state<ThreadIssue | null>(null);
   let creating = $state(false);
@@ -536,10 +538,6 @@
   const createStage = createStager({ api: guardOwner.api, ws: projectPath, target: () => (cur ? drafts.newTarget(cur) : null), getText: () => nBody, setText: () => {}, caret: () => createEl?.selectionStart, focus: () => createEl?.focus(), online });
   const bodyStage = createStager({ api: guardOwner.api, ws: projectPath, target: () => (sel && cur ? drafts.issueTarget(cur, sel.id, draftOf(sel), 'body') : null), getText: () => draft.body, setText: () => {}, caret: () => bodyEl?.selectionStart, focus: () => bodyEl?.focus(), online });
   const noteStage = createStager({ api: guardOwner.api, ws: projectPath, target: () => (sel && cur ? drafts.issueTarget(cur, sel.id, draftOf(sel), 'note') : null), getText: () => noteText, setText: () => {}, caret: () => noteEl?.selectionStart, focus: () => noteEl?.focus(), online });
-  /** Staged or still uploading: unsaved work the guard protects. */
-  const holds = (st: Stager) => st.pending.length > 0 || st.attaching;
-  /** Not submittable while an upload runs or a failed chip stands. */
-  const blocked = (st: Stager) => st.attaching || st.failed;
   // The picker remembers the editor AND the generation it opened in: files
   // chosen after the issue or project changed under the dialog go nowhere.
   let pickTarget: { stager: Stager; gen: number } | null = null;
@@ -664,7 +662,7 @@
       ready = true;
       // The list read is a read of each listed issue: the base of every kept record moves forward (#148).
       for (const i of issues) if (drafts.peekIssue(s, i.id)) drafts.observe(s, i.id, draftOf(i), i.updated_at, true);
-      err = '';
+      errs.list();
       // The fresh list IS this board's counts: fold them into the bulk map
       // at once (board #39: "删除最后一条立即从 sidebar 消失，创建第一条立即
       // 出现") — load() runs after every create/delete/save, so the sidebar
@@ -675,7 +673,7 @@
     } catch (e) {
       if (!current()) return;
       // A failed poll keeps the last board — "could not ask" ≠ "empty".
-      err = String((e as Error)?.message ?? e);
+      errs.list(String((e as Error)?.message ?? e));
     }
     // The assignee picker offers the project's MANAGED agents (the only ones
     // an assignment can be typed into). A failed read keeps the last roster.
@@ -707,7 +705,7 @@
     viewGeneration++;
     sel = null; creating = false; ready = false; issues = []; pendingDiscard = null; pendingDelete = null;
     closeShot(); opGen++;
-    err = ''; resend = null; // the old board's error line and its Reassign belong to it
+    errs.cleared(); resend = null; // the old board's error lines and its Reassign belong to it
     untrack(() => { createStage.clear(); bodyStage.clear(); noteStage.clear(); });
     if (justLoadedTimer) clearTimeout(justLoadedTimer); justLoaded = false; // the unfold belongs to the board that loaded
     // untrack: this effect runs on `cur` — reading acts to bump its gen
@@ -748,6 +746,7 @@
     const token = opens.begin(issueOwner()), session = cur;
     opening = { token, session, id };
     const current = () => alive && opens.live(token);
+    const seq = begin(false); // an open is an act: it takes the latest place (#307)
     try {
       const got = await boardGet(session, id, {});
       if (!current()) return;
@@ -756,8 +755,8 @@
       notesBase = Array.isArray(sel.notes) ? highestNote(sel.notes) : 0;
       setNoteActions(-1); // a different issue, a fresh slate (board #46)
       earlierAt = null;
-      err = '';
-    } catch (e) { if (current()) err = String((e as Error)?.message ?? e); }
+      errs.read(); // a fresh read of the detail (#307 (5))
+    } catch (e) { if (current()) errs.actFailed(seq, String((e as Error)?.message ?? e)); }
   }
   keepBoardDrafts(drafts, {
     host: untrack(() => embedded) ? 'drawer' : 'tab', cur: () => cur,
@@ -767,6 +766,9 @@
   // Eligible again with an issue open (shown again, or the host's binding back), it reads it: the record's base follows
   let shownWas = untrack(() => eligible()); // the server NOW (#148), and every token edge that leaves it shown re-reads (#269)
   $effect(() => { const v = eligible(); if (v !== shownWas) { shownWas = v; if (v && sel) untrack(() => void refetchSel()); } });
+  // Leaving the detail or the form clears the detail's error (#307 (b)): keyed on WHAT is shown, not on a refetch's object.
+  let shownView = '';
+  $effect(() => { const v = `${sel?.id ?? ''}|${creating}`; if (v !== shownView) { shownView = v; untrack(() => errs.left()); } });
   // A twin's issue deleted (here or elsewhere): its editor closes in the same tick (#148, ruling 21).
   $effect(() => { if (sel && cur && drafts.isGone(cur, sel.id)) untrack(() => { sel = null; }); });
   /** Re-fetch the open issue and REBASE the draft three-way: untouched
@@ -781,8 +783,8 @@
         drafts.observe(ctx.session, ctx.id, draftOf(fresh), fresh.updated_at); // #11's rebase, in the store, forward only
         if (!shows(ctx, token)) return; // another issue, a reopen, an away/back edge, project or server by now
         sel = threadOf(fresh, sel?.notes); // the head as it arrives; the notes by the run rule (#269 row 2)
-        err = '';
-      } catch (e) { if (shows(ctx, token)) err = String((e as Error)?.message ?? e); }
+        errs.read(); // the detail's automatic read: it clears only its own error (#307, ruling 307-2 as corrected)
+      } catch (e) { if (shows(ctx, token)) errs.read(String((e as Error)?.message ?? e)); }
     }
     if (owns(ctx)) await load();
   }
@@ -795,11 +797,12 @@
     if (!sel || ctx.id == null || earlierAt || !Array.isArray(sel.notes)) return;
     const held = () => (shows(ctx, token) && sel && Array.isArray(sel.notes) ? sel.notes : null);
     earlierAt = ctx;
+    const seq = begin(false); // a press is an act (#307)
     try {
       const page = await boardGet(ctx.session, ctx.id, { before: earlierCursor(sel.notes) });
       const run = held() && Array.isArray(page.notes) ? withEarlier(held()!, page.notes as Exclude<ThreadIssue['notes'], number>) : null;
       if (run && sel) sel = { ...sel, notes: run };
-    } catch (e) { if (held()) err = String((e as Error)?.message ?? e); }
+    } catch (e) { if (held()) errs.actFailed(seq, String((e as Error)?.message ?? e)); }
     if (earlierAt === ctx) earlierAt = null;
   }
   // Assigning DOES something (owner, 2026-08-29: "Assign 给某个 Agent 去做"),
@@ -823,7 +826,7 @@
     const sent = drafts.sentIssue(ctx.session, id, 'edit'); // the record and revision this save sends (#148)
     const patch = draftPatch(saved, draftBase);
     if (!patch) return;
-    busy = true; submitting = true;
+    const seq = begin();
     try {
       // ONE save carries every changed field, the assignee included, and asks
       // the server to hand the issue over (board #377): a change confirmed by
@@ -841,7 +844,6 @@
       // dispatch: a clear is correctly skipped by the server and says nothing,
       // and the old button must not be able to restore what was just removed.
       if (patch.assignee !== undefined && resend?.session === ctx.session && resend.id === id) resend = null;
-      err = '';
       // What was SENT is now the server's: the draft and its base both take
       // the materialized fields (refs, not [img:n] — the map is about to be
       // cleared), so the three-way refetch never reads a committed token as
@@ -859,9 +861,9 @@
       // A FAILED save takes the catch instead — the detail stays open with
       // the error and the typed draft (createIssue's rule). A completion, not toList(): a
       // pending open is the person's last ask and still lands (#150 ruling 35).
-      sel = null;
+      if (sel?.id === id) sel = null; // only the issue it saved (#307 (6): another may have opened meanwhile)
       await load();
-    } catch (e) { if (owns(ctx)) err = saveError(e); }
+    } catch (e) { if (owns(ctx)) errs.actFailed(seq, saveError(e)); }
     finally { busy = false; submitting = false; }
   }
   async function createIssue() {
@@ -873,7 +875,7 @@
     const body = createStage.body(nBody).trim(); // the one materialized body
     const assignee = nAssignee;
     const sent = drafts.sentNew(ctx.session);
-    busy = true; submitting = true;
+    const seq = begin();
     let created: { id: number; dispatch?: string; dispatch_error?: string };
     try {
       // Create-with-assignee is ONE request too: the server files the issue
@@ -882,7 +884,7 @@
     } catch (e) {
       // The CREATE failed (or was refused before it was sent): the form stays,
       // retry is honest.
-      if (owns(ctx)) err = saveError(e);
+      if (owns(ctx)) errs.actFailed(seq, saveError(e));
       busy = false; submitting = false;
       return;
     }
@@ -892,7 +894,7 @@
     if (owns(ctx)) creating = false;
     if (alive && cur === ctx.session) await load();
     // A hand-off that failed is reported; the issue is saved and can be
-    // assigned again from its detail. After the reload, which clears `err`.
+    // assigned again from its detail, as its own line (the create's success clears no error: #307).
     const untold = dispatchLine(created, assignee);
     if (untold && alive && cur === ctx.session) resend = { session: ctx.session, id: created.id, name: assignee, line: `#${created.id}: ${untold}` };
     busy = false; submitting = false;
@@ -912,7 +914,7 @@
     // Born in another project (a button left on screen across a slow list
     // load, a callback handed out earlier): dropped, never redirected.
     if (!alive || again.session !== cur) { resend = null; return; }
-    busy = true; submitting = true;
+    const seq = begin();
     try {
       const answer = await boardSave(again.session, { id: again.id, assignee: again.name, dispatch: true });
       if (!alive || again.session !== cur) return;
@@ -920,7 +922,7 @@
       await load();
       const untold = dispatchLine(answer, again.name);
       if (untold && alive && again.session === cur) resend = { ...again, line: `#${again.id}: ${untold}` };
-    } catch (e) { if (alive && again.session === cur) err = saveError(e); }
+    } catch (e) { if (alive && again.session === cur) errs.actFailed(seq, saveError(e)); }
     finally { busy = false; submitting = false; }
   }
   /** Bumped when an edge edit ends, however it ended: the picker is rebuilt
@@ -935,14 +937,14 @@
     if (!sel || busy) return;
     const ctx = freeze();
     const id = sel.id;
-    busy = true; submitting = true;
+    const seq = begin();
     try {
       await boardBlock(ctx.session, id, edit);
       if (!owns(ctx)) return;
       await refetchSel(ctx);
     } catch (e) {
       if (!owns(ctx)) return;
-      err = (e as { code?: string } | null)?.code === 'server_too_old' ? t('boardBlocksOldServer') : saveError(e);
+      errs.actFailed(seq, (e as { code?: string } | null)?.code === 'server_too_old' ? t('boardBlocksOldServer') : saveError(e));
     } finally { busy = false; submitting = false; blockPicks++; }
   }
   /** The issues the open one may be blocked by: the board's others that are
@@ -961,7 +963,7 @@
     const body = noteStage.body(noteText).trim(); // frozen before the await
     const agreement = noteAgreement; // board #44: frozen with the text it belongs to
     const sent = drafts.sentIssue(ctx.session, id, 'note');
-    busy = true; submitting = true;
+    const seq = begin();
     try {
       if (agreement) await boardNote(ctx.session, id, body, { agreement: true });
       else await boardNote(ctx.session, id, body);
@@ -971,7 +973,7 @@
     } catch (e) {
       // The text and the agreement intent stay for the retry (board #44 P2-R2): a server
       // too old for an agreement says so in this page's words.
-      if (owns(ctx)) err = agreement && (e as { code?: string } | null)?.code === 'server_too_old' ? t('boardAgreementOldServer') : String((e as Error)?.message ?? e);
+      if (owns(ctx)) errs.actFailed(seq, agreement && (e as { code?: string } | null)?.code === 'server_too_old' ? t('boardAgreementOldServer') : String((e as Error)?.message ?? e));
     }
     finally { busy = false; submitting = false; }
   }
@@ -1106,7 +1108,6 @@
    * the two into 4, 2 or 1 equal columns, and every real row wears the
    * answer inline. The ghost carries the sidebar's WIDEST count so digit
    * width is priced in, and its labels re-render with the locale. */
-  const CHIP_GAP_X = 10; // .side-wins column-gap in app.css
   let winsW = $state(0);
   let chipWs = $state<number[]>([0, 0, 0, 0]);
   // The widest count of the rows ACTUALLY RENDERED (#357): in a union a
@@ -1119,7 +1120,6 @@
   })));
   const cols = $derived(chipCols(winsW, Math.max(...chipWs), CHIP_GAP_X));
   const col = (s: string) => issues.filter((i) => i.status === s);
-  const noteCount = (i: BoardIssue) => (typeof i.notes === 'number' ? i.notes : i.notes.length);
 </script>
 
 {#snippet viewSwitch()}<Segmented options={[{ value: 'dashboard', label: t('dashView') }, { value: 'board', label: t('dashBoardView') }]} value={boardView} onchange={setBoardView} ariaLabel={t('dashView')} />{/snippet}
@@ -1592,7 +1592,7 @@
       <div class="empty">{t('boardEmpty')}</div>
     {/if}
   {/if}
-  {#if err}<div class="err appear">{err}</div>{/if}
+  {#if errs.shown}<div class="err appear">{errs.shown}</div>{/if}
   {#if resend && eligible()}
     <div class="err appear">{resend.line}
       <CommandButton variant="secondary" label={t('boardReassign')} disabled={busy} onclick={reassign} />

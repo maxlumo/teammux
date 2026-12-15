@@ -104,7 +104,7 @@ test('#152: the two completions say why they are not toList(), and the delete re
   const { readFile } = await import('node:fs/promises');
   const board = await readFile(new URL('./Board.svelte', import.meta.url), 'utf8');
   assert.match(board, /const token = opens\.begin\(issueOwner\(\)\), session = cur;\n\s*opening = \{ token, session, id \};/u, 'an open records what it is for');
-  assert.match(board, /A completion, not toList\(\): a\n\s*\/\/ pending open is the person's last ask and still lands \(#150 ruling 35\)\.\n\s*sel = null;\n\s*await load\(\);/u, 'save success: a completion, no retire');
+  assert.match(board, /A completion, not toList\(\): a\n\s*\/\/ pending open is the person's last ask and still lands \(#150 ruling 35\)\.\n\s*if \(sel\?\.id === id\) sel = null; \/\/ only the issue it saved[^\n]*\n\s*await load\(\);/u, 'save success: a completion, no retire; it closes only the issue it saved (#307)');
   assert.match(board, /\/\/ A completion, not toList\(\) \(#150 ruling 35\): only a pending open of THIS issue retires \(#152\)\.\n\s*if \(sel\?\.id === cap\.id\) sel = null;\n\s*if \(opening && opens\.live\(opening\.token\) && opening\.session === cap\.session && opening\.id === cap\.id\) \{\n\s*opens\.retire\(\);\n\s*\}/u, 'delete success retires only the open of the deleted issue, in its project');
   const save = board.slice(board.indexOf('async function saveDraft'), board.indexOf('async function createIssue'));
   assert.ok(!save.includes('opens.retire'), 'a save never retires a pending open');

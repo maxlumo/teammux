@@ -92,8 +92,8 @@ test('assignment is ONE save the SERVER hands over — the page posts no brief o
   assert.match(source, /guardOwner\.connection\.onCaps\?\.\(\(caps: string\[\] \| undefined\) => \{ loginCaps = caps; \}\)/u, 'and follow the connection');
   assert.match(source, /const assignBlocked = \(\) => lacksCap\(loginCaps, BOARD_DISPATCH\);/u, 'the one definition of "known to be too old"');
   assert.ok(!save.includes('assignBlocked') && !create.includes('assignBlocked'), 'no second gate on the submit path');
-  assert.match(save, /catch \(e\) \{ if \(owns\(ctx\)\) err = saveError\(e\); \}/u, 'a refusal keeps the draft and says why');
-  assert.match(create, /if \(owns\(ctx\)\) err = saveError\(e\);/u, 'and keeps the create form');
+  assert.match(save, /catch \(e\) \{ if \(owns\(ctx\)\) errs\.actFailed\(seq, saveError\(e\)\); \}/u, 'a refusal keeps the draft and says why (as its act\u2019s error, #307)');
+  assert.match(create, /if \(owns\(ctx\)\) errs\.actFailed\(seq, saveError\(e\)\);/u, 'and keeps the create form');
   // #150 moved saveError and dispatchLine, unchanged, to board-lines.ts (the file-size rule).
   assert.match(lines, /if \(code === 'server_too_old'\) return t\('boardAssignOldServer'\);[\s\S]*if \(code === 'login_pending'\) return t\('boardAssignConnecting'\);/u);
   assert.match(source, /import \{ dispatchLine, saveError \} from '\.\/board-lines\.ts';/u);
@@ -106,7 +106,7 @@ test('assignment is ONE save the SERVER hands over — the page posts no brief o
   assert.match(lines, /answer\?\.dispatch === 'failed'[\s\S]*answer\?\.dispatch === 'offline'/u, 'failed and offline both speak (board-lines.ts since #150)');
   assert.match(source, /async function reassign\(\) \{[\s\S]*if \(!alive \|\| again\.session !== cur\) \{ resend = null; return; \}[\s\S]*await boardSave\(again\.session, \{ id: again\.id, assignee: again\.name, dispatch: true \}\);/u, 'Reassign is the flagged save to the project it was born in, and a click from another project is dropped');
   assert.match(source, /let resend = \$state<\{ session: string; id: number; name: string; line: string \} \| null>\(null\);/u, 'it carries its own project');
-  assert.match(source, /err = ''; resend = null; \/\/ the old board's error line and its Reassign belong to it/u, 'a project switch drops it with its error line, in the effect that resets the rest');
+  assert.match(source, /errs\.cleared\(\); resend = null; \/\/ the old board's error lines and its Reassign belong to it/u, 'a project switch drops it with its error lines (#307: all three kinds), in the effect that resets the rest');
   assert.match(source, /\{#if resend && eligible\(\)\}\s*<div class="err appear">\{resend\.line\}\s*<CommandButton variant="secondary" label=\{t\('boardReassign'\)\} disabled=\{busy\} onclick=\{reassign\} \/>[\s\S]*?<\/div>\s*\{\/if\}/u, 'its own line, so a poll that clears the error line cannot erase it');
   assert.match(source, /<CommandButton variant="icon" icon="x" label=\{t\('close'\)\} onclick=\{\(\) => \(resend = null\)\} \/>/u, 'and the person can dismiss it');
   assert.match(source, /if \(patch\.assignee !== undefined && resend\?\.session === ctx\.session && resend\.id === id\) resend = null;/u, 'any saved change or clear of that issue\u2019s assignee ends it, dispatch or not');
@@ -1006,7 +1006,7 @@ test('images: one materialized body per submit, given to the save; refused while
   const note = source.slice(source.indexOf('async function addNote'), source.indexOf('// ── Delete is CONFIRMED'));
   assert.match(note, /blocked\(noteStage\)\) return;[\s\S]*const body = noteStage\.body\(noteText\)\.trim\(\);[\s\S]*await boardNote\(ctx\.session, id, body\);/u);
   // The SAME atoms as the chat: one pipeline, one strip, one image, one viewer.
-  assert.match(source, /import \{ createStager, attachPaste, type Stager \} from '\.\/attachments\.svelte\.ts';/u);
+  assert.match(source, /import \{ createStager, attachPaste, holds, blocked, type Stager \} from '\.\/attachments\.svelte\.ts';/u);
   assert.equal([...source.matchAll(/<AttachStrip /g)].length, 3, 'three editors, one strip');
   assert.match(source, /<ChatImage \{src\}/u);
   assert.match(source, /import Lightbox from '\.\.\/ui\/Lightbox\.svelte';/u);
@@ -1021,8 +1021,9 @@ test('every submit acts on its frozen context, never the live cur/sel; the page 
     const code = body.replace(/\/\/[^\n]*/g, '');
     assert.doesNotMatch(code, /\((?:cur|sel\.id),/u, `${fn}: no live cur/sel passed to an RPC`);
     assert.doesNotMatch(code, /await [a-zA-Z]+\([^)]*\bsel\.id\b/u, `${fn}: the issue id is frozen, not read after an await`);
-    assert.match(body, /submitting = true/u, `${fn} locks its editors`);
+    assert.match(body, /\n\s*const seq = begin\(\);\n/u, `${fn} locks its editors (begin, #307)`);
   }
+  assert.match(source, /const begin = \(lock = true\) => \{ if \(lock\) \{ busy = true; submitting = true; \} return errs\.start\(\); \};/u, 'begin locks the editors and takes the act\u2019s place (#307)');
   assert.match(source, /const owns = \(c: OpCtx\) => alive && c\.gen === opGen;/u);
   assert.match(source, /registerLeaveGuard\(\{\s*runtime: guardOwner,\s*page: guardPage,/u, 'the #315 walk reaches the Board, as its owner s guard');
   assert.match(source, /if \(noteDirty \|\| untold\) \{\s*await refetchSel\(ctx\);\s*if \(untold && owns\(ctx\)\) resend = [^;]*;\s*return;\s*\}/u, 'a body save keeps a note draft on screen, and so does a hand-off that was not delivered');

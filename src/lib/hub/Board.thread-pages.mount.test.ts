@@ -34,7 +34,7 @@ function gateway() {
     if (!hold) ask.answer();
   });
   const boardNote = async (_s: string, id: number) => { threads[id]! += 1; return {}; };
-  return { threads, asks, lists, boardGet, boardNote, holdOn: (on: boolean) => { hold = on; }, head };
+  return { threads, asks, lists, boardGet, boardNote, saveHold: null as Promise<void> | null, saveOk: false, holdOn: (on: boolean) => { hold = on; }, head };
 }
 
 async function mount(context: TestContext, gw: ReturnType<typeof gateway>, id = 1) {
@@ -48,7 +48,7 @@ async function mount(context: TestContext, gw: ReturnType<typeof gateway>, id = 
       boardCounts: async () => ({ counts: { fixture: { todo: 2, doing: 0, review: 0, done: 0, total: 2 } } }),
       hubAgents: async () => ({ agents: [] }),
       boardList: async () => { gw.lists.n++; if (gw.lists.gate) await gw.lists.gate; if (gw.lists.fail) throw new Error(gw.lists.fail); return { issues: [{ ...gw.head(1), notes: 0 }, { ...gw.head(2), notes: 0 }] }; },
-      boardGet: gw.boardGet, boardNote: gw.boardNote,
+      boardGet: gw.boardGet, boardNote: gw.boardNote, boardSave: async (_s: string, patch: { id: number }) => { if (gw.saveHold) await gw.saveHold; if (gw.saveOk) return { id: patch.id, updated_at: 2 }; throw new Error('SAVE FAILED'); },
     }],
   });
   await flush(app);
@@ -385,5 +385,54 @@ test('#269 row 2: an eligibility edge with the Board still shown drops the refet
     assert.ok(!app.document.querySelector('.detail')!.textContent!.includes('stalewriter'), 'the read retired by the edge writes nothing');
     again.answer(); await flush(app);
     assert.deepEqual(run(app), range(8, 11), 'the new read lands: the posted note 11 is shown');
+  } finally { await app.close(); }
+});
+
+const editSave = async (app: App) => {
+  const input = app.document.querySelector<HTMLInputElement>('.d-title-input')!;
+  input.value = 'edited'; input.dispatchEvent(new app.window.Event('input', { bubbles: true })); await flush(app);
+  app.document.querySelector<HTMLElement>('.detail [aria-label="Save"]')!.click(); await flush(app);
+};
+
+for (const first of ['older', 'later', 'success'] as const) {
+  test(`#307 (note 24): an earlier-notes press older than a save, order '${first}': the later act's error stands, else the older's is said`, async (context) => {
+    // Mutants, each measured on the committed tree: 'later' is red with the comparison removed (any failure writes);
+    // 'older' and 'success' are red with only the latest-started allowed to write (seq === latest).
+    const gw = gateway();
+    const app = await mount(context, gw);
+    try {
+      gw.holdOn(true);
+      await pressEarlier(app);
+      const older = gw.asks.at(-1)!;
+      let releaseSave!: () => void;
+      gw.saveHold = new Promise((r) => { releaseSave = r; });
+      if (first === 'success') {
+        // A note draft keeps the detail open after a successful save (it refetches instead of closing).
+        gw.saveOk = true;
+        const box = app.document.querySelector<HTMLTextAreaElement>('.note-input')!;
+        box.value = 'a reply'; box.dispatchEvent(new app.window.Event('input', { bubbles: true })); await flush(app);
+      }
+      await editSave(app);
+      if (first === 'older') { older.fail('EARLIER FAILED'); await flush(app); assert.match(error(app), /EARLIER FAILED/u, 'the older fails first, no later error stands: it is said'); releaseSave(); }
+      else if (first === 'later') { releaseSave(); await flush(app); older.fail('EARLIER FAILED'); }
+      else { releaseSave(); await flush(app); gw.asks.at(-1)!.answer(); await flush(app); older.fail('EARLIER FAILED'); }
+      await flush(app);
+      if (first === 'success') assert.match(error(app), /EARLIER FAILED/u, 'the later act succeeded: the line was free, the older failure is said');
+      else assert.match(error(app), /SAVE FAILED/u, 'the later-started act\u2019s error stands');
+      assert.equal(control(app), 'Load earlier notes', 'the older press is idle again');
+    } finally { await app.close(); }
+  });
+}
+
+test("#307 (note 21 (3)): an earlier-notes press's start clears the previous act's error", async (context) => {
+  // Mutant: errs.start() not clearing the act's error.
+  const gw = gateway();
+  const app = await mount(context, gw);
+  try {
+    await editSave(app);
+    assert.match(error(app), /SAVE FAILED/u, 'control');
+    gw.holdOn(true);
+    await pressEarlier(app);
+    assert.equal(error(app), '', 'gone at the press\u2019s start');
   } finally { await app.close(); }
 });

@@ -116,6 +116,10 @@ async function step<T>(live: () => boolean, request: () => Promise<T>): Promise<
   return live() ? request() : RETIRED;
 }
 
+/** Staged or still uploading: unsaved work the guard protects. */
+export const holds = (st: Stager) => st.pending.length > 0 || st.attaching;
+/** Not submittable while an upload runs or a failed chip stands. */
+export const blocked = (st: Stager) => st.attaching || st.failed;
 /** Paste and picker share one route into a stager. Office image renderings
  * beside real text remain native text pastes, not duplicate attachments. */
 export function attachPaste(e: ClipboardEvent, stage: (files: File[]) => unknown): void {
