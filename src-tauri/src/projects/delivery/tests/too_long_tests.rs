@@ -16,7 +16,8 @@ fn rig(server: &crate::tmux::test_support::PrivateTmux, tag: &str) -> Lifetime {
 /// The `dev` pane respawned as a raw sink into a file (no line discipline: a canonical tty keeps 4,095 bytes of a
 /// line, and a screen cannot show the head of a 16 KB one), still named as the rig's stand-in.
 fn raw_sink(t: &Lifetime) -> std::path::PathBuf {
-    let file = std::env::temp_dir().join(format!("tmm-286-{}-dev", t.s));
+    // The ONE test temp mechanism (testing.md § the scratch rule), never the bare temp root (#303).
+    let file = crate::config::test_scratch(&format!("tmm-286-{}-dev", t.s));
     let cmd = format!("bash -c 'stty raw -echo; exec -a kiro-cli cat > {}'", file.display());
     let at = format!("={}:dev", t.s);
     crate::tmux::run_tmux(&["respawn-pane", "-k", "-t", &at, &cmd]).expect("respawned");

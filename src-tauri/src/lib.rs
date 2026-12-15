@@ -15,6 +15,9 @@ pub(crate) mod flock;
 pub(crate) mod test_wait;
 #[cfg(test)]
 mod sleep_pin_tests;
+/// Board #303: the temp dir is taken only at marked calls (the sleep pin's reader, another word).
+#[cfg(test)]
+mod temp_dir_pin_tests;
 /// Board #229: test code runs tmux only on a server it names.
 #[cfg(test)]
 mod tmux_socket_pin_tests;

@@ -22,6 +22,11 @@
 //! The one bounded wait is `crate::test_wait::until`. What the pin IS: a syntactic count ratchet
 //! inside the grammar above. What it is NOT (reviewer, #142 note 31): proof that a marker's reason
 //! is true, or that the calls a row counts are the same ones it counted before.
+//! The reader (`uses`, `marked`, `covered`, `rs_files`) takes the word and the markers as
+//! arguments: the temp-dir pin (`temp_dir_pin_tests.rs`, board #303) is the same grammar for
+//! another word, so a change here is a change to both pins. Two of its rules are pinned by THAT
+//! pin's rows, not by this file's (the #303 mutants): the word boundary and the walk reading
+//! `*_tests.rs` files.
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -36,23 +41,26 @@ const BASELINE: &[(&str, usize, &str)] = &[
 fn word() -> String { ["sle", "ep"].concat() }
 fn ident(c: char) -> bool { c.is_ascii_alphanumeric() || c == '_' }
 
-/// A marker with its reason: "// wait:" or "// grace:" and at least three words after it.
-fn marked(line: &str) -> bool {
-    ["// wait:", "// grace:"].iter().any(|m| line.find(m).is_some_and(|at| line[at + m.len()..].split_whitespace().count() >= 3))
+/// This pin's markers.
+const MARKERS: &[&str] = &["// wait:", "// grace:"];
+
+/// A marker with its reason: one of `markers` and at least three words after it.
+pub(crate) fn marked(line: &str, markers: &[&str]) -> bool {
+    markers.iter().any(|m| line.find(m).is_some_and(|at| line[at + m.len()..].split_whitespace().count() >= 3))
 }
 
 /// What one occurrence of the word is: a call or a renaming import.
 #[derive(PartialEq, Debug)]
-enum Use { Call, Alias }
+pub(crate) enum Use { Call, Alias }
 
-/// Every call and renaming import of the word in `text`, with its 1-based line: the word as a
+/// Every call and renaming import of the word `w` in `text`, with its 1-based line: the word as a
 /// whole identifier, then any whitespace (newlines included), then `(` for a call, or `as` and
-/// whitespace for an import. Any other occurrence (a longer word, a mention) is nothing.
-fn uses(text: &str) -> Vec<(usize, Use)> {
-    let w = word();
+/// whitespace for an import. Any other occurrence (a longer word, a mention) is nothing. One entry
+/// per occurrence: two calls on one line are two.
+pub(crate) fn uses(text: &str, w: &str) -> Vec<(usize, Use)> {
     let mut out = Vec::new();
     let mut from = 0;
-    while let Some(k) = text[from..].find(&w) {
+    while let Some(k) = text[from..].find(w) {
         let at = from + k;
         from = at + w.len();
         let before = text[..at].chars().next_back();
@@ -73,7 +81,7 @@ fn uses(text: &str) -> Vec<(usize, Use)> {
     out
 }
 
-fn rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
+pub(crate) fn rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
     for e in std::fs::read_dir(dir).unwrap() {
         let p = e.unwrap().path();
         let name = p.file_name().unwrap().to_string_lossy().to_string();
@@ -83,9 +91,9 @@ fn rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 /// A call on 1-based `line` is explained: a marker on that line, or on a comment line just above.
-fn covered(lines: &[&str], line: usize) -> bool {
+pub(crate) fn covered(lines: &[&str], line: usize, markers: &[&str]) -> bool {
     let above = line.checked_sub(2).and_then(|i| lines.get(i)).map(|l| l.trim_start());
-    lines.get(line - 1).is_some_and(|l| marked(l)) || above.is_some_and(|l| l.starts_with("//") && marked(l))
+    lines.get(line - 1).is_some_and(|l| marked(l, markers)) || above.is_some_and(|l| l.starts_with("//") && marked(l, markers))
 }
 
 /// Every unmarked sleep line, per file (relative to src-tauri).
@@ -100,12 +108,12 @@ fn unmarked() -> BTreeMap<String, Vec<usize>> {
         let text = std::fs::read_to_string(&f).unwrap();
         let lines: Vec<&str> = text.lines().collect();
         let rel = f.strip_prefix(root).unwrap().to_string_lossy().into_owned();
-        for (line, found) in uses(&text) {
+        for (line, found) in uses(&text, &word()) {
             if found == Use::Alias {
                 aliases.push(format!("{rel}:{line}"));
                 continue;
             }
-            if covered(&lines, line) {
+            if covered(&lines, line, MARKERS) {
                 continue;
             }
             let at = out.entry(rel.clone()).or_default();
@@ -160,10 +168,10 @@ fn the_pin_is_red_for_a_new_sleep_a_rise_and_a_fall_and_green_for_a_marked_one()
     let gone = verdict(&found(&[]), base);
     assert!(gone.len() == 1 && gone[0].contains("remove its row"), "{gone:?}");
     let w = word();
-    assert!(marked(&format!("std::thread::{w}(d); // wait: the child said it is parked")));
-    assert!(marked("x(); // grace: no second nudge may come"));
-    assert!(!marked(&format!("std::thread::{w}(d); // the fork has happened")), "a free comment is not a marker");
-    for m in ["// wait:", "// grace:", "// wait: it", "// grace: maybe so"] { assert!(!marked(&format!("x(); {m}")), "too short a reason: {m:?}"); }
+    assert!(marked(&format!("std::thread::{w}(d); // wait: the child said it is parked"), MARKERS));
+    assert!(marked("x(); // grace: no second nudge may come", MARKERS));
+    assert!(!marked(&format!("std::thread::{w}(d); // the fork has happened"), MARKERS), "a free comment is not a marker");
+    for m in ["// wait:", "// grace:", "// wait: it", "// grace: maybe so"] { assert!(!marked(&format!("x(); {m}"), MARKERS), "too short a reason: {m:?}"); }
 }
 
 /// The text door (rulings 13 and 19): the file is one text, so any whitespace over any lines before
@@ -173,7 +181,7 @@ fn the_pin_is_red_for_a_new_sleep_a_rise_and_a_fall_and_green_for_a_marked_one()
 #[test]
 fn a_call_is_the_word_then_any_whitespace_then_a_parenthesis_and_a_renaming_import_is_refused() {
     let w = word();
-    let kinds = |t: String| uses(&t).into_iter().map(|(_, u)| u).collect::<Vec<_>>();
+    let kinds = |t: String| uses(&t, &w).into_iter().map(|(_, u)| u).collect::<Vec<_>>();
     assert_eq!(kinds(format!("std::thread::{w}(d);")), vec![Use::Call]);
     assert_eq!(kinds(format!("std::thread::{w} (d);")), vec![Use::Call], "a space before the parenthesis");
     assert_eq!(kinds(format!("std::thread::{w}\n    (d);")), vec![Use::Call], "a newline before the parenthesis");
@@ -184,12 +192,12 @@ fn a_call_is_the_word_then_any_whitespace_then_a_parenthesis_and_a_renaming_impo
     assert_eq!(kinds(format!("fn {w}_until(x: u8) {{}}")), vec![], "a longer word is not it");
     assert_eq!(kinds(format!("// the shell runs {w} 3 here; {w} assures")), vec![], "a mention is not a call");
     let text = format!("fn a() {{\n    let x = 1;\n    std::thread::{w}\n\n    (d);\n    {w}(e);\n}}\n");
-    assert_eq!(uses(&text), vec![(3, Use::Call), (6, Use::Call)], "the line is the word's, from the offset");
+    assert_eq!(uses(&text, &w), vec![(3, Use::Call), (6, Use::Call)], "the line is the word's, from the offset");
     // The marker: on the call's line or on a comment line just above, and only with its reason.
     for (above, ok) in [("// wait: the child said it is parked", true), ("// grace: no second nudge may come", true), ("// wait:", false), ("// grace: soon", false), ("let y = 2; // wait: the child said it is parked", false)] {
         let call = format!("std::thread::{w}(d);");
-        assert_eq!(covered(&[above, call.as_str()], 2), ok, "{above:?}");
+        assert_eq!(covered(&[above, call.as_str()], 2, MARKERS), ok, "{above:?}");
     }
     let marked_call = format!("{w}(d); // wait: the child said it is parked");
-    assert!(covered(&[marked_call.as_str()], 1), "a marker on the call's own line");
+    assert!(covered(&[marked_call.as_str()], 1, MARKERS), "a marker on the call's own line");
 }

@@ -1497,17 +1497,46 @@ flaky wall-clock assertions in the test.
     root at the next run's door. It creates nothing; the test creates,
     canonicalizes or removes as before. A file path takes
     `.with_extension(…)` on it (a probe script, a socket, a log). Never a
-    bare `std::env::temp_dir()` in test code: `config.rs`'s
-    `test_code_takes_temp_space_from_the_one_mechanism` scans every
-    `tests/` file and every `src/` item whose cfg REQUIRES test (`test`,
-    or an `all(…)` listing it anywhere; `any(test, …)` and `not(test)` are
-    production) and fails on one. A site whose LOCATION is the point carries
-    `temp-dir: allow (<reason>)` on its line or the line above; there are
-    three, all about the top of the temp dir itself (the private-socket
-    guard and its message in `tmux.rs`, `fresh_process_dir`'s own reclaim
-    test). The suffix is 12 hex digits, not a full uuid, because some of
-    these paths are tmux sockets and a Unix socket path is capped near 108
-    bytes.
+    bare `std::env::temp_dir()` in test code, and in production only at a
+    declared site: `config::tests::test_code_takes_temp_space_from_the_one_mechanism`
+    (rule, reader and rows in `src-tauri/src/temp_dir_pin_tests.rs`) reads
+    every `.rs` file under src-tauri (all but `target/` and dot
+    directories: `src`, `tests`, `build.rs`) WHOLE, with no
+    test-or-production reading, through the sleep pin's reader (one text,
+    no lexer; a call is the word as a whole identifier, any whitespace,
+    then a parenthesis). Every call carries `// temp-dir: allow` and a
+    reason of at least three words, on its line or on a comment line just
+    above; a renaming import is refused by name and can never be marked;
+    the number of marked calls is held exactly, one per call, so a new
+    declared site or a removed one changes a number in review. There are
+    five: `fresh_process_dir`'s root and its reclaim test (`config.rs`),
+    the private-socket guard and its message (`tmux/test_support.rs`,
+    moved out of `tmux.rs` by #220), and production's one other use, the
+    readiness probe's private 0700 directory removed on drop
+    (`backends/readiness.rs`). Before board #303 the pin read test code
+    from cfg(test) items, so a file mounted under cfg(test) by a `#[path]`
+    in its parent was read as production and its bare call passed
+    (`projects/delivery/tests/too_long_tests.rs`, moved to `test_scratch`).
+    NAMED LIMITS: the reader's own (a function taken as a value or a pointer
+    and called later; a macro that hides the call; the grammar reads no
+    comment inside a spelling: a comment between the word and the
+    parenthesis, or on either side of an import's `as`, hides that
+    occurrence; marker text inside a string on the call's own line; the
+    word's boundary is ASCII, so a non-ASCII letter next to the word does
+    not join it and such an identifier is counted, a false red; a mention in
+    call form inside a comment or a string is counted, a visible red); a
+    renaming import is refused in the reader's spelling (the word,
+    whitespace, `as`, whitespace); two marked calls exchanged for two others
+    hold the number (each declares its reason beside the code); a quoted
+    `/tmp` path or a `TMPDIR` read is not seen, and one known test site of
+    that kind stands: `server/local_socket.rs`'s test root makes `t440-*`
+    directories at the top of the temp root for the socket path's length
+    (#135; carried to #231). Outside the walk: a file that is not `.rs`, and
+    anything under `target/` or a dot directory (a doctest IS read: a call
+    in its text is counted). The marker is its text and then a space, so
+    `allowance` is not it. The suffix is 12 hex digits, not a full uuid,
+    because some of these paths are tmux sockets and a Unix socket path is
+    capped near 108 bytes.
   Reason: board #265 (t06 flaked during #264) and #268 (the lib tests #265
   missed; validator 15:30, the per-process store dir grew by one per run).
   A passing full `pnpm run test:rust` leaves nothing in the temp dir but one

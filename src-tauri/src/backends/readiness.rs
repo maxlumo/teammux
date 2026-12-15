@@ -390,6 +390,7 @@ pub struct Scratch(PathBuf);
 impl Scratch {
     pub fn new() -> std::io::Result<Scratch> {
         use std::os::unix::fs::DirBuilderExt;
+        // temp-dir: allow (production: the readiness probe's private 0700 directory, removed on drop)
         let dir = std::env::temp_dir().join(format!("tmm-readiness-{}", uuid::Uuid::new_v4().simple()));
         std::fs::DirBuilder::new().mode(0o700).create(&dir)?;
         Ok(Scratch(dir))
