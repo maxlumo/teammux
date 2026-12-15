@@ -20,6 +20,7 @@
   import { boxFromOffsets } from '../ui/indicator.ts';
   import { createDoubleTapDetector } from '../terminal/terminal-keyboard.ts';
   import { heldAnchor, readingDirection, refoldEligible, sameReadingSize } from './hub-reading.ts';
+  import { heldTop } from './held-top.ts';
   import { FONT_CHANGE_EVENT } from '../app/fonts.svelte.ts';
   import { askTurns, blockKey } from './hub-turns.ts';
   import { NO_LABELS } from './names.ts';
@@ -81,6 +82,13 @@
     return width > 0 && height > 0 ? { width, height } : null;
   }
   const rowTop = (row) => boxFromOffsets(row, feedEl).offsetTop;
+  // syncAsk's read of a row's top, in raw offsets: the ONE sticky row (the anchor) reports its HELD offsetTop in
+  // Chromium, so its natural top is read from the flow (held-top.ts, #301 rulings 301-12 and 301-14), never by
+  // unsticking it: that write forced a whole-feed layout per call. The two jumps, a person's single acts, keep the
+  // exact static read (a 1 px difference there moved a jump by 8 px: 301-14).
+  const isSticky = (el) => el.classList.contains('ask-top') || el.classList.contains('ask-bottom');
+  const naturalTopOf = (el) => (!isSticky(el) ? el.offsetTop
+    : heldTop(el, feedEl, el.offsetParent === feedEl ? 0 : feedEl.offsetTop + feedEl.clientTop));
   const readableRow = (row) => row instanceof HTMLElement && getComputedStyle(row).position !== 'sticky';
 
   function captureReading(size = readingSize()) {
@@ -429,7 +437,8 @@
   /** Bring a user message's NATURAL position into view — the one jump shared
    * by expanding and by double-tapping a held bubble (board #304). A held
    * bubble is sticky, and Chromium reports a sticky element's HELD offsetTop,
-   * so stickiness is neutralized for this synchronous read (as in syncAsk).
+   * so stickiness is neutralized for this synchronous read (#301 ruling 301-14:
+   * exact, where syncAsk reads the flow).
    * Returns where it landed — 'moved', 'in-view' (the start was already on
    * screen, so only the anchor is re-seeded) or 'missing' (not mounted: nothing
    * moved, and the caller must not claim a landing). */
@@ -512,10 +521,7 @@
     if (!feedEl) { askKey = ''; askEdge = ''; askHeld = false; return; }
     // Chromium's offsetTop for a sticky element is its HELD position. Read that
     // and the old anchor appears naturally visible, so the next anchor is never
-    // selected. Neutralize the one current sticky element for this synchronous
-    // layout read; the inline override is removed before the browser can paint.
-    const stickies = [...feedEl.querySelectorAll('.ask-top, .ask-bottom')];
-    for (const el of stickies) el.style.position = 'static';
+    // selected: the one sticky row's NATURAL top comes from the flow instead.
     const items = [...feedEl.querySelectorAll('[data-ask]')].map((el) => {
       // Folding is a default property of the TEXT now, never a held-state side
       // effect, so the box is the same height held or not and the real
@@ -523,9 +529,8 @@
       // cache existed for fold-on-hold, where holding shrank the box, that
       // unheld it, and the blink came back sourced from the text.)
       const key = el.dataset.ask ?? '';
-      return { key, top: el.offsetTop, height: el.offsetHeight };
+      return { key, top: naturalTopOf(el), height: el.offsetHeight };
     });
-    for (const el of stickies) el.style.removeProperty('position');
     const picked = pickAnchor(
       items,
       feedEl.scrollTop,

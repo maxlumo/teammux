@@ -111,6 +111,10 @@ async function runStep(page, step) {
     }
   }
   seen.pinned = await ev('window.__pinned()');
+  // #301 ruling 301-12 (5): the pinned row's top read from the flow equals its top without the hold (1 px: the
+  // rounding the on-demand witness prints, hub-age.mjs --held-top).
+  seen.heldTop = await ev('window.__heldTopCheck()');
+  for (const h of seen.heldTop) if (Math.abs(h.diff) > 1) why.push(`the pinned ${h.id}'s top read from the flow is ${h.diff} px from its top without the hold`);
   return { why, seen };
 }
 

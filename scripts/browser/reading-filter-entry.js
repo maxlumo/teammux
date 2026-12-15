@@ -5,6 +5,7 @@
 import { mount } from 'svelte';
 import Feed from '../../src/lib/hub/Feed.svelte';
 import { filterBlocks } from '../../src/lib/hub/hub.ts';
+import { heldTop } from '../../src/lib/hub/held-top.ts';
 import { reactiveProps } from '../../src/lib/test/mount-reactive.svelte.ts';
 import '../../src/app.css';
 
@@ -31,3 +32,12 @@ window.__filter = (next) => feed.withReadingAnchor(() => { name = next; live.set
 /** A new message at the tail, spoken by alice so her filter keeps it too; then the follow Hub asks for on
  * new content (scrollFeed → Feed.scrollToTail, which moves only a reader who is following). */
 window.__append = () => { const m = message(all.length); all = [...all, { ...m, msg: { ...m.msg, from: 'alice' } }]; live.set({ blocks: shown() }); feed.scrollToTail(); };
+/** #301 ruling 301-12 (5): the sticky row's top as the feed reads it (held-top.ts, in raw offsets as syncAsk passes them),
+ * against the top it has with its hold's class absent; one entry per sticky row. */
+window.__heldTopCheck = () => [...document.querySelectorAll('.feed .ask-top, .feed .ask-bottom')].map((el) => {
+  const f = document.querySelector('.feed');
+  const read = heldTop(el, f, el.offsetParent === f ? 0 : f.offsetTop + f.clientTop);
+  const cls = el.classList.contains('ask-top') ? 'ask-top' : 'ask-bottom';
+  el.classList.remove(cls); const plain = el.offsetTop; el.classList.add(cls);
+  return { id: el.dataset.msg, held: el.classList.contains('held'), diff: read - plain };
+});

@@ -88,9 +88,16 @@ async function open(context: import('node:test').TestContext, props: Record<stri
     Object.defineProperty(feed, 'scrollHeight', { get: () => 70000, configurable: true });
     Object.defineProperty(feed, 'clientHeight', { get: () => 500, configurable: true });
     for (const ask of qa('[data-ask]')) {
-      const top = topOf(ask.dataset.ask!);
+      const top = topOf(ask.dataset.ask!), next = ask.nextElementSibling as HTMLElement | null;
+      // An ask followed by another ask ends where the next starts (the 500-turn room), so the flow is one geometry.
+      const height = next?.dataset.ask ? topOf(next.dataset.ask) - top : 60;
       Object.defineProperty(ask, 'offsetTop', { get: () => top, configurable: true });
-      Object.defineProperty(ask, 'offsetHeight', { get: () => 60, configurable: true });
+      Object.defineProperty(ask, 'offsetHeight', { get: () => height, configurable: true });
+      // The row above ends where the ask starts: the sticky ask's natural top is read from it (#301 ruling 301-12).
+      const prev = ask.previousElementSibling as HTMLElement;
+      if (prev.dataset.ask) continue;
+      Object.defineProperty(prev, 'offsetTop', { get: () => top, configurable: true });
+      Object.defineProperty(prev, 'offsetHeight', { get: () => 0, configurable: true });
     }
     return feed;
   };

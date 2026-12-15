@@ -55,7 +55,8 @@ const beta = Array.from({ length: 200 }, (_, i) => ({ seq: i + 1, id: `b${i + 1}
 let seqN = 0, actN = 0, lastTs = 0;
 const stamp = (ts) => { lastTs = Math.max(ts, lastTs + 1); return lastTs; };
 function makeMessage(ts) {
-  const human = rnd() < 0.003;
+  // `?nohuman=1` (the trace's no-held-ask control, note 146): no person's message in the room, so no ask row.
+  const human = rnd() < 0.003 && !params.has('nohuman');
   const from = human ? 'human' : pick(WRITERS);
   const to = human ? [pick(WRITERS)] : [pick([...WRITERS.filter((w) => w !== from), 'human'])];
   if (rnd() < 0.15) to.push(pick(WRITERS.filter((w) => w !== from && !to.includes(w))));
@@ -94,6 +95,36 @@ let calls = {};        // method -> { n, req, res }
 let frames = {};       // method -> [ms from the answer (or push) to the end of the next frame]
 let unknown = new Set();
 let frameId = 0;
+// What the page writes to its stored state (localStorage), by key: the writes and their bytes since the last reset.
+let writes = {};
+const setItem = Storage.prototype.setItem;
+Storage.prototype.setItem = function (k, v) { const w = (writes[k] ??= { n: 0, bytes: 0 }); w.n++; w.bytes += String(v).length; return setItem.call(this, k, v); };
+// Every long animation frame (over 50 ms, the browser's own threshold): its parts and each script's share, with the
+// style and layout that script forced.
+let loafs = [];
+// Every layout read that took over 1 ms (the one that FORCED a layout: a clean read is microseconds), with its caller's
+// stack, while `reads` is on; installed only with `?reads=1` (`hub-age --trace-reads`, ruling 301-11 (1)), so no other
+// figure pays for the wrappers.
+let reads = null;
+if (params.has('reads')) {
+  const slow = (api, t0) => { const ms = performance.now() - t0; if (reads && ms > 1) reads.push({ api, ms: +ms.toFixed(1), stack: (new Error().stack ?? '').split('\n').slice(2, 6).map((l) => l.trim()) }); };
+  for (const [proto, names] of [[HTMLElement.prototype, ['offsetTop', 'offsetLeft', 'offsetHeight', 'offsetWidth']], [Element.prototype, ['clientHeight', 'clientWidth', 'scrollHeight', 'scrollWidth', 'scrollTop', 'scrollLeft']]]) {
+    for (const name of names) {
+      const d = Object.getOwnPropertyDescriptor(proto, name);
+      Object.defineProperty(proto, name, { ...d, get() { const t0 = performance.now(); const v = d.get.call(this); slow(name, t0); return v; } });
+    }
+  }
+  for (const name of ['getBoundingClientRect', 'getClientRects']) {
+    const f = Element.prototype[name];
+    Element.prototype[name] = function (...a) { const t0 = performance.now(); const v = f.apply(this, a); slow(name, t0); return v; };
+  }
+  const gcs = window.getComputedStyle;
+  window.getComputedStyle = function (...a) { const st = gcs.apply(this, a); return new Proxy(st, { get(t, k) { const t0 = performance.now(); const v = Reflect.get(t, k); const out = typeof v === 'function' ? v.bind(t) : v; slow(`getComputedStyle.${String(k)}`, t0); return out; } }); };
+}
+new PerformanceObserver((list) => { for (const e of list.getEntries()) loafs.push({ start: Math.round(e.startTime), ms: Math.round(e.duration),
+  render_start: Math.round(e.renderStart - e.startTime), style_layout_start: Math.round(e.styleAndLayoutStart - e.startTime),
+  scripts: e.scripts.map((x) => ({ ms: Math.round(x.duration), forced_style_layout_ms: Math.round(x.forcedStyleAndLayoutDuration), invoker: x.invoker, fn: x.sourceFunctionName, at: x.sourceCharPosition })) }); })
+  .observe({ type: 'long-animation-frame', buffered: true });
 const afterFrame = (method, t0) => requestAnimationFrame(() => setTimeout(() => { (frames[method] ??= []).push(performance.now() - t0); }, 0));
 const count = (method, params, result) => {
   const c = (calls[method] ??= { n: 0, req: 0, res: 0 });
@@ -107,11 +138,16 @@ const rpc = (method, params, answer) => new Promise((ok, no) => setTimeout(() =>
   const t0 = performance.now();
   ok(result);
   afterFrame(method, t0);
+  // An activity answer that carries rows has its own record, so a batch's frame is not an empty poll's.
+  if (method === 'hub_activity' && result.events?.length) afterFrame('hub_activity:rows', t0);
 }, 0));
 
 // ── The gateway's reads, as hub_rpc.rs answers them ─────────────────────────
 const roomOf = (session) => (session === 'alpha' ? messages : session === 'beta' ? beta : []);
 function hubLogAnswer(session, sinceTs, limit, beforeSeq) {
+  // `?first=N` (the trace's matched cells): alpha's FIRST page holds N rows, so a cell can open at 99 and reach 150
+  // with the same newest 100 rows as a cell that opens at 100 (validator's setup, #301 note 101).
+  if (session === 'alpha' && !sinceTs && !(beforeSeq > 0) && params.has('first')) limit = Number(params.get('first'));
   const all = roomOf(session);
   const end = beforeSeq > 0 ? all.findIndex((m) => m.seq >= beforeSeq) : -1;
   const upTo = beforeSeq > 0 ? (end < 0 ? all.length : end) : all.length;
@@ -236,9 +272,17 @@ globalThis.__age = {
     return { shown_to_newest_ms: Math.round(ms), rows_after_1s: document.querySelectorAll('.feed .msg[data-msg]').length, requests: Object.fromEntries(Object.entries(calls).map(([k, v]) => [k, v.n])) };
   },
   idle: () => busy.clear(),
+  /** Every writer working (the trace's control: a fresh page with the live states a day-old page has). */
+  busyAll: () => { for (const w of WRITERS) { busy.add(w); busySince[w] ??= Math.floor(Date.now() / 1000); } return busy.size; },
   /** One turn edge with no message: the first writer's state flips (working <-> idle). */
   flip: () => { const w = WRITERS[0]; if (busy.has(w)) busy.delete(w); else { busy.add(w); busySince[w] = Math.floor(Date.now() / 1000); } return busy.has(w); },
-  reset: () => { calls = {}; frames = {}; },
+  reset: () => { calls = {}; frames = {}; writes = {}; loafs = []; },
+  writes: () => writes,
+  readsOn: () => { reads = []; return true; },
+  reads: () => { const r = reads ?? []; reads = null; return r; },
+  loafs: () => loafs,
+  /** The page's stored state now: each localStorage key's length in characters. */
+  stored: () => Object.fromEntries(Object.keys(localStorage).map((k) => [k, localStorage.getItem(k).length])),
   calls: () => calls,
   frames: () => frames,
   unknown: () => [...unknown],

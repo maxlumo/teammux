@@ -147,6 +147,14 @@ test('a path in a standalone tool group routes on click and on middle click, onc
   } finally { await app.close(); }
 });
 
+/** The row above `row` ends where `row` starts (#301 ruling 301-12): the sticky row's natural top is read from its
+ * previous in-flow sibling, so a stubbed natural top is stated there too (jsdom lays nothing out). */
+function flowAbove(row: HTMLElement, top: number) {
+  const prev = row.previousElementSibling as HTMLElement;
+  Object.defineProperty(prev, 'offsetTop', { get: () => top, configurable: true });
+  Object.defineProperty(prev, 'offsetHeight', { get: () => 0, configurable: true });
+}
+
 // Board #304 (owner 2026-10-03: "双击钉住的用户消息 可以跳到那个消息的位置"):
 // a HELD user bubble, double-clicked (mouse) or double-tapped (touch, the
 // terminal's createDoubleTapDetector), jumps the feed to the message's natural
@@ -173,6 +181,7 @@ test('double-click / double-tap on the held user bubble jumps to its natural pos
     const ask = q('[data-ask]')!;
     Object.defineProperty(ask, 'offsetTop', { get: () => 2000, configurable: true });
     Object.defineProperty(ask, 'offsetHeight', { get: () => 60, configurable: true });
+    flowAbove(ask, 2000);
     // Read upward from below: the question is caught at the bottom edge.
     const scrollTo = async (top: number) => { feed.scrollTop = top; feed.dispatchEvent(new app.window.Event('scroll')); await frames(); };
     await scrollTo(1200); await scrollTo(800); await scrollTo(400);
@@ -293,6 +302,7 @@ test('a folded picture message has the same content held and in flow; only Expan
     const ask = q('[data-ask]')!;
     Object.defineProperty(ask, 'offsetTop', { get: () => 2000, configurable: true });
     Object.defineProperty(ask, 'offsetHeight', { get: () => 60, configurable: true });
+    flowAbove(ask, 2000);
     const scrollTo = async (top: number) => { feed.scrollTop = top; feed.dispatchEvent(new app.window.Event('scroll')); await frames(); };
     const content = () => q('[data-ask] .bubble')!.innerHTML;
     const inFlow = content();
@@ -430,6 +440,7 @@ test('a folded quoted message holds the same content held and in flow (#496, #37
     const ask = q('[data-ask]')!;
     Object.defineProperty(ask, 'offsetTop', { get: () => 2000, configurable: true });
     Object.defineProperty(ask, 'offsetHeight', { get: () => 60, configurable: true });
+    flowAbove(ask, 2000);
     const scrollTo = async (top: number) => { feed.scrollTop = top; feed.dispatchEvent(new app.window.Event('scroll')); await frames(); };
     const content = () => q('[data-ask] .bubble')!.innerHTML;
     const inFlow = content();

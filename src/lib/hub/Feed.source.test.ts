@@ -172,11 +172,25 @@ test('reading decisions use the pure module while Feed owns DOM and scheduling (
   assert.match(sync, /heldAnchor\(picked, chosen,\s*\{ key: askKey, edge: askEdge, held: askHeld \},\s*feedEl\.scrollTop, feedEl\.scrollTop \+ feedEl\.clientHeight\)/u,
     'held hysteresis receives the existing state even after a jump');
   assert.match(sync, /askKey = anchor\.key;\s*askEdge = anchor\.edge;\s*askHeld = anchor\.held;/u);
-  const neutralize = sync.indexOf("el.style.position = 'static'");
-  const restore = sync.indexOf("removeProperty('position')");
-  assert.ok(neutralize >= 0 && neutralize < sync.indexOf('const items ='));
-  assert.ok(restore > neutralize && restore < sync.indexOf('const picked = pickAnchor('),
-    'sticky neutralization ends before the pure decisions');
+  // #301 rulings 301-12 and 301-14: syncAsk reads the sticky row's natural top from the flow (held-top.ts); unsticking
+  // it to read forced a whole-feed layout per call (125 to 126 layouts per 60 scroll frames with a held ask, 3 to 4
+  // without). The two jumps keep the exact static read: a 1 px difference there moved a jump by 8.75 px.
+  assert.match(sync, /top: naturalTopOf\(el\), height: el\.offsetHeight/u, 'syncAsk reads every row through the one helper');
+  assert.doesNotMatch(sync.slice(0, sync.indexOf('$effect')), /style\.position|removeProperty\('position'\)/u, 'syncAsk writes no style to read a top');
+  assert.equal(source.split("el.style.position = 'static';").length - 1, 2, 'the static read stays at exactly two sites');
+  for (const name of ['function jumpToMsg', 'export function showMsg']) {
+    const body = source.slice(source.indexOf(name), source.indexOf('\n  }\n', source.indexOf(name)));
+    assert.match(body, /el\.style\.position = 'static';\s*const at = rowTop\(el\);\s*el\.style\.removeProperty\('position'\);/u, `${name} keeps main's exact read (#439's rowTop)`);
+  }
+  assert.match(source, /const naturalTopOf = \(el\) => \(!isSticky\(el\) \? el\.offsetTop\s*: heldTop\(el, feedEl, /u,
+    'a row that is not sticky answers its own offsetTop; only the sticky one is read from the flow');
+});
+
+test('exactly one row of the feed can be sticky, so the flow neighbour read for it is never sticky itself (#301 ruling 301-12 (2))', () => {
+  // One key, one edge: the sticky classes are on the row whose key IS the anchor's.
+  assert.match(source, /let askKey = \$state\(''\);/u);
+  assert.match(source, /\{@const pinned = isAsk && askKey === key && !expanded\[key\]\}/u);
+  assert.match(source, /class:ask-top=\{pinned && askEdge === 'top'\}\s*class:ask-bottom=\{pinned && askEdge === 'bottom'\}/u);
 });
 
 test('the argument is wrapped in its own scroller, beside the name and the time', () => {
