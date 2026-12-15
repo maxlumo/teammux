@@ -1571,7 +1571,8 @@ flaky wall-clock assertions in the test.
     `/tmp` path or a `TMPDIR` read is not seen (the one known test site of
     that kind, `server/local_socket.rs`'s `t440-*` root, takes its directory
     from `config::test_scratch` since #308: its longest bound socket path is
-    62 bytes plus `TMPDIR`'s length with a 7-digit pid, measured as bound, so
+    62 bytes plus `TMPDIR`'s length with a 7-digit pid (derived: the bind was
+    measured at 63 bytes under `/tmp` with a 4-digit pid, validator on #308), so
     a `TMPDIR` over 45 bytes fails those rows at bind). Outside the walk: a file that is not `.rs`, and
     anything under `target/` or a dot directory (a doctest IS read: a call
     in its text is counted). The marker is its text and then a space, so
