@@ -12,7 +12,7 @@ const sites: Record<string, { loaders: string[]; timers: string[] }> = {
   '../hub/Hub.svelte': {
     loaders: ['const reload = single(readList);', 'const loadFeed = single(readFeed, () => selected);',
       'const loadActivity = single(readActivity, () => selected);', 'const loadAgents = single(readAgents, () => selected);'],
-    timers: ['poll(reload.tick, 20000, { now: true })', 'poll(loadAgents.tick, 5000)', 'poll(loadActivity.tick, 5000)', 'poll(loadFeed.tick, 10000)'],
+    timers: ['poll(reload.tick, 20000, { now: true })', 'poll(loadAgents.tick, 5000, { now: true })', 'poll(loadActivity.tick, 5000, { now: true })', 'poll(loadFeed.tick, 10000, { now: true })'],
   },
   '../hub/Board.svelte': {
     loaders: ['const loadProjects = single(readProjects);', "const load = single(readBoard, () => cur ?? '');"],

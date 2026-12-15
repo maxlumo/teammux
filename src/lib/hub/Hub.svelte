@@ -39,7 +39,7 @@
   import { createStager } from './attachments.svelte.ts';
   import { createPendingPosts, outcomeOf, unconfirmedLine } from './send-outcome.ts';
   import { ALL_TARGET, attachmentBody, busyTargetsFor, canAddress, lockedSend, targetMembers, targetTeam, teamRoot, teamTarget } from './hub-composer.ts';
-  import { walkFeedGap } from './hub-history.ts';
+  import { boundLists, walkFeedGap } from './hub-history.ts';
   import { createHubBackRegistry } from './hub-back.ts';
   import { notifyNews, isAway, roomProjectName } from './notifications.ts';
   import { notifySwitch } from './notify-switch.svelte.ts';
@@ -483,6 +483,7 @@
   let histMore = $state(true);
   let actCursor = $state(null);     // activity: { ts, id } of the oldest loaded row
   let actMore = $state(true);
+  let actSeam = null;               // activity: a poll page's oldest pair with rows behind it, not loaded (#301)
   let loadingOlder = $state(false); // one walk at a time — the dedupe
   const ACT_PAGE = 200;
 
@@ -540,7 +541,7 @@
     // Park the room too, so switching back is instant.
     // A history window is not the room's state; it is never parked (#322).
     if (selected && windowed) roomCache.delete(selected);
-    else if (selected) roomCache.set(selected, { feed, lastTs, activity, lastActivityTs, agents, histSeq, histMore, actCursor, actMore });
+    else if (selected) roomCache.set(selected, boundLists({ feed, lastTs, activity, lastActivityTs, agents, histSeq, histMore, actCursor, actMore, actSeam }, { pending: pendingPosts.pending(selected) })); // entered at its tail: parked bounded (#301)
     if (selected !== session || !jumpIntent) { windowed = null; revealId = ''; filterBefore = ''; filterNote = ''; }
     newReading();
     // Entering a room is a revisit: its messages may ask the board again (#340).
@@ -558,15 +559,7 @@
     // 2026-08-22: "chat里的路径没有刷新到文件 terminal好像就会刷新路径").
     onSelectSession(session);
     const c = roomCache.get(session);
-    feed = c?.feed ?? [];
-    activity = c?.activity ?? [];
-    lastActivityTs = c?.lastActivityTs ?? 0;
-    lastTs = c?.lastTs ?? 0;
-    agents = c?.agents ?? [];
-    histSeq = c?.histSeq ?? 0;
-    histMore = c?.histMore ?? true;
-    actCursor = c?.actCursor ?? null;
-    actMore = c?.actMore ?? true;
+    ({ feed, activity, lastActivityTs, lastTs, agents, histSeq, histMore, actCursor, actMore, actSeam } = { feed: [], activity: [], lastActivityTs: 0, lastTs: 0, agents: [], histSeq: 0, histMore: true, actCursor: null, actMore: true, actSeam: null, ...c });
     loadingOlder = false;
     // A cached room is ready NOW (its pollers refresh underneath); an unknown
     // one may not claim "empty" until its first load has actually answered.
@@ -653,26 +646,24 @@
       // asked for (a jump landed meanwhile): notify first, then decide.
       if (messages?.length) notifyNews(byLabel(messages, s), newsCtx(room(s), s, first), undefined, newsEffects);
       if (!ours()) return;
+      // Back after an absence at the tail, nothing pending: the page is cut at its oldest seq in THIS synchronous step (#301).
+      const seam = !first && res.has_more && (res.oldest_seq ?? 0) > 0 && mayCut() && !pendingPosts.pending(s).length ? res.oldest_seq : null;
       if (first) {
         histSeq = res.oldest_seq ?? 0;
         histMore = (res.has_more ?? false) && histSeq > 0;
-      } else if (res.has_more && (res.oldest_seq ?? 0) > 0) {
-        // More than a page arrived since the cursor (a room parked in
-        // roomCache while the team talked): the poll's page is the NEWEST 100
-        // and `has_more` says newer-than-cursor rows lie behind it. Walk them
-        // in before the cursor moves past them — the hole was permanent
-        // otherwise (review C, 2026-09-03). Bounded: 50 pages is 5000 messages
-        // in one absence, past which the first-load page is the honest answer.
+      } else if (res.has_more && (res.oldest_seq ?? 0) > 0 && seam === null) {
+        // More than a page behind and no seam taken (a reader in history; a pending post's echo may lie there, #257; an
+        // older page in flight; mayCut, ruling 301-5): the span is walked in (review C, 2026-09-03).
         const walked = await walkFeedGap({ session: s, floorTs, cursor: res.oldest_seq }, {
           readPage: (session, cursor) => hubLog(session, 0, 100, cursor),
           stillCurrent: (session) => selected === session && ours(),
           mergePage: (newer) => { if (ours()) feed = mergeMessages(feed, newer); },
         });
-        // The helper return adds an await boundary before adopting the poll batch.
         if (!walked || !ours()) return;
       }
       if (messages?.length) {
         feed = adopt(feed, mergeMessages(feed, messages));
+        bound(seam);
         lastTs = Math.max(lastTs, ...messages.map((m) => m.ts ?? 0));
         // New-message notification (board #57) ran above, before the
         // generation check: a poll batch that lands while the reader is AWAY
@@ -702,12 +693,12 @@
       if (first) {
         actCursor = res.oldest ?? null;
         actMore = (res.has_more ?? false) && !!actCursor;
-      }
+      } else if (res.has_more && res.oldest) actSeam = res.oldest; // rows behind this page are not loaded: cut there at the tail (#301)
       if (events?.length) {
-        // mergeEvents, not concat-and-slice: the old -300 cap EVICTED the
-        // history pages the user had walked to (board #9), and id-keyed
-        // dedupe is what makes a prepend and a poll meet without doubles.
+        // mergeEvents (id-keyed: a prepend and a poll meet without doubles), then the bound, which cuts in the walk's
+        // own order (#301; the old -300 cap EVICTED the history pages the user had walked to, board #9).
         activity = mergeEvents(activity, events);
+        bound();
         lastActivityTs = Math.max(lastActivityTs, ...events.map((e) => e.ts));
         // Telemetry rows are not "news": they extend the tail, so follow if we
         // were following, but they must not raise the new-messages dot.
@@ -1137,6 +1128,14 @@
   }
 
   let following = $state(true);   // the feed is parked at the tail
+  // The live lists' bound (#301, hub-history.ts): ONE rule for when the lists may be cut: at the tail, never in a
+  // history window, during a jump or with an older page in flight.
+  const mayCut = () => following && !windowed && !jumpIntent && !loadingOlder && !!selected;
+  function bound(chatSeam = null) {
+    if (!mayCut()) return;
+    ({ feed, histSeq, histMore, activity, actCursor, actMore, actSeam } = boundLists({ feed, histSeq, histMore, activity, actCursor, actMore, actSeam }, { chatSeam, pending: pendingPosts.pending(selected) }));
+  }
+  $effect(() => { if (following) untrack(() => bound()); }); // the reader back at the tail is bounded at once
   let newBelow = $state(false);   // something arrived while it was not
   /** Walk one page BACK on each channel that still has one (board #9). One
    * walk at a time; the response is dropped if the room changed underneath;
@@ -2218,6 +2217,7 @@
     // A history window takes no live rows; the to-tail dot says news waits.
     if (windowed) { newBelow = true; return; }
     feed = mergeMessages(feed, [m]);
+    bound();
     lastTs = Math.max(lastTs, m.ts ?? 0);
     if (following) scrollFeed(); else newBelow = true;
     // A message is a turn edge — the sender's state just changed — so the
@@ -2260,8 +2260,8 @@
   $effect(() => {
     if (!visible) return;
     void loadStartLists();
-    // One request of each kind in flight at most (core/poll.ts, #444).
-    const stops = [poll(loadAgents.tick, 5000), poll(loadActivity.tick, 5000), poll(loadFeed.tick, 10000)];
+    // One request of each kind in flight at most (core/poll.ts, #444); each reads AT ONCE when shown (#301, ruling 301-6), untracked so the effect depends on `visible` alone.
+    const stops = untrack(() => [poll(loadAgents.tick, 5000, { now: true }), poll(loadActivity.tick, 5000, { now: true }), poll(loadFeed.tick, 10000, { now: true })]);
     return () => { for (const stop of stops) stop(); };
   });
 

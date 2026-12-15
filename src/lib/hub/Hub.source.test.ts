@@ -377,8 +377,8 @@ test('history paging: anchored prepend, guarded rooms, parked cursors (board #9)
   assert.match(walk, /if \(loadingOlder \|\| !selected \|\| \(!histMore && !actMore\)\) return;/u,
     'one walk at a time, parked at has_more=false');
   // Cursors ride the room cache, so returning to a room never re-walks it.
-  assert.match(source, /roomCache\.set\(selected, \{ feed, lastTs, activity, lastActivityTs, agents, histSeq, histMore, actCursor, actMore \}\);/u,
-    'both cursors and both has_more flags are parked per room');
+  assert.match(source, /roomCache\.set\(selected, boundLists\(\{ feed, lastTs, activity, lastActivityTs, agents, histSeq, histMore, actCursor, actMore, actSeam \}/u,
+    'both cursors and both has_more flags are parked per room (bounded, #301)');
   // The activity poll merges — the old concat-and-slice(-300) EVICTED walked
   // history, and a bare concat doubles what a page overlap re-sends.
   assert.match(source, /activity = mergeEvents\(activity, events\);/u, 'poll path merges');
@@ -386,11 +386,42 @@ test('history paging: anchored prepend, guarded rooms, parked cursors (board #9)
   assert.match(source, /onolder=\{loadOlder\}/u, 'both view entry points use this one walk');
 });
 
+test('the live lists are bounded by ONE function, called where rows arrive at the tail and when the reader returns there (#301)', () => {
+  // Ruling 301-2 (4): the bound runs at the tail only (never in a history window, a jump or an older walk), and is
+  // called by the feed poll's merge, the push's merge, the activity poll's merge and the moment following turns
+  // true; the room's park cuts its snapshot through the same rule (boundLists). Nowhere else: the older walk and the
+  // jump's loads never call it.
+  assert.match(source, /const mayCut = \(\) => following && !windowed && !jumpIntent && !loadingOlder && !!selected;\n  function bound\(chatSeam = null\) \{\n    if \(!mayCut\(\)\) return;/u, 'the one rule for when it runs');
+  // Ruling 301-5 (1): the return's seam is taken by THAT rule (and no pending post, by its one definition), and the
+  // page is merged and cut in the same synchronous step: no await between the decision and bound(seam).
+  const poll = source.slice(source.indexOf('async function readFeed('), source.indexOf('async function readActivity('));
+  assert.match(poll, /const seam = !first && res\.has_more && \(res\.oldest_seq \?\? 0\) > 0 && mayCut\(\) && !pendingPosts\.pending\(s\)\.length \? res\.oldest_seq : null;/u, 'one predicate, one read');
+  const step = poll.slice(poll.indexOf('const seam = '), poll.indexOf('bound(seam);'));
+  const walk = step.slice(step.indexOf('} else if (res.has_more'), step.indexOf('if (!walked || !ours()) return;'));
+  assert.match(walk, /^\} else if \(res\.has_more && \(res\.oldest_seq \?\? 0\) > 0 && seam === null\) \{/u, 'the walk runs only when no seam was taken');
+  assert.ok(step.length > 0 && !step.replace(walk, '').includes('await'), 'no await between the seam and its cut');
+  assert.equal([...source.matchAll(/pendingPosts\.pending\(/gu)].length, 3, 'the seam, the bound and the park read the one pending list');
+  assert.ok(!/hubPrefs\.pendingPosts\(/u.test(source), 'never the raw store list');
+  const calls = [...source.matchAll(/\bbound\((seam|)\);|untrack\(\(\) => bound\(\)\)/gu)].map((m) => m[0]);
+  assert.deepEqual(calls, ['bound(seam);', 'bound();', 'untrack(() => bound())', 'bound();'], 'the poll, the activity poll, following turning true, the push: in source order');
+  assert.equal([...source.matchAll(/boundLists\(/gu)].length, 2, 'the park and the bound: one rule');
+  const older = /async function loadOlder\(\) \{[\s\S]*?\n  \}/u.exec(source)?.[0] ?? '';
+  assert.ok(older && !/\bbound\(/u.test(older), 'the older walk never cuts');
+});
+
+test('shown, the three room reads tick at once, untracked: the visible effect depends on visible alone (#301, ruling 301-6, note 65)', () => {
+  // A tick run synchronously inside the effect would track what the reads touch first (the room, the window, the ask
+  // capability), and restart the polls on each change. The mount row counts the reads on a switch and an older page;
+  // by source those two cannot tell (the switch's own load is in flight; the reads stop before the cursors), so this
+  // pin holds the untrack itself.
+  assert.match(source, /const stops = untrack\(\(\) => \[poll\(loadAgents\.tick, 5000, \{ now: true \}\), poll\(loadActivity\.tick, 5000, \{ now: true \}\), poll\(loadFeed\.tick, 10000, \{ now: true \}\)\]\);/u);
+});
+
 test('the gap walk keeps captured inputs and validates its added return boundary (#118)', () => {
   const poll = source.slice(source.indexOf('async function readFeed('), source.indexOf('async function readActivity('));
-  assert.match(source, /import \{ walkFeedGap \} from '\.\/hub-history\.ts';/u);
+  assert.match(source, /import \{ boundLists, walkFeedGap \} from '\.\/hub-history\.ts';/u);
   assert.match(poll, /const floorTs = lastTs;/u, 'the floor is captured before the initial poll');
-  assert.match(poll, /else if \(res\.has_more && \(res\.oldest_seq \?\? 0\) > 0\)/u,
+  assert.match(poll, /else if \(res\.has_more && \(res\.oldest_seq \?\? 0\) > 0 && seam === null\)/u,
     'first-page paging remains separate from the incremental gap');
   assert.match(poll, /await walkFeedGap\(\{ session: s, floorTs, cursor: res\.oldest_seq \},/u);
   assert.match(poll, /readPage: \(session, cursor\) => hubLog\(session, 0, 100, cursor\)/u,

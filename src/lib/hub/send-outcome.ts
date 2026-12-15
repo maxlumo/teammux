@@ -82,6 +82,8 @@ export function createPendingPosts(store: PendingStore, make: () => string = new
   const edit = (room: string, id: string, fn: (e: PendingPost) => PendingPost | null) =>
     put(room, list(room).flatMap((e) => (e.id === id ? [fn(e)].filter((x): x is PendingPost => !!x) : [e])));
   return {
+    /** The room's pending posts, by the ONE definition (the stored list filtered by isPending; #301's bound reads it). */
+    pending: (room: string): PendingPost[] => list(room),
     /** Stage a post before its frame goes; the id is the one its exact content already has in this room, else new. */
     stage(room: string, post: { text: string; raw: string; re: string | undefined; quote: PendingQuote | null; atts: PendingAtt[]; to: string }): string {
       const entries = list(room);

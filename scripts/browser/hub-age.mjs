@@ -43,6 +43,12 @@ const LAYOUTS = [
 ];
 // `--quick`: a fifth of the day in 30 s and short windows, to check the script itself; its figures are not cited.
 const QUICK = process.argv.includes('--quick');
+// `--return-only`: only the RETURN pass (a night's rows while the page is hidden, then shown), at both widths.
+const RETURN_ONLY = process.argv.includes('--return-only');
+// `--tail-trace` (ruling 301-8): only the tail trace: a burst of 51 pushes, and 50 then one, on a fresh desktop page,
+// every write to the feed's scrollTop logged with the geometry at that moment, and what grew after the last write.
+const TAIL_TRACE = process.argv.includes('--tail-trace');
+const NIGHT = { messages: Math.round(2570 / 3), activity: Math.round(12200 / 3) }; // eight hours of the day's shape
 // `--nolabels`: the stand-in's roster answer carries no `labels` (a probe of one mechanism, for the note's ranking).
 const NOLABELS = process.argv.includes('--nolabels');
 // The day: its first hour LIVE (each message pushed, activity by the 5 s poll), profiled; the other 23 hours by the
@@ -247,6 +253,70 @@ async function switchBack(p) {
   return { away_ms: away, back_ms: back, after: await resting(p) };
 }
 
+/** One message arrives while the list is at its high-water, so the bound cuts: the bottom gap and the newest message
+ * id at the bottom before and after (the tail must stay the tail), and the rows held. Read after the frame settles. */
+async function cutPosition(p) {
+  const read = `(() => { const el = document.querySelector('.feed'); const ms = el.querySelectorAll('.msg[data-msg]');
+    return { gap: Math.round(el.scrollHeight - el.scrollTop - el.clientHeight), last: ms[ms.length - 1]?.dataset.msg ?? '', rows: ms.length }; })()`;
+  const before = await p.evaluate(read);
+  await p.evaluate('__age.reset()');
+  await p.evaluate('__age.arrive(1, 0, 1)');
+  await p.until(`__age.frames()['push:team_message']?.length`, 'the push in a frame');
+  await p.evaluate('new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))');
+  return { before, after: await p.evaluate(read) };
+}
+
+/** The chat list at its HIGH-WATER, each metric measured at the row count it prints (note 82): before each one the list
+ * is filled back to 150 message rows with pushes, and the rows and the held asks (stickies) are read right before it.
+ * The push is measured LAST, because its first round crosses the cut (150 -> 100): its rounds print their counts. */
+async function highWater(p) {
+  const at = () => p.evaluate(`(() => { const el = document.querySelector('.feed'); return { rows: el.querySelectorAll('.msg[data-msg]').length, stickies: el.querySelectorAll('.ask-top, .ask-bottom').length,
+    gap: Math.round(el.scrollHeight - el.scrollTop - el.clientHeight), toTail: !!document.querySelector('.to-tail') }; })()`);
+  const fill = async () => { const { rows } = await at(); if (rows < 150) await p.evaluate(`__age.arrive(${150 - rows}, 0, 3000)`); return at(); };
+  const out = {};
+  out.rest = { at: await fill(), ...(await resting(p)) };
+  out.idle = { at: await fill(), ...(await idleWindow(p, IDLE_MS)), calls: undefined };
+  out.roster_edge_ms = { at: await fill(), ...(await rosterEdge(p)) };
+  out.key = { at: await fill(), ...(await keys(p)) };
+  out.scroll = { at: await fill(), ...(await scroll(p)) };
+  // The push and the activity poll, round by round, each printed with the rows it STARTED at (note 95): only the first
+  // round is at 150 (its push crosses the cut); the later ones start near 100.
+  await fill();
+  const rounds = [];
+  for (let k = 0; k < 5; k++) {
+    const before = await at();
+    await p.evaluate('__age.reset()');
+    await p.evaluate('__age.arrive(1, 5, 1)');
+    const f = await p.until(`(() => { const f = __age.frames(); return f['push:team_message']?.length && f.hub_activity?.length ? f : null; })()`, 'the push and the activity poll, each in a frame');
+    rounds.push({ rows_before: before.rows, stickies: before.stickies, gap_before: before.gap, to_tail_cue: before.toTail, push_frame_ms: +Math.max(...f['push:team_message']).toFixed(1), activity_frame_ms: +Math.max(...f.hub_activity).toFixed(1) });
+  }
+  out.poll_rounds = rounds;
+  return out;
+}
+
+/** Ruling 301-8's trace: every write to the feed's scrollTop (the stack's first app frame, the geometry before and after
+ * it), and each message row's height at the last write, to say what grew after it. */
+const TRACE_INSTALL = `(() => {
+  const el = document.querySelector('.feed');
+  const desc = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollTop');
+  const writes = []; let lastHeights = null; let label = '';
+  // Every child of the feed, keyed by its message id or its position and class (a row that is not a message counts too).
+  const heights = () => Object.fromEntries([...el.children].map((c, i) => [c.querySelector('[data-msg]')?.dataset.msg ?? c.dataset?.msg ?? ('#' + i + ' ' + c.className), c.offsetHeight]));
+  Object.defineProperty(el, 'scrollTop', { configurable: true, get() { return desc.get.call(this); }, set(v) {
+    const before = { top: desc.get.call(this), height: this.scrollHeight };
+    desc.set.call(this, v);
+    const where = (new Error().stack ?? '').split(String.fromCharCode(10)).slice(2, 5).map((l) => l.trim().replace(/[(].*[/]entry[.]js/u, '(entry.js')).join(' < ');
+    writes.push({ label, t: Math.round(performance.now()), asked: Math.round(v), before, after: { top: desc.get.call(this), height: this.scrollHeight, gap: Math.round(this.scrollHeight - desc.get.call(this) - this.clientHeight) }, where });
+    lastHeights = heights();
+  } });
+  window.__trace = { writes, mark: (l) => { label = l; return true; },
+    grewSinceLastWrite: () => { const now = heights(); const grew = []; const kids = [...el.children]; for (const [id, h] of Object.entries(now)) if (!lastHeights || lastHeights[id] !== h) { const i = Number(/^#([0-9]+)/u.exec(id)?.[1] ?? -1); grew.push({ id, was: lastHeights?.[id] ?? null, now: h, html: i >= 0 ? kids[i].outerHTML.split(String.fromCharCode(10)).join(' ').slice(0, 600) : '' }); } return { grew, sticky: [...el.querySelectorAll('.ask-top, .ask-bottom')].map((m) => ({ id: m.dataset.msg, h: m.offsetHeight, pos: getComputedStyle(m).position })) }; } };
+  return true; })()`;
+const TRACE_SETTLE = `new Promise((done) => { const el = document.querySelector('.feed'); let last = '', same = 0, n = 0;
+  const f = () => { const g = [el.scrollHeight, el.scrollTop, el.querySelectorAll('.msg[data-msg]').length].join(); same = g === last ? same + 1 : 0; last = g;
+    if (same >= 30 || ++n > 600) done({ frames: n, height: el.scrollHeight, top: Math.round(el.scrollTop), gap: Math.round(el.scrollHeight - el.scrollTop - el.clientHeight), rows: el.querySelectorAll('.msg[data-msg]').length, cue: !!document.querySelector('.to-tail') }); else requestAnimationFrame(f); };
+  requestAnimationFrame(f); })`;
+
 async function state(p, label, { arrival = null } = {}) {
   const r = { label, rest: await resting(p) };
   r.idle = await idleWindow(p, IDLE_MS);
@@ -283,7 +353,9 @@ async function inside(setDir) {
   const base = `http://127.0.0.1:${server.address().port}`;
   const { launch } = await import('./cdp.mjs');
   const browser = launch(join(setDir, 'chrome', 'chrome-headless-shell'), { answerMs: 600_000 });
-  const seed = randomInt(1, 2 ** 31);
+  // `--seed N`: the room of an earlier run, so a before and an after compare the same rows (#301).
+  const at = process.argv.indexOf('--seed'), given = at > 0 ? Number(process.argv[at + 1]) : NaN;
+  const seed = Number.isInteger(given) && given > 0 ? given : randomInt(1, 2 ** 31);
   const report = { quick: QUICK, nolabels: NOLABELS, seed, started: new Date(started).toISOString(), browser: (await browser.send('Browser.getVersion')).product, layouts: {} };
   say(`browser ${report.browser}; seed ${seed}; room: 2 days of history, then one day (${DAY.messages} messages, ${DAY.activity} activity rows): ${JSON.stringify(DAY.live)} live, ${JSON.stringify(DAY.rest)} by the poll road`);
   const open = async (layout) => {
@@ -297,7 +369,34 @@ async function inside(setDir) {
   };
   const kept = [];
   try {
+    if (TAIL_TRACE) {
+      report.tail_trace = {};
+      for (const [name, plan] of [['burst-51', [51]], ['50-then-1', [50, 1]]]) {
+        const p = await open(LAYOUTS[0]);
+        await p.evaluate(TRACE_INSTALL);
+        const steps = [];
+        for (const n of plan) {
+          await p.evaluate(`__trace.mark(${JSON.stringify(`push ${n}`)})`);
+          await p.evaluate(`__age.arrive(${n}, 0, 1)`);
+          // Settled: 30 frames in a row with no change of the feed's scrollHeight, scrollTop or row count (a fact read
+          // from the page, bounded).
+          steps.push(await p.evaluate(TRACE_SETTLE));
+        }
+        report.tail_trace[name] = { steps, writes: await p.evaluate('__trace.writes'), grew: await p.evaluate('__trace.grewSinceLastWrite()') };
+        say(`tail trace ${name} ${JSON.stringify(report.tail_trace[name])}`);
+        await p.close();
+      }
+      return 0;
+    }
+    // #301 ruling 301-5 (2): THE RETURN. A fresh page is hidden while a night's rows arrive, then shown at its tail.
+    report.return = {};
     for (const layout of LAYOUTS) {
+      const p = await open(layout);
+      report.return[layout.name] = await p.evaluate(`__age.night(${NIGHT.messages}, ${NIGHT.activity})`);
+      say(`${layout.name} RETURN after a night (${NIGHT.messages} messages, ${NIGHT.activity} activity rows while hidden) ${JSON.stringify(report.return[layout.name])}`);
+      await p.close();
+    }
+    for (const layout of RETURN_ONLY ? [] : LAYOUTS) {
       const L = (report.layouts[layout.name] = {});
       const p = await open(layout);
       kept.push(p);
@@ -316,8 +415,32 @@ async function inside(setDir) {
       L.day = await state(p, 'day');
       L.totals = await p.evaluate('__age.totals()');
       say(`${layout.name} day ${JSON.stringify({ rest: L.day.rest, idle: { ...L.day.idle, calls: undefined }, poll: L.day.poll, roster_edge_ms: L.day.roster_edge_ms, key: { ...L.day.key, profile: undefined }, scroll: { ...L.day.scroll, profile: undefined } })}`);
+      // #301 delivery 2: the chat list at its HIGH-WATER (150 rows, the most it holds before a cut), measured the same
+      // way, and the reading position across the cut one more message makes. Activity is then somewhere between its
+      // 600 and 900 rows (not readable from the page).
+      const rowsHeld = () => p.evaluate(`document.querySelectorAll('.feed .msg[data-msg]').length`);
+      const before = await rowsHeld();
+      if (before < 150) await p.evaluate(`__age.arrive(${150 - before}, 0, 3000)`);
+      L.high_rows = await rowsHeld();
+      L.cut = await cutPosition(p);
+      say(`${layout.name} across a cut ${JSON.stringify(L.cut)}`);
+      L.high = await highWater(p);
+      say(`${layout.name} high-water, each metric at the count it prints (activity rows held: not read, the page's list is not exposed to the entry) ${JSON.stringify(L.high)}`);
       L.unknown = await p.evaluate('__age.unknown()');
       L.errors = await p.evaluate('window.__errors');
+    }
+    if (!RETURN_ONLY) {
+    // #301 delivery 2's named limit: a reader who sits in history while the day arrives is never cut. Its figure: a
+    // desktop page scrolled to the middle of its feed before the day's rows arrive, its resting figures and idle work.
+    {
+      const p = await open(LAYOUTS[0]);
+      kept.push(p);
+      await p.evaluate(`(() => { const el = document.querySelector('.feed'); el.scrollTop = el.scrollHeight / 2; el.dispatchEvent(new Event('scroll')); return true; })()`);
+      await p.until(`!!document.querySelector('.to-tail')`, 'the reader off the tail (the back-to-tail control shown)').catch(() => null);
+      await p.evaluate(`__age.arrive(${DAY.live.messages}, ${DAY.live.activity}, ${DAY.live.ms})`);
+      await p.evaluate(`__age.age(${DAY.rest.messages}, ${DAY.rest.activity})`);
+      report.scrolled_up = { rest: await resting(p), idle: { ...(await idleWindow(p, IDLE_MS)), calls: undefined } };
+      say(`desktop-1280 scrolled up through the day ${JSON.stringify(report.scrolled_up)}`);
     }
     // M2: idle traffic for five minutes, a fresh desktop page beside the two day-old pages (all at once: traffic
     // does not depend on CPU), then 100 messages (and 475 activity rows) arriving over 20 s on each.
@@ -341,6 +464,7 @@ async function inside(setDir) {
       report.switch = report.switch ?? {};
       report.switch[k] = await switchBack(q);
       say(`switch ${k} ${JSON.stringify(report.switch[k])}`);
+    }
     }
   } finally {
     for (const q of kept) await q.close().catch(() => {});

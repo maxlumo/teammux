@@ -14,6 +14,7 @@ import { mount } from 'svelte';
 import Hub from '../../src/lib/hub/Hub.svelte';
 import { testScopeContext } from '../../src/lib/test/server-scope-host.ts';
 import '../../src/app.css';
+import { props } from './hub-age-props.svelte.js';
 
 const params = new URLSearchParams(location.search);
 const seed = Number(params.get('seed')) >>> 0;
@@ -218,6 +219,22 @@ globalThis.__age = {
       next();
     });
   },
+  /** The RETURN pass (#301, ruling 301-5 (2)): the page hidden, `nm` messages and `na` activity rows arriving while it
+   * is (no push reaches a hidden room's feed), then shown. Resolves with the time from shown to the end of the first
+   * frame holding the newest message, the message rows held one second after that, and the requests made meanwhile. */
+  async night(nm, na) {
+    props.visible = false;
+    await new Promise((r) => setTimeout(r, 0));
+    for (let i = 0; i < nm; i++) makeMessage(Date.now());
+    for (let j = 0; j < na; j++) makeEvent(Date.now());
+    const newest = messages.at(-1).id;
+    calls = {};
+    const t0 = performance.now();
+    props.visible = true;
+    const ms = await new Promise((done) => { const f = () => (document.querySelector(`.feed [data-msg="${newest}"]`) ? setTimeout(() => done(performance.now() - t0), 0) : requestAnimationFrame(f)); requestAnimationFrame(f); });
+    await new Promise((r) => setTimeout(r, 1000));
+    return { shown_to_newest_ms: Math.round(ms), rows_after_1s: document.querySelectorAll('.feed .msg[data-msg]').length, requests: Object.fromEntries(Object.entries(calls).map(([k, v]) => [k, v.n])) };
+  },
   idle: () => busy.clear(),
   /** One turn edge with no message: the first writer's state flips (working <-> idle). */
   flip: () => { const w = WRITERS[0]; if (busy.has(w)) busy.delete(w); else { busy.add(w); busySince[w] = Math.floor(Date.now() / 1000); } return busy.has(w); },
@@ -231,4 +248,4 @@ localStorage.setItem('tmux_hub_project', 'alpha');
 const box = document.createElement('div');
 box.style.cssText = 'position:fixed;inset:0;display:flex;flex-direction:column;';
 document.body.append(box);
-mount(Hub, { target: box, props: { visible: true, mobile: innerWidth < 760 }, context: testScopeContext(globalThis.__pureBlackTransport) });
+mount(Hub, { target: box, props, context: testScopeContext(globalThis.__pureBlackTransport) });

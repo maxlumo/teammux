@@ -751,6 +751,13 @@
     copyToken(doorCopyText(door.getAttribute('href') ?? ''), door);
     return true;
   }
+  // The set of LIVE agents is a layout door of its own (board #301, ruling 301-10; measured: 28-29 px short of the
+  // tail on main and on the bound's tree): a run's lane opens or closes with its agent's state (isRunning, below),
+  // laid out after the last tail write when the roster's answer lands. Beside the image's load and the font, it
+  // re-takes the tail through the ONE follow; it depends on the live set ALONE (a roster answer that changes nothing
+  // else of it schedules nothing), and scrollToTail keeps its own guards (following, not a history window).
+  const liveSet = $derived(agents.filter((a) => stateIsLive(a.state ?? '')).map((a) => a.name).sort().join(' '));
+  $effect(() => { void liveSet; untrack(() => scrollToTail()); });
   const isRunning = (b) =>
     b.key === newestSteps[b.window] &&
     stateIsLive(agents.find((a) => a.name === b.window)?.state ?? '');
