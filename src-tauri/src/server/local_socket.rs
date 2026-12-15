@@ -270,11 +270,15 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     fn config_dir(tag: &str) -> PathBuf {
-        // Short: a socket path is limited to ~104 bytes. LOCAL_SOCKET_TEST_ROOT moves the tests onto another
-        // filesystem (board #135: a short path to a directory on ext4, which reuses inode numbers at once,
-        // where /tmp's tmpfs never does).
-        let root = std::env::var("LOCAL_SOCKET_TEST_ROOT").unwrap_or_else(|_| "/tmp".into());
-        let d = PathBuf::from(format!("{root}/t440-{tag}-{}", &uuid::Uuid::new_v4().to_string()[..8]));
+        // The one scratch mechanism (board #308): this process's private 0700 root, reclaimed at the next run's
+        // door, so a row that fails leaves nothing at the top of the temp root. Short enough for a socket path:
+        // the longest path a row BINDS (tags stale and fault), <TMPDIR>/tmm-scratch-<pid>/t440-stale-<12 hex>/
+        // sock/gateway.sock, measured as bound in the runner: 62 bytes under /tmp with a 3-digit pid, so 66 with a
+        // 7-digit one (Linux's pid_max, 4194304), that is 62 bytes plus TMPDIR's length; Linux holds 107 bytes and
+        // the NUL, so a TMPDIR longer than 45 bytes makes these rows fail at bind, by the bind's own error. Board #135, a PERSON's route on their own machine (with
+        // the override: the isolated runner fixes TMPDIR to its tmpfs): to rerun the rows on a filesystem that
+        // reuses inode numbers at once (ext4; tmpfs never does), set TMPDIR to a short directory on it.
+        let d = crate::config::test_scratch(&format!("t440-{tag}"));
         std::fs::create_dir_all(&d).unwrap();
         d
     }

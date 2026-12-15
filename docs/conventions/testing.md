@@ -703,7 +703,7 @@ Then board #114 removed `projects::scratch::tests::the_shell_can_exit_without_en
 
 Board #115 removed `server::hub_rpc::tests::the_mode_toggle_and_the_interrupt_go_through_the_send_door` (listed as "capture timing, not diagnosed"): it was the comparison. The fixture prints one row per byte it reads, and `capture-pane -J` keeps a row's trailing spaces, which tmux 3.2a returns padded (`key:023` + 13 spaces, measured in the isolated runner with the fixture alone; without `-J` the row is bare). The test now compares each row without its trailing spaces. It cannot hide a key: a space or an Enter prints a row of its own, and with one extra Enter or one extra space typed after the toggle the test fails (`["key:023", "key:\\r"]`, `["key:023", "key:"]`).
 
-Board #135 removed `server::local_socket::tests::a_dead_socket_is_reclaimed_a_live_one_or_a_foreign_node_never_is` (listed with "cause not diagnosed", `left == right` on the socket's `(dev, ino)`): it was the assertion. The test proved "the dead socket was replaced" by `assert_ne!` on `(dev, ino)`, and a filesystem may give the new node the dead one's inode number: on ext4 it did in 50 of 50 runs (`dead (66306, 144535326) -> new (66306, 144535326)`, measured in the isolated runner with `LOCAL_SOCKET_TEST_ROOT` pointing the test at an ext4 directory), while the runner's tmpfs `/tmp` never reuses one, which is why it passed in some runs and failed in others. The test now proves the replacement by what cannot coincide: the dead socket refuses a connect, and after `open()` the node there answers one and is the node the claim recorded. 50 of 50 pass on ext4, every one with the inode reused; the old assertion fails there at once.
+Board #135 removed `server::local_socket::tests::a_dead_socket_is_reclaimed_a_live_one_or_a_foreign_node_never_is` (listed with "cause not diagnosed", `left == right` on the socket's `(dev, ino)`): it was the assertion. The test proved "the dead socket was replaced" by `assert_ne!` on `(dev, ino)`, and a filesystem may give the new node the dead one's inode number: on ext4 it did in 50 of 50 runs (`dead (66306, 144535326) -> new (66306, 144535326)`, measured in the isolated runner with `LOCAL_SOCKET_TEST_ROOT` pointing the test at an ext4 directory; since #308 the variable is gone and `TMPDIR` set to a short ext4 directory does the same, because the rows take their directory from `config::test_scratch`), while the runner's tmpfs `/tmp` never reuses one, which is why it passed in some runs and failed in others. The test now proves the replacement by what cannot coincide: the dead socket refuses a connect, and after `open()` the node there answers one and is the node the claim recorded. 50 of 50 pass on ext4, every one with the inode reused; the old assertion fails there at once.
 
 **Re-measure** when a host fact changes (git, openssl, tmux, node, the kernel), or when a commit touches a listed test or the code it exercises, and replace the whole record with the new run.
 
@@ -1568,10 +1568,11 @@ flaky wall-clock assertions in the test.
     renaming import is refused in the reader's spelling (the word,
     whitespace, `as`, whitespace); two marked calls exchanged for two others
     hold the number (each declares its reason beside the code); a quoted
-    `/tmp` path or a `TMPDIR` read is not seen, and one known test site of
-    that kind stands: `server/local_socket.rs`'s test root makes `t440-*`
-    directories at the top of the temp root for the socket path's length
-    (#135; carried to #231). Outside the walk: a file that is not `.rs`, and
+    `/tmp` path or a `TMPDIR` read is not seen (the one known test site of
+    that kind, `server/local_socket.rs`'s `t440-*` root, takes its directory
+    from `config::test_scratch` since #308: its longest bound socket path is
+    62 bytes plus `TMPDIR`'s length with a 7-digit pid, measured as bound, so
+    a `TMPDIR` over 45 bytes fails those rows at bind). Outside the walk: a file that is not `.rs`, and
     anything under `target/` or a dot directory (a doctest IS read: a call
     in its text is counted). The marker is its text and then a space, so
     `allowance` is not it. The suffix is 12 hex digits, not a full uuid,
