@@ -60,6 +60,10 @@ const TRACE_KEYS = process.argv.includes('--trace-keys');
 // `--held-top` (ruling 301-12 (4)): only the held row's witness, on its own page (held-top-entry.js: the real Feed),
 // at 1280 and 390, at 100 %, page zoom 80 % and 125 % and a CSS zoom of 0.8 and 1.25: the new read against the old.
 const HELD_TOP = process.argv.includes('--held-top');
+// `--follow-trace` (board #306): fresh desktop cells, each a burst of 51 pushes (under the read wrappers with
+// `--slow`); every scrollTop write (its caller), every scroll event the feed receives (the gap it sees), every push
+// and every appearance of the back-to-tail cue on one clock; printed for each cell the cue appeared in.
+const FOLLOW_TRACE = process.argv.includes('--follow-trace');
 const NIGHT = { messages: Math.round(2570 / 3), activity: Math.round(12200 / 3) }; // eight hours of the day's shape
 // `--nolabels`: the stand-in's roster answer carries no `labels` (a probe of one mechanism, for the note's ranking).
 const NOLABELS = process.argv.includes('--nolabels');
@@ -340,6 +344,39 @@ const TRACE_INSTALL = `(() => {
   } });
   window.__trace = { writes, mark: (l) => { label = l; return true; },
     grewSinceLastWrite: () => { const now = heights(); const grew = []; const kids = [...el.children]; for (const [id, h] of Object.entries(now)) if (!lastHeights || lastHeights[id] !== h) { const i = Number(/^#([0-9]+)/u.exec(id)?.[1] ?? -1); grew.push({ id, was: lastHeights?.[id] ?? null, now: h, html: i >= 0 ? kids[i].outerHTML.split(String.fromCharCode(10)).join(' ').slice(0, 600) : '' }); } return { grew, sticky: [...el.querySelectorAll('.ask-top, .ask-bottom')].map((m) => ({ id: m.dataset.msg, h: m.offsetHeight, pos: getComputedStyle(m).position })) }; } };
+  return true; })()`;
+/** Board #306: the follow's timeline. The page's own state is not read; what it does is: every write to the feed's
+ * scrollTop (the caller), every scroll event the feed receives (scrollTop, scrollHeight, the gap at that instant),
+ * every push (the stand-in logs it), and the back-to-tail cue appearing or going; a write run in an animation frame
+ * names the frame's scheduler, and a scroll event that sees a gap names the blocks that grew since the last write. */
+const FOLLOW_INSTALL = `(() => {
+  const el = document.querySelector('.feed'), log = (window.__followLog = []);
+  const desc = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollTop');
+  const geo = () => ({ top: Math.round(desc.get.call(el)), height: el.scrollHeight, gap: Math.round(el.scrollHeight - desc.get.call(el) - el.clientHeight), rows: el.querySelectorAll('.msg[data-msg]').length });
+  const frames = (skip) => (new Error().stack ?? '').split(String.fromCharCode(10)).slice(skip, skip + 3).map((l) => l.trim().replace(/[(].*[/]entry[.]js/u, '(entry.js')).join(' < ');
+  // A write run inside an animation frame has no caller on its stack: the frame's SCHEDULER is kept beside it.
+  const raf = window.requestAnimationFrame.bind(window); let scheduler = '';
+  window.requestAnimationFrame = (cb) => { const s = frames(2) + ' < ' + frames(5); return raf((t) => { const was = scheduler; scheduler = s; try { cb(t); } finally { scheduler = was; } }); };
+  // Which blocks changed height between the last write and a scroll event: the growth the event's gap includes.
+  const sizes = () => [...el.children].map((c, i) => [(c.dataset.msg ?? c.querySelector('[data-msg]')?.dataset.msg ?? '') + ' #' + i + ' ' + String(c.className).split(' ')[0] + (c.querySelector('.steps') ? ' +steps' : ''), c.offsetHeight]);
+  let atWrite = null, muts = {};
+  // What changed in the feed since the last write (mutations by kind, attribute and the target's class), and the font
+  // doors (a web font finishing, the app's own font swap): which work grew the blocks the event's gap includes.
+  new MutationObserver((list) => { for (const m of list) { const k = m.type + ':' + (m.attributeName ?? '') + ':' + String(m.target.className ?? m.target.parentElement?.className ?? '').split(' ')[0]; muts[k] = (muts[k] ?? 0) + 1; } })
+    .observe(el, { subtree: true, childList: true, attributes: true, characterData: true });
+  document.fonts?.addEventListener('loadingdone', (e) => log.push({ t: +performance.now().toFixed(1), ev: 'fonts-done', faces: e.fontfaces.map((f) => f.family), ...geo() }));
+  document.addEventListener('tmux:font', () => log.push({ t: +performance.now().toFixed(1), ev: 'font-swap', ...geo() }));
+  const grew = () => { if (!atWrite) return []; const was = new Map(atWrite); return sizes().map(([k, h]) => ({ k, d: h - (was.get(k) ?? 0) })).filter((x) => x.d !== 0).sort((a, b) => Math.abs(b.d) - Math.abs(a.d)).slice(0, 4); };
+  Object.defineProperty(el, 'scrollTop', { configurable: true, get() { return desc.get.call(this); }, set(v) {
+    const before = geo(); desc.set.call(this, v);
+    log.push({ t: +performance.now().toFixed(1), ev: 'write', before, after: geo(), where: frames(2), frame: scheduler });
+    atWrite = sizes(); muts = {};
+  } });
+  el.addEventListener('scroll', () => { const g = geo(); log.push({ t: +performance.now().toFixed(1), ev: 'scroll', ...g, grew: g.gap >= 40 ? grew() : [], muts: g.gap >= 40 ? Object.entries(muts).sort((a, b) => b[1] - a[1]).slice(0, 6) : [] }); }, { capture: true });
+  let shown = false;
+  log.push({ t: +performance.now().toFixed(1), ev: 'install', ...geo() });
+  new MutationObserver(() => { const now = !!document.querySelector('.to-tail.to-bottom'); if (now !== shown) { shown = now; log.push({ t: +performance.now().toFixed(1), ev: now ? 'cue-shown' : 'cue-gone', ...geo() }); } })
+    .observe(document.body, { childList: true, subtree: true });
   return true; })()`;
 const TRACE_SETTLE = `new Promise((done) => { const el = document.querySelector('.feed'); let last = '', same = 0, n = 0;
   const f = () => { const g = [el.scrollHeight, el.scrollTop, el.querySelectorAll('.msg[data-msg]').length].join(); same = g === last ? same + 1 : 0; last = g;
@@ -625,6 +662,35 @@ async function inside(setDir) {
   };
   const kept = [];
   try {
+    if (FOLLOW_TRACE) {
+      report.follow_trace = [];
+      for (let n = 0; n < 8; n++) {
+        // Opened by hand so the timeline starts with the feed element, before the first page and the first tail write.
+        const p = await openPage(browser, LAYOUTS[0]);
+        p.where = where; p.atChar = atChar;
+        try {
+          await p.send('Page.navigate', { url: `${base}/?seed=${seed}${process.argv.includes('--slow') ? '&reads=1' : ''}` });
+          await p.until(`!!document.querySelector('.feed')`, 'the feed element', 60_000);
+          await p.evaluate(FOLLOW_INSTALL);
+          await p.until(`window.__age && document.querySelectorAll('.feed .msg').length > 0 && __age.calls().hub_activity?.n >= 1 && __age.calls().hub_agents?.n >= 1`, 'the Hub open on alpha, its first pages read');
+          await settle(p);
+          (await p.evaluate('__followLog')).length;
+          await p.evaluate(`__followLog.push({ t: +performance.now().toFixed(1), ev: 'opened', cue: !!document.querySelector('.to-tail.to-bottom') })`);
+          await p.evaluate('__age.arrive(51, 0, 1500)');
+          await p.until(`document.querySelector('.feed [data-msg="m5191"]')`, 'the 51st push rendered');
+          await settle(p);
+          const end = shown(await facts(p));
+          const log = await p.evaluate('__followLog');
+          const cue = log.findIndex((e) => e.ev === 'cue-shown');
+          const cell = { n, end, cue_at: cue, opened_at: log.findIndex((e) => e.ev === 'opened'), window: cue >= 0 ? log.filter((e) => e.ev !== 'frame' || false).slice(Math.max(0, log.filter((e) => e.ev !== 'frame').findIndex((e) => e.ev === 'cue-shown') - 30), log.filter((e) => e.ev !== 'frame').findIndex((e) => e.ev === 'cue-shown') + 5) : null, events: log.length };
+          report.follow_trace.push(cell);
+          say(`follow-trace cell ${n} ${JSON.stringify(cell)}`);
+        } finally { await p.close(); }
+      }
+      writeFileSync(join(out, 'report.json'), JSON.stringify({ ...report, wall_ms: Date.now() - started }, null, 1));
+      say(`report ${relative(root, join(out, 'report.json'))}; wall ${Date.now() - started} ms`);
+      return 0;
+    }
     if (HELD_TOP) {
       report.held_top = await heldTopWitness({ browser, base });
       writeFileSync(join(out, 'report.json'), JSON.stringify({ ...report, wall_ms: Date.now() - started }, null, 1));

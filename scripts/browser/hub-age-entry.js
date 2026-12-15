@@ -136,6 +136,7 @@ const rpc = (method, params, answer) => new Promise((ok, no) => setTimeout(() =>
   try { result = JSON.parse(JSON.stringify(answer())); } catch (e) { no(e); return; }
   count(method, params, result);
   const t0 = performance.now();
+  window.__followLog?.push({ t: +t0.toFixed(1), ev: 'answer', method });
   ok(result);
   afterFrame(method, t0);
   // An activity answer that carries rows has its own record, so a batch's frame is not an empty poll's.
@@ -207,6 +208,7 @@ function push(m) {
   const copy = JSON.parse(JSON.stringify(m));
   count('push:team_message', null, copy);
   const t0 = performance.now();
+  window.__followLog?.push({ t: +t0.toFixed(1), ev: 'push', id: copy.id });
   for (const f of listeners) f(copy);
   afterFrame('push:team_message', t0);
 }

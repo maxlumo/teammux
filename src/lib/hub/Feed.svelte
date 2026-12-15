@@ -57,6 +57,7 @@
     rawOpen = '';
     hideDoorCopy();
     tokenCopyLifetime.clear();
+    tailStamp = null;   // #306: the last room's tail write is not this room's
   }
 
   // Hub installs its capture listeners in their original order. Registration
@@ -197,7 +198,10 @@
     // Hidden, the jump is DEFERRED, not lost: data may update freely and the
     // visible-restore effect forces the tail when the page comes back.
     if (!feedEl || !visible) return;
+    const from = feedEl.scrollTop;
     feedEl.scrollTop = feedEl.scrollHeight;
+    // The tail stamp (#306): a write that MOVED the position has a scroll event to come; a no-op has none and arms nothing.
+    if (feedEl.scrollTop !== from) tailStamp = feedEl.scrollTop;
     // Programmatic jumps have no continuous path to preserve. Seed from the
     // destination (latest passed message), and do not depend on a scroll event
     // — assigning the same scrollTop emits none.
@@ -244,17 +248,25 @@
   let askDirTravel = 0;           // accumulated movement AGAINST the committed direction
 
 
+  /** The page's own last tail write (#306, hub-feed.md § the echo): the position it produced, read back. Armed only by
+   * writeTail, consumed by the first scroll event that arrives, cleared at a room change (resetForRoom). */
+  let tailStamp = null;
   function onFeedScroll() {
+    const stamp = tailStamp;
+    tailStamp = null;
     // Layout can clamp scrollTop before RO runs. It is not a new user intent,
     // and must not overwrite either the old reference or the tail decision.
     if (visible && resizePending()) return;
+    // Still exactly where the page's own tail write put it: that write's late event, not the reader's move.
+    const echo = !!feedEl && stamp !== null && feedEl.scrollTop === stamp;
     // Tail intent goes through the ONE transition rule: a hidden page's
     // scroll events (layout noise from other tabs, content growing under a
     // hidden feed) must not pollute `following` in either direction — and
     // nothing below is worth doing off-screen either; the visible-restore
     // effect re-parks the tail (board #38).
-    following = !windowed && tailAfterScroll(visible, following, feedEl ? bottomGap(feedEl) : 0);
+    following = !windowed && tailAfterScroll(visible, following, feedEl ? bottomGap(feedEl) : 0, echo);
     if (!visible) return;
+    if (echo && following && bottomGap(feedEl) >= TAIL_GAP) retakeTail(stamp);
     // Everything below reads layout (syncAsk neutralizes the stickies, then
     // reads every [data-ask] box; autoRefold queries each expanded key) and a
     // scroll event fires several times per frame under momentum, so it is
@@ -288,6 +300,14 @@
     });
   }
   let scrollFrame = 0;
+  /** The page grew under its own tail write (#306): take the tail again. Its own frame, NOT scrollToTail, whose guard
+   * is only at queueing: this one is checked when it RUNS, so a reader who has moved meanwhile is never pulled back. */
+  function retakeTail(top) {
+    const element = feedEl, session = selected;
+    requestAnimationFrame(() => {
+      if (feedEl === element && selected === session && following && !windowed && feedEl.scrollTop === top) writeTail();
+    });
+  }
 
   /** The height a folded message should not exceed — a fifth of the
    * conversation, the owner's number. It is an ESTIMATE that feeds the line

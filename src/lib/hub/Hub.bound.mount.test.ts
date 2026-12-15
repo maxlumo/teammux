@@ -453,3 +453,126 @@ test('the set of live agents is a door of the follow: a change of it re-takes th
     assert.equal(writes, 0, 'off the tail: the live set changing writes nothing');
   } finally { await h.app.close(); }
 });
+
+/** Board #306: jsdom lays nothing out, so the fixture's box grows by hand (a row per arrival, or a block laying out late)
+ * and clamps scrollTop as a browser does. `writes` counts the PAGE's writes; `reader(top)` moves the position as a person
+ * does, without a write; each scroll event is dispatched when the row says (a browser: a frame after the change). */
+async function followBox(h: Awaited<ReturnType<typeof open>>, g: ReturnType<typeof gateway>) {
+  const el = h.app.document.querySelector<HTMLElement>('.feed')!;
+  const box = { height: 100_000, top: 0, writes: 0, client: 700 };
+  Object.defineProperty(el, 'scrollHeight', { get: () => box.height, configurable: true });
+  Object.defineProperty(el, 'clientHeight', { get: () => box.client, configurable: true });
+  Object.defineProperty(el, 'clientWidth', { get: () => 900, configurable: true });
+  Object.defineProperty(el, 'scrollTop', { get: () => box.top, set: (v: number) => { box.top = Math.max(0, Math.min(v, box.height - box.client)); box.writes++; }, configurable: true });
+  const f = {
+    box,
+    tail: () => box.top === box.height - box.client,
+    cue: () => !!h.app.document.querySelector('.to-tail'),
+    scrollEvent: () => el.dispatchEvent(new h.app.window.Event('scroll')),
+    reader: (top: number) => { box.top = top; },
+    frames: async () => { for (let i = 0; i < 3; i++) await h.app.flush(); },
+    /** One push from the gateway; `grow` px of row (0: the page's tail write moves nothing). */
+    arrive: async (seq: number, grow = 300) => { box.writes = 0; g.add('alpha', 1); box.height += grow; await h.until(() => h.shown().includes(`alpha-${seq}`), `arrival ${seq} rendered`); },
+  };
+  box.top = box.height - box.client; f.scrollEvent();
+  await h.until(() => !f.cue(), 'the reader at the tail');
+  return f;
+}
+
+test('a page at its tail keeps following when the scroll event of its own tail jump comes after the page grew: the next arrival lands at the tail, no cue (#306)', { timeout: 60000 }, async (context) => {
+  const g = gateway({ alpha: { messages: 100 } });
+  const h = await open(context, g);
+  try {
+    const f = await followBox(h, g);
+    // An arrival inside the window: its own jump is already scheduled when the late event is handled.
+    await f.arrive(101);
+    assert.ok(f.box.writes > 0 && f.tail(), 'the first arrival jumped to the tail');
+    g.add('alpha', 1); f.box.height += 300;
+    f.scrollEvent();
+    await h.until(() => h.shown().includes('alpha-102') && f.tail(), 'the second arrival at the tail');
+    f.scrollEvent();
+    await f.frames();
+    assert.ok(f.tail() && !f.cue(), 'an arrival in the window: at the tail, no cue');
+    // A block laying out late (no arrival, no door of the follow) grows the page before the jump's event comes.
+    await f.arrive(103);
+    assert.ok(f.box.writes > 0 && f.tail(), 'the third arrival jumped to the tail');
+    f.box.height += 153;
+    f.scrollEvent();
+    await f.frames();
+    assert.ok(f.tail() && !f.cue(), 'the page that grew under its own jump is back at the tail, no cue');
+    await f.arrive(104);
+    await f.frames();
+    assert.ok(f.tail(), 'the next arrival lands at the tail');
+    assert.ok(!f.cue(), 'no back-to-tail cue');
+  } finally { await h.app.close(); }
+});
+
+test('a reader who scrolls away in the window of the page\u2019s own tail jump is released and never pulled back, even with the re-take already due (#306)', { timeout: 60000 }, async (context) => {
+  // Mutants: the echo without its position check (the first phase keeps following: red); the re-take without its
+  // position check when it runs (the second phase writes the tail under the reader: red).
+  const g = gateway({ alpha: { messages: 100 } });
+  const h = await open(context, g);
+  try {
+    const f = await followBox(h, g);
+    // The reader scrolls up between the tail write and its event; the page also grew.
+    await f.arrive(101);
+    const away = f.box.top - 3000;
+    f.reader(away); f.box.height += 153;
+    f.scrollEvent(); await f.frames();
+    assert.ok(f.cue() && f.box.top === away, 'released by the gap, left where they are');
+    await f.arrive(102); await f.frames();
+    assert.ok(f.box.top === away && f.box.writes === 0, 'the next arrival does not pull them back');
+    // Back at the tail; then the echo queues a re-take, and the reader moves before it runs (their event not yet in).
+    f.reader(f.box.height - f.box.client); f.scrollEvent(); await f.frames();
+    await f.arrive(103);
+    f.box.height += 153; f.scrollEvent();
+    const moved = f.box.top - 3000;
+    f.box.writes = 0; f.reader(moved);
+    await f.frames();
+    assert.ok(f.box.top === moved && f.box.writes === 0, 'the due re-take finds the reader moved: no tail write');
+    f.scrollEvent(); await f.frames();
+    assert.ok(f.cue() && f.box.top === moved, 'their own event then releases the follow');
+  } finally { await h.app.close(); }
+});
+
+test('the tail stamp: a no-op tail write arms nothing and keeps a pending one; the first event consumes it even when swallowed; a room switch clears it (#306)', { timeout: 60000 }, async (context) => {
+  // Mutants: armed by every write (phase 1 keeps following: red); consumed only past the resize return (phase 3: red);
+  // kept across a room switch (phase 4: red).
+  const g = gateway({ alpha: { messages: 100 }, beta: { messages: 30 } });
+  const h = await open(context, g);
+  try {
+    const f = await followBox(h, g);
+    const atTail = async () => { f.reader(f.box.height - f.box.client); f.scrollEvent(); await f.frames(); assert.ok(!f.cue(), 'at the tail'); };
+    // 1. A tail write that moves nothing arms nothing: away and back inside one event after growth is judged by the gap.
+    await f.arrive(101, 0);
+    const stood = f.box.top;
+    f.reader(stood - 380); f.reader(stood); f.box.height += 153;
+    f.scrollEvent(); await f.frames();
+    assert.ok(f.cue(), 'no stamp to match: the gap decides, the follow is released');
+    await atTail();
+    // 2. A pending stamp survives a no-op write: the late echo still keeps the follow and re-takes the tail.
+    await f.arrive(102);
+    await f.arrive(103, 0);
+    f.box.height += 153;
+    f.scrollEvent(); await f.frames();
+    assert.ok(f.tail() && !f.cue(), 'the pending stamp held through the no-op: back at the tail');
+    f.scrollEvent(); await f.frames();
+    // 3. The first event consumes the stamp although a pending resize swallows it.
+    await f.arrive(104);
+    const stamped = f.box.top;
+    f.box.client = 600; f.scrollEvent(); await f.frames();
+    f.box.client = 700;
+    f.reader(stamped); f.box.height += 153;
+    f.scrollEvent(); await f.frames();
+    assert.ok(f.cue(), 'the swallowed event took the stamp: a later event at that position is judged by the gap');
+    await atTail();
+    // 4. A room switch clears it: beta's first event at alpha's stamped position is judged by the gap.
+    await f.arrive(105);
+    const press = (name: string) => [...h.app.document.querySelectorAll('.proj-row')].find((r) => r.textContent?.includes(name))!.querySelector<HTMLElement>('.proj-pick')!.click();
+    press('beta');
+    await h.until(() => !!h.shown()[0]?.startsWith('beta'), 'beta shown');
+    await f.frames();
+    f.box.height += 153; f.scrollEvent(); await f.frames();
+    assert.ok(f.cue(), 'beta does not take alpha\u2019s tail write for its own');
+  } finally { await h.app.close(); }
+});

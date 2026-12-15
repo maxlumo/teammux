@@ -32,7 +32,7 @@ test('Feed exports its reading operations and owns its existing DOM lifecycle (#
   assert.deepEqual([...source.matchAll(/export (?:async )?function (\w+)/gu)].map((m) => m[1]).sort(),
     ['closeTurnRail', 'resetForRoom', 'retireTurnRail', 'scrollToTail', 'showMsg', 'withReadingAnchor']);
   assert.match(source, /following = \$bindable\(true\), newBelow = \$bindable\(false\)/u);
-  assert.match(source, /export function resetForRoom\(\) \{\s*turnRail\?\.retire\(\);\s*reading = null;\s*expanded = \{\};\s*setMessageActions\(-1\);\s*rawOpen = '';\s*hideDoorCopy\(\);\s*tokenCopyLifetime\.clear\(\);\s*\}/u,
+  assert.match(source, /export function resetForRoom\(\) \{\s*turnRail\?\.retire\(\);\s*reading = null;\s*expanded = \{\};\s*setMessageActions\(-1\);\s*rawOpen = '';\s*hideDoorCopy\(\);\s*tokenCopyLifetime\.clear\(\);\s*tailStamp = null;[^\n]*\s*\}/u,
     '#167 also invalidates pending copy/expiry through the shared message model; #169 drops the door s control and a token copy s notice');
   assert.doesNotMatch(source, /hubPrefs|core\/ws|popstate|pushState|backLayers/u);
   assert.match(source, /registerActions\?\.\(\{\s*isOpen: \(\) => !!msgOpen,/u);
@@ -334,14 +334,14 @@ test('leaving at the tail means returning to the tail — and ONLY then (board #
   //    (visible + bottom gap), so a hidden page's layout noise cannot pollute
   //    it, and the rest of the handler stops off-screen;
   // (#322: a jump's history window is never the tail, so it never follows.)
-  assert.match(source, /following = !windowed && tailAfterScroll\(visible, following, feedEl \? bottomGap\(feedEl\) : 0\);\n\s*if \(!visible\) return;/u,
+  assert.match(source, /following = !windowed && tailAfterScroll\(visible, following, feedEl \? bottomGap\(feedEl\) : 0, echo\);\n\s*if \(!visible\) return;/u,
     'the scroll handler speaks the transition rule, then stops when hidden');
   assert.match(source, /const atBottom = \(\) => !feedEl \|\| bottomGap\(feedEl\) < TAIL_GAP;/u,
     'atBottom is the same gap measure — no second definition of the tail');
   assert.ok(!/scrollHeight - feedEl\.scrollTop - feedEl\.clientHeight/u.test(source),
     'no inline gap math survives outside the pure helper');
   // 2) the physical jump is DEFERRED while hidden (data updates freely);
-  assert.match(source, /if \(!feedEl \|\| !visible\) return;\n\s*feedEl\.scrollTop = feedEl\.scrollHeight;/u,
+  assert.match(source, /if \(!feedEl \|\| !visible\) return;\n\s*const from = feedEl\.scrollTop;\n\s*feedEl\.scrollTop = feedEl\.scrollHeight;/u,
     'scrollToTail defers the physical scroll off-screen');
   // 3) the visible-restore effect settles Svelte, then forces the tail — but
   //    NEVER for a reader parked in history.

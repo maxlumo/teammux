@@ -2544,10 +2544,10 @@ export function bottomGap(box: { scrollHeight: number; scrollTop: number; client
  * scroll events are layout noise (another tab moved the viewport var, content
  * grew under a hidden feed): they can neither TAKE the tail intent away from a
  * reader who left at the tail, nor GRANT it to one who left reading history.
- * Visible, the gap decides. */
-export function tailAfterScroll(visible: boolean, wasFollowing: boolean, gap: number): boolean {
+ * Visible, the gap decides, except for the ECHO of the page's own tail write (#306), which keeps a follower following. */
+export function tailAfterScroll(visible: boolean, wasFollowing: boolean, gap: number, echo = false): boolean {
   if (!visible) return wasFollowing;
-  return gap < TAIL_GAP;
+  return gap < TAIL_GAP || (wasFollowing && echo);
 }
 
 /** The perLine estimate, MEASURED (board #53 review blocker): elideTail's
