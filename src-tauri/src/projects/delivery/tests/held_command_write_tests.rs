@@ -54,7 +54,7 @@ fn waiting(t: &Lifetime, command: &str, msg_id: &str) {
 }
 
 /// The next write's Enter fails after its text went in (`WriteFailed::Invoked`).
-fn fail_the_enter() {
+pub(super) fn fail_the_enter() {
     let gone = crate::config::test_scratch("no-such-dir-288").join("sock").display().to_string();
     crate::tmux::BEFORE_ENTER.with(|h| *h.borrow_mut() = Some(Box::new(move || crate::tmux::set_socket(Some(gone)))));
 }

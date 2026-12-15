@@ -115,7 +115,7 @@ pub enum WhenIdle {
 /// it was released at once (its reason, board #286: too long for one tmux
 /// command, retired and said undelivered), both before any key; or, released
 /// at once, its write began and failed (the unconfirmed sentence: its text may
-/// be in the composer, never submitted by us).
+/// be in the composer; it is never typed again).
 pub fn command_when_idle(session: &str, window: &str, target: &str, command: &str, msg_id: &str, from: &str) -> Result<WhenIdle, String> {
     let lock = window_lock(session, window);
     let _guard = lock.lock().unwrap();
@@ -224,7 +224,15 @@ pub(super) fn release_command(session: &str, window: &str, target: &str, row: &s
     }
     let receipt = backend.and_then(|b| b.command_echo(name, args)).and_then(|echo| telemetry::record_command_delivery_held(order, session, window, &echo, &row.msg_id));
     super::super::vitals::forget_context(session, window);
-    match type_verbatim(session, window, target, &row.line, expect) {
+    let written = type_verbatim(session, window, target, &row.line, expect);
+    // Board #304: once the write BEGAN (typed, or began and failed) the row never waits again, so the held warn's
+    // once-mark is spent: cleared here, before the arms, the effect road's notice gets its own once.
+    if matches!(written, Ok(()) | Err(crate::tmux::WriteFailed::Invoked(_))) {
+        if let Err(e) = super::super::with_store(|s| s.clear_command_mark(row.id)) {
+            eprintln!("⚠️  {session}:{window}: a held command's once-mark was not cleared ({e}); its 'has not taken effect' line may not be said");
+        }
+    }
+    match written {
         Ok(()) => {
             match effect {
                 None => {
@@ -334,25 +342,39 @@ fn say_command(session: &str, row: &super::super::store::DeliveryRow, body: &str
     }
 }
 
+/// What the locked step found for the typed command first in `window`'s line (board #304).
+enum Effect {
+    /// None first, its effect not seen, or (the tick) not yet late, or its notice already claimed.
+    Waiting,
+    /// Its effect was seen: its row retired, the lines behind it to be offered at once.
+    Took,
+    /// The tick alone: past its timeout and its one notice CLAIMED under the lock, to be said after it.
+    Late(super::super::store::DeliveryRow, std::time::Duration),
+}
+
 /// The typed command first in `window`'s line has taken effect: its row is
 /// retired and the lines behind it are offered at once (board #45). Under
-/// the window lock; true when it retired one.
-fn command_took_effect(session: &str, window: &str, seen: impl Fn(crate::backends::CommandEffect, &super::super::store::DeliveryRow) -> bool) -> bool {
+/// the window lock, on the row read under it. `late`: the tick's timeout; the age and the claim are made on THAT row in
+/// the same locked step (board #304, ruling 304-2): under the lock a typed row is a row LEFT typed, never an attempt in
+/// progress, because release holds the lock from the flip to the write's result. The hook passes none.
+fn command_took_effect(session: &str, window: &str, seen: impl Fn(crate::backends::CommandEffect, &super::super::store::DeliveryRow) -> bool, late: Option<std::time::Duration>) -> Effect {
     let lock = window_lock(session, window);
     let _guard = lock.lock().unwrap();
-    let Some(row) = telemetry::held_rows(session, window).into_iter().next() else { return false };
+    let Some(row) = telemetry::held_rows(session, window).into_iter().next() else { return Effect::Waiting };
     if row.verbatim != Some(super::super::store::CommandHold::Typed) {
-        return false;
+        return Effect::Waiting;
     }
     let name = row.line.split_whitespace().next().unwrap_or_default();
-    match recipe_backend(session, window).and_then(|b| b.command_effect(name)) {
-        Some(effect) if seen(effect, &row) => {}
-        _ => return false,
+    if !recipe_backend(session, window).and_then(|b| b.command_effect(name)).is_some_and(|effect| seen(effect, &row)) {
+        return match late {
+            Some(wait) if super::super::now().saturating_sub(row.ts) >= wait.as_secs() && telemetry::warn_command_once(row.id) => Effect::Late(row, wait),
+            _ => Effect::Waiting,
+        };
     }
     telemetry::forget_delivery(row.id);
     threads_before().lock().unwrap().remove(&row.id);
     typed_at().lock().unwrap().remove(&row.id);
-    true
+    Effect::Took
 }
 
 /// The CLI in `window` reported a `SessionStart` (board #45): the effect of a
@@ -376,7 +398,7 @@ pub fn command_session_started(session: &str, window: &str, source: Option<&str>
         let after = produced.zip(typed_at().lock().unwrap().get(&row.id).copied()).is_some_and(|(p, t)| p > t);
         matches!(effect, crate::backends::CommandEffect::SessionStart(want) if source == Some(want)) && after
     };
-    if command_took_effect(session, window, ours) {
+    if matches!(command_took_effect(session, window, ours, None), Effect::Took) {
         flush(session, window);
     }
 }
@@ -389,11 +411,9 @@ pub fn command_session_started(session: &str, window: &str, source: Option<&str>
 /// releases them.
 pub fn check_command_effects() {
     for session in telemetry::held_sessions() {
+        // No read of the head row here: it is read once, under the window lock (command_took_effect). So a pass takes
+        // the lock of every window holding a line (board #304): an unlocked skip would be the stale read again.
         for window in telemetry::held_windows(&session) {
-            let Some(row) = telemetry::held_rows(&session, &window).into_iter().next() else { continue };
-            if row.verbatim != Some(super::super::store::CommandHold::Typed) {
-                continue;
-            }
             let backend = recipe_backend(&session, &window);
             // A KNOWN thread before and a different KNOWN thread now; anything
             // unknown proves nothing (reviewer 16:05).
@@ -405,16 +425,14 @@ pub fn check_command_effects() {
                 let now = backend.zip(super::super::managed_home(&session, &window)).and_then(|(b, home)| b.current_thread(&home));
                 now.is_some_and(|now| now != before)
             };
-            if command_took_effect(&session, &window, changed) {
-                flush(&session, &window);
-                continue;
-            }
-            let wait = command_effect_timeout(backend);
-            if super::super::now().saturating_sub(row.ts) >= wait.as_secs() && telemetry::warn_command_once(row.id) {
-                say_command(&session, &row, &format!(
+            match command_took_effect(&session, &window, changed, Some(command_effect_timeout(backend))) {
+                Effect::Took => flush(&session, &window),
+                // Said after the lock is released (nothing is posted under a window lock).
+                Effect::Late(row, wait) => say_command(&session, &row, &format!(
                     "[tmm] {} → {window} has not taken effect after {} s; the lines behind it stay held — cancel: tmm send --cancel {}",
                     row.line, wait.as_secs(), row.id
-                ));
+                )),
+                Effect::Waiting => {}
             }
         }
     }

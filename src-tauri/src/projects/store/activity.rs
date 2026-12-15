@@ -840,6 +840,15 @@ impl Store {
         &self.conn
     }
 
+    /// A held command's write BEGAN (board #304): it never waits again, so the held warn's once-mark is spent and the
+    /// effect road's notice gets its own (`warn_command_once`). Only a held TYPED row; true when one was cleared.
+    pub fn clear_command_mark(&self, id: i64) -> Result<bool, String> {
+        self.conn
+            .execute("UPDATE deliveries SET warned = 0 WHERE id = ?1 AND held = 1 AND verbatim = 2", rusqlite::params![id])
+            .map(|n| n > 0)
+            .map_err(|e| format!("clear held command mark: {e}"))
+    }
+
     /// Mark a typed command's one "has not taken effect" notice as made
     /// (board #45; the row's `warned`). True when this call marked it.
     pub fn warn_command_once(&self, id: i64) -> Result<bool, String> {
@@ -1513,6 +1522,25 @@ mod tests {
         assert_eq!(store.delete_held_command("s", id).unwrap(), None, "cancelled once");
         let left: Vec<String> = store.held_deliveries("s", "w").unwrap().into_iter().map(|r| r.line).collect();
         assert_eq!(left, ["[tmm chat] before", "[tmm chat] after"]);
+    }
+
+    /// Board #304 (ruling 304-2 (2)): the effect notice's once is DURABLE. A held typed command whose notice was claimed,
+    /// in a store on a file; the store dropped and opened again on the same file: the mark is still set, the claim
+    /// answers false, and opening cleared nothing (only a begun write clears it).
+    #[test]
+    fn a_claimed_effect_notice_stays_claimed_when_the_store_is_opened_again() {
+        let path = crate::config::test_scratch("tmm-304-reopen").join("state.db"); // a private parent: /tmp itself is refused (#448)
+        let id = {
+            let store = Store::open(&path).unwrap();
+            let id = store.insert_held_command("s", "w", "/new", 100, "m1", None).unwrap();
+            assert!(store.set_command_typed(id, true, 101).unwrap());
+            assert!(store.warn_command_once(id).unwrap(), "claimed once");
+            id
+        };
+        let store = Store::open(&path).unwrap();
+        let row = store.held_deliveries("s", "w").unwrap().into_iter().next().expect("still held");
+        assert_eq!((row.id, row.verbatim, row.warned), (id, Some(CommandHold::Typed), true), "opening changed nothing");
+        assert!(!store.warn_command_once(id).unwrap(), "the claim is not made again");
     }
 
     /// Board #257 review: the 24 h prune drops stale TYPED lines and never a

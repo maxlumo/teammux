@@ -822,3 +822,8 @@ mod paste_road_tests;
 #[cfg(test)]
 #[path = "tests/held_command_write_tests.rs"]
 mod held_command_write_tests;
+
+// Board #304: a held effect command's two once-reports (the held warn, the effect road's notice), on this file's rig.
+#[cfg(test)]
+#[path = "tests/effect_notice_mark_tests.rs"]
+mod effect_notice_mark_tests;
