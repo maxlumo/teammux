@@ -1715,3 +1715,8 @@ pub(crate) fn setup() -> super::readiness::next::Setup {
 #[cfg(test)]
 #[path = "dsh/dsh_tests.rs"]
 pub(crate) mod tests;
+
+// Board #231: the real-dsh case of a failed launch, a row of its own (ignored where dsh is absent).
+#[cfg(test)]
+#[path = "dsh/real_dsh_tests.rs"]
+mod real_dsh_tests;

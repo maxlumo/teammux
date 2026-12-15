@@ -1,10 +1,11 @@
 #!/usr/bin/env node
-// scripts/baseline-contract.mjs — the sleep pin's BASELINE across two versions (board #159 B0;
-// testing.md § the ratchet).
+// scripts/baseline-contract.mjs — each ratchet pin's BASELINE across two versions (board #159 B0;
+// testing.md § the ratchet). The pins are PINS: the sleep pin's table and, since board #231, the
+// printed-skip pin's, in the same form; each is judged on its own, and any broken one breaks it.
 //
 //   node scripts/baseline-contract.mjs <base-ref> [<tip-ref>]     (tip omitted: the working tree)
 //
-// The pin (src-tauri/src/sleep_pin_tests.rs) compares the source with the table of the SAME
+// A pin (src-tauri/src/sleep_pin_tests.rs, src-tauri/src/skip_pin_tests.rs) compares the source with the table of the SAME
 // version, so a change that edits both passes it: #142 round 1 raised the pin's own row from 2 to
 // 3 that way, caught only by the verifier's script. This judges the two TABLES, never the source
 // (the pin stays the one scanner):
@@ -21,12 +22,18 @@
 //   2  cannot tell (no git, an unreadable ref, no table, an unterminated or malformed table, a
 //      duplicate row): never a pass
 // An EMPTY table, its start and end both present with zero rows, is a stated fact (every row
-// removed) and is judged like any other (ruling B5c-1, #159 note 180).
+// removed) and is judged like any other (ruling B5c-1, #159 note 180). Every pin is required at the
+// tip, and the sleep pin at the base too (missing: cannot tell, as before #231). Only a pin marked
+// `since` may be absent at the base: that is its introduction, and the tip's table is its start,
+// said by its name (ruling 231-2, note 46: "nothing to judge" is never a success).
 import { spawnSync } from 'node:child_process';
-import { readFileSync, realpathSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
-export const PIN = 'src-tauri/src/sleep_pin_tests.rs';
+export const PINS = [
+  { path: 'src-tauri/src/sleep_pin_tests.rs' },
+  { path: 'src-tauri/src/skip_pin_tests.rs', since: '#231' },
+];
 const HEAD = 'const BASELINE: &[(&str, usize, &str)] = &[';
 const ROW = /^\s*\("([^"\n]+)", (\d+), "([^"\n]*)"\),\s*$/u;
 
@@ -49,17 +56,17 @@ function read(ref, path) {
 }
 
 /** The BASELINE rows of one version of the pin: Map path -> count. */
-export function rows(text, where) {
+export function rows(text, where, pin = PINS[0].path) {
   const lines = text.split('\n');
   const start = lines.findIndex((l) => l.trim() === HEAD);
-  if (start < 0) throw new CannotTell(`no BASELINE table in ${PIN} at ${where}`);
+  if (start < 0) throw new CannotTell(`no BASELINE table in ${pin} at ${where}`);
   const out = new Map();
   for (let i = start + 1; ; i++) {
     if (i >= lines.length || (i === lines.length - 1 && lines[i] === '')) throw new CannotTell(`the BASELINE table has no end at ${where}`);
     const line = lines[i];
     if (line.trim() === '];') break;
     const m = ROW.exec(line);
-    if (!m) throw new CannotTell(`line ${i + 1} of ${PIN} is not a ("path", count, "label") row at ${where}: ${line.trim()}`);
+    if (!m) throw new CannotTell(`line ${i + 1} of ${pin} is not a ("path", count, "label") row at ${where}: ${line.trim()}`);
     if (out.has(m[1])) throw new CannotTell(`${m[1]} is listed twice in the table at ${where}`);
     out.set(m[1], BigInt(m[2])); // exact: a usize past 2^53 must not round a rise away (validator-2, #159 note 12)
   }
@@ -111,16 +118,33 @@ function files(ref) {
   });
 }
 
+/** Whether `path` exists at `ref` (on disk when `ref` is null); an unreadable ref is cannot-tell. */
+function present(ref, path) {
+  if (ref === null) return existsSync(path);
+  const r = git(['ls-tree', '--name-only', ref, '--', path]);
+  if (r.status !== 0) throw new CannotTell(`cannot read ${path} at ${ref}: ${r.stderr.trim().split("\n")[0]}`);
+  return r.stdout.trim() !== '';
+}
+
 function main(argv) {
   const [base, tip = null] = argv;
   if (!base || argv.length > 2) throw new CannotTell('usage: node scripts/baseline-contract.mjs <base-ref> [<tip-ref>]');
   const where = tip ?? 'the working tree';
-  const verdict = judge(rows(read(base, PIN), base), rows(read(tip, PIN), where));
-  for (const l of verdict.lines) console.log(l);
+  let broken = false;
+  for (const { path: pin, since } of PINS) {
+    console.log(`== ${pin}`);
+    // Required at the tip; at the base too, unless this is the pin's introduction.
+    const tipRows = rows(read(tip, pin), where, pin);
+    if (since && !present(base, pin)) { console.log(`new pin ${pin} (introduced by ${since}): ${tipRows.size} rows, total ${[...tipRows.values()].reduce((a, b) => a + b, 0n)}; its history starts at ${where}`); continue; }
+    const verdict = judge(rows(read(base, pin), base, pin), tipRows);
+    for (const l of verdict.lines) console.log(l);
+    if (verdict.broken) console.log(`BROKEN in ${pin}`);
+    broken ||= verdict.broken;
+  }
   const [s0, s1] = [statics(files(base)), statics(files(tip))];
   console.log(`cfg(test) statics in production files: base ${s0}, tip ${s1} (${s1 - s0 >= 0 ? '+' : ''}${s1 - s0})`);
-  console.log(verdict.broken ? `BROKEN: the baseline rose between ${base} and ${where}` : `ok: the baseline did not rise between ${base} and ${where}`);
-  return verdict.broken ? 1 : 0;
+  console.log(broken ? `BROKEN: the baseline rose between ${base} and ${where}` : `ok: the baseline did not rise between ${base} and ${where}`);
+  return broken ? 1 : 0;
 }
 
 // Run as a command: compare real paths, not URL spellings. `file://${argv[1]}` differs from

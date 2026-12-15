@@ -264,14 +264,14 @@ mod tests {
         });
     }
     impl Lifetime {
-        pub(super) fn new(server: &crate::tmux::test_support::PrivateTmux, tag: &str) -> Option<Self> {
+        pub(super) fn new(server: &crate::tmux::test_support::PrivateTmux, tag: &str) -> Self {
             Self::with_mode(server, tag, "queue")
         }
-        fn with_mode(server: &crate::tmux::test_support::PrivateTmux, tag: &str, mode: &str) -> Option<Self> {
+        fn with_mode(server: &crate::tmux::test_support::PrivateTmux, tag: &str, mode: &str) -> Self {
             Self::with_backend(server, tag, "kiro", mode)
         }
         /// The rig with `dev` declared as `backend` in `mode` (board #285: the road rows of each backend's doors).
-        pub(super) fn with_backend(server: &crate::tmux::test_support::PrivateTmux, tag: &str, backend: &str, mode: &str) -> Option<Self> {
+        pub(super) fn with_backend(server: &crate::tmux::test_support::PrivateTmux, tag: &str, backend: &str, mode: &str) -> Self {
             let mut scratch = crate::tmux::Scratch::new(tag);
             let s = scratch.session("s");
             agent_with_recipe(&scratch, &s, "dev", backend, mode);
@@ -279,13 +279,10 @@ mod tests {
             crate::projects::exited::RUNNING_IN_TEST.with(|r| r.set(true));
             picker_hold::COMPOSER_IN_TEST.with(|c| c.set(true));
             let path = scratch.path();
-            if server.run(&["new-session", "-d", "-s", &s, "-n", "keep", "-c", &path, "cat"]).is_err() {
-                eprintln!("no tmux server — skipping");
-                return None;
-            }
+            server.start_session("lifetime::Lifetime::with_backend", &["new-session", "-d", "-s", &s, "-n", "keep", "-c", &path, "cat"]);
             let me = Lifetime { scratch, s, socket: server.socket().to_string() };
             me.window(None);
-            Some(me)
+            me
         }
         /// A `dev` window (at `index` when given), its pane running the stand-in.
         fn window(&self, index: Option<&str>) {
@@ -345,7 +342,7 @@ mod tests {
     fn a_line_held_for_a_removed_agent_never_reaches_a_same_name_replacement() {
         let scope = crate::tmux::test_support::GlobalSocket::hold();
         let server = crate::tmux::test_support::PrivateTmux::start(&scope, "lt-a_line_held_fo");
-        let Some(t) = Lifetime::new(&server, "held-rm") else { return };
+        let t = Lifetime::new(&server, "held-rm");
         t.hold("OLD-LINE-116");
         crate::projects::managed::agent_remove(&t.s, "dev").expect("removed");
         assert_eq!(held(&t.s, "dev"), 0, "dropped in the remove's own call");
@@ -365,7 +362,7 @@ mod tests {
     fn a_held_line_is_typed_only_into_the_lifetime_it_was_held_for() {
         let scope = crate::tmux::test_support::GlobalSocket::hold();
         let server = crate::tmux::test_support::PrivateTmux::start(&scope, "lt-a_held_line_is");
-        let Some(t) = Lifetime::new(&server, "held-life") else { return };
+        let t = Lifetime::new(&server, "held-life");
         let before = t.home().expect("a lifetime");
         t.hold("OLD-LIFE-116");
         assert_eq!(telemetry::held_rows(&t.s, "dev")[0].home.as_deref(), Some(before.as_str()), "stamped when held");
@@ -388,7 +385,7 @@ mod tests {
     fn an_immediate_line_paused_across_a_replacement_reaches_nobody() {
         let scope = crate::tmux::test_support::GlobalSocket::hold();
         let server = crate::tmux::test_support::PrivateTmux::start(&scope, "lt-an_immediate_l");
-        let Some(t) = Lifetime::new(&server, "imm-life") else { return };
+        let t = Lifetime::new(&server, "imm-life");
         let home = t.home().unwrap();
         let target = t.target();
         let (s, scratch_path, index) = (t.s.clone(), t.scratch.path(), t.index());
@@ -417,7 +414,7 @@ mod tests {
     fn a_flush_paused_after_its_check_never_types_into_the_replacement() {
         let scope = crate::tmux::test_support::GlobalSocket::hold();
         let server = crate::tmux::test_support::PrivateTmux::start(&scope, "lt-a_flush_paused");
-        let Some(t) = Lifetime::new(&server, "flush-paused") else { return };
+        let t = Lifetime::new(&server, "flush-paused");
         t.hold("PAUSED-116");
         end(&t.s, "dev");
         let (s, scratch_path, index) = (t.s.clone(), t.scratch.path(), t.index());
@@ -449,7 +446,7 @@ mod tests {
     fn a_line_for_an_unreadable_lifetime_is_refused_never_held_unbound() {
         let scope = crate::tmux::test_support::GlobalSocket::hold();
         let server = crate::tmux::test_support::PrivateTmux::start(&scope, "lt-a_line_for_an");
-        let Some(t) = Lifetime::new(&server, "held-unchecked") else { return };
+        let t = Lifetime::new(&server, "held-unchecked");
         busy(&t.s, "dev");
         let target = t.target();
         t.unreadable(true);
@@ -475,7 +472,7 @@ mod tests {
         let scope = crate::tmux::test_support::GlobalSocket::hold();
         let server = crate::tmux::test_support::PrivateTmux::start(&scope, "lt-an_unreadable");
         for mode in ["steer", "queue"] {
-            let Some(t) = Lifetime::with_mode(&server, &format!("late-{mode}"), mode) else { return };
+            let t = Lifetime::with_mode(&server, &format!("late-{mode}"), mode);
             let home = t.home().unwrap();
             busy(&t.s, "dev");
             telemetry::record_held_for(&t.s, "dev", "[tmm chat 03:04] human: @dev LATE-116", 0, "", Some(&home)).unwrap();
@@ -515,7 +512,7 @@ mod tests {
     fn a_steer_flush_writes_under_its_one_observation_once() {
         let scope = crate::tmux::test_support::GlobalSocket::hold();
         let server = crate::tmux::test_support::PrivateTmux::start(&scope, "lt-a_steer_flush");
-        let Some(t) = Lifetime::with_mode(&server, "post-steer", "steer") else { return };
+        let t = Lifetime::with_mode(&server, "post-steer", "steer");
         let home = t.home().unwrap();
         busy(&t.s, "dev");
         telemetry::record_held_for(&t.s, "dev", "[tmm chat 03:05] human: @dev BOUND-116", 0, "", Some(&home)).unwrap();
@@ -606,7 +603,7 @@ mod tests {
         let scope = crate::tmux::test_support::GlobalSocket::hold();
         let server = crate::tmux::test_support::PrivateTmux::start(&scope, "lt-a_held_steer_l");
         for at in ["text", "enter"] {
-            let Some(t) = Lifetime::with_mode(&server, &format!("steer-retired-{at}"), "steer") else { return };
+            let t = Lifetime::with_mode(&server, &format!("steer-retired-{at}"), "steer");
             let (pane, run, log) = logging_stand_in(&t);
             let home = t.home().unwrap();
             busy(&t.s, "dev");
@@ -689,7 +686,7 @@ mod tests {
         let server = crate::tmux::test_support::PrivateTmux::start(&scope, "lt-a_line_paused");
         let mut typed_into = Vec::new();
         for case in ["immediate", "held", "enter"] {
-            let Some(t) = Lifetime::new(&server, &format!("srv-{case}")) else { return };
+            let t = Lifetime::new(&server, &format!("srv-{case}"));
             let home = t.home().unwrap();
             let target = t.target();
             let (s, path, socket) = (t.s.clone(), t.scratch.path(), t.socket.clone());
@@ -744,7 +741,7 @@ mod tests {
         let scope = crate::tmux::test_support::GlobalSocket::hold();
         let server = crate::tmux::test_support::PrivateTmux::start(&scope, "lt-a_write_refuse");
         for mode in ["queue", "steer"] {
-            let Some(t) = Lifetime::with_mode(&server, &format!("proc-{mode}"), mode) else { return };
+            let t = Lifetime::with_mode(&server, &format!("proc-{mode}"), mode);
             let (pane, run, log) = logging_stand_in(&t);
             let home = t.home().unwrap();
             let old = crate::tmux::pane_format(&pane, "#{pane_pid}").unwrap();
@@ -785,7 +782,7 @@ mod tests {
     fn a_restart_and_a_rename_keep_the_lifetime_and_get_their_line_once() {
         let scope = crate::tmux::test_support::GlobalSocket::hold();
         let server = crate::tmux::test_support::PrivateTmux::start(&scope, "lt-a_restart_and");
-        let Some(t) = Lifetime::new(&server, "restart-life") else { return };
+        let t = Lifetime::new(&server, "restart-life");
         let home = t.home().unwrap();
         t.hold("RESTARTED-116");
         let index = t.index();

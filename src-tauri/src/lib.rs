@@ -21,6 +21,9 @@ mod temp_dir_pin_tests;
 /// Board #229: test code runs tmux only on a server it names.
 #[cfg(test)]
 mod tmux_socket_pin_tests;
+/// Board #231: no new printed skip lands (the sleep pin's ratchet); every tool its guards look for is on PATH.
+#[cfg(test)]
+mod skip_pin_tests;
 /// Board #282: the cargo runner's guard reads the harness's parent directory; this pins that cargo puts it in deps.
 #[cfg(test)]
 mod harness_layout_tests;

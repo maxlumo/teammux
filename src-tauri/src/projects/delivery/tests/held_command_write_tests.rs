@@ -13,7 +13,7 @@ use super::super::{flush, unconfirmed_line, unconfirmed_line_without_source};
 use super::tests::Lifetime;
 
 fn rig(server: &crate::tmux::test_support::PrivateTmux, tag: &str, backend: &str) -> Lifetime {
-    Lifetime::with_backend(server, tag, backend, "queue").unwrap_or_else(|| panic!("no private tmux session for {tag}"))
+    Lifetime::with_backend(server, tag, backend, "queue")
 }
 
 /// The `dev` pane respawned as a raw sink into a file, still named as the rig's stand-in (too_long_tests' form): no

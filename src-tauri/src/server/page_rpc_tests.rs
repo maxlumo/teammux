@@ -22,23 +22,19 @@ impl Drop for Rig {
 }
 
 impl Rig {
-    fn start(server: &PrivateTmux, tag: &str) -> Option<Rig> {
+    fn start(server: &PrivateTmux, tag: &str) -> Rig {
         crate::projects::tests::use_test_store();
         let session = format!("tmm-{tag}-{}", uuid::Uuid::new_v4());
         let ws = crate::config::test_scratch(&format!("tmm-{tag}-ws"));
         std::fs::create_dir_all(&ws).unwrap();
         let ws = ws.canonicalize().unwrap();
-        let ok = server.run(&["new-session", "-d", "-s", &session, "-n", "keep", "-c", &ws.to_string_lossy(), "bash --norc --noprofile"]).is_ok();
-        if !ok {
-            eprintln!("no tmux server — skipping");
-            return None;
-        }
+        server.start_session("page_rpc_tests::Rig::start", &["new-session", "-d", "-s", &session, "-n", "keep", "-c", &ws.to_string_lossy(), "bash --norc --noprofile"]);
         let rig = Rig { session, ws };
         crate::projects::adopt(&rig.session, Some(tag)).expect("adopt project");
         let home = rig.ws.join(".tmm/agents/dev");
         std::fs::create_dir_all(&home).unwrap();
         crate::projects::spawn::LaunchRecipe { backend: "codex", env: &[], cmd: "true", spawned_by: "", team: None, agent_def: "", member: "", from_member: "", input_mode: "" }.write(&home).unwrap();
-        Some(rig)
+        rig
     }
     fn call(&self, method: &str, mut params: Value) -> Result<Value, String> {
         params["session"] = json!(self.session);
@@ -75,7 +71,7 @@ async fn get(target: &str) -> String {
 fn a_published_page_is_the_dashboards_head_and_loads_with_its_door() {
     let scope = GlobalSocket::hold();
     let server = PrivateTmux::start(&scope, "page-rpc");
-    let Some(rig) = Rig::start(&server, "page-rpc") else { return };
+    let rig = Rig::start(&server, "page-rpc");
     assert_eq!(rig.dashboard()["page"], Value::Null, "no page yet");
     let dir = rig.bundle("<h1>hello</h1>");
     let r = rig.call("page_publish", json!({ "dir": dir, "who": "dev" })).unwrap();
@@ -109,7 +105,7 @@ fn a_published_page_is_the_dashboards_head_and_loads_with_its_door() {
 fn page_load_of_a_revision_serves_a_live_one_and_says_gone_otherwise() {
     let scope = GlobalSocket::hold();
     let server = PrivateTmux::start(&scope, "page-rpc-rev");
-    let Some(rig) = Rig::start(&server, "page-rpc-rev") else { return };
+    let rig = Rig::start(&server, "page-rpc-rev");
     let dir = rig.bundle("<h1>one</h1>");
     rig.call("page_publish", json!({ "dir": dir, "who": "dev" })).unwrap();
     std::fs::write(std::path::Path::new(&dir).join("index.html"), "<h1>two</h1>").unwrap();
@@ -130,7 +126,7 @@ fn page_load_of_a_revision_serves_a_live_one_and_says_gone_otherwise() {
 fn the_publisher_is_checked_at_the_door_and_a_refusal_writes_nothing() {
     let scope = GlobalSocket::hold();
     let server = PrivateTmux::start(&scope, "page-who");
-    let Some(rig) = Rig::start(&server, "page-who") else { return };
+    let rig = Rig::start(&server, "page-who");
     let dir = rig.bundle("<p>x</p>");
     let e = rig.call("page_publish", json!({ "dir": dir, "who": "stranger" })).unwrap_err();
     assert!(e.contains("'stranger' is not a managed agent of this project"), "{e}");
@@ -148,7 +144,7 @@ fn the_publisher_is_checked_at_the_door_and_a_refusal_writes_nothing() {
 fn unpublish_makes_no_page_reachable_and_an_unreadable_store_is_not_no_page() {
     let scope = GlobalSocket::hold();
     let server = PrivateTmux::start(&scope, "page-down");
-    let Some(rig) = Rig::start(&server, "page-down") else { return };
+    let rig = Rig::start(&server, "page-down");
     let dir = rig.bundle("<p>x</p>");
     assert_eq!(rig.call("page_unpublish", json!({ "who": "dev" })).unwrap()["rev"], Value::Null);
     rig.call("page_publish", json!({ "dir": dir, "who": "dev" })).unwrap();
@@ -215,7 +211,7 @@ fn two_loads_of_the_current_revision_a_second_apart_answer_different_scope_urls(
     let scope = GlobalSocket::hold();
     let server = PrivateTmux::start(&scope, "page-rpc-refresh");
     // A witness that cannot observe fails by name, never passes (the reviewer on dfebb159).
-    let rig = Rig::start(&server, "page-rpc-refresh").expect("the private tmux server gave no session: this test cannot observe the two loads");
+    let rig = Rig::start(&server, "page-rpc-refresh");
     let dir = rig.bundle("<h1>hello</h1>");
     rig.call("page_publish", json!({ "dir": dir, "who": "dev" })).unwrap();
     let base = |rig: &Rig| rig.call("page_load", json!({})).unwrap()["page"]["base"].as_str().unwrap().to_string();

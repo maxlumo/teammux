@@ -1810,6 +1810,9 @@ pub(crate) mod test_support;
 #[cfg(test)]
 #[path = "tmux/socket_dir_tests.rs"]
 mod socket_dir_tests;
+#[cfg(test)]
+#[path = "tmux/start_session_tests.rs"]
+mod start_session_tests;
 
 #[cfg(test)]
 mod tests {
@@ -2315,13 +2318,10 @@ mod tests {
         }
     }
 
-    /// A session with two `cat` panes; the targets, or None without tmux.
-    fn two_cat_panes(session: &str) -> Option<(KillOnDrop, Vec<String>)> {
+    /// A session with two `cat` panes on the run's server, and their targets; fails by name when it cannot start (#231).
+    pub(super) fn two_cat_panes(session: &str) -> (KillOnDrop, Vec<String>) {
         let _ = kill_session(session);
-        if new_session(session, None, Some("cat")).is_err() {
-            eprintln!("no tmux server — skipping");
-            return None;
-        }
+        test_support::start_session("tmux::tests::two_cat_panes", get_socket().as_deref(), &["new-session", "-d", "-s", session, "cat"]);
         // Guarded from the moment it exists (validator, #251).
         let guard = KillOnDrop(session.to_string());
         let _ = run_tmux(&["new-window", "-d", "-t", &format!("={session}:"), "cat"]);
@@ -2332,7 +2332,7 @@ mod tests {
             .map(str::to_string)
             .collect();
         assert_eq!(targets.len(), 2);
-        Some((guard, targets))
+        (guard, targets)
     }
 
     /// Board #250 (orchestrator 17:00): 20 concurrent two-pane multi-line
@@ -2342,7 +2342,7 @@ mod tests {
     #[test]
     fn concurrent_multiline_sends_to_two_panes_keep_their_own_text() {
         let session = format!("tmm-paste2-{}", std::process::id());
-        let Some((_session, targets)) = two_cat_panes(&session) else { return };
+        let (_session, targets) = two_cat_panes(&session);
         // Buffers are server-global and this tmux is shared (the live server,
         // a negative-control run): only buffers this test added count.
         let buffers = || -> std::collections::HashSet<String> {
@@ -2426,7 +2426,7 @@ mod tests {
     #[test]
     fn send_command_refuses_a_pane_in_copy_mode_and_leaves_the_mode() {
         let session = format!("tmm-copymode-{}", std::process::id());
-        let Some((_session, targets)) = two_cat_panes(&session) else { return };
+        let (_session, targets) = two_cat_panes(&session);
         let (reading, free) = (&targets[0], &targets[1]);
         run_tmux(&["copy-mode", "-t", reading]).unwrap();
         assert!(pane_in_mode(reading).unwrap());

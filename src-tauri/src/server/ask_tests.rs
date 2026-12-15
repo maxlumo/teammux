@@ -43,7 +43,7 @@ struct Rig {
 
 impl Rig {
     /// A managed codex window `dev` whose fake CLI is running and ready.
-    fn start(server: &PrivateTmux, tag: &str) -> Option<Rig> {
+    fn start(server: &PrivateTmux, tag: &str) -> Rig {
         crate::projects::tests::use_test_store();
         crate::projects::telemetry::PERSIST_IN_TEST.with(|p| p.set(true));
         let session = format!("tmm-{tag}-{}", uuid::Uuid::new_v4());
@@ -53,18 +53,13 @@ impl Rig {
         std::fs::write(&fake, FAKE_CODEX).unwrap();
         let cmd = format!("python3 {}", fake.display());
         Self::make_home(&ws, &cmd);
-        let created = server.run(&["new-session", "-d", "-x", "200", "-y", "50", "-s", &session, "-n", "dev", "-c", &ws.to_string_lossy(), "bash --norc --noprofile"]).is_ok();
-        if !created {
-            eprintln!("no tmux server — skipping");
-            let _ = std::fs::remove_dir_all(&ws);
-            return None;
-        }
+        server.start_session("ask_tests::Rig::start", &["new-session", "-d", "-x", "200", "-y", "50", "-s", &session, "-n", "dev", "-c", &ws.to_string_lossy(), "bash --norc --noprofile"]);
         let rig = Rig { target: format!("{session}:dev"), _teardown: Teardown(ws.clone()), session, ws, cmd };
         crate::tmux::new_named_window(&rig.session, "keep", &rig.ws.to_string_lossy()).unwrap();
         crate::projects::adopt(&rig.session, Some(tag)).expect("adopt project");
         crate::tmux::send_command(&rig.target, &rig.cmd).unwrap();
         crate::test_wait::until_saying("the fake codex runs", std::time::Duration::from_millis(10000), || rig.agent() == Some("codex") && rig.screen().contains("Ask Codex"), || format!("{:?}", rig.screen()));
-        Some(rig)
+        rig
     }
     fn make_home(ws: &std::path::Path, cmd: &str) {
         let home = ws.join(".tmm/agents/dev");
@@ -107,7 +102,7 @@ impl Rig {
 fn a_live_asker_gets_its_answer_once_and_a_retry_types_nothing() {
     let scope = GlobalSocket::hold();
     let server = PrivateTmux::start(&scope, "ask-live");
-    let Some(rig) = Rig::start(&server, "ask-live") else { return };
+    let rig = Rig::start(&server, "ask-live");
     let seq = rig.ask("dev").unwrap();
     assert!(rig.room_bodies().iter().any(|b| b.starts_with("@human [ask] Which layout?\nA · own row (recommended)")), "{:?}", rig.room_bodies());
     let r = rig.call("hub_ask_answer", json!({ "seq": seq, "option": "a", "text": "keep 24px on Single" })).unwrap();
@@ -136,7 +131,7 @@ fn a_live_asker_gets_its_answer_once_and_a_retry_types_nothing() {
 fn an_answer_to_an_asker_whose_cli_exited_is_held_and_reaches_it_after_a_restart() {
     let scope = GlobalSocket::hold();
     let server = PrivateTmux::start(&scope, "ask-exited");
-    let Some(rig) = Rig::start(&server, "ask-exited") else { return };
+    let rig = Rig::start(&server, "ask-exited");
     let seq = rig.ask("dev").unwrap();
     crate::tmux::run_tmux(&["send-keys", "-t", &rig.target, "C-c"]).unwrap();
     crate::test_wait::until_saying("it exited", std::time::Duration::from_millis(10000), || rig.agent().is_none(), || format!("{:?}", rig.screen()));
@@ -160,7 +155,7 @@ fn an_answer_to_an_asker_whose_cli_exited_is_held_and_reaches_it_after_a_restart
 fn an_answer_to_a_stopped_asker_is_recorded_and_neither_typed_nor_queued() {
     let scope = GlobalSocket::hold();
     let server = PrivateTmux::start(&scope, "ask-stopped");
-    let Some(rig) = Rig::start(&server, "ask-stopped") else { return };
+    let rig = Rig::start(&server, "ask-stopped");
     let seq = rig.ask("dev").unwrap();
     rig.call("hub_agent_stop", json!({ "agent": "dev" })).unwrap();
     crate::test_wait::until_saying("stopped", std::time::Duration::from_millis(10000), || !crate::tmux::list_panes(&rig.session).unwrap_or_default().iter().any(|p| p.window_name == "dev"), String::new);
@@ -177,7 +172,7 @@ fn an_answer_to_a_stopped_asker_is_recorded_and_neither_typed_nor_queued() {
 fn a_same_name_replacement_is_not_the_asker() {
     let scope = GlobalSocket::hold();
     let server = PrivateTmux::start(&scope, "ask-replaced");
-    let Some(rig) = Rig::start(&server, "ask-replaced") else { return };
+    let rig = Rig::start(&server, "ask-replaced");
     let seq = rig.ask("dev").unwrap();
     let home = rig.ws.join(".tmm/agents/dev");
     std::fs::remove_dir_all(&home).unwrap();
@@ -199,7 +194,7 @@ fn a_same_name_replacement_is_not_the_asker() {
 fn a_held_answer_never_reaches_a_same_name_replacement() {
     let scope = GlobalSocket::hold();
     let server = PrivateTmux::start(&scope, "ask-held-replaced");
-    let Some(rig) = Rig::start(&server, "ask-held-replaced") else { return };
+    let rig = Rig::start(&server, "ask-held-replaced");
     let seq = rig.ask("dev").unwrap();
     crate::projects::telemetry::record_prompt(&rig.session, "dev", "[tmm chat 2026-11-11 11:00] human: @dev a long task");
     let r = rig.call("hub_ask_answer", json!({ "seq": seq, "option": "B" })).unwrap();
@@ -246,7 +241,7 @@ impl Rig {
 fn a_composer_line_whose_agent_is_removed_before_the_bind_is_refused() {
     let scope = GlobalSocket::hold();
     let server = PrivateTmux::start(&scope, "bind-removed");
-    let Some(rig) = Rig::start(&server, "bind-removed") else { return };
+    let rig = Rig::start(&server, "bind-removed");
     crate::projects::telemetry::record_prompt(&rig.session, "dev", "[tmm chat 2026-11-11 13:00] human: @dev a long task");
     let (s, d) = (rig.session.clone(), ());
     let _ = d;
@@ -271,7 +266,7 @@ fn a_composer_line_whose_agent_is_removed_before_the_bind_is_refused() {
 fn an_answer_whose_asker_is_replaced_at_the_bind_reaches_nobody() {
     let scope = GlobalSocket::hold();
     let server = PrivateTmux::start(&scope, "bind-ask");
-    let Some(rig) = Rig::start(&server, "bind-ask") else { return };
+    let rig = Rig::start(&server, "bind-ask");
     let seq = rig.ask("dev").unwrap();
     let (s, ws, cmd) = (rig.session.clone(), rig.ws.clone(), rig.cmd.clone());
     crate::projects::delivery::BEFORE_BIND.with(|h| *h.borrow_mut() = Some(Box::new(move || {
@@ -299,7 +294,7 @@ fn an_answer_whose_asker_is_gone_at_the_bind_writes_no_row_and_says_gone() {
     for how in ["remove", "delete"] {
         let scope = GlobalSocket::hold();
         let server = PrivateTmux::start(&scope, &format!("bind-gone-{how}"));
-        let Some(rig) = Rig::start(&server, &format!("bind-gone-{how}")) else { return };
+        let rig = Rig::start(&server, &format!("bind-gone-{how}"));
         let seq = rig.ask("dev").unwrap();
         crate::projects::telemetry::record_prompt(&rig.session, "dev", "[tmm chat 2026-11-11 15:00] human: @dev a long task");
         let s = rig.session.clone();
@@ -329,7 +324,7 @@ fn an_answer_whose_asker_is_gone_at_the_bind_writes_no_row_and_says_gone() {
 fn a_line_whose_project_is_deleted_before_the_bind_writes_no_row() {
     let scope = GlobalSocket::hold();
     let server = PrivateTmux::start(&scope, "bind-deleted");
-    let Some(rig) = Rig::start(&server, "bind-deleted") else { return };
+    let rig = Rig::start(&server, "bind-deleted");
     crate::projects::telemetry::record_prompt(&rig.session, "dev", "[tmm chat 2026-11-11 13:10] human: @dev a long task");
     let id = crate::projects::project_for_session(&rig.session).unwrap().unwrap().id;
     crate::projects::delivery::BEFORE_BIND.with(|h| *h.borrow_mut() = Some(Box::new(move || {
@@ -349,7 +344,7 @@ fn a_line_whose_project_is_deleted_before_the_bind_writes_no_row() {
 fn the_doors_refuse_and_store_nothing_and_a_withdrawal_cites_this_room_only() {
     let scope = GlobalSocket::hold();
     let server = PrivateTmux::start(&scope, "ask-doors");
-    let Some(rig) = Rig::start(&server, "ask-doors") else { return };
+    let rig = Rig::start(&server, "ask-doors");
     let before = rig.room_bodies().len();
     for (params, want) in [
         (json!({ "from": "stranger", "question": "q" }), "is not one"),
@@ -399,7 +394,7 @@ fn the_doors_refuse_and_store_nothing_and_a_withdrawal_cites_this_room_only() {
 fn asks_follow_the_room_through_a_rename_and_an_archive() {
     let scope = GlobalSocket::hold();
     let server = PrivateTmux::start(&scope, "ask-rename");
-    let Some(rig) = Rig::start(&server, "ask-rename") else { return };
+    let rig = Rig::start(&server, "ask-rename");
     let seq = rig.ask("dev").unwrap();
     let project = crate::projects::project_for_session(&rig.session).unwrap().unwrap();
     crate::projects::set_archived(&project.id, true).unwrap();
@@ -428,7 +423,7 @@ fn asks_follow_the_room_through_a_rename_and_an_archive() {
 fn a_wrong_typed_field_is_refused_and_nothing_is_stored() {
     let scope = GlobalSocket::hold();
     let server = PrivateTmux::start(&scope, "ask-types");
-    let Some(rig) = Rig::start(&server, "ask-types") else { return };
+    let rig = Rig::start(&server, "ask-types");
     let before = rig.room_bodies().len();
     for (params, want) in [
         (json!({ "from": "dev", "question": "q", "options": { "A": "alpha", "B": "beta" } }), "options: a list"),
@@ -506,13 +501,15 @@ fn a_wrong_typed_field_is_refused_and_nothing_is_stored() {
 fn an_answer_naming_another_agent_reaches_only_the_asker() {
     let scope = GlobalSocket::hold();
     let server = PrivateTmux::start(&scope, "ask-route");
-    let Some(rig) = Rig::start(&server, "ask-route") else { return };
+    let rig = Rig::start(&server, "ask-route");
     // A second managed agent, a plain `cat` pane that would echo anything typed.
     let other = rig.ws.join(".tmm/agents/other");
     std::fs::create_dir_all(&other).unwrap();
     crate::projects::spawn::LaunchRecipe { backend: "codex", env: &[], cmd: "cat", spawned_by: "", team: None, agent_def: "", member: "", from_member: "", input_mode: "" }.write(&other).unwrap();
     crate::tmux::new_named_window(&rig.session, "other", &rig.ws.to_string_lossy()).unwrap();
     crate::tmux::send_command(&format!("{}:other", rig.session), "cat").unwrap();
+    // Its stand-in runs before the answer (#231 (C)): a shell slow to start would leave the control empty.
+    crate::test_wait::until("other runs cat", std::time::Duration::from_secs(10), || crate::tmux::pane_format(&format!("{}:other", rig.session), "#{pane_current_command}").is_some_and(|c| c.trim() == "cat"));
     let r = rig.call("hub_ask", json!({ "from": "dev", "question": "Who reviews?", "options": [{ "key": "A", "label": "consult @other marker-route" }, { "key": "B", "label": "everyone @all" }] })).unwrap();
     let seq = r["ask"]["seq"].as_i64().unwrap();
     let a = rig.call("hub_ask_answer", json!({ "seq": seq, "option": "A", "text": "and tell @all" })).unwrap();
@@ -534,7 +531,7 @@ fn an_answer_naming_another_agent_reaches_only_the_asker() {
 fn the_ask_doors_resolve_labels_and_the_list_carries_them() {
     let scope = GlobalSocket::hold();
     let server = PrivateTmux::start(&scope, "ask-labels");
-    let Some(rig) = Rig::start(&server, "ask-labels") else { return };
+    let rig = Rig::start(&server, "ask-labels");
     let other = rig.ws.join(".tmm/agents/other");
     std::fs::create_dir_all(&other).unwrap();
     crate::projects::spawn::LaunchRecipe { backend: "codex", env: &[], cmd: "cat", spawned_by: "", team: None, agent_def: "", member: "", from_member: "", input_mode: "" }.write(&other).unwrap();
@@ -582,7 +579,7 @@ fn the_ask_doors_resolve_labels_and_the_list_carries_them() {
 fn a_post_with_expect_to_goes_only_to_the_set_the_person_confirmed() {
     let scope = GlobalSocket::hold();
     let server = PrivateTmux::start(&scope, "expect-to");
-    let Some(rig) = Rig::start(&server, "expect-to") else { return };
+    let rig = Rig::start(&server, "expect-to");
     let before = rig.room_bodies().len();
     let changed = rig.call("hub_post", json!({ "body": "@dev approve the mix", "expect_to": ["dev", "qa"] })).unwrap();
     assert_eq!(changed, json!({ "recipients_changed": ["dev"] }), "a set that differs: refused, naming the server's");
@@ -610,12 +607,14 @@ fn a_post_with_expect_to_goes_only_to_the_set_the_person_confirmed() {
 fn a_confirmed_post_is_delivered_to_its_list_never_to_a_second_reading_of_all() {
     let scope = GlobalSocket::hold();
     let server = PrivateTmux::start(&scope, "expect-route");
-    let Some(rig) = Rig::start(&server, "expect-route") else { return };
+    let rig = Rig::start(&server, "expect-route");
     let qa = rig.ws.join(".tmm/agents/qa");
     std::fs::create_dir_all(&qa).unwrap();
     crate::projects::spawn::LaunchRecipe { backend: "codex", env: &[], cmd: "cat", spawned_by: "", team: None, agent_def: "", member: "", from_member: "", input_mode: "" }.write(&qa).unwrap();
     crate::tmux::new_named_window(&rig.session, "qa", &rig.ws.to_string_lossy()).unwrap();
     crate::tmux::send_command(&format!("{}:qa", rig.session), "cat").unwrap();
+    // Its stand-in runs before the post (#231 (C)): a shell slow to start would leave the control empty.
+    crate::test_wait::until("qa runs cat", std::time::Duration::from_secs(10), || crate::tmux::pane_format(&format!("{}:qa", rig.session), "#{pane_current_command}").is_some_and(|c| c.trim() == "cat"));
     let room = crate::projects::project_for_session(&rig.session).unwrap().unwrap().room;
     let (msg, found) = super::hub_rpc::post_and_deliver_routed(&rig.session, &room, "human", "@dev route-marker @all", false, Some(vec!["dev".into()])).unwrap();
     assert_eq!(found, ["dev"], "found: only the list");
@@ -638,7 +637,7 @@ fn a_confirmed_post_is_delivered_to_its_list_never_to_a_second_reading_of_all() 
 fn a_post_the_client_named_is_recorded_once_and_typed_once() {
     let scope = GlobalSocket::hold();
     let server = PrivateTmux::start(&scope, "post-id");
-    let rig = Rig::start(&server, "post-id").expect("the rig: a private tmux server and its fake agent (a witness that cannot observe fails by name)");
+    let rig = Rig::start(&server, "post-id");
     let post = json!({ "body": "@dev cid-marker", "id": "cid-257-aaaa" });
     let first = rig.call("hub_post", post.clone()).unwrap();
     assert_eq!(first["id"], "cid-257-aaaa", "the client's id is the row's: {first}");
@@ -667,7 +666,7 @@ fn a_post_the_client_named_is_recorded_once_and_typed_once() {
 fn a_repeat_is_recognised_before_the_quote_is_built_again() {
     let scope = GlobalSocket::hold();
     let server = PrivateTmux::start(&scope, "post-id-re");
-    let rig = Rig::start(&server, "post-id-re").expect("the rig: a private tmux server and its fake agent (a witness that cannot observe fails by name)");
+    let rig = Rig::start(&server, "post-id-re");
     let quoted = rig.call("hub_post", json!({ "body": "a line to quote", "from": "dev", "record_only": true })).unwrap();
     let post = json!({ "body": "on it", "re": quoted["id"], "id": "cid-257-rrrr" });
     let first = rig.call("hub_post", post.clone()).unwrap();
@@ -683,7 +682,7 @@ fn a_repeat_is_recognised_before_the_quote_is_built_again() {
 fn a_repeat_with_expect_to_after_the_roster_moved_answers_the_first_row() {
     let scope = GlobalSocket::hold();
     let server = PrivateTmux::start(&scope, "post-id-to");
-    let rig = Rig::start(&server, "post-id-to").expect("the rig: a private tmux server and its fake agent (a witness that cannot observe fails by name)");
+    let rig = Rig::start(&server, "post-id-to");
     let post = json!({ "body": "@all roster-marker", "expect_to": ["dev"], "id": "cid-257-tttt" });
     let first = rig.call("hub_post", post.clone()).unwrap();
     assert!(first.get("recipients_changed").is_none(), "{first}");

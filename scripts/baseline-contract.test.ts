@@ -18,7 +18,10 @@ const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 type Rows = [string, number, string][];
 const table = (rows: Rows) => `//! the pin\nconst BASELINE: &[(&str, usize, &str)] = &[\n${rows.map(([f, n, l]) => `    ("${f}", ${n}, "${l}"),\n`).join('')}];\n\nfn word() -> String { String::new() }\n`;
 
-function repo() {
+// Board #231: the skip pin is required at the tip, so every fixture repository carries one (an empty
+// table) unless a row stages its absence.
+const SKIP_PIN = 'src-tauri/src/skip_pin_tests.rs';
+function repo(withSkipPin = true) {
   const dir = mkdtempSync(join(tmpdir(), 'baseline-contract-'));
   const git = (...a: string[]) => {
     const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { cwd: dir, encoding: 'utf8' });
@@ -29,6 +32,7 @@ function repo() {
   const put = (path: string, text: string) => { mkdirSync(dirname(join(dir, path)), { recursive: true }); writeFileSync(join(dir, path), text); };
   const commit = (msg: string) => { git('add', '-A'); git('commit', '-q', '--allow-empty', '-m', msg); return git('rev-parse', 'HEAD'); };
   const check = (...args: string[]) => spawnSync(process.execPath, [SCRIPT, ...args], { cwd: dir, encoding: 'utf8' });
+  if (withSkipPin) put(SKIP_PIN, table([]));
   return { dir, put, commit, check, done: () => rmSync(dir, { recursive: true, force: true }) };
 }
 const BASE: Rows = [['src/a.rs', 5, 'test'], ['src/b.rs', 2, 'production'], ['src/sleep_pin_tests.rs', 2, 'test']];
@@ -243,5 +247,75 @@ test('the statics report reads non-ASCII paths, for the working tree and for a r
     assert.match(tree.stdout, /^cfg\(test\) statics in production files: base 1, tip 2 \(\+1\)$/mu);
     const ref = r.check(base, r.commit('tip'));
     assert.match(ref.stdout, /^cfg\(test\) statics in production files: base 1, tip 2 \(\+1\)$/mu);
+  } finally { r.done(); }
+});
+
+// Board #231 (note 39 (b)): the contract reads a LIST of pins, the sleep pin's table and the
+// printed-skip pin's, in the same form, each judged on its own.
+test('two tables: a row that rises in the second while its total falls is red, by that pin', () => {
+  const r = repo();
+  try {
+    r.put(PIN, table(BASE));
+    r.put(SKIP_PIN, table([['src/x.rs', 4, 'tmux guards'], ['src/y.rs', 3, 'tool guards']]));
+    const base = r.commit('base');
+    r.put(SKIP_PIN, table([['src/x.rs', 5, 'tmux guards'], ['src/y.rs', 1, 'tool guards']]));
+    const out = r.check(base, r.commit('tip'));
+    assert.equal(out.status, 1, out.stdout + out.stderr);
+    assert.match(out.stdout, /^== src-tauri\/src\/skip_pin_tests\.rs\nROSE src\/x\.rs: 4 -> 5$/mu);
+    assert.match(out.stdout, /^BROKEN in src-tauri\/src\/skip_pin_tests\.rs$/mu);
+    assert.doesNotMatch(out.stdout, /^BROKEN in src-tauri\/src\/sleep_pin_tests\.rs$/mu, 'the sleep pin kept its table');
+  } finally { r.done(); }
+});
+
+test('the skip pin absent at the base and present at the tip is its introduction, named (exit 0); gone at the tip is exit 2', () => {
+  const r = repo(false);
+  try {
+    r.put(PIN, table(BASE));
+    const base = r.commit('base');
+    r.put(SKIP_PIN, table([['src/x.rs', 4, 'tmux guards']]));
+    const tip = r.commit('tip');
+    const added = r.check(base, tip);
+    assert.equal(added.status, 0, added.stdout + added.stderr);
+    assert.match(added.stdout, /^new pin src-tauri\/src\/skip_pin_tests\.rs \(introduced by #231\): 1 rows, total 4; its history starts at /mu);
+    const gone = r.check(tip, base);
+    assert.equal(gone.status, 2, gone.stdout + gone.stderr);
+    assert.match(gone.stderr, /cannot tell: cannot read src-tauri\/src\/skip_pin_tests\.rs at /u);
+  } finally { r.done(); }
+});
+
+// Ruling 231-2, note 46 (validator-2's measured regression, note 43): "nothing to judge" is never a
+// success. The sleep pin is required at the base and the tip, as before #231.
+test('neither pin present is cannot-tell (exit 2), never a pass', () => {
+  const r = repo(false);
+  try {
+    r.put('README', 'no pin here\n');
+    const base = r.commit('base');
+    const out = r.check(base, r.commit('tip'));
+    assert.equal(out.status, 2, out.stdout + out.stderr);
+    assert.match(out.stderr, /cannot tell: cannot read src-tauri\/src\/sleep_pin_tests\.rs at /u);
+  } finally { r.done(); }
+});
+
+test('the sleep pin missing at the tip is cannot-tell (exit 2)', () => {
+  const r = repo();
+  try {
+    r.put(PIN, table(BASE));
+    const base = r.commit('base');
+    rmSync(join(r.dir, PIN));
+    const out = r.check(base, r.commit('tip'));
+    assert.equal(out.status, 2, out.stdout + out.stderr);
+    assert.match(out.stderr, /cannot tell: cannot read src-tauri\/src\/sleep_pin_tests\.rs at /u);
+  } finally { r.done(); }
+});
+
+test('the sleep pin missing at the base is cannot-tell (exit 2): only the skip pin has an introduction', () => {
+  const r = repo();
+  try {
+    r.put('README', 'no sleep pin yet\n');
+    const base = r.commit('base');
+    r.put(PIN, table(BASE));
+    const out = r.check(base, r.commit('tip'));
+    assert.equal(out.status, 2, out.stdout + out.stderr);
+    assert.match(out.stderr, /cannot tell: cannot read src-tauri\/src\/sleep_pin_tests\.rs at /u);
   } finally { r.done(); }
 });

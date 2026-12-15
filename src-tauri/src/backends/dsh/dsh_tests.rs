@@ -133,11 +133,9 @@
     /// prompt (AGENTS.md) carries no second skills index; the owner's
     /// `~/.agents/skills` stays out (`includeDefaultRoots: false`).
     #[test]
+    #[ignore = "needs the real dsh and node on PATH; the isolated runner carries no dsh (#231, #258): run it by name where dsh is installed"]
     fn the_managed_profile_gives_dsh_native_mcp_tools_and_skills() {
-        let (Some(dsh), Some(node)) = (which("dsh"), which("node")) else {
-            eprintln!("skipped: no dsh or node on PATH");
-            return;
-        };
+        let (dsh, node) = (needs("dsh"), needs("node"));
         let ws = crate::config::test_scratch("tmm-dsh-412");
         let home = ws.join(".tmm/agents/d1");
         std::fs::create_dir_all(&home).unwrap();
@@ -310,11 +308,9 @@
     ///   steered text reaches the model's next request, and each steered line
     ///   is reported as a prompt.
     #[test]
+    #[ignore = "needs the real dsh and zsh on PATH; the isolated runner carries no dsh (#231, #258): run it by name where dsh is installed"]
     fn the_real_dsh_takes_steered_lines_into_the_running_turn() {
-        let (Some(_), Some(zsh)) = (which("dsh"), which("zsh")) else {
-            eprintln!("skipped: no dsh or zsh on PATH");
-            return;
-        };
+        let (_, zsh) = (needs("dsh"), needs("zsh"));
         let ws = crate::config::test_scratch("tmm-dsh-410");
         let home = ws.join(".tmm/agents/d1");
         std::fs::create_dir_all(&home).unwrap();
@@ -416,11 +412,9 @@ if (at < 0) {
     /// `dsh_plugin_packages` (the plugin inventory). Measured on 0.2.0-rc.2:
     /// the shipped headless profile sends both, plus a title request.
     #[test]
+    #[ignore = "needs the real dsh on PATH; the isolated runner carries none (#231, #258): run it by name where dsh is installed"]
     fn the_managed_profile_sends_the_model_request_only() {
-        let Some(dsh) = which("dsh") else {
-            eprintln!("skipped: no dsh on PATH");
-            return;
-        };
+        let dsh = needs("dsh");
         let ws = crate::config::test_scratch("tmm-dsh-408");
         let home = ws.join(".tmm/agents/d1");
         std::fs::create_dir_all(&home).unwrap();
@@ -458,11 +452,9 @@ if (at < 0) {
     /// effort. The model on the wire is what answers, so this is the live fact
     /// the commands promise, measured without a key or a token.
     #[test]
+    #[ignore = "needs the real dsh on PATH; the isolated runner carries none (#231, #258): run it by name where dsh is installed"]
     fn a_rerendered_profile_changes_the_model_and_effort_on_the_wire_of_the_next_run() {
-        let Some(dsh) = which("dsh") else {
-            eprintln!("skipped: no dsh on PATH");
-            return;
-        };
+        let dsh = needs("dsh");
         let ws = crate::config::test_scratch("tmm-dsh-411");
         let home = ws.join(".tmm/agents/d1");
         std::fs::create_dir_all(&home).unwrap();
@@ -614,6 +606,12 @@ if (at < 0) {
             .unwrap_or(None)
     }
 
+    /// The tool a row cannot run without, found as `which` finds it, or the row FAILS BY NAME: such a row is
+    /// `#[ignore]`d with its reason where the suite runs without it, and a person runs it by name (#231).
+    pub(crate) fn needs(program: &str) -> std::path::PathBuf {
+        which(program).unwrap_or_else(|| panic!("this row needs `{program}` on PATH and it is not there; it is ignored for that reason in the gate, so run it by name where {program} is installed"))
+    }
+
     pub(crate) fn wait_for(what: &str, secs: u64, f: impl FnMut() -> bool) { crate::test_wait::until(what, std::time::Duration::from_secs(secs), f) }
 
     /// An EXECUTION fence for a managed zsh (board #159 B5b): a `!touch` line, waited for until it RAN. zsh reads it only
@@ -649,7 +647,7 @@ if (at < 0) {
         files.iter().map(|f| serde_json::from_str(&std::fs::read_to_string(f).unwrap()).unwrap()).collect()
     }
 
-    fn events(hooks: &[Value]) -> Vec<String> {
+    pub(super) fn events(hooks: &[Value]) -> Vec<String> {
         hooks.iter().map(|h| h["hook_event_name"].as_str().unwrap_or_default().to_string()).collect()
     }
 
@@ -707,15 +705,15 @@ if (at < 0) {
     /// writes the Stop payload. `mode` changes that: `kill` dies with 130 and
     /// `fail` with 3, both before reporting anything. Envelopes land in a
     /// sequence-ordered sink.
-    struct ScratchPane {
-        dir: std::path::PathBuf,
+    pub(super) struct ScratchPane {
+        pub(super) dir: std::path::PathBuf,
         session: String,
         target: String,
         cmd: String,
     }
 
     impl ScratchPane {
-        fn start(tag: &str, extra_path: &[std::path::PathBuf]) -> Option<ScratchPane> {
+        pub(super) fn start(tag: &str, extra_path: &[std::path::PathBuf]) -> Option<ScratchPane> {
             let zsh = which("zsh")?;
             let dir = crate::config::test_scratch(&format!("tmm-dsh-{tag}"));
             let (bin, zdot, dsh_home) = (dir.join("bin"), dir.join("zsh"), dir.join("dsh"));
@@ -798,7 +796,7 @@ if (at < 0) {
             out.pop();
             out
         }
-        fn hooks(&self) -> Vec<Value> {
+        pub(super) fn hooks(&self) -> Vec<Value> {
             sunk(&self.dir.join("hooks"))
         }
         fn stops(&self) -> Vec<Value> {
@@ -806,13 +804,13 @@ if (at < 0) {
         }
         /// Type one line through the REAL delivery primitive and wait for the
         /// Stop the shell sends when the prompt is back.
-        fn deliver(&self, line: &str) -> usize {
+        pub(super) fn deliver(&self, line: &str) -> usize {
             let stops = self.stops().len();
             crate::tmux::send_command(&self.target(), line).unwrap();
             wait_for("the Stop", 10, || self.stops().len() > stops);
             self.runs()
         }
-        fn mode(&self, mode: Option<&str>) {
+        pub(super) fn mode(&self, mode: Option<&str>) {
             match mode {
                 Some(m) => std::fs::write(self.dir.join("mode"), m).unwrap(),
                 None => {
@@ -1089,7 +1087,7 @@ if (at < 0) {
     fn every_run_ends_its_turn_once_and_a_failed_launch_is_failed() {
         let node_dir = which("node").and_then(|n| n.parent().map(Path::to_path_buf));
         let real = which("dsh").and_then(|d| d.parent().map(Path::to_path_buf));
-        let extra: Vec<_> = [node_dir, real.clone()].into_iter().flatten().collect();
+        let extra: Vec<_> = [node_dir, real].into_iter().flatten().collect();
         let Some(pane) = ScratchPane::start("ends", &extra) else {
             eprintln!("skipped: no zsh or no tmux server");
             return;
@@ -1110,14 +1108,7 @@ if (at < 0) {
         assert_eq!(check("kill", "interrupted", None), "completed");
         pane.mode(Some("fail"));
         assert_eq!(check("fail", "error", Some(3)), "failed");
-        pane.mode(None);
-        if real.is_some() {
-            // The real dsh, with a DSH_HOME that has no `tmm` profile.
-            std::fs::remove_file(pane.dir.join("bin/dsh")).unwrap();
-            assert_eq!(check("bad profile", "error", Some(1)), "failed");
-        } else {
-            eprintln!("no real dsh on PATH: the bad-profile case is skipped");
-        }
+        // The real dsh with a DSH_HOME that has no `tmm` profile is its own row (#231): real_dsh_tests.rs.
     }
 
     /// A run that never ends — dsh wedged, the window killed or the agent

@@ -10,7 +10,7 @@ use super::REPLACED_REASON;
 
 /// The `Lifetime` rig; a private tmux that cannot give it a session FAILS the row by name (ruling 286-2 (5)).
 fn rig(server: &crate::tmux::test_support::PrivateTmux, tag: &str) -> Lifetime {
-    Lifetime::new(server, tag).unwrap_or_else(|| panic!("no private tmux session for {tag}"))
+    Lifetime::new(server, tag)
 }
 
 /// The `dev` pane respawned as a raw sink into a file (no line discipline: a canonical tty keeps 4,095 bytes of a

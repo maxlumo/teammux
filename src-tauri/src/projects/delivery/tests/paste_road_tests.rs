@@ -34,7 +34,7 @@ fn arm(at: &str, tag: &str) -> std::path::PathBuf {
 
 /// The rig for `backend` in `mode`, its `dev` pane a recorder. Returns the rig, the pane's address and the file.
 fn recorder(server: &crate::tmux::test_support::PrivateTmux, tag: &str, backend: &str, mode: &str) -> (Lifetime, String, std::path::PathBuf) {
-    let t = Lifetime::with_backend(server, tag, backend, mode).unwrap_or_else(|| panic!("no private tmux session for {tag}"));
+    let t = Lifetime::with_backend(server, tag, backend, mode);
     let at = format!("={}:dev", t.s);
     let file = arm(&at, tag);
     (t, at, file)

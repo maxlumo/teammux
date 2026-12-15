@@ -11,7 +11,7 @@ use super::held_command_write_tests::fail_the_enter;
 use super::tests::Lifetime;
 
 fn rig(server: &crate::tmux::test_support::PrivateTmux, tag: &str) -> Lifetime {
-    Lifetime::with_backend(server, tag, "codex", "queue").unwrap_or_else(|| panic!("no private tmux session for {tag}"))
+    Lifetime::with_backend(server, tag, "codex", "queue")
 }
 
 const HELD_WARN: &str = "held (pane is in copy mode): 1 line will be typed when it clears";

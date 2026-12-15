@@ -6877,7 +6877,7 @@ while True:
     /// open, and a line from `lead` typed into it (claude: a row; kiro steer: a steered event).
     /// A running hub is registered so the restart's drain has an inbox to read.
     #[allow(clippy::type_complexity)]
-    fn restart_inflight_case(server: &crate::tmux::test_support::PrivateTmux, backend: &str, input_mode: &str, ready: &str, word: &str) -> Option<(String, std::path::PathBuf, Box<dyn Fn() -> Vec<String>>, RunningHub)> {
+    fn restart_inflight_case(server: &crate::tmux::test_support::PrivateTmux, backend: &str, input_mode: &str, ready: &str, word: &str) -> (String, std::path::PathBuf, Box<dyn Fn() -> Vec<String>>, RunningHub) {
         crate::projects::tests::use_test_store();
         crate::projects::telemetry::PERSIST_IN_TEST.with(|p| p.set(true));
         let session = format!("tmm-inflight-{}", uuid::Uuid::new_v4());
@@ -6903,12 +6903,7 @@ while True:
         crate::projects::spawn::LaunchRecipe {
             backend, env: &[], cmd: &cmd, spawned_by: "", team: None, agent_def: "", member: "", from_member: "", input_mode,
         }.write(&home).unwrap();
-        let created = server.run(&["new-session", "-d", "-x", "200", "-y", "50", "-s", &session, "-n", "dev", "-c", &ws.to_string_lossy(), &format!("bash -c '{cmd}'")]).is_ok();
-        if !created {
-            eprintln!("no tmux server — skipping");
-            let _ = std::fs::remove_dir_all(&ws);
-            return None;
-        }
+        server.start_session("hub_rpc::restart_inflight_case", &["new-session", "-d", "-x", "200", "-y", "50", "-s", &session, "-n", "dev", "-c", &ws.to_string_lossy(), &format!("bash -c '{cmd}'")]);
         crate::tmux::new_named_window(&session, "keep", &ws.to_string_lossy()).unwrap();
         crate::projects::adopt(&session, Some("inflight-test")).expect("adopt project");
         let target = format!("{session}:dev");
@@ -6929,7 +6924,7 @@ while True:
         assert!(crate::projects::telemetry::held_rows(&session, "dev").is_empty(), "typed, not held");
         let submits: Box<dyn Fn() -> Vec<String>> = Box::new(move || screen().lines().filter(|l| l.starts_with("SUBMIT:")).map(str::to_string).collect());
         crate::agent_notifications::AgentNotificationHub::load_at(ws.join("notifications")).register();
-        Some((session, ws, submits, RunningHub))
+        (session, ws, submits, RunningHub)
     }
 
     /// Board #41 final (orchestrator's call past the cap, 10:44): a line typed to the old CLI
@@ -6940,7 +6935,7 @@ while True:
     fn a_busy_line_that_never_echoed_is_reported_once_and_never_retyped() {
         let scope = crate::tmux::test_support::GlobalSocket::hold();
         let server = crate::tmux::test_support::PrivateTmux::start(&scope, "hub-a_busy_line_th");
-        let Some((session, ws, submits, _hub)) = restart_inflight_case(&server, "claude", "", "bypass permissions on", "CLAUDEWORD") else { return };
+        let (session, ws, submits, _hub) = restart_inflight_case(&server, "claude", "", "bypass permissions on", "CLAUDEWORD");
         let _cleanup = Cleanup(ws);
         let target = format!("{session}:dev");
         let ready = || crate::tmux::capture_pane_plain(&target, Some(200)).unwrap_or_default().contains("bypass permissions on");
@@ -6984,7 +6979,7 @@ while True:
     fn a_busy_claude_line_echoed_at_queue_time_is_reported_not_retyped_after_a_restart() {
         let scope = crate::tmux::test_support::GlobalSocket::hold();
         let server = crate::tmux::test_support::PrivateTmux::start(&scope, "hub-a_busy_claude");
-        let Some((session, ws, submits, _hub)) = restart_inflight_case(&server, "claude", "", "bypass permissions on", "QUEUEWORD") else { return };
+        let (session, ws, submits, _hub) = restart_inflight_case(&server, "claude", "", "bypass permissions on", "QUEUEWORD");
         let _cleanup = Cleanup(ws);
         let typed = submits().into_iter().find(|l| l.contains("QUEUEWORD")).unwrap().trim_start_matches("SUBMIT:").trim_end().to_string();
         assert!(crate::projects::telemetry::record_prompt(&session, "dev", &typed), "the queue-time echo settles the row");
@@ -7013,7 +7008,7 @@ while True:
     fn a_receipt_the_drain_keeps_makes_the_line_unknown_not_retyped() {
         let scope = crate::tmux::test_support::GlobalSocket::hold();
         let server = crate::tmux::test_support::PrivateTmux::start(&scope, "hub-a_receipt_the");
-        let Some((session, ws, submits, _hub)) = restart_inflight_case(&server, "claude", "", "bypass permissions on", "RETAINWORD") else { return };
+        let (session, ws, submits, _hub) = restart_inflight_case(&server, "claude", "", "bypass permissions on", "RETAINWORD");
         let _cleanup = Cleanup(ws.clone());
         let root = ws.join("notifications");
         let hub = crate::agent_notifications::AgentNotificationHub::load_at(root.clone());
@@ -7060,7 +7055,7 @@ while True:
         let cases = ["a half-written receipt", "a mode-000 receipt", "an unlistable inbox", "no running hub", "loop_first", "refused_then_retry"];
         for (i, case) in cases.into_iter().enumerate() {
             let word = format!("ANYORDER{i}");
-            let Some((session, ws, submits, _hub)) = restart_inflight_case(&server, "claude", "", "bypass permissions on", &word) else { return };
+            let (session, ws, submits, _hub) = restart_inflight_case(&server, "claude", "", "bypass permissions on", &word);
             let _cleanup = Cleanup(ws.clone());
             struct Reset;
             impl Drop for Reset {
@@ -7119,7 +7114,7 @@ while True:
         let scope = crate::tmux::test_support::GlobalSocket::hold();
         let server = crate::tmux::test_support::PrivateTmux::start(&scope, "hub-a_record_that");
         for (backend, mode, ready, word) in [("claude", "", "bypass permissions on", "FAILWORD"), ("kiro", "steer", "ask a question or describe a task", "FAILSTEER")] {
-            let Some((session, ws, submits, _hub)) = restart_inflight_case(&server, backend, mode, ready, word) else { return };
+            let (session, ws, submits, _hub) = restart_inflight_case(&server, backend, mode, ready, word);
             let _cleanup = Cleanup(ws);
             struct Reset;
             impl Drop for Reset {
@@ -7162,7 +7157,7 @@ while True:
     fn an_echo_still_in_the_inbox_at_a_restart_settles_its_row_first() {
         let scope = crate::tmux::test_support::GlobalSocket::hold();
         let server = crate::tmux::test_support::PrivateTmux::start(&scope, "hub-an_echo_still");
-        let Some((session, ws, submits, _hub)) = restart_inflight_case(&server, "claude", "", "bypass permissions on", "DRAINWORD") else { return };
+        let (session, ws, submits, _hub) = restart_inflight_case(&server, "claude", "", "bypass permissions on", "DRAINWORD");
         let _cleanup = Cleanup(ws.clone());
         let root = ws.join("notifications");
         let hub = crate::agent_notifications::AgentNotificationHub::load_at(root.clone());
@@ -7205,7 +7200,7 @@ while True:
     fn a_line_steered_into_a_busy_kiro_is_reported_once_and_never_retyped_after_a_restart() {
         let scope = crate::tmux::test_support::GlobalSocket::hold();
         let server = crate::tmux::test_support::PrivateTmux::start(&scope, "hub-a_line_steered");
-        let Some((session, ws, submits, _hub)) = restart_inflight_case(&server, "kiro", "steer", "ask a question or describe a task", "KAPPAWORD") else { return };
+        let (session, ws, submits, _hub) = restart_inflight_case(&server, "kiro", "steer", "ask a question or describe a task", "KAPPAWORD");
         let _cleanup = Cleanup(ws.clone());
         // The sender is a live managed agent: it gets ONE notice in its own pane.
         let lead_home = ws.join(".tmm/agents/lead");
@@ -7331,7 +7326,7 @@ while True:
         _cleanup: Cleanup,
     }
     impl Booting {
-        fn new(server: &crate::tmux::test_support::PrivateTmux, tag: &str) -> Option<Booting> {
+        fn new(server: &crate::tmux::test_support::PrivateTmux, tag: &str) -> Booting {
             crate::projects::tests::use_test_store();
             let session = format!("tmm-{tag}-{}", uuid::Uuid::new_v4());
             let ws = crate::config::test_scratch(&format!("tmm-{tag}-ws"));
@@ -7356,15 +7351,11 @@ while True:
             crate::projects::spawn::LaunchRecipe {
                 backend: "codex", env: &[], cmd: &Self::cmd(&ws), spawned_by: "", team: None, agent_def: "", member: "", from_member: "", input_mode: "queue",
             }.write(&home).unwrap();
-            let created = server.run(&["new-session", "-d", "-x", "200", "-y", "50", "-s", &session, "-n", "keep", "-c", &ws.to_string_lossy(), "sleep 600"]).is_ok();
-            if !created {
-                eprintln!("no tmux server — skipping");
-                return None;
-            }
+            server.start_session("hub_rpc::Booting::new", &["new-session", "-d", "-x", "200", "-y", "50", "-s", &session, "-n", "keep", "-c", &ws.to_string_lossy(), "sleep 600"]);
             let b = Booting { session: session.clone(), ws: ws.clone(), gate, socket: server.socket().to_string(), _cleanup: Cleanup(ws.clone()) };
             b.window(); // adopted with its agent slot, as a spawned agent is
             crate::projects::adopt(&session, Some(tag)).expect("adopt project");
-            Some(b)
+            b
         }
         fn cmd(ws: &std::path::Path) -> String { format!("exec -a {} python3 {}", crate::projects::foreground::test_argv0(ws), ws.join("cli.py").display()) }
         /// A fresh window `dev` running the fake (a new pane).
@@ -7395,7 +7386,7 @@ while True:
         let scope = crate::tmux::test_support::GlobalSocket::hold();
         let server = crate::tmux::test_support::PrivateTmux::start(&scope, "hub-a_start_onto_a");
         use crate::backends::Backend;
-        let Some(b) = Booting::new(&server, "to-omp") else { return };
+        let b = Booting::new(&server, "to-omp");
         b.ready(true);
         b.window();
         b.up();
@@ -7420,7 +7411,7 @@ while True:
         let server = crate::tmux::test_support::PrivateTmux::start(&scope, "hub-a_pi_start_is");
         use crate::backends::Backend;
         use crate::projects::delivery::Produced;
-        let Some(b) = Booting::new(&server, "pi-edge") else { return };
+        let b = Booting::new(&server, "pi-edge");
         let home = b.ws.join(".tmm/agents/dev");
         crate::projects::spawn::LaunchRecipe {
             backend: "pi", env: &[], cmd: &Booting::cmd(&b.ws), spawned_by: "", team: None, agent_def: "", member: "", from_member: "", input_mode: "queue",
@@ -7468,7 +7459,7 @@ while True:
         let scope = crate::tmux::test_support::GlobalSocket::hold();
         let server = crate::tmux::test_support::PrivateTmux::start(&scope, "hub-a_pi_start_rel");
         use crate::backends::Backend;
-        let Some(b) = Booting::new(&server, "pi-boundary") else { return };
+        let b = Booting::new(&server, "pi-boundary");
         let home = b.ws.join(".tmm/agents/dev");
         crate::projects::spawn::LaunchRecipe {
             backend: "pi", env: &[], cmd: &Booting::cmd(&b.ws), spawned_by: "", team: None, agent_def: "", member: "", from_member: "", input_mode: "queue",
@@ -7510,7 +7501,7 @@ while True:
         let server = crate::tmux::test_support::PrivateTmux::start(&scope, "hub-a_restart_insi");
         use crate::backends::Backend;
         use crate::projects::delivery::Produced;
-        let Some(b) = Booting::new(&server, "pi-race") else { return };
+        let b = Booting::new(&server, "pi-race");
         let home = b.ws.join(".tmm/agents/dev");
         crate::projects::spawn::LaunchRecipe {
             backend: "pi", env: &[], cmd: &Booting::cmd(&b.ws), spawned_by: "", team: None, agent_def: "", member: "", from_member: "", input_mode: "queue",
@@ -7568,7 +7559,7 @@ while True:
         let server = crate::tmux::test_support::PrivateTmux::start(&scope, "hub-a_mark_written");
         use crate::backends::Backend;
         use crate::projects::delivery::Produced;
-        let Some(b) = Booting::new(&server, "pi-snap") else { return };
+        let b = Booting::new(&server, "pi-snap");
         let home = b.ws.join(".tmm/agents/dev");
         crate::projects::spawn::LaunchRecipe {
             backend: "pi", env: &[], cmd: &Booting::cmd(&b.ws), spawned_by: "", team: None, agent_def: "", member: "", from_member: "", input_mode: "queue",
@@ -7599,7 +7590,7 @@ while True:
         let scope = crate::tmux::test_support::GlobalSocket::hold();
         let server = crate::tmux::test_support::PrivateTmux::start(&scope, "hub-a_pi_deadline");
         use crate::backends::Backend;
-        let Some(b) = Booting::new(&server, "pi-watch") else { return };
+        let b = Booting::new(&server, "pi-watch");
         let home = b.ws.join(".tmm/agents/dev");
         crate::projects::spawn::LaunchRecipe {
             backend: "pi", env: &[], cmd: &Booting::cmd(&b.ws), spawned_by: "", team: None, agent_def: "", member: "", from_member: "", input_mode: "queue",
@@ -7637,7 +7628,7 @@ while True:
         let scope = crate::tmux::test_support::GlobalSocket::hold();
         let server = crate::tmux::test_support::PrivateTmux::start(&scope, "hub-a_start_onto_a");
         use crate::backends::Backend;
-        let Some(b) = Booting::new(&server, "to-ready") else { return };
+        let b = Booting::new(&server, "to-ready");
         let home = b.ws.join(".tmm/agents/dev");
         crate::projects::spawn::LaunchRecipe {
             backend: "omp", env: &[], cmd: &Booting::cmd(&b.ws), spawned_by: "", team: None, agent_def: "", member: "", from_member: "", input_mode: "queue",
@@ -7703,7 +7694,7 @@ while True:
     fn a_restart_that_never_becomes_ready_says_so_once_in_the_room_and_types_nothing() {
         let scope = crate::tmux::test_support::GlobalSocket::hold();
         let server = crate::tmux::test_support::PrivateTmux::start(&scope, "hub-a_restart_that");
-        let Some(b) = Booting::new(&server, "never-ready") else { return };
+        let b = Booting::new(&server, "never-ready");
         b.window(); // gate off: the fake never paints ready
         *crate::projects::delivery::START_TIMEOUT_IN_TEST.lock().unwrap() = Some(std::time::Duration::from_secs(2));
         struct Reset;
@@ -7726,7 +7717,7 @@ while True:
     fn a_stale_ready_answer_neither_clears_the_new_hold_nor_types() {
         let scope = crate::tmux::test_support::GlobalSocket::hold();
         let server = crate::tmux::test_support::PrivateTmux::start(&scope, "hub-a_stale_ready");
-        let Some(b) = Booting::new(&server, "stale-ready") else { return };
+        let b = Booting::new(&server, "stale-ready");
         b.ready(true);
         b.window(); // the OLD CLI's pane, showing ready furniture
         b.up();
@@ -7769,7 +7760,7 @@ while True:
     fn a_gateway_restart_during_the_boot_keeps_the_hold_and_releases_on_ready() {
         let scope = crate::tmux::test_support::GlobalSocket::hold();
         let server = crate::tmux::test_support::PrivateTmux::start(&scope, "hub-a_gateway_rest");
-        let Some(b) = Booting::new(&server, "boot-recover") else { return };
+        let b = Booting::new(&server, "boot-recover");
         b.ready(true);
         b.window();
         b.up();
@@ -7802,7 +7793,7 @@ while True:
     fn a_failed_launch_that_left_its_window_keeps_the_hold() {
         let scope = crate::tmux::test_support::GlobalSocket::hold();
         let server = crate::tmux::test_support::PrivateTmux::start(&scope, "hub-a_failed_launc");
-        let Some(b) = Booting::new(&server, "failed-launch") else { return };
+        let b = Booting::new(&server, "failed-launch");
         b.ready(true);
         b.window();
         b.up();
@@ -7851,7 +7842,7 @@ while True:
     fn a_lock_free_writer_types_nothing_into_a_restarting_window() {
         let scope = crate::tmux::test_support::GlobalSocket::hold();
         let server = crate::tmux::test_support::PrivateTmux::start(&scope, "hub-a_lock_free_wr");
-        let Some(b) = Booting::new(&server, "lockfree-writer") else { return };
+        let b = Booting::new(&server, "lockfree-writer");
         b.ready(true);
         b.window();
         b.up();
@@ -7887,7 +7878,7 @@ while True:
         let scope = crate::tmux::test_support::GlobalSocket::hold();
         let server = crate::tmux::test_support::PrivateTmux::start(&scope, "hub-a_lock_free_wr");
         for entry in ["command", "recovery"] {
-            let Some(b) = Booting::new(&server, &format!("lockfree-{entry}")) else { return };
+            let b = Booting::new(&server, &format!("lockfree-{entry}"));
             b.ready(true);
             b.window();
             b.up();
@@ -7931,7 +7922,7 @@ while True:
     fn a_write_whose_pane_cannot_be_identified_is_refused() {
         let scope = crate::tmux::test_support::GlobalSocket::hold();
         let server = crate::tmux::test_support::PrivateTmux::start(&scope, "hub-a_write_whose");
-        let Some(b) = Booting::new(&server, "unidentified") else { return };
+        let b = Booting::new(&server, "unidentified");
         b.ready(true);
         b.window();
         b.up();
@@ -7954,7 +7945,7 @@ while True:
     fn a_restart_whose_hold_cannot_be_written_kills_nothing() {
         let scope = crate::tmux::test_support::GlobalSocket::hold();
         let server = crate::tmux::test_support::PrivateTmux::start(&scope, "hub-a_restart_whos");
-        let Some(b) = Booting::new(&server, "hold-write-fails") else { return };
+        let b = Booting::new(&server, "hold-write-fails");
         b.ready(true);
         b.window();
         b.up();
@@ -7982,7 +7973,7 @@ while True:
     fn a_send_paused_at_the_final_write_never_reaches_the_replacement() {
         let scope = crate::tmux::test_support::GlobalSocket::hold();
         let server = crate::tmux::test_support::PrivateTmux::start(&scope, "hub-a_send_paused");
-        let Some(b) = Booting::new(&server, "late-send") else { return };
+        let b = Booting::new(&server, "late-send");
         b.ready(true);
         b.window();
         b.up();

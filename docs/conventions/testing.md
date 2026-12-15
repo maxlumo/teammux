@@ -18,6 +18,43 @@ commits git had pruned) or given what it needs; a run whose environment made
 a witness skip gives no credit until it is repeated where the witness can
 see.
 
+Rust's summary has no skipped count, so a Rust test never returns early and passes
+because something it needs is missing (board #231, ruling 231-1 (2)). A rig whose tmux
+session cannot start fails BY NAME at its start: the eleven rig starts (`Rig::start` in
+`server/{ask,dashboard,page_rpc,picker_hold,exited_hold}_tests.rs`, `rig` in
+`self_command_tests.rs`, `Rig::new` in `agent_notifications/subagent_tests.rs`,
+`Lifetime::with_backend` in `projects/delivery/lifetime.rs`, `restart_inflight_case` and
+`Booting::new` in `server/hub_rpc.rs`, `two_cat_panes` in `tmux.rs`) return their rig, not
+an Option, and start it through ONE door, `tmux::test_support::start_session`, which panics
+with the rig's name, tmux's status and stderr. Its exit status alone is not enough: measured
+in the runner on tmux 3.2a, `new-session -d` on a socket it cannot create exits 0 with an
+empty stderr, so the door then asks for the session `-s` names, exactly, on the same server, and
+a start with no `-s` name is refused by the rig's name before tmux runs (its inert row names a
+socket in a directory that does not exist).
+The door's one row (`tmux/start_session_tests.rs`) stages that start on a socket in a
+directory that does not exist, so nothing live is contacted; with the exact `has-session`
+removed the row is red (it was, on the first build of the door).
+Where the runner does not carry a tool a row needs, the row is `#[ignore]`d with its reason (what
+it needs and where it runs) and fails by the tool's name inside (`backends::dsh::tests::needs`), so
+the summary's ignored figure shows it. In the measured whole-suite run on `31b3a762` the real-dsh
+cases did not execute: four rows returned early and passed, and a fifth dropped its real-dsh case
+with a printed line. They are the five ignored rows of `backends::dsh` now (the dropped case is
+`real_dsh_tests.rs`'s own row), so the lib's ignored figure went from 10 to 15. Whether the
+runner carries the real dsh is #258's decision.
+The other printed skips are held by a ratchet in the sleep pin's form, not turned into failures
+(ruling 231-2): `skip_pin_tests.rs` counts, per file, the lines that hold a print macro and one of
+its written stems (`skipping`, `skipped`, `SKIPPED`), against its BASELINE (146 lines in 19 files
+at this delivery: tmux guards, tool guards, the root case, a project that could not be adopted,
+and one line of tmm's own output, each row saying which). No new printed skip lands; a file's
+number never rises; it falls when a guard becomes a failure by name, and the row then demands
+the lower number. Its second row finds every tool the table's labels name after `tools:` (tmux,
+node, zsh, openssl, script) on the run's PATH by `tmux::find_on_path`, without starting it, or is
+red by the tool's name: so a gate without a tool is one red row, not thirty quiet passes. NAMED
+LIMITS: a test that returns early and prints nothing; a skip printed with other words; a stem on
+another line than its macro; and the baseline itself: a counted tmux guard whose server failed
+to start passes in silence in that run (none of the baseline's guards fired in the measured
+whole-suite run on `31b3a762`). The tool row says a tool is found, not that it works.
+
 Every change under `src-tauri/` also runs the Android compile check,
 `pnpm run check:android` (`cargo check --lib` for `aarch64-linux-android` with
 the NDK `build:android` uses; no emulator), and it must report zero errors. A
@@ -1335,6 +1372,14 @@ flaky wall-clock assertions in the test.
   unreadable ref, a missing, unterminated or malformed table, a duplicate row), which is never a
   pass. An empty table, its start and end present with zero rows, is every row removed: exit 0
   (ruling B5c-1; the table is empty since #159 B5c, and the pin alone keeps a new unmarked sleep out).
+  Since board #231 the script reads a LIST of pins in this one table form, `PINS`: the sleep
+  pin's `sleep_pin_tests.rs` and the printed-skip pin's `skip_pin_tests.rs`, each judged on its
+  own under a `== <pin>` line, and any broken one breaks the run (a row that rises in the second
+  while its total falls is red, by that pin). Every pin is required at the tip and the sleep pin
+  at the base too: a missing one is exit 2, so 'nothing to judge' is never a success (ruling
+  231-2, note 46, from validator-2's measured regression on the first build). Only the skip pin
+  may be absent at the base, as its introduction (`since: '#231'`): the tip's table is then its
+  start, said by its name.
   The same holds for every test WITNESS, gate and helper, not only this script: one that cannot
   observe fails by name and never answers success (#159 retro: B0's main guard exited 0 on a path
   with a space, B3's fixture watchdog expired into the success path, B5c's `exited()` counted an

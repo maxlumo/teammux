@@ -198,7 +198,45 @@
         pub fn run(&self, args: &[&str]) -> Result<String, String> {
             super::run_tmux_on(Some(&self.socket), args)
         }
+
+        /// `start_session` on this private server.
+        pub fn start_session(&self, rig: &str, args: &[&str]) {
+            start_session(rig, Some(&self.socket), args)
+        }
+
+        /// A private server whose socket sits in a directory that does not exist, so no tmux
+        /// server can start there and nothing live is contacted: the controlled failed start a
+        /// rig's negative row is staged with (board #231). Its file name keeps the private prefix,
+        /// so `destroy_private_server` accepts it (and finds nothing to kill).
+        pub fn start_unstartable(guard: &'g GlobalSocket) -> Self {
+            Self::start(guard, "no-such-dir/tmm-test-unstartable")
+        }
     }
+
+    /// Board #231 (ruling 231-1 (2)(i)): a rig's session starts here or the test FAILS BY NAME.
+    /// Rust's summary has no skipped count, so a rig that returned None when tmux could not
+    /// start its session let the test return early and read as a pass. `rig` names the fixture;
+    /// the panic carries tmux's exit status and stderr. `socket` is the server the rig starts on
+    /// (`None`: the run's default, whatever the process global resolves to). tmux's own status
+    /// is not enough (measured in the runner on tmux 3.2a: `new-session -d` on a socket it cannot
+    /// create exits 0 with an empty stderr; 3.6a prints its diagnostic and exits 0, board #508),
+    /// so the session `-s` names is then asked for on the same server, exactly.
+    pub fn start_session(rig: &str, socket: Option<&str>, args: &[&str]) {
+        // The session's name first, before tmux runs: without it the exact check below cannot be
+        // made, and the status alone passes a dead start (#231, the leader's F2).
+        let name = args.iter().position(|a| *a == "-s").and_then(|i| args.get(i + 1)).unwrap_or_else(|| panic!("{rig}: start_session needs the session's name (`-s <name>`) to check that it started; nothing was run"));
+        let said = |out: &std::process::Output| format!("{}, stderr {:?}", out.status, String::from_utf8_lossy(&out.stderr).trim());
+        let out = super::run_tmux_raw(socket, args).unwrap_or_else(|e| panic!("{rig}: tmux could not be run to start its session ({e}); {NEVER_PASSES}"));
+        if !out.status.success() {
+            panic!("{rig}: its tmux session did not start ({}); {NEVER_PASSES}", said(&out));
+        }
+        let there = super::run_tmux_raw(socket, &["has-session", "-t", &super::exact_session(name)]).unwrap_or_else(|e| panic!("{rig}: tmux could not be run to find its session ({e}); {NEVER_PASSES}"));
+        if !there.status.success() {
+            panic!("{rig}: its tmux session did not start (new-session: {}; has-session: {}); {NEVER_PASSES}", said(&out), said(&there));
+        }
+    }
+
+    const NEVER_PASSES: &str = "a test never passes without its session (testing.md § A row that did not run does not pass)";
 
     impl Drop for PrivateTmux<'_> {
         fn drop(&mut self) {
