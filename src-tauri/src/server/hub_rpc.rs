@@ -8607,7 +8607,7 @@ while True:
 
         // What `hub_agent_restart` does: kill the window, then start the agent again.
         let window = window_of_agent(&session, "rfe-2").expect("the agent is running");
-        crate::tmux::kill_window(&format!("{session}:{window}")).unwrap();
+        crate::tmux::kill_window(&format!("{}{window}", crate::tmux::exact_session(&session))).unwrap();
         assert!(window_of_agent(&session, "rfe-2").is_none());
         let resumed = start_agent(&session, "rfe-2", crate::projects::start_permit(&session, "rfe-2").unwrap()).expect("the restart brings it back instead of losing it");
         assert!(!resumed, "the slot was not settled, so this is the fresh-launch fallback");

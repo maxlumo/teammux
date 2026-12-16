@@ -139,6 +139,21 @@ test('the environment is built from nothing: HOME, XDG and CARGO_HOME are privat
   assert.ok(!a.includes('--env-file'), 'no env file crosses either');
 });
 
+// Board #231 (ruling 231-1 (7), second amendment (j)): the run's default tmux server is the
+// container's own. With no TMUX variable in the environment (the row above), tmux resolves
+// /tmp/tmux-<uid>/default, and /tmp is a fresh tmpfs that no host path is mounted into, so the
+// host's sockets under its /tmp are not there to reach. Mounts go at their own host paths, so the
+// title holds while the checkout is not under the host's /tmp (this project's worktrees never are).
+test('the container\'s /tmp is its own tmpfs and no host path is mounted at or under it', () => {
+  const a = args();
+  const at = a.indexOf('--tmpfs');
+  assert.ok(at > 0, 'a --tmpfs is passed');
+  assert.equal(a[at + 1].split(':')[0], '/tmp', `the tmpfs is /tmp: ${a[at + 1]}`);
+  const targets = a.flatMap((x, i) => (a[i - 1] === '-v' ? [x.split(':')[1]] : []));
+  assert.ok(targets.length > 0, 'the mounts are read');
+  assert.deepEqual(targets.filter((t) => t === '/tmp' || t.startsWith('/tmp/')), [], 'nothing from the host is mounted into it');
+});
+
 test('a HOME above the worktree is checked by what it holds; another HOME by itself; plus the live config and socket', () => {
   const f = forbiddenPaths({ home, env: {}, worktree });
   for (const p of ['.config', '.ssh', '.kiro', '.cargo', '.rustup']) assert.ok(f.includes(`${home}/${p}`), p);

@@ -53,7 +53,7 @@ mod tests {
         /// Start `command` as this session's only pane.
         fn spawn(&self, command: &str) {
             // Through the lib's door, on the server the rest of this guard uses (a bin test cannot
-            // reach the lib's cfg(test) private-server helpers; its global destroys are #231's).
+            // reach the lib's cfg(test) private-server helpers; its destroys reach the run's default server, testing.md #231).
             let ok = tmux::new_session(&self.name, None, Some(command));
             assert!(ok.is_ok(), "Failed to create session {}: {ok:?}", self.name);
         }

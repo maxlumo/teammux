@@ -4009,7 +4009,7 @@ mod tests {
         /// is forgotten either way. Never panics: a panic in a drop during an
         /// unwind aborts the run.
         fn drop(&mut self) {
-            let _ = crate::tmux::run_tmux(&["kill-session", "-t", &self.session]);
+            let _ = crate::tmux::run_tmux(&["kill-session", "-t", &crate::tmux::exact_session(&self.session)]);
             let state = match &self.shell {
                 Err(why) => Liveness::Unknown(why.clone()),
                 Ok(sid) => {

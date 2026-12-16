@@ -31,7 +31,9 @@ in the runner on tmux 3.2a, `new-session -d` on a socket it cannot create exits 
 empty stderr, so the door then asks for the session `-s` names, exactly, on the same server, and
 a start with no `-s` name is refused by the rig's name before tmux runs (its inert row names a
 socket in a directory that does not exist).
-The door's one row (`tmux/start_session_tests.rs`) stages that start on a socket in a
+The door's one failed-start row (`tmux/start_session_tests.rs`,
+`a_rig_whose_session_cannot_start_fails_by_its_name_with_what_tmux_said`: the one that runs tmux, beside
+the inert missing-name row above) stages that start on a socket in a
 directory that does not exist, so nothing live is contacted; with the exact `has-session`
 removed the row is red (it was, on the first build of the door).
 Where the runner does not carry a tool a row needs, the row is `#[ignore]`d with its reason (what
@@ -346,7 +348,10 @@ takes `&PrivateTmux` (it cannot own it: `PrivateTmux` borrows the scope), or
 keeps `server.socket()` for calls made from a `'static` closure
 (`run_tmux_on(Some(&socket), …)`). The scope is opened at the top of the test,
 so a `tmux::Scratch` made after it drops first, while the global still names
-the private server.
+the private server: in such a test the Scratch's pre-clean and drop land on
+that server. A Scratch in a test with no scope stays on the run's default
+server (below, board #231): `Scratch` is not private by its type, and that is
+ruled, not owed (#231's withdrawn acceptance 2 and 3).
 
 `tmux_socket_pin_tests.rs` (`every_tmux_launch_and_destroy_is_counted_in_the_table`)
 holds it by COUNTING, not by reading calls (rulings 229-6 and 229-7, after
@@ -372,21 +377,30 @@ one table, and the table's diff is the review.
     a launch nested in another's argument is one; `find_tmux(` is not counted
     on its own).
 - **The table** (`TABLE`): file, class, count, and what the occurrences are, in
-  words: private (on a server the test names), global #231 (a destroy through
-  the global socket, which #231 removes), data (never run), product, or a
-  comment; where kinds are mixed the words give the split and the row checks
+  words. A destroy a test runs is named by its route (board #231): private
+  (the command names a server the test made: `-S`, `run_tmux_on(Some(..))`,
+  `server.run`), scoped (through the global while the test holds
+  `GlobalSocket::hold` and its `PrivateTmux`, so the global names that server),
+  or run-default (a call through the global with no held scope: the run's default server,
+  below). The pin's header points by file and row at what holds each route.
+  Other occurrences are data (never run), product, or a comment; where kinds
+  are mixed the words give the split and the row checks
   the sum. The words are a DECLARATION read in review, not something the row
   proves. Any count that differs in either direction, a file the table names
   that holds none, or a file that holds one the table does not name, fails
   naming file, class, expected and found. A legitimate new private kill in a
-  test is one number and its words changed in the same commit.
+  test is one number and its words changed in the same commit. NAMED LIMIT:
+  nothing holds a destroy's target exact (`=<name>:`, through
+  `tmux::exact_session`); a new destroy is a new counted line, and its target
+  is read in review.
 
-Two test groups are NOT moved by #229: `main.rs`'s bin fixture (`TestSession`;
-a bin target cannot reach the lib's `cfg(test)` helpers) and `tmux.rs`'s
+Two test groups are NOT moved by #229 and keep no scope after #231:
+`main.rs`'s bin fixture (`TestSession`; a bin target cannot reach the lib's
+`cfg(test)` helpers) and `tmux.rs`'s
 `concurrent_sends_to_one_pane_never_interleave`. Their bare call became a call
 through the product's global door, a change of spelling only; they reach the
-default server exactly as before, inside the isolated runner, and are #231's
-(their table words say global #231). `scripts/scratch-env.mjs` counts nothing:
+run's default server, as every unscoped test does (their table words say
+run-default). `scripts/scratch-env.mjs` counts nothing:
 its one tmux call is a creation, by a dev tool, with `TMUX*` stripped on its
 own `TMUX_TMPDIR`.
 
@@ -396,6 +410,94 @@ not a door (a test that destroys through the product's RPC, say), and a
 variable that does not say tmux (in the tree: `tmux_guard_tests.rs`'s
 `real()`) are tokens the row does not have. The count is DEFINED by the grep
 lines above; the table is compared with grep whenever it changes.
+
+### The run's default server, and the reaper (board #231)
+
+A call through the global with no held `GlobalSocket` scope creates and kills on
+the RUN'S DEFAULT server. The approved routes give every
+run its own: `pnpm run test:rust` (`scripts/test-rust.mjs`: a fresh
+`TMUX_TMPDIR`, `TMUX`, `TMUX_PANE` and `TMUX_SOCKET` dropped; its row "the test
+process cannot see the real tmux: TMUX/TMUX_PANE gone, TMUX_TMPDIR fresh" in `scripts/test-rust.test.ts`), always inside
+`node scripts/isolated.mjs` (`/tmp` is the container's own tmpfs, the
+environment is built from nothing; its row "the container's /tmp is its own
+tmpfs and no host path is mounted at or under it" in `scripts/isolated.test.ts`);
+and a cargo test harness started on the host is refused before it runs (#282,
+above). The socket pin's table names each destroy by these routes: private,
+scoped, run-default.
+
+#282's named exceptions are routes where none of that holds: cargo run from
+outside the checkout's ancestor chain (with `--manifest-path`, no config is
+found); a host triple other than x86_64 Linux, so the Mac's bare `cargo test` is
+not refused (#309); a runner set in the environment; a harness run by hand; and
+the person's override. On such a route without the wrapper, a scoped test
+refuses at its scope when the run is parallel, `TMUX` is set or `TMUX_TMPDIR`
+is not, but the
+unscoped tests and the bin's tests have no gate: they create and kill the names
+they built (pid- and test-named) on the server that shell resolves. On this host
+that is the shared default socket, `/tmp/tmux-<uid>/default`, in a pane or not
+(a pane's `TMUX` names the same socket). The person's override through
+`pnpm run test:rust` still gets the wrapper's fresh `TMUX_TMPDIR`. Not tested on
+the host, and not to be.
+
+The shared default server's one known cost inside a run is the RED-RUN CASCADE:
+a test whose trailing teardown a panic skipped (a plain call at the end, not a
+`Drop`) leaves its session on the run's default server for the rest of the run,
+and a later test that reads server-wide can inherit it, so one red row can turn
+others red in the same run. It never leaves the run. Tests need no order, and
+no flake from it is recorded (#231's measurement m4).
+
+THE REAPER, `tasks::reap_expired`, lists every task window on the server it
+reaches and kills the expired ones. Every lib test that runs it holds
+`GlobalSocket::hold` and `PrivateTmux::start` and calls it through ONE helper,
+`tasks::tests::reap_on(socket, except)`, which asserts, before anything is
+listed, that the socket is a private test server (`is_private_socket`, the
+predicate `destroy_private_server` refuses by) and that the global the product
+reads (`tmux::get_socket`) IS that server, and fails by name otherwise. Its rows,
+in `tasks/reap_on_tests.rs`, call it while the global names another private
+server (a socket in a directory that does not exist; neither is live), and with
+a path that is not a private test server while the global names that path; each
+is red at its assertion, with the tmux seam recording no command before the
+refusal. `reaper_pin_tests.rs` counts the
+word per file, exactly (`tasks.rs` 2: the definition and the helper;
+`bin/tmm.rs` 1, `reap_at_the_door`; the pin's own grep line 1), and its negative
+fixture is red on a rise, a fall and a new file, each by path. The count is a
+declaration, not proof of what a run did. Of the tests that run the tmm binary,
+`tests/config_root_cli.rs` runs `tmm task status`, which DOES call the reaper,
+and its child is private by the fixture's own cleared environment and its own
+`TMUX_TMPDIR`; `tests/wake_every_cli.rs`'s task cases are `task start --every`,
+which the dispatcher sends to the server's `hub_wake_task` method, so they reach
+no local task door; `tests/tmm_flags.rs`'s cases are refused before dispatch.
+NAMED LIMITS: a future fixture that runs an ordinary `tmm task` verb in a child
+without a private `TMUX_TMPDIR` would reap on whatever default server that child
+resolves, and the count cannot see it; such a fixture gives its child its own
+`TMUX_TMPDIR`, the one line `tests/config_root_cli.rs` has. A test that reaches
+the reaper through a product function on the test process's own global is not
+seen either (none today).
+
+EXACT TARGETS: tmux widens a bare session name to a prefix match when the exact
+session is gone, so on a server a test SHARES with the rest of the run (the
+run's default server) a bare target can name another test's session. #231
+(ruling 231-3) made nine test-spelled destroys exact through
+`tmux::exact_session` (`=<name>:`): the eight on the run's default server
+(DshRig's drop in `agent_notifications.rs`, seven in `backends/dsh/dsh_tests.rs`)
+and one under a test's own scope (`server/hub_rpc.rs`'s `kill_window` in
+`a_restart_before_the_slot_settles_brings_the_agent_back_in_its_own_home`),
+which stays exact. A destroy on a test's OWN private server may keep its form,
+because nothing else lives there: the three `kill-window` lines in
+`server/hub_rpc.rs` (7364, 7524, 7824) still name `<session>:dev` on the test's
+own `-S` socket.
+The socket pin's named limit says what keeps a new destroy exact (review).
+
+WITHDRAWN: #231's acceptance 2 (`Scratch` private by construction, opening its
+own server) and 3 (no destroy in test code without an explicit socket,
+anywhere) were withdrawn by ruling 231-1. The ticket was filed against a test's
+global create or destroy landing on a server the run did not make; since then
+every approved route gives the run its own default server (above) and #282
+refuses a host run at the door. By the measurement none of the 60 global
+destroys names a server or every session, and what the full move would still
+buy is independence between tests after a red one (the cascade above), at the
+cost of four verifications and move-only commits in the crate's three largest
+files.
 
 ## No test runs on this host; live checks run in Docker (board #55)
 

@@ -346,7 +346,7 @@
         std::fs::write(&hold, "").unwrap();
         wait_for("the shell back", 30, || std::fs::read_to_string(state.join("ready")).is_ok());
         let shown = screen();
-        let _ = crate::tmux::run_tmux(&["kill-session", "-t", &session]);
+        let _ = crate::tmux::run_tmux(&["kill-session", "-t", &crate::tmux::exact_session(&session)]);
         let seen = seen.lock().unwrap().clone();
         let all: String = seen.iter().map(|r| r.1["messages"].to_string()).collect();
         assert!(all.contains("steered early"), "M3: a line typed during the cold start was read after raw mode and steered: {} requests\n{shown}", seen.len());
@@ -693,7 +693,7 @@ if (at < 0) {
             // ready-or-not: not, so #38's hold stays and #46's timeout line fires.
             assert!(!(startup_confirmation().unwrap().ready)(&shown), "{tag}: not ready");
             assert_eq!(crate::backends::shared::startup_step(&shown, &startup_confirmation().unwrap(), true), crate::backends::shared::StartupStep::Wait, "{tag}");
-            let _ = crate::tmux::run_tmux(&["kill-session", "-t", &session]);
+            let _ = crate::tmux::run_tmux(&["kill-session", "-t", &crate::tmux::exact_session(&session)]);
             let _ = std::fs::remove_dir_all(&dir);
         }
     }
@@ -762,7 +762,7 @@ if (at < 0) {
         /// Kill the pane mid-whatever and start the same agent again (what a
         /// restart does: a new window over the same home).
         fn relaunch(&mut self) {
-            let _ = crate::tmux::run_tmux(&["kill-session", "-t", &self.session]);
+            let _ = crate::tmux::run_tmux(&["kill-session", "-t", &crate::tmux::exact_session(&self.session)]);
             crate::tmux::run_tmux(&["new-session", "-d", "-s", &self.session, "-x", "200", "-y", "50", "-c", &self.dir.to_string_lossy(), &self.cmd]).unwrap();
             self.target = pane_id(&self.session);
             wait_for("the relaunched prompt", 15, || self.screen().contains(READY_MARKER));
@@ -770,7 +770,7 @@ if (at < 0) {
         /// A restart that hands the old conversation back, the way
         /// `relaunch_line` does (`TMM_DSH_SESSION=<id>` on the launch line).
         fn relaunch_resuming(&mut self, id: &str) {
-            let _ = crate::tmux::run_tmux(&["kill-session", "-t", &self.session]);
+            let _ = crate::tmux::run_tmux(&["kill-session", "-t", &crate::tmux::exact_session(&self.session)]);
             let cmd = self.cmd.replacen("env -i ", &format!("env -i TMM_DSH_SESSION={id} "), 1);
             crate::tmux::run_tmux(&["new-session", "-d", "-s", &self.session, "-x", "200", "-y", "50", "-c", &self.dir.to_string_lossy(), &cmd]).unwrap();
             self.target = pane_id(&self.session);
@@ -822,7 +822,7 @@ if (at < 0) {
 
     impl Drop for ScratchPane {
         fn drop(&mut self) {
-            let _ = crate::tmux::run_tmux(&["kill-session", "-t", &self.session]);
+            let _ = crate::tmux::run_tmux(&["kill-session", "-t", &crate::tmux::exact_session(&self.session)]);
             let _ = std::fs::remove_dir_all(&self.dir);
         }
     }
@@ -1299,7 +1299,7 @@ if (at < 0) {
         impl Drop for Kill {
             fn drop(&mut self) {
                 for s in &self.0 {
-                    let _ = crate::tmux::run_tmux(&["kill-session", "-t", s]);
+                    let _ = crate::tmux::run_tmux(&["kill-session", "-t", &crate::tmux::exact_session(s)]);
                 }
                 let _ = std::fs::remove_dir_all(&self.1);
             }
@@ -1956,7 +1956,7 @@ process.exit(0)
         struct Kill(String, std::path::PathBuf);
         impl Drop for Kill {
             fn drop(&mut self) {
-                let _ = crate::tmux::run_tmux(&["kill-session", "-t", &self.0]);
+                let _ = crate::tmux::run_tmux(&["kill-session", "-t", &crate::tmux::exact_session(&self.0)]);
                 let _ = std::fs::remove_dir_all(&self.1);
             }
         }

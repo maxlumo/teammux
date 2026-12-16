@@ -322,6 +322,10 @@ fn if_same_run(t: &Task, dead: bool, command: &str) -> std::result::Result<Strin
 #[cfg(test)]
 #[path = "tasks/scheduled_tests.rs"]
 mod scheduled_tests;
+/// Board #231: the reaper's test helper refuses a server the global does not name.
+#[cfg(test)]
+#[path = "tasks/reap_on_tests.rs"]
+mod reap_on_tests;
 
 /// Test seam: inside `start`, right after the new run id is written and
 /// before anything else (validator note 27's boundary).
@@ -1075,6 +1079,8 @@ mod tests {
     /// the stamp (no death time on 3.2a) and the reap (an expired stamp).
     #[test]
     fn a_paused_reaper_never_stamps_or_kills_a_run_that_replaced_the_one_it_saw() {
+        let scope = GlobalSocket::hold();
+        let server = PrivateTmux::start(&scope, "race");
         let session = "tmm-test-race";
         let name = format!("tmm-test-race-{}", std::process::id());
         let sh = |c: &str| -> Vec<String> { vec!["sh".into(), "-c".into(), c.into()] };
@@ -1096,7 +1102,7 @@ mod tests {
                 crate::test_wait::until("the reused run is dead", std::time::Duration::from_secs(10), || find(&n).is_some_and(|t| !t.is_running()));
             }));
             std::env::remove_var(TTL_ENV);
-            let reaped = reap_expired(None);
+            let reaped = reap_on(server.socket(), None);
             *BEFORE_REAP_MUTATION.lock().unwrap() = None;
             assert!(fired.load(std::sync::atomic::Ordering::SeqCst), "{case}: the reaper paused at its write");
             assert!(!reaped.iter().any(|t| t.name == name), "{case}: the replacement is not reaped");
@@ -1118,6 +1124,8 @@ mod tests {
     /// nothing; the start completes, with its final id, and keeps its output.
     #[test]
     fn a_fresh_reaper_in_the_middle_of_a_start_leaves_the_window_alone() {
+        let scope = GlobalSocket::hold();
+        let server = PrivateTmux::start(&scope, "midstart");
         let session = "tmm-test-midstart";
         let name = format!("tmm-test-midstart-{}", std::process::id());
         let sh = |c: &str| -> Vec<String> { vec!["sh".into(), "-c".into(), c.into()] };
@@ -1132,10 +1140,11 @@ mod tests {
         let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<(String, String)>::new()));
         let record = seen.clone();
         let target = name.clone();
+        let socket = server.socket().to_string();
         *AFTER_RUN_ID.lock().unwrap() = Some(Box::new(move |_pane: &str| {
             // A new reaper, TTL 0, observing NOW.
             std::env::set_var(TTL_ENV, "0");
-            let reaped = reap_expired(None);
+            let reaped = reap_on(&socket, None);
             std::env::remove_var(TTL_ENV);
             let now = find(&target).map(|t| (t.run.clone(), t.state_str()));
             record.lock().unwrap().push((format!("reaped {}", reaped.len()), format!("{now:?}")));
@@ -1266,6 +1275,8 @@ mod tests {
     /// finished, the TTL reaps it.
     #[test]
     fn an_abandoned_fresh_start_is_listed_and_taken_over_and_a_legacy_task_is_still_reaped() {
+        let scope = GlobalSocket::hold();
+        let server = PrivateTmux::start(&scope, "abandon");
         let session = "tmm-test-abandon";
         let name = format!("tmm-test-abandon-{}", std::process::id());
         let cwd = { let d = crate::config::test_scratch("tmm-task-cwd"); std::fs::create_dir_all(&d).unwrap(); d.to_string_lossy().to_string() };
@@ -1276,7 +1287,7 @@ mod tests {
         assert_eq!(t.state_str(), "starting", "{t:?}");
         assert!(t.is_running(), "(its pane is the fresh shell)");
         std::env::set_var(TTL_ENV, "0");
-        assert!(!reap_expired(None).iter().any(|r| r.name == name), "never reaped");
+        assert!(!reap_on(server.socket(), None).iter().any(|r| r.name == name), "never reaped");
         std::env::remove_var(TTL_ENV);
         let started = start(&name, &["sh".into(), "-c".into(), "echo taken".into()], Some(session), false, None, &[]).expect("a default start takes it over");
         assert!(!started.is_starting() && !started.run.is_empty());
@@ -1294,8 +1305,8 @@ mod tests {
         let t = find(&legacy).expect("listed");
         assert!(!t.is_starting() && t.run.is_empty(), "a legacy task is not a start: {t:?}");
         std::env::set_var(TTL_ENV, "0");
-        let first = reap_expired(None);
-        let second = reap_expired(None);
+        let first = reap_on(server.socket(), None);
+        let second = reap_on(server.socket(), None);
         std::env::remove_var(TTL_ENV);
         assert!(first.iter().chain(second.iter()).any(|r| r.name == legacy), "reaped by the TTL (stamp, then reap on 3.2a)");
         let _ = tmux::kill_session(session);
@@ -1305,6 +1316,8 @@ mod tests {
     /// reaps it, `list` names it `starting`, and the next start replaces it.
     #[test]
     fn a_transitional_window_is_never_reaped_and_the_next_start_replaces_it() {
+        let scope = GlobalSocket::hold();
+        let server = PrivateTmux::start(&scope, "transit");
         let session = "tmm-test-transit";
         let name = format!("tmm-test-transit-{}", std::process::id());
         let sh = |c: &str| -> Vec<String> { vec!["sh".into(), "-c".into(), c.into()] };
@@ -1314,7 +1327,7 @@ mod tests {
         tmux::run_tmux(&["set-option", "-w", "-t", &t.pane, OPT_RUN, &format!("{STARTING}abandoned")]).unwrap();
         tmux::run_tmux(&["set-option", "-w", "-t", &t.pane, OPT_DEAD_AT, "1"]).unwrap();
         std::env::set_var(TTL_ENV, "0");
-        let reaped = reap_expired(None);
+        let reaped = reap_on(server.socket(), None);
         std::env::remove_var(TTL_ENV);
         assert!(!reaped.iter().any(|r| r.name == name), "a transitional window is not reaped");
         let t = find(&name).expect("still listed");
@@ -1332,6 +1345,8 @@ mod tests {
     /// its guard names the old run. Both paths, stamp and reap.
     #[test]
     fn a_reaper_resuming_at_the_start_boundary_cannot_touch_the_new_run() {
+        let scope = GlobalSocket::hold();
+        let server = PrivateTmux::start(&scope, "boundary");
         let session = "tmm-test-boundary";
         let name = format!("tmm-test-boundary-{}", std::process::id());
         let sh = |c: &str| -> Vec<String> { vec!["sh".into(), "-c".into(), c.into()] };
@@ -1357,7 +1372,7 @@ mod tests {
             assert_ne!(now.run, observed.run, "{case}: a new run id");
             assert_eq!(now.dead_stamp, 0, "{case}: the old observation left no stamp: {now:?}");
             std::env::remove_var(TTL_ENV);
-            assert!(!reap_expired(None).iter().any(|t| t.name == name), "{case}: not reaped by the default TTL");
+            assert!(!reap_on(server.socket(), None).iter().any(|t| t.name == name), "{case}: not reaped by the default TTL");
             assert!(logs(&name, 20, None).unwrap().contains("new-run"), "{case}: its output stays");
         }
         let _ = remove(&name);
@@ -1371,6 +1386,8 @@ mod tests {
     /// default TTL the reaper keeps its window and output.
     #[test]
     fn a_reused_name_is_never_judged_by_the_old_run_s_stamp() {
+        let scope = GlobalSocket::hold();
+        let server = PrivateTmux::start(&scope, "reuse");
         let session = "tmm-test-reuse";
         let name = format!("tmm-test-reuse-{}", std::process::id());
         let sh = |c: &str| -> Vec<String> { vec!["sh".into(), "-c".into(), c.into()] };
@@ -1385,7 +1402,7 @@ mod tests {
         assert_eq!(new.pane, old.pane, "the same window is reused");
         assert_eq!(new.dead_stamp, 0, "the start cleared the old stamp: {new:?}");
         std::env::remove_var(TTL_ENV);
-        let reaped = reap_expired(None);
+        let reaped = reap_on(server.socket(), None);
         assert!(!reaped.iter().any(|t| t.name == name), "the new run is not reaped by the old death");
         let kept = find(&name).expect("its window and output stay");
         assert!(kept.dead_at > 0 || kept.dead_stamp > 1, "and it now carries its own death clock: {kept:?}");
@@ -1502,13 +1519,32 @@ mod tests {
     /// on the command line.
     use crate::tmux::test_support::{GlobalSocket, PrivateTmux};
 
+    /// Board #231 (ruling 231-1 (5), amendments (a) and (h)): the ONE way a test runs the reaper,
+    /// which lists every task window on the server and kills the expired ones. `socket` is the
+    /// test's private server (`PrivateTmux::socket`; a `'static` seam hook carries a copy).
+    /// Before the reaper lists anything, `socket` must be a private test server (the predicate
+    /// `destroy_private_server` refuses by) and the global the product reads (`tmux::get_socket`,
+    /// the server `run_tmux` resolves) must BE it, or the test fails by name and nothing runs.
+    pub(super) fn reap_on(socket: &str, except: Option<&str>) -> Vec<Task> {
+        assert!(
+            crate::tmux::test_support::is_private_test_socket(socket),
+            "reap_on: {socket:?} is not a private test server (tmux::test_support::is_private_socket); the reaper was not run and nothing was listed"
+        );
+        let global = tmux::get_socket();
+        assert!(
+            global.as_deref() == Some(socket),
+            "reap_on: the global names {global:?}, not this test's private server {socket:?}; the reaper was not run and nothing was listed"
+        );
+        reap_expired(except)
+    }
+
     /// Board #206: a finished task's window is closed by the next `tmm task`
     /// verb once its death is older than the TTL — never a running task, never
     /// a plain dead window, never the verb's own target. Real tmux, TTL 0.
     #[test]
     fn expired_finished_tasks_are_reaped_and_nothing_else_is() {
         let scope = GlobalSocket::hold();
-        let _server = PrivateTmux::start(&scope, "reap");
+        let server = PrivateTmux::start(&scope, "reap");
         let session = "tmm-test-reap";
         let pid = std::process::id();
         let done = format!("tmm-test-done-{pid}");
@@ -1533,11 +1569,11 @@ mod tests {
         // Board #92: on a tmux that reports no death time (3.2a) the first
         // verb STAMPS the dead pane and reaps nothing; the next one reaps it.
         // Where tmux reports it (3.6a) the first verb reaps.
-        let mut reaped = reap_expired(Some(&shielded));
+        let mut reaped = reap_on(server.socket(), Some(&shielded));
         if dead.dead_at == 0 {
             assert!(reaped.is_empty(), "an unstamped death is stamped, not reaped");
             assert!(find(&done).is_some_and(|t| t.dead_stamp > 0), "the first verb stamps it");
-            reaped = reap_expired(Some(&shielded));
+            reaped = reap_on(server.socket(), Some(&shielded));
         }
         std::env::remove_var(TTL_ENV);
         let names: Vec<&str> = reaped.iter().map(|t| t.name.as_str()).collect();
@@ -1549,7 +1585,7 @@ mod tests {
         assert!(plain_alive, "a dead window without @tmm_task is not ours to close");
 
         // Default TTL: a fresh death is NOT expired.
-        assert!(reap_expired(None).is_empty(), "30 min have not passed for the shielded task");
+        assert!(reap_on(server.socket(), None).is_empty(), "30 min have not passed for the shielded task");
         let _ = stop(&live, false);
         let _ = remove(&shielded);
         let _ = tmux::kill_session(session);

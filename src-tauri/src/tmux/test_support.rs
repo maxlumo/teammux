@@ -118,13 +118,19 @@
         socket.is_absolute() && socket.starts_with(temp) && name.starts_with(PRIVATE_PREFIX) && socket != implicit
     }
 
+    /// `is_private_socket` for `socket`, against this process's temp dir and implicit socket: what
+    /// `destroy_private_server` refuses by, and what the reaper's test helper asks first (#231).
+    pub fn is_private_test_socket(socket: &str) -> bool {
+        // temp-dir: allow (this guard DEFINES a private test socket as one under the temp dir)
+        is_private_socket(Path::new(socket), &std::env::temp_dir(), &super::implicit_socket())
+    }
+
     /// `kill-server` on exactly `socket`, named on the command line. Refuses,
     /// with a panic a test cannot shrug off, anything `is_private_socket`
     /// does not accept.
     pub fn destroy_private_server(socket: &str) -> Result<String, String> {
         assert!(
-            // temp-dir: allow (this guard DEFINES a private test socket as one under the temp dir)
-            is_private_socket(Path::new(socket), &std::env::temp_dir(), &super::implicit_socket()),
+            is_private_test_socket(socket),
             "refusing to kill-server on {socket:?}: not a private test server (an absolute {PRIVATE_PREFIX}* path under {}, and never the implicit socket)",
             std::env::temp_dir().display() // temp-dir: allow (the same guard's message)
         );
