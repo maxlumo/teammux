@@ -45,7 +45,7 @@
   import { notifySwitch } from './notify-switch.svelte.ts';
   import { anchorOf } from '../ui/placement.ts';
   import ContextMenu from '../ui/ContextMenu.svelte';
-  import { GROUP_ICONS, groupActions, groupScope, groupWords, runGroup } from './group-actions.ts';
+  import { GROUP_ICONS, groupActions, groupScope, groupWords, restartNames, runGroup, startStoppedTeam } from './group-actions.ts';
   import { revealMs } from '../ui/motion.ts';
   import { useServerScope } from '../app/server-context.ts';
   import ServerTag from '../ui/ServerTag.svelte';
@@ -2141,11 +2141,15 @@
     try {
       // Starting a team with nobody running is a team restart (board #287):
       // one alignment with the CURRENT definition, as `tmm spawn --team`
-      // would start it, never a replay of each stopped member alone.
+      // would start it, never a replay of each stopped member alone; then
+      // the agents counted that it does not start (board #313).
       const wholeTeam = action.verb === 'start' && !!targetTeam(target) && !targetMembers(target, agents).length;
-      const failed = action.verb === 'restart' || wholeTeam
-        ? await restartGroup(action.names, targetTeam(target), session)
-        : await runGroup(action.names, (member) => hubAgentRestart(session, member));
+      const startOne = (member) => hubAgentRestart(session, member);
+      // A team call that failed whole names everyone (board #313).
+      const failed = await (wholeTeam
+        ? startStoppedTeam(action.names, () => hubTeamRestart(session, targetTeam(target)), startOne)
+        : action.verb === 'restart' ? restartGroup(action.names, targetTeam(target), session)
+        : runGroup(action.names, startOne)).catch(() => [...action.names]);
       if (failed.length && selected === session) commandFeedbackLifetime.update(feedbackToken, {
         kind: 'error',
         message: t('hubGroupFailed').replace('{action}', t(action.verb === 'start' ? 'hubStartAgain' : 'hubRestart')).replace('{names}', failed.join(', ')),
@@ -2156,16 +2160,8 @@
     }
   }
 
-  /** Restart a group; the names that failed. A TEAM is aligned with its
-   * current definition in one server step (board #286: the members it
-   * dropped stop, the ones it gained start, the rest restart from it), so an
-   * edited team takes effect. All restarts each live member. A retry runs
-   * only the names that failed (#258: a success is never retried). */
-  async function restartGroup(names, team, session, retry = false) {
-    if (!team) return runGroup(names, (member) => hubAgentRestart(session, member));
-    const r = await hubTeamRestart(session, team, retry ? [...names] : undefined);
-    return (r.errors ?? []).map((e) => e.name);
-  }
+  const restartGroup = (names, team, session, retry = false) => restartNames(names, team, retry,
+    (only) => hubTeamRestart(session, team, only), (member) => hubAgentRestart(session, member));
 
   /** The group verbs as menu rows, in groupActions' order. `scope` is 'all'
    * or 'team' — the only difference is the words. */

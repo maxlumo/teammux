@@ -53,6 +53,7 @@ fn run_plan(session: &str, room: &str, team: &str, plan: crate::projects::spawn:
         errors.extend(r.get("errors").and_then(|v| v.as_array()).cloned().unwrap_or_default());
     }
     let mut restarted = Vec::new();
+    let mut kept = Vec::new();
     for w in plan.restart.iter().chain(&plan.forks) {
         // One start verb per member: the permit precedes its kill.
         let permit = match crate::projects::start_permit(session, w) {
@@ -65,7 +66,17 @@ fn run_plan(session: &str, room: &str, team: &str, plan: crate::projects::spawn:
         // A fork the person stopped stays stopped (board #311), decided by the permit's own read of the mark at this
         // turn, so a Stop since the plan was read counts.
         if plan.forks.contains(w) && permit.stopped() {
-            if named {
+            // Running all the same (board #313): a Stop that failed before its kill, or one given between a restart's
+            // kill and its new window. The Stop wins, and it is said, never passed over.
+            if window_of_agent(session, w).is_some() {
+                let why = format!("it runs, but a Stop stands on it, so the team restart left it as it is; to start it afresh and clear the Stop: tmm agent restart {w}");
+                if named {
+                    errors.push(serde_json::json!({ "name": w, "error": why }));
+                } else {
+                    let _ = rooms::post(room, w, &format!("[tmm] kept {w} — {why}"));
+                    kept.push(w.clone());
+                }
+            } else if named {
                 errors.push(serde_json::json!({ "name": w, "error": format!("it is stopped, and a team restart does not start a stopped fork; start it with: tmm agent restart {w}") }));
             }
             continue;
@@ -99,7 +110,6 @@ fn run_plan(session: &str, room: &str, team: &str, plan: crate::projects::spawn:
     // The agents of the team this restart does not define (boards #382, #311)
     // are left as they are, and the room says why (once, not on a retry of
     // the failed names: `only_names` keeps none).
-    let mut kept = Vec::new();
     for (w, why) in &plan.kept {
         if window_of_agent(session, w).is_some() {
             let _ = rooms::post(room, w, &kept_line(w, team, why));

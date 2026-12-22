@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { groupActions, groupScope, runGroup } from './group-actions.ts';
+import { groupActions, groupScope, runGroup, startStoppedTeam } from './group-actions.ts';
 
 type Agent = { name: string; managed: boolean; team: string | null; joined?: boolean; restarts_with_team?: boolean; state: string };
 const agents: Agent[] = [
@@ -98,4 +98,18 @@ test('a team offers Remove over all its members, last and confirmed; All does no
   assert.deepEqual({ verb: remove.verb, names: remove.names, confirm: remove.confirm, danger: remove.danger }, { verb: 'remove', names: ['lead', 'dev', 'qa'], confirm: true, danger: true });
   assert.ok(!groupActions(groupScope('all', agents, stopped)).some((a) => a.verb === 'remove'), 'removing everyone is not a menu row');
   assert.deepEqual(verbs('team:squad', [], ['qa']), ['start:qa:go', 'remove:qa:ask'], 'a team with nobody running can still be removed');
+});
+
+// Board #313: the count of "Start stopped" is every stopped agent of the team; its restart starts those it defines.
+test('startStoppedTeam starts each counted agent the restart does not name, and names every failure (#313)', async () => {
+  const run = async (answer: Parameters<typeof startStoppedTeam>[1]) => {
+    const calls: string[] = [];
+    const failed = await startStoppedTeam(['dev', 'qa', 'dev-2', 'helper'], answer, async (name) => { calls.push(name); if (name === 'helper') throw new Error('no'); });
+    return { calls, failed };
+  };
+  assert.deepEqual(await run(async () => ({ restarted: ['dev'], spawned: ['new'], errors: [{ name: 'qa' }] })), { calls: ['dev-2', 'helper'], failed: ['qa', 'helper'] });
+  assert.deepEqual(await run(async () => ({ restarted: ['dev', 'qa'], kept: ['dev-2'], stopped: ['helper'] })), { calls: [], failed: [] }, 'one that runs by now, or was stopped by the restart, is not started again');
+  const calls: string[] = [];
+  await assert.rejects(startStoppedTeam(['dev'], async () => { throw new Error('gone'); }, async (name) => { calls.push(name); }), /gone/);
+  assert.deepEqual(calls, [], 'a restart that failed whole starts nobody one by one');
 });

@@ -5,6 +5,7 @@ use super::*;
 use serde_json::{json, Value};
 
 const STOPPED: &str = "it is stopped, and a team restart does not start a stopped fork; start it with: tmm agent restart {}";
+const MARKED: &str = "it runs, but a Stop stands on it, so the team restart left it as it is; to start it afresh and clear the Stop: tmm agent restart dev-2";
 
 #[test]
 fn the_kept_lines_say_the_true_reason() {
@@ -164,6 +165,25 @@ fn a_fork_whose_restart_failed_comes_back_and_one_the_person_stopped_does_not() 
         assert_eq!((&r["restarted"], &r["errors"], up()), (&back, &json!([]), true), "{r}");
     }
 
+    // Board #313: a Stop that wrote its mark and then failed before its kill leaves the fork RUNNING with the mark on
+    // it. The person's Stop wins, and nobody is told it is stopped, or told nothing.
+    let sql = |q: &str| crate::projects::restore_hold::with_store_for_test(|st| st.exec_test_sql(q)).unwrap();
+    sql("ALTER TABLE deliveries RENAME TO deliveries_313");
+    let failed_stop = handle_hub_request(&Request { id: Some(1), method: "hub_agent_stop".into(), params: json!({ "session": session, "agent": "dev-2" }) }, None);
+    sql("ALTER TABLE deliveries_313 RENAME TO deliveries");
+    assert!(failed_stop.error.is_some() && up() && crate::projects::agent_is_stopped(&session, "dev-2").unwrap(), "running, with a Stop on it");
+    let window = || server.run(&["display-message", "-p", "-t", &format!("={session}:=dev-2"), "#{pane_id}"]).unwrap();
+    let same = window();
+    let r = call("hub_team_restart", whole.clone());
+    assert_eq!((&r["restarted"], &r["kept"], &r["errors"]), (&json!(["dev"]), &json!(["dev-2"]), &json!([])), "{r}");
+    let said = rooms::history_page(&project_room(&session).unwrap(), None, 100)["messages"].as_array().unwrap().iter().filter(|m| m["body"] == format!("[tmm] kept dev-2 — {MARKED}")).count();
+    assert_eq!(said, 1, "the room says why");
+    let r = call("hub_team_restart", named.clone());
+    assert_eq!((&r["restarted"], &r["errors"]), (&json!([]), &json!([{ "name": "dev-2", "error": MARKED }])), "{r}");
+    assert_eq!(window(), same, "neither touched it");
+    call("hub_agent_restart", json!({ "session": session, "agent": "dev-2" }));
+    assert!(window() != same && !crate::projects::agent_is_stopped(&session, "dev-2").unwrap(), "what the words say to do does it");
+
     // Stopped after the plan was read: the mark at its turn decides, for the whole restart and for a named one.
     let room = project_room(&session).unwrap();
     let plan = || crate::projects::spawn::team_plan_for(&session, &team).unwrap();
@@ -183,6 +203,60 @@ fn a_fork_whose_restart_failed_comes_back_and_one_the_person_stopped_does_not() 
         assert_eq!((failed(&r), up()), (vec!["dev-2".to_string()], false), "{r}");
         assert_ne!(r["errors"], stopped, "unread is not said to be stopped: {r}");
     }
+
+    let _ = crate::projects::delete(&id);
+    crate::projects::teams_delete(&team).ok();
+    let _ = std::fs::remove_dir_all(&ws);
+}
+
+/// Board #313: with nobody of a team running, the menu counts the member, the joiner and the fork (`stopped_teams`),
+/// and the team restart behind "Start stopped" starts the member alone. The Hub starts the rest one by one, by the
+/// per-agent start, which is an explicit start: a Stop does not hold it, and a fork takes its member's definition.
+#[test]
+fn a_stopped_team_is_counted_whole_and_each_one_the_restart_leaves_starts_by_its_own_start() {
+    let scope = crate::tmux::test_support::GlobalSocket::hold();
+    let server = crate::tmux::test_support::PrivateTmux::start(&scope, "hub-team-start");
+    crate::projects::tests::use_test_store();
+    let session = format!("tmm-tstart-{}", uuid::Uuid::new_v4());
+    let team = format!("tstart{}", std::process::id());
+    let ws = crate::config::test_scratch("tmm-tstart-ws");
+    let cwd = ws.to_string_lossy().to_string();
+    let homes = ws.join(".tmm/agents");
+    for (name, member, from) in [("dev", "dev", String::new()), ("dev-2", "", format!("{team}/dev")), ("helper", "", String::new())] {
+        let home = homes.join(name);
+        std::fs::create_dir_all(&home).unwrap();
+        crate::projects::spawn::LaunchRecipe { backend: "kiro", env: &[], cmd: "sleep 600", spawned_by: "", team: Some(&team), agent_def: "", member, from_member: &from, input_mode: "" }.write(&home).unwrap();
+    }
+    let save = |model: &str| crate::projects::tests::resave_team(&json!({ "name": team, "description": "", "members": json!([
+        { "name": "dev", "role": "r", "agent": { "name": "", "backend": "kiro", "model": model, "effort": "low", "system": "x", "skills": "[]", "mcp": "[]" } },
+    ]).to_string() })).unwrap();
+    save("claude-sonnet-4.5");
+    server.start_session("hub_rpc::team_start", &["new-session", "-d", "-x", "200", "-y", "50", "-s", &session, "-n", "anchor", "-c", &cwd, "sleep 600"]);
+    for w in ["dev", "dev-2", "helper"] {
+        crate::tmux::new_named_window(&session, w, &cwd).unwrap();
+    }
+    crate::projects::adopt(&session, Some("tstart")).unwrap();
+    let id = crate::projects::project_for_session(&session).unwrap().unwrap().id;
+    let call = |method: &str, params: Value| {
+        let r = handle_hub_request(&Request { id: Some(1), method: method.into(), params }, None);
+        assert!(r.error.is_none(), "{method}: {:?}", r.error.map(|e| e.message));
+        r.result.unwrap()
+    };
+    for w in ["dev", "dev-2", "helper"] {
+        call("hub_agent_stop", json!({ "session": session, "agent": w }));
+    }
+    save("claude-haiku-4.5");
+    let counted = call("hub_agents", json!({ "session": session }))["stopped_teams"].clone();
+    assert_eq!(counted, json!({ "dev": team, "dev-2": team, "helper": team }), "what the menu counts");
+    let r = call("hub_team_restart", json!({ "session": session, "team": team }));
+    assert_eq!((&r["restarted"], &r["spawned"], &r["kept"], &r["errors"]), (&json!(["dev"]), &json!([]), &json!([]), &json!([])), "{r}");
+    for w in ["dev-2", "helper"] {
+        assert!(window_of_agent(&session, w).is_none(), "{w} is left, and the answer does not name it");
+        call("hub_agent_restart", json!({ "session": session, "agent": w }));
+        assert!(window_of_agent(&session, w).is_some() && !crate::projects::agent_is_stopped(&session, w).unwrap(), "{w} started");
+    }
+    let config = std::fs::read_to_string(homes.join("dev-2/agents/dev-2.json")).unwrap();
+    assert!(config.contains("claude-haiku-4.5"), "the fork runs its member's current definition: {config}");
 
     let _ = crate::projects::delete(&id);
     crate::projects::teams_delete(&team).ok();

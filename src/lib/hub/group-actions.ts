@@ -101,3 +101,36 @@ export async function runGroup(names: readonly string[], one: (name: string) => 
   const results = await Promise.allSettled(names.map((name) => one(name)));
   return names.filter((_name, i) => results[i]!.status === 'rejected');
 }
+
+/** What a team restart answers about each agent it dealt with. */
+export interface TeamAnswer {
+  restarted?: string[];
+  spawned?: string[];
+  stopped?: string[];
+  kept?: string[];
+  errors?: { name: string }[];
+}
+
+/** Restart a group; the names that failed. A TEAM is aligned with its
+ * current definition in one server step (board #286: the members it
+ * dropped stop, the ones it gained start, the rest restart from it), so an
+ * edited team takes effect. All restarts each live member. A retry runs
+ * only the names that failed (#258: a success is never retried). */
+export async function restartNames(names: readonly string[], team: string | null | undefined, retry: boolean, align: (only?: string[]) => Promise<TeamAnswer>, one: (name: string) => Promise<unknown>): Promise<string[]> {
+  if (!team) return runGroup(names, one);
+  const r = await align(retry ? [...names] : undefined);
+  return (r.errors ?? []).map((e) => e.name);
+}
+
+/** Start a team nobody of which is running (boards #287, #313): `align` is
+ * the team restart, which starts the team as its definition has it now; the
+ * agents counted that its answer does not name (a runtime joiner, a fork the
+ * person stopped) are then started one by one, as their own cards would.
+ * Returns the names that failed; it throws, having started nobody one by
+ * one, when the restart itself did: the server may still be at it. */
+export async function startStoppedTeam(names: readonly string[], align: () => Promise<TeamAnswer>, one: (name: string) => Promise<unknown>): Promise<string[]> {
+  const r = await align();
+  const failed = (r.errors ?? []).map((e) => e.name);
+  const named = new Set([...failed, ...[r.restarted, r.spawned, r.stopped, r.kept].flatMap((list) => list ?? [])]);
+  return [...failed, ...await runGroup(names.filter((name) => !named.has(name)), one)];
+}

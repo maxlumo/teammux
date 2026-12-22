@@ -682,7 +682,7 @@ export function createWsApi(connection: Connection) {
   /** Align a team with its CURRENT definition (board #286): restart the
    * members it still has, spawn those it gained, stop those it dropped. */
   const hubTeamRestart = (session: string, team: string, only?: string[]) =>
-    call<{ team: string; restarted: string[]; stopped: string[]; spawned: string[]; errors: { name: string; error: string }[] }>(
+    call<{ team: string; restarted: string[]; stopped: string[]; spawned: string[]; kept?: string[]; errors: { name: string; error: string }[] }>(
       'hub_team_restart', only ? { session, team, only } : { session, team }, 180000);
   /** The six definition calls (board #451) go only to a server that masks MCP
    * env/header values and keeps the stored one for `"<set>"`: the #377 gate —
