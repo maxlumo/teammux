@@ -64,6 +64,10 @@ const OPT_RUN: &str = "@tmm_run";
 /// round 4, orchestrator's rule note 35): no reaper acts on such a window.
 const STARTING: &str = "starting:";
 const WAKE_HOOK: &str = "run-shell -b \"#{E:@tmm_wake_cmd}\"";
+/// The pipe every run's pane has (board #314): not for what it carries, but because tmux reads all of a pane's output
+/// before it calls the pane dead ONLY when the pane has a pipe. Without one it closes the pty at the process's end and
+/// what it had not read is gone, for `logs` and the wake alike.
+const DRAIN: &str = "exec cat >/dev/null";
 
 /// How long a FINISHED task's window outlives its process before a `tmm task`
 /// verb reaps it (board #206). The env override exists for tests and for an
@@ -266,14 +270,15 @@ fn publish_fresh(pane: &str, name: &str, transitional: &str) -> Result<()> {
         .map_err(Error::Tmux)
 }
 
-/// Run one tmux command for the start that owns the window by its
+/// Run tmux commands, as ONE list, for the start that owns the window by its
 /// transitional id `tr` (board #92 round 4, orchestrator note 40): one native
 /// `if-shell -F` on `@tmm_run == tr`, then the id is read back; another id
 /// means a later start took the window, and the caller stops. Each argument
 /// is single-quoted for tmux's parser (measured on 3.2a: quotes, `$`, `;`,
 /// `#{}`, `~`, braces, backslashes and newlines round-trip).
-fn guarded(pane: &str, tr: &str, name: &str, argv: &[&str]) -> Result<()> {
-    let command = argv.iter().map(|a| tmux_quote(a)).collect::<Vec<_>>().join(" ");
+fn guarded(pane: &str, tr: &str, name: &str, argvs: &[&[&str]]) -> Result<()> {
+    let one = |argv: &&[&str]| argv.iter().map(|a| tmux_quote(a)).collect::<Vec<_>>().join(" ");
+    let command = argvs.iter().map(one).collect::<Vec<_>>().join(" ; ");
     let cond = format!("#{{==:#{{{OPT_RUN}}},{tr}}}");
     tmux::run_tmux(&["if-shell", "-F", "-t", pane, &cond, &command]).map_err(Error::Tmux)?;
     owned_by(pane, tr, name)
@@ -326,6 +331,10 @@ mod scheduled_tests;
 #[cfg(test)]
 #[path = "tasks/reap_on_tests.rs"]
 mod reap_on_tests;
+/// Board #314: a finished task keeps its last output.
+#[cfg(test)]
+#[path = "tasks/last_output_tests.rs"]
+mod last_output_tests;
 
 /// Test seam: inside `start`, right after the new run id is written and
 /// before anything else (validator note 27's boundary).
@@ -576,7 +585,7 @@ fn start_in(launch: &Launch<'_>, policy: Policy<'_>, respawned: &std::cell::Cell
     // orchestrator note 40): each runs through the native guard on our
     // transitional id, and the first one that finds another id means a later
     // start owns the window; this one stops without touching it.
-    let own = |argv: &[&str]| guarded(&pane, &transitional, name, argv);
+    let own = |argv: &[&str]| guarded(&pane, &transitional, name, &[argv]);
     let now = unix_now();
     own(&["set-option", "-w", "-t", &pane, "remain-on-exit", "on"])?;
     own(&["set-option", "-w", "-t", &pane, OPT_TASK, name])?;
@@ -618,7 +627,9 @@ fn start_in(launch: &Launch<'_>, policy: Policy<'_>, respawned: &std::cell::Cell
     #[cfg(test)]
     seam(&BEFORE_RESPAWN, &pane);
     respawned.set(true);
-    own(&args)?;
+    // One list, so tmux cannot see the run end before its pipe is there; a dead pane takes no pipe (3.6a), so it
+    // cannot go first.
+    guarded(&pane, &transitional, name, &[&args, &["pipe-pane", "-t", &pane, DRAIN]])?;
     // The run is complete: publish its final id, only over our own
     // transitional one, through the same guard (reviewer note 37): a later
     // start that already wrote its own transition keeps it, and this one

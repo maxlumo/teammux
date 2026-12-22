@@ -456,7 +456,7 @@ standalone shell wrapper was rejected because `tmux.rs` already solves socket
 discovery (`-S`), tmux binary location, and `capture-pane -J` wrap
 normalization — bash would duplicate all three, badly.
 
-### The three tmux facts it rests on (verified, tmux 3.7b)
+### The four tmux facts it rests on (1 to 3 verified on tmux 3.7b, 4 on 3.2a and 3.6a)
 
 1. **`remain-on-exit on` is what makes a finished task observable.** The pane
    goes `#{pane_dead}=1` with the code in `#{pane_dead_status}`, and the
@@ -472,6 +472,21 @@ normalization — bash would duplicate all three, badly.
    window; `@tmm_cmd` and `@tmm_started` ride along so `list` needs no second
    lookup. The options are set *before* `respawn-window -k` runs the command,
    otherwise a command that exits in milliseconds takes its window down first.
+4. **A pane with a pipe is read to its end before it is dead; one without is
+   not (board #314).** tmux calls a pane dead when its process ends and closes
+   the pty, and only for a pane with a pipe does it first check that nothing is
+   left to read (`window_pane_destroy_ready`). What was left is LOST, not late,
+   so no wait in `logs` or in the wake can bring it back. Incident: a test on
+   2026-12-22 found a dead task without its output. Measured, 1,000 tasks that
+   print 8,000 lines and end: the last line was missing 7 times on 3.2a and 29
+   on 3.6a (18 and 24 of 100 in an earlier round); with a pipe 0 and 1. So
+   every run gets `pipe-pane 'exec cat >/dev/null'`, in the same command list as
+   its `respawn-window`; exit code, signal and `pane-died` are as before. It
+   costs one idle `cat` per task window, until the window goes. LIMIT: about 1
+   to 6 in 1,000 such bursts still lose their end, inferred to be bytes the
+   kernel has not yet handed to the pty's reader when tmux looks; closing that
+   too would take a wrapper around the command, and with it the task's own
+   signals. Pinned by `tasks/last_output_tests.rs`.
 
 Task names are globally unique — the name is the handle — so lookups scan all
 sessions, and `start` refuses a name a live task holds (`--replace` to take it
