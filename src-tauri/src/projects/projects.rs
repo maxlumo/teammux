@@ -369,8 +369,7 @@ pub struct StartPermit {
     _intent: super::restore_hold::Intent,
 }
 
-/// Whether `agent` carries a Stop mark (a test's reading of what the agent list shows).
-#[cfg(test)]
+/// Whether `agent` carries a Stop mark: a person stopped it, and nothing has started it since.
 pub fn agent_is_stopped(session: &str, agent: &str) -> Result<bool, String> {
     let Some(project) = project_for_session(session)? else { return Ok(false) };
     Ok(with_store(|store| store.slot_stopped_version(&project.id, agent))?.is_some())
@@ -386,6 +385,11 @@ pub fn start_permit(session: &str, agent: &str) -> Result<StartPermit, String> {
 }
 
 impl StartPermit {
+    /// The agent carried a Stop mark when this permit was taken (board #311): the same one read `finish` clears by.
+    pub fn stopped(&self) -> bool {
+        self.stood.is_some()
+    }
+
     /// End the verb: on a clean success, clear the version this permit read.
     pub fn finish(self, clean: bool) -> Result<(), String> {
         match (clean, &self.stood) {

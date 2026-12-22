@@ -41,7 +41,8 @@ call and no handshake.
 Restarting one agent replays its recipe after refreshing its materials from its
 definition. Restarting a TEAM (`hub_team_restart`, board #286) first aligns the
 team with its current definition: members it dropped are stopped with their homes
-kept, members it gained are spawned, and the rest restart
+kept, members it gained are spawned, and the rest restart, the forks of its
+members with them except one the person stopped (board #311)
 ([agents-overview.md § Agent teams](agents-overview.md#agent-teams-board-74)).
 
 ## 2 · The turn opens

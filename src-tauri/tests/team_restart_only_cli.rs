@@ -14,8 +14,8 @@ use std::sync::{Arc, Mutex};
 use tokio::net::TcpListener;
 use tokio_tungstenite::tungstenite::Message;
 
-/// The fake team's members, all live.
-const MEMBERS: &[&str] = &["lead", "val"];
+/// The fake team's members, all live, and `val-2`, a running fork of one (board #311).
+const MEMBERS: &[&str] = &["lead", "val", "val-2"];
 
 struct Fake {
     calls: Arc<Mutex<Vec<(String, serde_json::Value)>>>,
@@ -48,7 +48,8 @@ fn fake() -> Fake {
                     Some(only) => MEMBERS.iter().copied().filter(|m| only.iter().any(|o| o == m)).collect(),
                     None => MEMBERS.to_vec(),
                 };
-                let body = serde_json::json!({ "id": 2, "result": { "restarted": restarted, "spawned": [], "stopped": [], "kept": [], "errors": [] } });
+                let kept: &[&str] = if params["only"].is_array() { &[] } else { &["helper"] };
+                let body = serde_json::json!({ "id": 2, "result": { "restarted": restarted, "spawned": [], "stopped": [], "kept": kept, "errors": [] } });
                 let _ = ws.send(Message::Text(body.to_string().into())).await;
                 let _ = ws.close(None).await;
             }
@@ -94,12 +95,21 @@ fn a_comma_list_names_several_members() {
     assert_eq!(f.restarts()[0]["only"], serde_json::json!(["val", "lead"]));
 }
 
+/// Board #311: a fork of a member may be named, and is then the only one restarted.
+#[test]
+fn only_may_name_a_fork() {
+    let f = fake();
+    let (code, out, err) = f.run(&["agent", "restart", "--team", "sq", "--only", "val-2"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert_eq!(out.trim(), "✓ restarted: val-2");
+}
+
 #[test]
 fn without_only_the_whole_team_is_aligned_as_before() {
     let f = fake();
     let (code, out, _) = f.run(&["agent", "restart", "--team", "sq"]);
     assert_eq!(code, 0);
-    assert_eq!(out.trim(), "✓ restarted: lead, val");
+    assert_eq!(out.trim(), "✓ restarted: lead, val, val-2\n✓ kept (the room says why): helper");
     assert_eq!(f.restarts(), vec![serde_json::json!({ "session": "p", "team": "sq" })]);
 }
 
@@ -109,7 +119,7 @@ fn a_name_the_team_does_not_have_is_an_error_not_silence() {
     let (code, out, err) = f.run(&["agent", "restart", "--team", "sq", "--only", "val,ghost"]);
     assert_eq!(code, 1, "{out}{err}");
     assert!(out.contains("✓ restarted: val"), "{out}");
-    assert!(err.contains("ghost") && err.contains("sq"), "{err}");
+    assert!(err.contains("ghost: not a member of team sq, nor a fork of one"), "{err}");
 }
 
 #[test]

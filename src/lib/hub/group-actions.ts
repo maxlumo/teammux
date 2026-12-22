@@ -14,6 +14,9 @@ interface ScopeAgent {
   team?: string | null;
   /** In its team by a runtime join (board #382), not by the definition. */
   joined?: boolean;
+  /** …but a fork of a member its team still defines (board #311): a team
+   * restart restarts it. The server's own decision; absent on older servers. */
+  restarts_with_team?: boolean;
   state?: string;
 }
 
@@ -25,9 +28,9 @@ export interface GroupScope {
   live: string[];
   busy: string[];
   stopped: string[];
-  /** Live members a TEAM restart leaves as they are (board #382): the ones
-   * that joined at runtime. A team restart aligns the team with its
-   * definition, which does not list them; a team stop still stops them. */
+  /** Live members a TEAM restart leaves as they are (boards #382, #311): the
+   * ones that joined at runtime and that the team does not define. A fork of
+   * a member it defines is not one of them. A team stop still stops them. */
   kept: string[];
   /** The target is a TEAM (not All): only a team can be removed (#95). */
   team?: boolean;
@@ -45,7 +48,7 @@ export function groupScope(
   const idle = target === ALL_TARGET
     ? [...stopped]
     : team ? stopped.filter((name) => teamRoot(stoppedTeams[name]) === team) : [];
-  const kept = team ? agents.filter((a) => a.joined && live.includes(a.name)).map((a) => a.name) : [];
+  const kept = team ? agents.filter((a) => a.joined && !a.restarts_with_team && live.includes(a.name)).map((a) => a.name) : [];
   return { live, busy, stopped: idle, kept, team: !!team };
 }
 

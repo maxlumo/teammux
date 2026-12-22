@@ -129,8 +129,8 @@ tmm agent backends set|unset <backend> <NAME>  set (value from stdin; from a ter
 tmm agent interrupt|stop|restart|remove <name>   (a restart ends a restore hold, #220)
 tmm agent release <name>|--team <team>  end a restore hold: the person's word that the restored conversation
                                      is right; its held lines are typed in order; a refusal names why (#220)
-tmm agent restart --team <team> [--only a,b]   align a team with its definition (#286); --only restarts those
-                                     members alone, so a re-defined member (a new backend, #46) takes effect and
+tmm agent restart --team <team> [--only a,b]   align a team with its definition (#286): its members and their
+                                     forks, not one the person stopped (#311); --only restarts those alone, so a re-defined member (a new backend, #46) takes effect and
                                      nobody else is restarted; a name the team lacks fails (exit 1), no --only name is usage
 tmm agent remove --team <team>       remove every member of a team in this project, running or stopped, a runtime
                                      joiner too (#95): one hub_team_remove; prints who went and, on stderr, each

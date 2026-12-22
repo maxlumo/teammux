@@ -31,7 +31,7 @@ fn joined_notice(joiner: &str, team: &str, backend: &str, how: &str, by: &str, b
     // no pane to read) is "an agent", never "a  agent".
     let what = if backend.trim().is_empty() { "an agent".to_string() } else { format!("a {} agent", backend.trim()) };
     let mut line = format!(
-        "[tmm chat {stamp}] {NOTICE_SENDER}: [reply] @{joiner} joined your team {team}: {what} {how} by {who}; the team's definition does not list it (a team restart leaves it running). Address it with tmm send \"@{joiner} …\"."
+        "[tmm chat {stamp}] {NOTICE_SENDER}: [reply] @{joiner} joined your team {team}: {what} {how} by {who}; the team's definition does not list it (a team restart does not stop it). Address it with tmm send \"@{joiner} …\"."
     );
     let flat = brief.split_whitespace().collect::<Vec<_>>().join(" ");
     if !flat.is_empty() {

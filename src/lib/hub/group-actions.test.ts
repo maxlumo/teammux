@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { groupActions, groupScope, runGroup } from './group-actions.ts';
 
-type Agent = { name: string; managed: boolean; team: string | null; joined?: boolean; state: string };
+type Agent = { name: string; managed: boolean; team: string | null; joined?: boolean; restarts_with_team?: boolean; state: string };
 const agents: Agent[] = [
   { name: 'lead', managed: true, team: 'squad', state: 'running' },
   { name: 'dev', managed: true, team: 'squad/sub', state: 'idle' },
@@ -52,6 +52,17 @@ test('a team stop includes a joined agent; a team restart leaves it as it is (#3
   assert.deepEqual(verbs('team:squad', [{ name: 'helper', managed: true, team: 'squad', joined: true, state: 'idle' }], []), ['stop:helper:ask', 'remove:helper:ask'],
     'only joiners running: nothing to restart');
   assert.ok(verbs('all', joined).includes('restart:lead,dev,solo,other,helper:ask'), 'All is not a team: it restarts everyone');
+});
+
+// Board #311 (owner 2026-12-22): a fork of a member runs that member's definition, so the team's restart restarts it
+// too; the count and the ask-first read the server's own decision (`restarts_with_team`).
+test('a team restart counts a running fork of a member it defines, and asks when that fork is busy (#311)', () => {
+  const fork = { name: 'dev-2', managed: true, team: 'squad', joined: true, restarts_with_team: true, state: 'running' };
+  const helper = { name: 'helper', managed: true, team: 'squad', joined: true, restarts_with_team: false, state: 'running' };
+  const idle = agents.map((a) => ({ ...a, state: 'idle' }));
+  assert.ok(verbs('team:squad', [...idle, fork, helper]).includes('restart:lead,dev,dev-2:ask'), 'the fork is counted, and its open turn asks');
+  assert.ok(verbs('team:squad', [...idle, { ...fork, state: 'idle' }, helper]).includes('restart:lead,dev,dev-2:go'), 'the busy joiner alone does not ask');
+  assert.ok(verbs('team:squad', [...idle, { ...fork, restarts_with_team: undefined }]).includes('restart:lead,dev:go'), 'an older server does not restart it, and does not say it does');
 });
 
 test('a restart asks only when it would cut a turn; a stop always asks', () => {

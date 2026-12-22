@@ -118,6 +118,9 @@
 #                      and no verdict rests on it. The relaunch
 #                      replaces the frozen id's ONE whole-word occurrence; zero or two is a FAIL.
 #                      Not run here: kiro and kimi.
+#   live-check team-fork  board #311: a team of one pi member, its fork and the fork's fork; the member's model and
+#                         effort are changed and the TEAM is restarted: each of the three shows the new ones in pi's own
+#                         footer, and a line sent after it reaches the conversation each one had before
 #   live-check restore-pi  board #220 acceptance 6: two managed pi agents (at the image's pin; the
 #                      pane read printed beside it, not a verdict) lose their tmux server in the same boot; the
 #                      person's one action (`tmm project restore --run`) brings them back; each is
@@ -145,7 +148,7 @@ set -euo pipefail
 # act on that host's real server. It runs only inside its image, which carries the marker.
 [ -e /etc/teammux-live-rig ] || { echo "live-check: refused: it runs only inside the Docker live rig (no /etc/teammux-live-rig here); run it with pnpm run test:live:docker" >&2; exit 2; }
 check="${1:-smoke}"
-case "$check" in smoke|codex-models|codex-provider|codex-start|write-guard|ctx-echo|long-echo|long-echo-ends|long-echo-roads|pi|pi-tools|asks|pi-paste|pi-start|dsh-tools|omp-tools|omp-resume|restore-evidence|restore-pi|codex-limit|codex-picker|page|kiro-v3|kiro-ctx|kiro-help) ;; *) echo "live-check: unknown check '$check' (known: smoke, codex-models, codex-provider, codex-start, write-guard, ctx-echo, long-echo, long-echo-ends, long-echo-roads, pi, pi-tools, asks, pi-paste, pi-start, dsh-tools, omp-tools, omp-resume, restore-evidence, restore-pi, codex-limit, codex-picker, page, kiro-v3, kiro-ctx, kiro-help)" >&2; exit 2 ;; esac
+case "$check" in smoke|codex-models|codex-provider|codex-start|write-guard|ctx-echo|long-echo|long-echo-ends|long-echo-roads|pi|pi-tools|asks|pi-paste|pi-start|dsh-tools|omp-tools|omp-resume|restore-evidence|restore-pi|team-fork|codex-limit|codex-picker|page|kiro-v3|kiro-ctx|kiro-help) ;; *) echo "live-check: unknown check '$check' (known: smoke, codex-models, codex-provider, codex-start, write-guard, ctx-echo, long-echo, long-echo-ends, long-echo-roads, pi, pi-tools, asks, pi-paste, pi-start, dsh-tools, omp-tools, omp-resume, restore-evidence, restore-pi, team-fork, codex-limit, codex-picker, page, kiro-v3, kiro-ctx, kiro-help)" >&2; exit 2 ;; esac
 
 cfg="$HOME/.config/teammux"
 mkdir -p "$cfg" /work/live
@@ -1132,6 +1135,45 @@ if [ "$check" = restore-pi ]; then
   }
   say "gateway: $(tmm gateway status 2>&1 | grep -m1 build)"
   round p
+  [ $rc = 0 ] && say "PASS" || say "FAIL"
+  exit $rc
+fi
+
+if [ "$check" = team-fork ]; then
+  pi_user
+  rc=0; say() { echo "live-check: team-fork: $*"; }; bad() { say "FAIL ($*)"; rc=1; }
+  slot() { node --no-warnings -e 'const {DatabaseSync}=require("node:sqlite");const d=new DatabaseSync(process.argv[1],{readOnly:true});console.log(d.prepare("SELECT agent_session_id AS id FROM slots WHERE window_name=?").get(process.argv[2])?.id ?? "")' "$cfg/state.db" "$1"; }
+  # answers <agent> <word>: one line sent, its answer awaited in the room (the one room read).
+  answers() { local end=$((SECONDS + 240)) r; tmm send --project live "@$1 reply with the single word $2" >/dev/null || return 1; while :; do r=0; room_has $tmm_secs 80 "] $1: $2" || r=$?; [ $r = 0 ] && return 0; [ $SECONDS -ge $end ] && return $r; sleep 2; done; }
+  # shows <agent> <model> <effort>: pi's own footer says both, within the wait; FOOT is the last one read.
+  shows() { local end=$((SECONDS + 90)); while :; do FOOT="($SCREEN_AT)"; screen_at "$1" && FOOT=$(foot_of "$SCREEN"); case "$FOOT" in *"$2 • $3"*) return 0 ;; esac; [ $SECONDS -ge $end ] && return 1; sleep 2; done; }
+  SCREEN_AT="not read"
+  must() { local what=$1; shift; "$@" >/dev/null || { say "FAIL ($what)"; exit 1; }; }
+  must "the base definition was not saved" tmm registry save --name tfbase --backend pi --model ust/claude-haiku-5-5 --effort low --system "Live check agent. Answer in one short line."
+  must "the team was not saved" tmm teams save --name tfteam --def '[{"name":"member","base":"tfbase","role":"answers","model":"ust/claude-haiku-5-5","effort":"low"}]'
+  must "the team was not started" tmm spawn --team tfteam --project live
+  state_wait member idle 180 2 || bad "the member after its spawn: $(state_said idle)"
+  must "the member was not forked" tmm agent fork member --as forked --project live
+  state_wait forked idle 180 2 || bad "the fork after its start: $(state_said idle)"
+  must "the fork was not forked" tmm agent fork forked --as again --project live
+  state_wait again idle 180 2 || bad "the fork's fork after its start: $(state_said idle)"
+  declare -A had
+  for n in member forked again; do
+    if shows "$n" claude-haiku-5-5 low; then say "$n before: $FOOT"; else bad "$n does not show the first definition: $FOOT"; fi
+    answers "$n" "one-$n" && say "$n answered its first turn" || bad "$n did not answer its first turn"
+    end=$((SECONDS + 180)); until had[$n]=$(slot "$n"); [ -n "${had[$n]}" ] || [ $SECONDS -ge $end ]; do sleep 3; done
+    [ -n "${had[$n]}" ] && say "$n: its conversation is recorded" || bad "$n: no conversation was recorded"
+  done
+  must "the team was not changed" tmm teams set tfteam --member member --model ust/claude-sonnet-5-5 --effort high
+  said=$(tmm agent restart --team tfteam --project live 2>&1) || bad "the team restart ended non-zero"
+  say "the restart said: $(printf '%s' "$said" | tr '\n' '|')"
+  for n in member forked again; do
+    if shows "$n" claude-sonnet-5-5 high; then say "$n after: $FOOT"; else bad "$n does not show the current definition: $FOOT"; fi
+    answers "$n" "back-$n" && say "$n answered after the restart" || bad "$n did not answer after the restart"
+    f=$(grep -rls "back-$n" "/work/live/.tmm/agents/$n" --include='*.jsonl' | head -1 || true)
+    if [ -n "${had[$n]}" ] && [[ $f == *"${had[$n]}"* ]] && grep -q "one-$n" "$f"; then say "$n: the line is in the conversation it had before"; else bad "$n: the line is not in the conversation it had before"; fi
+  done
+  pane_note forked pi "after the team restart's answer"
   [ $rc = 0 ] && say "PASS" || say "FAIL"
   exit $rc
 fi

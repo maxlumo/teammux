@@ -377,9 +377,12 @@ tmm agent restart <name>            # bring it back, resuming its conversation
 tmm agent release <name>            # end a restore hold: you confirm the restored
 tmm agent release --team <team>     #   conversation is right; held lines are typed
 tmm agent restart --team <team>     # align a team with its current definition:
-                                    #   restart who it still has, start who it
-                                    #   gained, stop who it dropped (home kept)
-tmm agent restart --team <team> --only a,b  # only those members: a re-defined
+                                    #   restart who it still has and their
+                                    #   forks (not a stopped one), start who it gained, stop
+                                    #   who it dropped (home kept). A registry
+                                    #   agent that joined, or a fork whose member
+                                    #   is gone, is left as it is; the room says why
+tmm agent restart --team <team> --only a,b  # only those members or forks: a re-defined
                                     #   member (e.g. a new backend, which starts
                                     #   a fresh conversation) takes effect and
                                     #   nobody else restarts

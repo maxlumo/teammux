@@ -587,6 +587,9 @@ comes back with its SHELL windows only.
   slot_stopped:<id>:<window>` before the kill. So does the Sessions page:
   its `kill_session` writes the down for a project's session, and its
   `kill_window` writes the Stop for a managed agent's window (validator F3).
+  The Stop also decides a team restart: a fork that carries one is not started
+  (board #311, agents-overview.md § A team restart restarts the forks of its
+  members too).
   A mark's value is its version, from the monotonic `restore_intent_seq`
   counter, never a clock. No observation ever revokes an intent: a project
   seen live after its down, the same second included, stays suppressed.

@@ -1914,7 +1914,7 @@ mod tests {
         // The new team hears the join notice, saying who MOVED it, not who
         // started it; a move carries no brief.
         let moved_in = moved_in_notice("helper", "squad", "kiro", "lead", stamp);
-        assert_eq!(moved_in, "[tmm chat 2026-10-15 17:10] tmm: [reply] @helper joined your team squad: a kiro agent moved in by lead; the team's definition does not list it (a team restart leaves it running). Address it with tmm send \"@helper …\".");
+        assert_eq!(moved_in, "[tmm chat 2026-10-15 17:10] tmm: [reply] @helper joined your team squad: a kiro agent moved in by lead; the team's definition does not list it (a team restart does not stop it). Address it with tmm send \"@helper …\".");
         assert!(moved_in_notice("helper", "squad", "kiro", "", stamp).contains("moved in by human;"));
         assert!(moved_in_notice("helper", "squad", "", "", stamp).contains("joined your team squad: an agent moved in by human;"), "an unknown backend reads as a sentence");
         for n in [&into, &out, &left, &moved_in] {

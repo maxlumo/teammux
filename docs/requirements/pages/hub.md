@@ -210,10 +210,12 @@ Moved as it was from `Hub.svelte`'s header (board #257: that file is over 2000 l
 - **Group verbs** (board #258): right-click or long-press on the All tab or
   a team name opens a menu that restarts, starts the stopped, interrupts or
   stops every member at once (counts in the labels; Stop always confirms,
-  Restart confirms only when a member is working). A team's Restart first
+  Restart confirms only when an agent it restarts is working). A team's Restart first
   brings the team in line with its current definition: members removed from
   it are stopped (their homes kept), members added to it are started, and the
-  rest restart (board #286). A team's menu also opens its configuration.
+  rest restart (board #286), the forks of its members with them, each with its
+  member's current definition; a fork the person stopped stays stopped (board
+  #311). A team's menu also opens its configuration.
   A team's menu ends with **Remove team (N agents)**, after Configure (board
   #95, owner 2026-11-09: "整个 team 我没办法在界面上全部 remove 掉"): every member
   it has here, running or stopped, a runtime joiner too. The confirm lists
@@ -240,7 +242,8 @@ Moved as it was from `Hub.svelte`'s header (board #257: that file is over 2000 l
   team is kept as picked, the batch is the one confirmed (a project switch
   stops it), and a refusal (team not running, server too old) is shown in
   the composer's feedback slot. A team stop stops a joined agent; a team
-  restart leaves it running and says so (`kept`).
+  restart leaves it running and says so (`kept`), unless it is a fork of one of
+  the team's members, which restarts with them (board #311).
 - **Moving a running agent between teams** (board #384, owner's #336(d):
   "类似浏览器拖动 tab 一样"): with a mouse or pen, drag a live card onto a
   team's group to move it into that team, or onto the standalone area to

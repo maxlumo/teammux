@@ -38,6 +38,9 @@ pub(super) mod dashboard;
 mod brief;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod release;
+/// `hub_team_restart` (board #286; moved here as it was, board #311).
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod team_restart;
 /// One agent's own settings, each through one RPC: queue/steer (board #271), kiro's engine (board #226).
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod agent_settings;
@@ -919,101 +922,8 @@ fn dispatch_hub(req: &Request, notifications: Option<&crate::agent_notifications
             Ok(serde_json::json!({ "restarted": agent, "resumed": resumed }))
         }
 
-        // A team restart ALIGNS the team with its current definition (board
-        // #286, owner 2026-09-30: an edited dev-squad kept its old roster):
-        // members it no longer has are stopped (homes kept), members it
-        // gained are spawned, and every member it still has is restarted
-        // from the definition (a stopped one is started). Per-agent restart
-        // stays a recipe replay. One room line per member, as ever.
-        // `only` (a retry, validator 06:53): the names a previous run reported
-        // failed — members by window, a spawn by member name. Everything else
-        // succeeded and is never run again (#258: a success is never retried).
-        "hub_team_restart" => {
-            let team = param(p, "team")?;
-            let only: Option<Vec<String>> = p.get("only").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect());
-            let plan = crate::projects::spawn::team_plan_for(session, team).map_err(RpcError::InvalidParams)?;
-            let plan = match &only {
-                Some(names) => crate::projects::spawn::only_names(plan, names),
-                None => plan,
-            };
-            let mut errors = Vec::new();
-            let mut stopped = Vec::new();
-            for w in &plan.stop {
-                // Stopped by the definition's owner: the same Stop as the
-                // button's, durable before the kill (board #422).
-                match stop_agent_window(session, w) {
-                    Err(e) => errors.push(serde_json::json!({ "name": w, "error": e })),
-                    Ok(()) => {
-                        let _ = rooms::post(&room, w, &format!("[tmm] stopped {w} — no longer in team {team}"));
-                        stopped.push(w.clone());
-                    }
-                }
-            }
-            // New members first, so the restarted members' rosters name them.
-            let mut spawned = Vec::new();
-            if !plan.spawn.is_empty() {
-                let wanted: Vec<String> = plan.spawn.iter().map(|(_, m)| m.clone()).collect();
-                let r = crate::projects::spawn::spawn_team_members(session, team, "", "", true, Some(&wanted)).map_err(RpcError::InvalidParams)?;
-                for m in r.get("spawned").and_then(|v| v.as_array()).cloned().unwrap_or_default() {
-                    let win = m.get("window_name").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                    let _ = rooms::post(&room, &win, &format!("[tmm] spawned {win} — team {team}"));
-                    spawned.push(win);
-                }
-                errors.extend(r.get("errors").and_then(|v| v.as_array()).cloned().unwrap_or_default());
-            }
-            let mut restarted = Vec::new();
-            for w in &plan.restart {
-                // One start verb per member: the permit precedes its kill.
-                let permit = match crate::projects::start_permit(session, w) {
-                    Ok(p) => p,
-                    Err(e) => {
-                        errors.push(serde_json::json!({ "name": w, "error": format!("restart failed: {e}") }));
-                        continue;
-                    }
-                };
-                let before = crate::projects::delivery::recipe_backend(session, w);
-                let launch = match launch_backend(session, w) {
-                    Ok(launch) => launch,
-                    Err(e) => {
-                        errors.push(serde_json::json!({ "name": w, "error": e }));
-                        continue;
-                    }
-                };
-                let mut owned = None;
-                if let Some(n) = window_of_agent(session, w) {
-                    match crate::projects::delivery::replace_cli(session, w, launch, || kill_agent_cli(session, w, n)) {
-                        Ok(id) => owned = Some(id),
-                        Err(e) => {
-                            errors.push(serde_json::json!({ "name": w, "error": e }));
-                            continue;
-                        }
-                    }
-                }
-                match start_agent_owned(session, w, permit, owned, launch) {
-                    Ok((_, notice)) => {
-                        let _ = rooms::post(&room, w, &crate::projects::spawn::restart_notice::restart_line(w, before, crate::projects::delivery::recipe_backend(session, w), notice.as_deref()));
-                        restarted.push(w.clone());
-                    }
-                    Err(e) => errors.push(serde_json::json!({ "name": w, "error": format!("restart failed: {e}") })),
-                }
-            }
-            // The agents that JOINED the team at runtime (board #382) are not
-            // in its definition, and a restart aligns the team with the
-            // definition: they are left as they are, and the room says so
-            // (once, not on a retry of the failed names).
-            let mut kept = Vec::new();
-            if only.is_none() {
-                if let Some(project) = project.as_ref() {
-                    for w in crate::projects::spawn::joined_windows(&project.path, team) {
-                        if window_of_agent(session, &w).is_some() {
-                            let _ = rooms::post(&room, &w, &kept_line(&w, team));
-                            kept.push(w);
-                        }
-                    }
-                }
-            }
-            Ok(serde_json::json!({ "team": team, "restarted": restarted, "stopped": stopped, "spawned": spawned, "kept": kept, "errors": errors }))
-        }
+        // Aligns a team with its current definition (board #286): `team_restart`.
+        "hub_team_restart" => team_restart::team_restart(session, &room, p),
 
         // Spawn a registry agent into this project (tmm spawn / the UI's
         // "+ agent"). Capped per project; no per-definition hiring gate.
@@ -1515,14 +1425,6 @@ fn fork_as(p: &serde_json::Value) -> Result<Option<&str>, RpcError> {
         Some(serde_json::Value::String(s)) if !s.trim().is_empty() => Ok(Some(s.trim())),
         Some(_) => Err(RpcError::InvalidParams("as must be a non-empty agent name".into())),
     }
-}
-
-/// What a team restart says about an agent that JOINED the team at runtime
-/// (board #382): the restart aligns the team with its definition, which does
-/// not list it, so it is left running as it was. One line per such agent.
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn kept_line(win: &str, team: &str) -> String {
-    format!("[tmm] kept {win} — joined team {team}, not in its definition: the restart left it as it is")
 }
 
 fn window_of_agent(session: &str, agent: &str) -> Option<usize> {
@@ -2819,6 +2721,8 @@ pub(super) fn roster_with_markers(
                 // In that team by a JOIN, not by its definition (board #382):
                 // a team restart leaves it as it is, a team stop stops it.
                 "joined": managed && crate::projects::joined_team(ws.as_deref(), &p.window_name).is_some(),
+                // …unless it is a fork of a member that team still defines (board #311): the restart restarts it.
+                "restarts_with_team": managed && ws.as_deref().is_some_and(|w| crate::projects::spawn::fork_restarts_with_team(session, w, &p.window_name)),
                 // A managed home's state is the DERIVED one even when its CLI kind
                 // could not be read (round 5 amendment B: the kind is display
                 // only); only a window that is no agent and no home is "shell".
@@ -3151,7 +3055,7 @@ mod tests {
         assert_eq!(super::spawn_line("helper", None, "go"), "[tmm] spawned helper — go");
         assert_eq!(super::spawn_line("helper", Some("squad"), ""), "[tmm] spawned helper — joined team squad");
         assert_eq!(super::spawn_line("helper", Some("squad"), "go"), "[tmm] spawned helper — joined team squad: go");
-        assert_eq!(super::kept_line("helper", "squad"), "[tmm] kept helper — joined team squad, not in its definition: the restart left it as it is");
+        assert_eq!(super::team_restart::kept_line("helper", "squad", &crate::projects::spawn::Kept::Joined), "[tmm] kept helper — joined team squad, not in its definition: the restart left it as it is");
     }
 
     /// Board #382 reviewer P1-B, on REAL panes: a join is typed to the team's

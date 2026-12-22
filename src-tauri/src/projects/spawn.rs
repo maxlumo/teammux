@@ -26,6 +26,8 @@ use std::path::{Path, PathBuf};
 use crate::backends::shared;
 use crate::tmux;
 pub mod restart_notice;
+mod team_restart;
+pub use team_restart::{fork_restarts_with_team, only_names, team_plan_for, Kept, TeamPlan};
 
 use super::store::RegAgent;
 
@@ -1215,25 +1217,15 @@ fn team_windows_from_recipes(
 
 /// Every home in `workspace` whose recipe puts it in the team rooted at
 /// `root`: (window, team path, member). The ONE reader of team membership
-/// off the recipes. A member of '' is an agent that JOINED the team at
-/// runtime (board #382; or a pre-#113 member, which named none): the
-/// definition does not list it, so a team restart leaves it alone.
+/// off the recipes (`team_restart::recipe_homes`). A member of '' is an agent
+/// that holds no slot: one that JOINED at runtime (board #382; or a pre-#113
+/// member, which named none), or a fork of a member (board #383).
 pub(crate) fn team_homes(workspace: &str, root: &str) -> Vec<(String, String, String)> {
-    let mut out = Vec::new();
-    let dir = Path::new(workspace).join(".tmm").join("agents");
-    let Ok(entries) = std::fs::read_dir(dir) else { return out };
-    for entry in entries.flatten() {
-        let Ok(text) = std::fs::read_to_string(entry.path().join("launch.json")) else { continue };
-        let Ok(v) = serde_json::from_str::<Value>(&text) else { continue };
-        let get = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
-        let team = get("team");
-        if team.split('/').next() != Some(root) || root.is_empty() {
-            continue;
-        }
-        out.push((entry.file_name().to_string_lossy().into_owned(), team, get("member")));
-    }
-    out.sort();
-    out
+    team_restart::recipe_homes(workspace)
+        .into_iter()
+        .filter(|h| !root.is_empty() && h.team.split('/').next() == Some(root))
+        .map(|h| (h.window, h.team, h.member))
+        .collect()
 }
 
 /// Move an EXISTING managed agent's runtime membership (board #384: the
@@ -1308,12 +1300,6 @@ pub fn team_mates(workspace: &str, root: &str, window_name: &str) -> Vec<(String
         .collect()
 }
 
-/// The agents that joined `root` at runtime (board #382), by window: the
-/// homes a team restart does not touch, which its room line names.
-pub fn joined_windows(workspace: &str, root: &str) -> Vec<String> {
-    team_homes(workspace, root).into_iter().filter(|(_, _, m)| m.is_empty()).map(|(w, _, _)| w).collect()
-}
-
 /// The team a spawn JOINS, if it is a join (board #382): it names a team and
 /// no member. Pure; the one test `spawn` applies before anything opens.
 fn join_of<'a>(team: Option<&'a str>, member: &str) -> Option<&'a str> {
@@ -1378,71 +1364,12 @@ pub fn spawn_team(session: &str, team_name: &str, brief: &str, by: &str) -> Resu
     spawn_team_members(session, team_name, brief, by, false, None)
 }
 
-/// What a team restart does to this workspace's members (board #286): the
-/// CURRENT definition decides. A member with a home here (its recipe names
-/// the team) that the definition still has is restarted (a stopped one is
-/// started, as `hub_agent_restart` does); one it no longer has is stopped
-/// if live, its home kept; a member the definition has and no home here
-/// is spawned. Pure: `homes` are (window, team path, member) off the
-/// recipes, `current` the definition's (path, member), `live` the windows
-/// running now.
-#[derive(Debug, Default, PartialEq, Eq)]
-pub struct TeamPlan {
-    pub restart: Vec<String>,
-    pub stop: Vec<String>,
-    pub spawn: Vec<(String, String)>,
-}
-
-/// A retry's plan (validator 06:53): only the names the previous run
-/// reported failed — a restart or stop by window, a spawn by member name.
-/// Pure.
-pub fn only_names(plan: TeamPlan, names: &[String]) -> TeamPlan {
-    TeamPlan {
-        restart: plan.restart.into_iter().filter(|w| names.contains(w)).collect(),
-        stop: plan.stop.into_iter().filter(|w| names.contains(w)).collect(),
-        spawn: plan.spawn.into_iter().filter(|(_, m)| names.contains(m)).collect(),
-    }
-}
-
-pub fn team_plan(homes: &[(String, String, String)], current: &[(String, String)], live: &[String]) -> TeamPlan {
-    let mut plan = TeamPlan::default();
-    for (window, path, member) in homes {
-        if current.iter().any(|(p, m)| p == path && m == member) {
-            plan.restart.push(window.clone());
-        } else if live.contains(window) {
-            plan.stop.push(window.clone());
-        }
-    }
-    for (path, member) in current {
-        if !homes.iter().any(|(_, p, m)| p == path && m == member) {
-            plan.spawn.push((path.clone(), member.clone()));
-        }
-    }
-    plan
-}
-
 /// Does the CURRENT definition of the team at `team_path`'s root still have
 /// `member` at that path (board #287)? False for a deleted team.
 pub fn in_current_team(team_path: &str, member: &str) -> bool {
     let Some(root) = team_path.split('/').next() else { return false };
     let Ok(Some(team)) = super::team_get(root) else { return false };
     super::teams::expand(&team, &|n| super::team_get(n), None).is_ok_and(|flat| flat.iter().any(|f| f.path == team_path && f.member.name.trim() == member))
-}
-
-/// The inputs of `team_plan` for `team_name` in `session`, read from the
-/// registry, the recipes and tmux.
-pub fn team_plan_for(session: &str, team_name: &str) -> Result<TeamPlan, String> {
-    let team = super::team_get(team_name)?.ok_or_else(|| format!("no team named '{team_name}'"))?;
-    let flat = super::teams::expand(&team, &|n| super::team_get(n), None)?;
-    let project = super::project_for_session(session)?.ok_or_else(|| format!("no project for session '{session}'"))?;
-    let mut homes: Vec<(String, String, String)> = team_windows_from_recipes(&project.path, &team.name)
-        .into_iter()
-        .map(|((path, member), window)| (window, path, member))
-        .collect();
-    homes.sort();
-    let current: Vec<(String, String)> = flat.iter().map(|f| (f.path.clone(), f.member.name.trim().to_string())).collect();
-    let live = window_names_now(session)?;
-    Ok(team_plan(&homes, &current, &live))
 }
 
 /// Spawn a team's members. `only_new` (a team restart, board #286) spawns
@@ -2139,44 +2066,6 @@ mod relaunch_tests {
 // The per-backend render family lives on the backend files (board #128);
 // production code reaches it only through Backend's methods, so these
 // re-exports exist for the test module's `use super::*` alone.
-/// Board #286: the team restart plan. The owner's edit (archivist out,
-/// reviewer in) against a workspace where orchestrator runs, validator is
-/// stopped and archivist runs: orchestrator and validator restart (the
-/// stopped one starts), archivist stops, reviewer spawns. A home whose
-/// member left and is already stopped is left alone; a nested member is
-/// matched by path AND name.
-#[cfg(test)]
-mod team_plan_tests {
-    use super::{team_plan, TeamPlan};
-    #[test]
-    fn a_team_restart_aligns_with_the_current_definition() {
-        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
-        let home = |w: &str, p: &str, m: &str| (w.to_string(), p.to_string(), m.to_string());
-        let homes = [
-            home("orchestrator", "dev-squad", "orchestrator"),
-            home("validator", "dev-squad", "validator"),
-            home("archivist", "dev-squad", "archivist"),
-            home("old", "dev-squad", "old"),
-            home("rev-2", "dev-squad/review", "rev"),
-        ];
-        let current = [("dev-squad", "orchestrator"), ("dev-squad", "validator"), ("dev-squad", "reviewer"), ("dev-squad", "rev"), ("dev-squad/review", "rev")]
-            .map(|(p, m)| (p.to_string(), m.to_string()));
-        let plan = team_plan(&homes, &current, &s(&["orchestrator", "archivist", "rev-2", "shell"]));
-        assert_eq!(plan, TeamPlan {
-            restart: s(&["orchestrator", "validator", "rev-2"]),
-            stop: s(&["archivist"]),
-            spawn: vec![("dev-squad".into(), "reviewer".into()), ("dev-squad".into(), "rev".into())],
-        });
-        assert_eq!(team_plan(&[], &[], &[]), TeamPlan::default());
-        // A retry keeps only what failed (validator 06:53).
-        assert_eq!(super::only_names(plan, &s(&["validator", "reviewer"])), TeamPlan {
-            restart: s(&["validator"]),
-            stop: vec![],
-            spawn: vec![("dev-squad".into(), "reviewer".into())],
-        });
-    }
-}
-
 #[cfg(test)]
 pub(crate) use crate::backends::claude::{claude_hooks, ensure_claude_state, merge_missing_claude_carry, render_claude};
 #[cfg(test)]
@@ -3800,9 +3689,8 @@ hooks = [ { type = "command", command = "/opt/guard.sh" } ]
         let mut homes: Vec<(String, String, String)> = team_windows_from_recipes(&ws_str, "jnteam").into_iter().map(|((p, m), w)| (w, p, m)).collect();
         homes.sort();
         let current: Vec<(String, String)> = flat.iter().map(|f| (f.path.clone(), f.member.name.trim().to_string())).collect();
-        let plan = team_plan(&homes, &current, &["lead".into(), "dev".into(), "jnhelper".into()]);
-        assert_eq!(plan, TeamPlan { restart: vec!["dev".into(), "lead".into()], stop: vec![], spawn: vec![] }, "the joiner is neither restarted nor stopped");
-        assert_eq!(joined_windows(&ws_str, "jnteam"), ["jnhelper"], "it is the one the restart's room line names");
+        let plan = team_restart::team_plan(&homes, &current, &["lead".into(), "dev".into(), "jnhelper".into()]);
+        assert_eq!(plan, TeamPlan { restart: vec!["dev".into(), "lead".into()], stop: vec![], ..Default::default() }, "the joiner is neither restarted nor stopped");
 
         // A restart re-materializes it from its def, still in the team, and
         // its block follows the team as it stands now.
@@ -4461,7 +4349,7 @@ hooks = [ { type = "command", command = "/opt/guard.sh" } ]
         assert!(!in_current_team("tpteam", "old"), "left the definition (#287)");
         assert!(!in_current_team("no-such-team", "dev"));
         let plan = team_plan_for(&session, "tpteam").unwrap();
-        assert_eq!(plan, TeamPlan { restart: vec!["dev".into()], stop: vec![], spawn: vec![("tpteam".into(), "rev".into())] },
+        assert_eq!(plan, TeamPlan { restart: vec!["dev".into()], stop: vec![], spawn: vec![("tpteam".into(), "rev".into())], ..Default::default() },
             "no window is live: old is already stopped, so nothing to stop");
         std::env::set_var("AGENT_CAP", "1"); // process-global: safe because test:rust runs sequentially
         let capped = (in_current_team("tpteam", "dev"), team_plan_for(&session, "tpteam"), team_mates(&ws_str, "tpteam", "x").len());

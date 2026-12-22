@@ -256,9 +256,9 @@ USAGE (human or agent — self-management):
                                       restart ends a restore hold (#220)
   tmm agent release <name>|--team <t> end a restore hold: your word that the restored
                                       conversation is right; its held lines are typed (#220)
-  tmm agent restart --team <team>     align a team with its CURRENT definition: restart who
-                                      it still has, start who it gained, stop who it dropped
-                    [--only a,b]      …only those members: a re-defined member takes effect
+  tmm agent restart --team <team>     align a team with its CURRENT definition: restart who it still has and
+                                      their forks (not a stopped one), start who it gained, stop who it dropped
+                    [--only a,b]      …only those members or forks: a re-defined member takes effect
                                       and nobody else restarts (#46); an unknown name fails
   tmm agent fork <name> [--as <new>]  start a NEW agent from a running one's definition (backend,
                                       model, effort, mode, prompt, skills, MCP, team): fresh home,
@@ -1509,7 +1509,7 @@ async fn main() {
                 println!("{r}");
             } else {
                 let list = |k: &str| r[k].as_array().map(|a| a.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>().join(", ")).unwrap_or_default();
-                for (k, verb) in [("restarted", "restarted"), ("spawned", "started (new)"), ("stopped", "stopped (left the team)"), ("kept", "kept (joined, not in the definition)")] {
+                for (k, verb) in [("restarted", "restarted"), ("spawned", "started (new)"), ("stopped", "stopped (left the team)"), ("kept", "kept (the room says why)")] {
                     if !list(k).is_empty() {
                         println!("✓ {verb}: {}", list(k));
                     }
@@ -1522,7 +1522,7 @@ async fn main() {
                 // have, so it is said here, not taken for "nothing to do".
                 let missing = only_missing(only.as_deref().unwrap_or_default(), &r);
                 for name in &missing {
-                    eprintln!("tmm: {name}: not a member of team {team}; nothing was done to it");
+                    eprintln!("tmm: {name}: not a member of team {team}, nor a fork of one; nothing was done to it");
                 }
                 if !errors.is_empty() || !missing.is_empty() {
                     std::process::exit(1);
@@ -2618,7 +2618,7 @@ fn only_flag(flags: &std::collections::HashMap<String, Option<String>>) -> Resul
 }
 
 /// The `--only` names a team restart's answer does not mention anywhere: the
-/// team has no such member.
+/// team has no such member, nor a fork of one.
 fn only_missing(only: &[String], answer: &Value) -> Vec<String> {
     let named = |n: &str| ["restarted", "spawned", "stopped", "kept"].iter().any(|k| answer[*k].as_array().is_some_and(|a| a.iter().any(|v| v.as_str() == Some(n))))
         || answer["errors"].as_array().is_some_and(|a| a.iter().any(|e| e["name"].as_str() == Some(n)));

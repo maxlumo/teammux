@@ -104,6 +104,9 @@ export interface HubAgent {
    * a team restart leaves it as it is, a team stop stops it. Absent on older
    * servers. */
   joined?: boolean;
+  /** …but a fork of a member that team still defines (board #311): a team
+   * restart restarts it too. Absent on older servers, which do not. */
+  restarts_with_team?: boolean;
   state: string;
   detail: string;
   since: number;
