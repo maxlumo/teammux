@@ -126,7 +126,13 @@
 #                      person's one action (`tmm project restore --run`) brings them back; each is
 #                      shown held, then released BY ITSELF (its SessionStart names its recorded
 #                      conversation), and a line typed to it lands in that conversation and is
-#                      answered. Prints how long each took.
+#                      answered. Prints how long each took. Board #312: each comes back on its DEFINITION's model and
+#                      level, by pi's own footer and again after /new: one whose definition changed after the loss,
+#                      and one that had another model saved before it.
+#   live-check pi-new  board #312: which model and level a managed pi is on, from its own footer. What a person saves
+#                      with Ctrl+S in its two pickers, and what is sent as /model and /thinking, is there after /new;
+#                      a refused id changes and saves nothing; a restart, the project down and up, and a changed
+#                      definition each load the definition, in the conversation it had and after the next /new.
 #   live-check codex-picker  board #66: the footers of codex's menus are printed; a person opens
 #                      /new's picker in a git repo, then /experimental; a delivery sent while each is
 #                      open is held (the menu stays open, no worktree), and is typed and answered once
@@ -148,7 +154,7 @@ set -euo pipefail
 # act on that host's real server. It runs only inside its image, which carries the marker.
 [ -e /etc/teammux-live-rig ] || { echo "live-check: refused: it runs only inside the Docker live rig (no /etc/teammux-live-rig here); run it with pnpm run test:live:docker" >&2; exit 2; }
 check="${1:-smoke}"
-case "$check" in smoke|codex-models|codex-provider|codex-start|write-guard|ctx-echo|long-echo|long-echo-ends|long-echo-roads|pi|pi-tools|asks|pi-paste|pi-start|dsh-tools|omp-tools|omp-resume|restore-evidence|restore-pi|team-fork|codex-limit|codex-picker|page|kiro-v3|kiro-ctx|kiro-help) ;; *) echo "live-check: unknown check '$check' (known: smoke, codex-models, codex-provider, codex-start, write-guard, ctx-echo, long-echo, long-echo-ends, long-echo-roads, pi, pi-tools, asks, pi-paste, pi-start, dsh-tools, omp-tools, omp-resume, restore-evidence, restore-pi, team-fork, codex-limit, codex-picker, page, kiro-v3, kiro-ctx, kiro-help)" >&2; exit 2 ;; esac
+case "$check" in smoke|codex-models|codex-provider|codex-start|write-guard|ctx-echo|long-echo|long-echo-ends|long-echo-roads|pi|pi-tools|asks|pi-paste|pi-start|dsh-tools|omp-tools|omp-resume|restore-evidence|restore-pi|team-fork|pi-new|codex-limit|codex-picker|page|kiro-v3|kiro-ctx|kiro-help) ;; *) echo "live-check: unknown check '$check' (known: smoke, codex-models, codex-provider, codex-start, write-guard, ctx-echo, long-echo, long-echo-ends, long-echo-roads, pi, pi-tools, asks, pi-paste, pi-start, dsh-tools, omp-tools, omp-resume, restore-evidence, restore-pi, team-fork, pi-new, codex-limit, codex-picker, page, kiro-v3, kiro-ctx, kiro-help)" >&2; exit 2 ;; esac
 
 cfg="$HOME/.config/teammux"
 mkdir -p "$cfg" /work/live
@@ -1082,6 +1088,8 @@ if [ "$check" = restore-pi ]; then
   # Before #224 the rig started each server itself from this script's environment (the `anchor`), so
   # login_env was never exercised; now the restore starts the server it restores into.
   tmux -S "${S:?}" kill-server 2>/dev/null || true; tmm project up live >/dev/null 2>&1 || true
+  shows() { local end=$((SECONDS + 90)) foot; while :; do foot="($SCREEN_AT)"; screen_at --socket "$S" "$2" && foot=$(foot_of "$SCREEN" || true); case "$foot" in *"$3 • $4"*) say "$1: $2: $foot"; return 0 ;; esac; [ $SECONDS -ge $end ] && { bad "$1: $2 not on $3 • $4: $foot"; return 0; }; sleep 1; done; }
+  SCREEN_AT="not read"
   round() {
     local cell=$1 a="${1}a" b="${1}b" n id t0
     for n in "$a" "$b"; do
@@ -1099,9 +1107,12 @@ if [ "$check" = restore-pi ]; then
     # plan a --run would take names both, read from the product's own show.
     local end=$((SECONDS + 300)); until tmm project restore 2>/dev/null | grep -qx "    $a — agent" && tmm project restore 2>/dev/null | grep -qx "    $b — agent" || [ $SECONDS -ge $end ]; do sleep 5; done
     say "$cell: recorded: $a=$(slot "$a") $b=$(slot "$b")"
+    shows "before" "$a" claude-haiku-5-5 low
+    tmm send --project live "@$b /model ust/claude-fable-5-1" >/dev/null; shows "a choice saved before the loss" "$b" claude-fable-5-1 low
     tmux -S "${S:?}" kill-server || true
     end=$((SECONDS + 60)); until tmm project restore 2>/dev/null | grep -q "the tmux server was lost" || [ $SECONDS -ge $end ]; do sleep 1; done
     say "$cell: before --run: $(tmm project restore 2>&1 | tr '\n' '|' | cut -c1-700)"
+    tmm registry save --name "$a" --backend pi --model ust/claude-sonnet-5-5 --effort high --system "Live check agent. Answer in one short line." >/dev/null && say "the definition of $a changed after the loss" || bad "the definition was not saved"
     t0=$SECONDS
     tmm project restore --run >/dev/null || bad "$cell: restore --run refused"
     sleep 5; say "$cell: after --run: $(tmm project restore 2>&1 | tr '\n' '|' | cut -c1-400)"
@@ -1123,6 +1134,8 @@ if [ "$check" = restore-pi ]; then
       local at; [ "$n" = "$a" ] && at=$done_a || at=$done_b
       if [ -n "$at" ]; then say "$cell: $n released by itself by +$at s (its hold row: $(stage "$n")): $(detail "$n")"; else bad "$cell: $n still held at +$((SECONDS - t0)) s: $(stage "$n") $(detail "$n")"; fi
     done
+    shows "restored, its definition changed" "$a" claude-sonnet-5-5 high
+    shows "restored, its definition unchanged" "$b" claude-haiku-5-5 low
     for n in "$a" "$b"; do
       id=$(slot "$n")
       tmm send --project live "@$n reply with the single word back-$n" >/dev/null
@@ -1135,6 +1148,8 @@ if [ "$check" = restore-pi ]; then
   }
   say "gateway: $(tmm gateway status 2>&1 | grep -m1 build)"
   round p
+  for n in pa pb; do tmm send --project live "@$n /new" >/dev/null; done; sleep 6
+  shows "after /new" pa claude-sonnet-5-5 high; shows "after /new" pb claude-haiku-5-5 low
   [ $rc = 0 ] && say "PASS" || say "FAIL"
   exit $rc
 fi
@@ -1174,6 +1189,75 @@ if [ "$check" = team-fork ]; then
     if [ -n "${had[$n]}" ] && [[ $f == *"${had[$n]}"* ]] && grep -q "one-$n" "$f"; then say "$n: the line is in the conversation it had before"; else bad "$n: the line is not in the conversation it had before"; fi
   done
   pane_note forked pi "after the team restart's answer"
+  [ $rc = 0 ] && say "PASS" || say "FAIL"
+  exit $rc
+fi
+
+if [ "$check" = pi-new ]; then
+  pi_user
+  rc=0; say() { echo "live-check: pi-new: $*"; }; bad() { say "FAIL ($*)"; rc=1; }
+  must() { local what=$1; shift; "$@" >/dev/null || { say "FAIL ($what)"; exit 1; }; }
+  define() { must "the definition was not saved" tmm registry save --name lnew --backend pi --model "$1" --effort "$2" --system "Live check agent. Answer in one short line."; }
+  H=/work/live/.tmm/agents/lnew
+  # saved <provider/model> <level>: the home's settings.json names them as pi's defaults.
+  saved() { node -e 'const s=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.exit(`${s.defaultProvider}/${s.defaultModel}`===process.argv[2]&&s.defaultThinkingLevel===process.argv[3]?0:1)' "$H/settings.json" "$1" "$2"; }
+  # on <what> <model> <level>: pi's own footer says both, within the wait.
+  on() { local end=$((SECONDS + 90)) foot; while :; do foot="($SCREEN_AT)"; screen_at lnew && foot=$(foot_of "$SCREEN" || true); case "$foot" in *"$2 • $3"*) say "$1: $foot"; return 0 ;; esac; [ $SECONDS -ge $end ] && { bad "$1: not on $2 • $3: $foot"; return 0; }; sleep 1; done; }
+  SCREEN_AT="not read"
+  send() { must "a line was not sent" tmm send --project live "@lnew $1"; }
+  answers() { local end=$((SECONDS + 240)) r; send "$1"; while :; do r=0; room_has $tmm_secs 80 "] lnew: $2" || r=$?; [ $r = 0 ] && { say "it answered $2"; return 0; }; [ $SECONDS -ge $end ] && { bad "no answer $2"; return 0; }; sleep 2; done; }
+  # with <word>: the session file whose typed line asked for it.
+  with() { grep -rl "the single word $1\"" "$H/sessions" --include='*.jsonl' | head -1 || true; }
+  slot() { node --no-warnings -e 'const {DatabaseSync}=require("node:sqlite");const d=new DatabaseSync(process.argv[1],{readOnly:true});const r=d.prepare("SELECT agent_session_id AS id, settled_at AS at FROM slots WHERE window_name=?").get("lnew");console.log(r?.at?r.id??"":"")' "$cfg/state.db"; }
+  # recorded <word>: the project's record names that conversation. The capture tick copies it there (20 s, docs/todo.md),
+  # so a restart right after /new would resume the one before; a window also comes back with its project only once settled.
+  recorded() { local end=$((SECONDS + 240)) id; until id=$(slot) && [ -n "$id" ] && [[ $(with "$1") == *"$id"* ]]; do [ $SECONDS -ge $end ] && { bad "its conversation was not recorded"; return 0; }; sleep 3; done; }
+  same() { local f; f=$(with "$2"); if [ -n "$f" ] && [ "$f" = "$(with "$1")" ]; then say "it is in the conversation it had"; else bad "it is not in the conversation it had"; fi; }
+  # fresh: /new, and pi says so before the footer is read again.
+  fresh() { send /new; sleep 5; }
+  keys() { local pn; pn=$(gpane lnew) || { bad "its pane for the keys"; return 0; }; while [ $# -gt 0 ]; do tmux send-keys -t "$pn" "$1" || bad "a key was not sent"; sleep 1; shift; done; }
+  again() { recorded "$1"; must "it was not restarted" tmm agent restart lnew --project live; state_wait lnew idle 180 2 || bad "after a restart: $(state_said idle)"; }
+  define ust/claude-haiku-5-5 low
+  must "it was not started" tmm spawn lnew --project live
+  state_wait lnew idle 180 2 || bad "after its start: $(state_said idle)"
+  on "a start" claude-haiku-5-5 low
+  grep -qE -- '--model|--thinking' "$H/launch.json" && bad "a flag is on its launch line" || say "no model or level on its launch line"
+  answers "reply with the single word first" first
+  pane_note lnew pi "after its first answer"
+  # A person's Ctrl+S in pi's own pickers, by real keys (a picker filters by what is typed into it).
+  keys /model Enter fable-5-1 C-s; on "Ctrl+S in the model picker" claude-fable-5-1 low
+  keys /thinking Enter high C-s; on "Ctrl+S in the thinking picker" claude-fable-5-1 high
+  fresh; on "after /new" claude-fable-5-1 high
+  # Sent from the room.
+  send "/model ust/claude-sonnet-5-5"; on "/model sent" claude-sonnet-5-5 high
+  send "/thinking medium"; on "/thinking sent" claude-sonnet-5-5 medium
+  saved ust/claude-sonnet-5-5 medium && say "both are saved" || bad "a sent choice was not saved"
+  fresh; on "after /new" claude-sonnet-5-5 medium
+  send "/model ust/no-such-model"; sleep 3
+  screen_at lnew && grep -q 'no model "ust/no-such-model"' <<<"$SCREEN" && say "a refused id is said" || bad "a refused id is not said"
+  saved ust/claude-sonnet-5-5 medium && say "a refused id is not saved" || bad "a refused id was saved"
+  on "after the refused id" claude-sonnet-5-5 medium
+  answers "reply with the single word second" second
+  # Every start loads the definition: unchanged, changed, and replayed by the project's up.
+  again second; on "a restart, the definition unchanged" claude-haiku-5-5 low
+  answers "reply with the single word back-second" back-second; same second back-second
+  fresh; on "after /new" claude-haiku-5-5 low
+  answers "reply with the single word third" third
+  define ust/claude-sonnet-5-5 high
+  again third; on "a restart, the definition changed" claude-sonnet-5-5 high
+  answers "reply with the single word back-third" back-third; same third back-third
+  fresh; on "after /new" claude-sonnet-5-5 high
+  answers "reply with the single word fourth" fourth
+  recorded fourth
+  must "the project was not taken down" tmm project down live
+  define ust/claude-haiku-5-5 medium
+  said=$(tmm project up live 2>&1) || bad "the project up ended non-zero"
+  say "the up said: $(printf '%s' "$said" | tr '\n' '|')"
+  state_wait lnew idle 180 2 || bad "after the up: $(state_said idle)"
+  on "the project up, the definition changed while down" claude-haiku-5-5 medium
+  answers "reply with the single word back-fourth" back-fourth; same fourth back-fourth
+  fresh; on "after /new" claude-haiku-5-5 medium
+  pane_note lnew pi "after the last /new"
   [ $rc = 0 ] && say "PASS" || say "FAIL"
   exit $rc
 fi

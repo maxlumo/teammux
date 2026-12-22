@@ -798,7 +798,7 @@ export function imageOf(text) {
 }
 
 /** What each check needs to run its turns (the in-container script skips a turn without them). */
-const NEED = { ...Object.fromEntries([...KEYED_KIRO].map((c) => [c, ['KIRO_API_KEY']])), 'kiro-help': [], smoke: [], 'codex-models': [], 'codex-provider': [], 'codex-start': [], 'write-guard': [], 'ctx-echo': [], 'long-echo': ['UST_API_KEY'], 'long-echo-ends': ['UST_API_KEY'], 'long-echo-roads': ['UST_API_KEY'], pi: [], 'pi-tools': [], asks: [], 'pi-paste': [], 'pi-start': [], 'dsh-tools': [], 'omp-tools': [], 'omp-resume': ['UST_API_KEY'], 'restore-evidence': ['UST_API_KEY'], 'restore-pi': ['UST_API_KEY'], 'team-fork': ['UST_API_KEY'], 'codex-limit': [], 'codex-picker': [], page: [] };
+const NEED = { ...Object.fromEntries([...KEYED_KIRO].map((c) => [c, ['KIRO_API_KEY']])), 'kiro-help': [], smoke: [], 'codex-models': [], 'codex-provider': [], 'codex-start': [], 'write-guard': [], 'ctx-echo': [], 'long-echo': ['UST_API_KEY'], 'long-echo-ends': ['UST_API_KEY'], 'long-echo-roads': ['UST_API_KEY'], pi: [], 'pi-tools': [], asks: [], 'pi-paste': [], 'pi-start': [], 'dsh-tools': [], 'omp-tools': [], 'omp-resume': ['UST_API_KEY'], 'restore-evidence': ['UST_API_KEY'], 'restore-pi': ['UST_API_KEY'], 'team-fork': ['UST_API_KEY'], 'pi-new': ['UST_API_KEY'], 'codex-limit': [], 'codex-picker': [], page: [] };
 
 /** What the named check needs, as the runner reads it (board #258, ruling 258-K4 (5): the rows hold what runs). */
 export const needOf = (check) => NEED[check];

@@ -26,6 +26,7 @@ use std::path::{Path, PathBuf};
 use crate::backends::shared;
 use crate::tmux;
 pub mod restart_notice;
+mod replay_model;
 mod team_restart;
 pub use team_restart::{fork_restarts_with_team, only_names, team_plan_for, Kept, TeamPlan};
 
@@ -1566,13 +1567,12 @@ pub fn relaunch_line_exact(project_path: &str, window_name: &str, session_id: &s
     Ok(with_env(&env, &crate::backends::settings::wrap(&cmd, &backend, &home)?))
 }
 
-/// A recipe's command, backend, `K=V` env prefix and home — the ONE reader
-/// both relaunch forms use.
-/// `Err` when the recipe is a line that may not be replayed (board #448
-/// P1-B: an older build's codex line carrying MCP values): the start is
-/// refused, never typed. `Ok(None)` = no readable recipe.
+/// A recipe's command, backend, `K=V` env prefix and home — the ONE reader both relaunch forms use, so every replay
+/// passes `replay_model` (board #312). `Err` when the line may not be replayed (board #448 P1-B: an older build's
+/// codex line carrying MCP values): the start is refused, never typed. `Ok(None)` = no readable recipe.
 fn recipe_parts(project_path: &str, window_name: &str) -> Result<Option<(String, String, String, PathBuf)>, String> {
     let home = agent_home(project_path, window_name);
+    replay_model::bring_up_to_date(project_path, window_name, &home)?;
     let Some(recipe) = std::fs::read_to_string(home.join("launch.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()) else { return Ok(None) };
     let Some(cmd) = recipe.get("cmd").and_then(|c| c.as_str()).map(str::to_string) else { return Ok(None) };
     let backend = recipe.get("backend").and_then(|b| b.as_str()).unwrap_or("").to_string();

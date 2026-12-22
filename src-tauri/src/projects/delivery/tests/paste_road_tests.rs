@@ -215,3 +215,30 @@ fn pi_pastes_both_doors() {
 fn claude_types_both_doors() {
     every_kind("claude", "@", false, false);
 }
+
+/// Board #312: `/model X` sent to a pi of this build reaches the pane as our extension's command, by the hub's door and
+/// by the held one; to a pi of an older build, and for a command with no argument, the line goes as it is.
+#[test]
+fn a_sent_pi_model_is_typed_as_the_command_that_saves_it() {
+    let scope = crate::tmux::test_support::GlobalSocket::hold();
+    let server = crate::tmux::test_support::PrivateTmux::start(&scope, "pr-312");
+    for (tag, env, line, want) in [
+        ("now", serde_json::json!([["TMM_PI_MODEL", "p/a"], ["TMM_PI_THINKING", ""]]), "/model p/b", "/tmm-model p/b"),
+        ("picker", serde_json::json!([["TMM_PI_MODEL", "p/a"], ["TMM_PI_THINKING", ""]]), "/model", "/model"),
+        ("old", serde_json::json!([["PI_TELEMETRY", "0"]]), "/model p/b", "/model p/b"),
+    ] {
+        let (t, at, file) = recorder(&server, &format!("m312-{tag}"), "pi", "queue");
+        let home = crate::projects::managed_home(&t.s, "dev").unwrap();
+        crate::projects::recipe::update_recipe(&home, |r| r.as_mut().unwrap()["env"] = env).unwrap();
+        send_into(&t.s, "dev", &t.target(), line).expect("typed");
+        assert_eq!(String::from_utf8_lossy(&fenced(&at, &file)), String::from_utf8_lossy(&road(want, true)), "{tag}");
+        if tag == "now" {
+            let file = arm(&at, "m312-held");
+            busy(&t.s, "dev");
+            assert!(matches!(command_when_idle(&t.s, "dev", &t.target(), "/thinking high", "m1", "human"), Ok(WhenIdle::Waiting(_))));
+            end(&t.s, "dev");
+            flush(&t.s, "dev");
+            assert_eq!(String::from_utf8_lossy(&fenced(&at, &file)), String::from_utf8_lossy(&road("/tmm-thinking high", true)), "held");
+        }
+    }
+}

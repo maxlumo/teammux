@@ -203,6 +203,14 @@ use crate::projects::store::RegAgent;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use super::shared;
 
+/// The launch environment that carries the definition's model and thinking
+/// level to our extension (board #312).
+pub(crate) const ENV_MODEL: &str = "TMM_PI_MODEL";
+pub(crate) const ENV_THINKING: &str = "TMM_PI_THINKING";
+/// The extension's commands behind a sent `/model X` and `/thinking L`.
+pub(crate) const CMD_MODEL: &str = "tmm-model";
+pub(crate) const CMD_THINKING: &str = "tmm-thinking";
+
 /// The extension file a managed pi home carries.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 const EXTENSION: &str = "tmm-telemetry.ts";
@@ -222,9 +230,10 @@ const EXTENSION: &str = "tmm-telemetry.ts";
 ///   skill dirs (`skills`) and no install telemetry. pi writes this file
 ///   itself (it added `lastChangelogVersion`, measured), so a link would let
 ///   a pane change the owner's own pi.
-/// * the model also rides `--model` and the level `--thinking`: a resumed
-///   session restores its own model over the settings (measured: it kept a
-///   model picked by /model before the restart), and both flags win.
+/// * the model and the level also ride the launch ENVIRONMENT (`ENV_MODEL`,
+///   `ENV_THINKING`), never the line (board #312): a resumed session restores
+///   its own over the settings, so our extension applies them once at a start
+///   (`pi_telemetry::PI_SESSION`); on the line they won at every `/new` too.
 /// * the system prompt is a FILE handed to `--append-system-prompt` —
 ///   append, so pi's own tool prompt stays.
 /// * telemetry: pi auto-loads `<agent-dir>/extensions/*.ts`; the generated
@@ -244,10 +253,7 @@ pub(crate) fn render_pi(
 
     link_user_files(home, &pi_user_agent_dir())?;
 
-    let user_settings = std::fs::read_to_string(pi_user_agent_dir().join("settings.json"))
-        .ok()
-        .and_then(|t| serde_json::from_str::<Value>(&t).ok());
-    let settings = pi_settings(user_settings.as_ref(), &def.model, &def.effort, skills);
+    let settings = pi_settings(user_settings().as_ref(), &def.model, &def.effort, skills);
     shared::write_atomic(&home.join("settings.json"), &serde_json::to_string_pretty(&settings).unwrap())?;
 
     let mut servers = serde_json::Map::new();
@@ -263,13 +269,7 @@ pub(crate) fn render_pi(
     let prompt_path = home.join("system-prompt.md");
     shared::write_atomic(&prompt_path, system_prompt)?;
 
-    let model_flag = default_model(&settings).map(|m| format!(" --model {}", crate::shell::quote(&m))).unwrap_or_default();
-    let thinking = settings
-        .get("defaultThinkingLevel")
-        .and_then(Value::as_str)
-        .filter(|_| !def.effort.trim().is_empty())
-        .map(|l| format!(" --thinking {}", crate::shell::quote(l)))
-        .unwrap_or_default();
+    let [model, level] = launch_env(&settings).map(|(k, v)| (k.to_string(), v));
     Ok(Rendered {
         // No update notice and no install report (its environment docs);
         // pi never updates itself.
@@ -277,13 +277,12 @@ pub(crate) fn render_pi(
             ("PI_CODING_AGENT_DIR".into(), home.to_string_lossy().to_string()),
             ("PI_SKIP_VERSION_CHECK".into(), "1".into()),
             ("PI_TELEMETRY".into(), "0".into()),
+            // Both always, empty when nothing names one: their presence is
+            // also what says a running pi has our commands (`typed_command`).
+            model,
+            level,
         ],
-        cmd: format!(
-            "command pi --append-system-prompt {}{}{}",
-            crate::shell::quote(&prompt_path.to_string_lossy()),
-            model_flag,
-            thinking,
-        ),
+        cmd: format!("command pi --append-system-prompt {}", crate::shell::quote(&prompt_path.to_string_lossy())),
         confirmation: startup_confirmation(),
     })
 }
@@ -407,19 +406,99 @@ pub(crate) fn pi_user_agent_dir() -> PathBuf {
     DIR.get_or_init(|| crate::config::fresh_process_dir("tmm-pi-user-home")).clone()
 }
 
+/// The value `key` has in a launch recipe's environment.
+fn recipe_env<'a>(recipe: &'a Value, key: &str) -> Option<&'a str> {
+    recipe.get("env")?.as_array()?.iter().find(|p| p.get(0).and_then(Value::as_str) == Some(key))?.get(1)?.as_str()
+}
+
+/// The model a pi was launched on, when its recipe is this build's: `None` for
+/// one whose line still carries `--model` (before board #312), `Some("")` for
+/// one that names no model.
+pub(crate) fn launched_model(recipe: &Value) -> Option<&str> {
+    recipe_env(recipe, ENV_MODEL)
+}
+
+/// What `/model X` or `/thinking L` is TYPED as (board #312, owner
+/// 2026-12-22): pi's own, given an argument, change this session only, and the
+/// next `/new` would drop them; ours save the choice as the agent's default too.
+/// `None` types the line as it is: another command, one with no argument (it
+/// opens pi's picker), or a pi launched before its recipe had our environment,
+/// whose extension has no such command and would send the line to the model
+/// (a recipe is only rewritten while its window is gone or its CLI is killed,
+/// so a recipe with our environment is the running pi's own).
+pub(crate) fn typed_command(text: &str, recipe: &Value) -> Option<String> {
+    let (name, args) = text.trim().split_once(char::is_whitespace)?;
+    let ours = match name { "/model" => CMD_MODEL, "/thinking" => CMD_THINKING, _ => return None };
+    launched_model(recipe)?;
+    Some(format!("/{ours} {}", args.trim()))
+}
+
+/// The model and level a home launches with: the definition's, over the user's own defaults.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn launch_env(settings: &Value) -> [(&'static str, String); 2] {
+    let level = settings.get("defaultThinkingLevel").and_then(Value::as_str).unwrap_or_default();
+    [(ENV_MODEL, default_model(settings).unwrap_or_default()), (ENV_THINKING, level.to_string())]
+}
+
+/// `recipe` with its model and level in the environment and off the line:
+/// `current`'s when there is a definition, else what the recipe holds, which for
+/// an older build's is `--model` and `--thinking` on the line (board #312).
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn update_launch(recipe: &mut Value, current: Option<[(&'static str, String); 2]>) {
+    let had = launched_model(recipe).is_some();
+    if had && current.is_none() {
+        return;
+    }
+    let Some(mut words) = recipe.get("cmd").and_then(Value::as_str).and_then(crate::shell::split) else { return };
+    let mut take = |flag: &str| -> String {
+        let Some(at) = words.iter().position(|w| w == flag).filter(|at| at + 1 < words.len()) else { return String::new() };
+        words.drain(at..at + 2).nth(1).unwrap_or_default()
+    };
+    let flags = if had { None } else { Some([(ENV_MODEL, take("--model")), (ENV_THINKING, take("--thinking"))]) };
+    // An older line with neither flag and no definition: nothing to carry.
+    let Some(values) = current.or_else(|| flags.clone().filter(|f| f.iter().any(|(_, v)| !v.is_empty()))) else { return };
+    let Some(env) = recipe.get_mut("env").and_then(Value::as_array_mut) else { return };
+    env.retain(|p| p.get(0).and_then(Value::as_str).is_none_or(|k| k != ENV_MODEL && k != ENV_THINKING));
+    env.extend(values.iter().map(|(k, v)| json!([k, v])));
+    if flags.is_some() {
+        recipe["cmd"] = json!(words.iter().map(|w| crate::shell::quote(w)).collect::<Vec<_>>().join(" "));
+    }
+}
+
 /// The pi half of `refresh_hooks`: the extension is a generated FILE,
-/// rewritten whole when this build's text differs.
+/// rewritten whole when this build's text differs, and an older line's model
+/// and level leave it.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub(crate) fn refresh(home: &Path, notify: &str) -> Result<bool, String> {
+    refresh_in(&crate::projects::recipe::recipe_section(home), home, notify, None)
+}
+
+/// `refresh` inside the home's recipe section, with the definition a replayed
+/// launch must carry (`spawn::replay_model`). A home with no extension of ours
+/// is left alone: nothing in it would read the environment.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub(crate) fn refresh_in(section: &crate::projects::recipe::RecipeSection, home: &Path, notify: &str, current: Option<&RegAgent>) -> Result<bool, String> {
     let ext = home.join("extensions").join(EXTENSION);
     if !ext.is_file() {
         return Ok(false);
     }
+    let current = current.map(|def| launch_env(&pi_settings(user_settings().as_ref(), &def.model, &def.effort, &[])));
+    let updated = crate::projects::recipe::update_in(section, |slot| {
+        let before = slot.clone();
+        if let Some(recipe) = slot.as_mut() { update_launch(recipe, current); }
+        *slot != before
+    })?;
     let fresh = telemetry_extension(notify);
     if std::fs::read_to_string(&ext).ok().as_deref() != Some(fresh.as_str()) {
         return shared::write_atomic(&ext, &fresh).map(|_| true);
     }
-    Ok(false)
+    Ok(updated)
+}
+
+/// The user's own settings.json, `None` when absent or not JSON.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn user_settings() -> Option<Value> {
+    serde_json::from_str(&std::fs::read_to_string(pi_user_agent_dir().join("settings.json")).ok()?).ok()
 }
 
 /// pi's exact resume: `--session-id <id>` opens the cwd's session with that
@@ -483,6 +562,9 @@ pub(crate) fn setup() -> super::readiness::next::Setup {
     }
 }
 
+#[cfg(test)]
+#[path = "pi/model_tests.rs"]
+mod model_tests;
 #[cfg(test)]
 mod tests {
     #![cfg(not(any(target_os = "android", target_os = "ios")))]

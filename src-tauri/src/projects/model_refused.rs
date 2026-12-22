@@ -5,7 +5,7 @@
 //! running on the old one (validator note 14, orchestrator 20:20): codex's
 //! managed profile (`<home>/codex/tmm-agent.config.toml`, `model`), and for
 //! every other backend the `--model` / `-m` its recipe's launch line carries
-//! (claude, kimi, omp). Named none: the backend's default. Not readable:
+//! (claude, kimi, omp) or, for pi, its launch environment. Named none: the backend's default. Not readable:
 //! unknown, never the default. A reader that knows
 //! better, codex's `turn_context` of that very turn (it follows a `/model`),
 //! has already put `model <id>: ` in front, and that is kept.
@@ -29,8 +29,12 @@ pub fn named(session: &str, window: &str, text: &str) -> String {
 /// (validator note 26: a failed read is unknown, never the default).
 fn launched(home: &Path) -> Result<Option<String>, ()> {
     let recipe = super::recipe::recipe_section(home).read().ok().flatten().ok_or(())?;
-    if recipe.get("backend").and_then(|b| b.as_str()).and_then(crate::backends::Backend::parse) == Some(crate::backends::Backend::Codex) {
+    let backend = recipe.get("backend").and_then(|b| b.as_str()).and_then(crate::backends::Backend::parse);
+    if backend == Some(crate::backends::Backend::Codex) {
         return crate::backends::codex::profile_model(home);
+    }
+    if let Some(model) = crate::backends::pi::launched_model(&recipe).filter(|_| backend == Some(crate::backends::Backend::Pi)) {
+        return Ok((!model.is_empty()).then(|| model.to_string()));
     }
     flag_model(recipe.get("cmd").and_then(|c| c.as_str()).ok_or(())?)
 }

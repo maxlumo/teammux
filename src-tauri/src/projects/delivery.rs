@@ -29,6 +29,10 @@ pub(crate) mod when_idle;
 mod lifetime;
 pub(crate) mod undelivered;
 mod notices;
+mod recipe_read;
+use recipe_read::{recipe_mode, typed_command};
+#[cfg(test)]
+pub(crate) use recipe_read::RECIPE_READS;
 pub(crate) mod context_field;
 pub use notices::{join_notice, left_notice, may_be_lost_notice, moved_in_notice, moved_notice, unconfirmed_notice, wake_cancelled_notice, wake_skipped_notice};
 pub(crate) use undelivered::{retire as retire_undelivered, WINDOW_CLOSED};
@@ -98,25 +102,6 @@ fn window_lock(session: &str, window: &str) -> Arc<Mutex<()>> {
         map.retain(|_, lock| Arc::strong_count(lock) > 1);
     }
     map.entry(format!("{session}:{window}")).or_default().clone()
-}
-
-/// The launch recipe's backend and START mode (board #245): the mode the
-/// session began in; a recipe from before the field reads `queue`, the v25
-/// default. `None` for a window this app did not start.
-fn recipe_mode(session: &str, window: &str) -> Option<(crate::backends::Backend, &'static str)> {
-    #[cfg(test)]
-    RECIPE_READS.with(|n| n.set(n.get() + 1));
-    let ws = super::project_for_session(session).ok().flatten()?.path;
-    let home = super::agents::home_dir(&ws, window)?;
-    let recipe: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(home.join("launch.json")).ok()?).ok()?;
-    let backend = crate::backends::Backend::parse(recipe["backend"].as_str()?)?;
-    Some((backend, if recipe["input_mode"].as_str() == Some("steer") { "steer" } else { "queue" }))
-}
-
-#[cfg(test)]
-thread_local! {
-    /// How many launch recipes this thread read (board #258, ruling 258-4 (5): the receipt reads none for a hook with no stamped row).
-    pub(crate) static RECIPE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// The windows being restarted (board #38 round 1, orchestrator's rule): set
@@ -1613,6 +1598,8 @@ fn write_observed(session: &str, window: &str, observed: &Observed, text: &str, 
     // The road is the door's (`Backend::pastes`, #285 ruling 285-43: pi both doors, codex deliveries only); a pasted
     // line gets no PICKER read (it opens none); every write, pasted or typed, stays under the write guard below.
     let backend = recipe_mode(session, window).map(|(backend, _)| backend);
+    let typed = (door == crate::backends::WriteDoor::Verbatim).then(|| typed_command(session, window, text)).flatten();
+    let text = typed.as_deref().unwrap_or(text);
     let paste = backend.is_some_and(|b| b.pastes(door));
     let picker = backend.filter(|backend| backend.picker_guard(door, text));
     let written = crate::tmux::with_write_guard(observed.guard.clone(), || match picker {

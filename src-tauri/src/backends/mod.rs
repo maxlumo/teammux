@@ -255,6 +255,16 @@ impl Backend {
         }
     }
 
+    /// What a sent `/command` is TYPED as, when that is not the line itself:
+    /// pi's `/model X` and `/thinking L` (board #312, `pi::typed_command`).
+    /// `recipe` is the window's launch recipe.
+    pub fn typed_command(self, text: &str, recipe: &serde_json::Value) -> Option<String> {
+        match self {
+            Backend::Pi => pi::typed_command(text, recipe),
+            _ => None,
+        }
+    }
+
     /// A syntax rule for a model id that holds even when the CLI cannot be
     /// asked for a list (`model_list` is `NotListed`), checked at the shared
     /// validation door so the editor, `tmm registry save`, a team member and a

@@ -449,8 +449,8 @@ was LAUNCHED with, read from what its render wrote, so a later edit of the
 definition never relabels a CLI still running on the old model (validator
 note 14, orchestrator 20:20): codex's managed profile
 (`<home>/codex/tmm-agent.config.toml`, `model`), and for claude, kimi and omp
-the `--model` / `-m` on the recipe's launch line
-(`projects::model_refused`). When the render named none it says
+the `--model` / `-m` on the recipe's launch line, and for pi the recipe's
+`TMM_PI_MODEL` (#312) (`projects::model_refused`). When the render named none it says
 `model (its backend's default): …`; when what the render wrote cannot be
 read or parsed, or holds a `model` that is not a string, or a `--model` flag
 with no value, it says `model unknown (its launch config could not be read):

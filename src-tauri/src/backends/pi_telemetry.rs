@@ -25,6 +25,11 @@ pub(crate) fn extension(notify: &str, dialect: Dialect) -> String {
         Dialect::Omp => (OMP_PROMPT, OMP_SETTLE, OMP_SESSION),
         Dialect::Pi => (PI_PROMPT, PI_SETTLE, PI_SESSION),
     };
+    let session = session
+        .replace("{ENV_MODEL}", super::pi::ENV_MODEL)
+        .replace("{ENV_THINKING}", super::pi::ENV_THINKING)
+        .replace("{CMD_MODEL}", super::pi::CMD_MODEL)
+        .replace("{CMD_THINKING}", super::pi::CMD_THINKING);
     format!("{}{prompt}{settle}{session}{TAIL}", HEAD.replace("{NOTIFY}", &cmd))
 }
 
@@ -222,13 +227,119 @@ const PI_SETTLE: &str = r#"  let ended: any[] | null = null;
   });
 "#;
 
-/// pi's session edge: `session_start` with its reason (`startup`, `new`,
-/// `resume`, `fork`; measured: `startup` at launch, `new` after `/new`
-/// under the new id), reported as claude's SessionStart so a restart
-/// resumes the session the pane is in.
-const PI_SESSION: &str = r#"  pi.on("session_start", async (event: any, ctx: any) => {
-    send({ hook_event_name: "SessionStart", source: String(event?.reason ?? "startup"), ...ids(ctx) });
+/// pi's session edge and its model (board #312). `session_start` with its
+/// reason (`startup`, `new`, `resume`, `fork`; measured: `startup` at launch,
+/// `new` after `/new` under the new id) is reported as claude's SessionStart so
+/// a restart resumes the session the pane is in.
+///
+/// The model and thinking level are NOT on pi's launch line: pi reads its
+/// arguments again at every `/new`, so a `--model` there beat whatever the
+/// person had saved, for ever. They arrive in the launch environment
+/// (`pi::ENV_MODEL`, `pi::ENV_THINKING`) and are applied here once, at
+/// `startup`, because a resumed session restores its own over settings.json.
+/// They are taken OUT of `process.env` first: a `pi` the agent itself runs from
+/// its shell loads this extension too, and must keep its own flags. Applied
+/// before the SessionStart is sent, which releases the first held line.
+///
+/// After `/new` the saved defaults decide. pi reads them itself; this only
+/// covers what pi's own reading does not take and the flag did (an id outside
+/// its catalogue, a workspace's own `.pi/settings.json`).
+///
+/// `resolveCliModel` is pi's reading of `--model`, so a definition names the
+/// same model it did on the line. `SettingsManager` is pi's own locked writer.
+/// Both are exported by pi 1.7.0 and 1.11.0.
+const PI_SESSION: &str = r#"  const sdk = (): Promise<any> => import("@earendil-works/pi-coding-agent");
+  const say = (ctx: any, text: string, kind: string): void => { try { ctx?.ui?.notify?.(text, kind); } catch {} };
+  const settingsOf = async (ctx: any): Promise<any> => {
+    const { SettingsManager, getAgentDir } = await sdk();
+    return SettingsManager.create(ctx.cwd, getAgentDir());
+  };
+  const flushed = async (settings: any): Promise<void> => {
+    await settings.flush();
+    const failed = settings.drainErrors?.() ?? [];
+    if (failed.length) throw new Error(`the default was not saved: ${failed[0]?.error?.message ?? "settings.json was not written"}`);
+  };
+  // The session on `model` and `level`; what `model` resolved to.
+  const use = async (ctx: any, model: string, level: string): Promise<any> => {
+    let found: any;
+    if (model) {
+      const { resolveCliModel } = await sdk();
+      const registry = ctx.modelRegistry;
+      const all = registry.getAll();
+      const r = resolveCliModel({ cliModel: model, cliThinking: level || undefined, modelRuntime: {
+        getModels: () => all,
+        hasConfiguredAuth: (p: string) => all.some((m: any) => m.provider === p && registry.hasConfiguredAuth(m)),
+      } });
+      if (!r.model) throw new Error(r.error ?? `Model "${model}" not found.`);
+      found = r.model;
+      level ||= r.thinkingLevel ?? "";
+      if (ctx.model?.provider !== found.provider || ctx.model?.id !== found.id) {
+        if (!(await pi.setModel(found))) throw new Error(`No API key for ${found.provider}/${found.id}`);
+      }
+    }
+    if (level && pi.getThinkingLevel() !== level) pi.setThinkingLevel(level);
+    return found;
+  };
+  pi.on("session_start", async (event: any, ctx: any) => {
+    const reason = String(event?.reason ?? "startup");
+    try {
+      if (reason === "startup" && process.env.{ENV_MODEL} !== undefined) {
+        const model = process.env.{ENV_MODEL} ?? "";
+        const level = process.env.{ENV_THINKING} ?? "";
+        delete process.env.{ENV_MODEL};
+        delete process.env.{ENV_THINKING};
+        const found = await use(ctx, model, level);
+        const settings = await settingsOf(ctx);
+        const saved = settings.getGlobalSettings();
+        if (found && (saved.defaultProvider !== found.provider || saved.defaultModel !== found.id)) settings.setDefaultModelAndProvider(found.provider, found.id);
+        if (level && saved.defaultThinkingLevel !== level) settings.setDefaultThinkingLevel(level);
+        await flushed(settings);
+      } else if (reason === "new") {
+        const saved = (await settingsOf(ctx)).getGlobalSettings();
+        if (saved.defaultProvider && saved.defaultModel) {
+          const id = `${saved.defaultProvider}/${saved.defaultModel}`;
+          await use(ctx, id, saved.modelThinkingLevels?.[id] ?? saved.defaultThinkingLevel ?? "");
+        }
+      }
+    } catch (e: any) {
+      say(ctx, `TeamMux: this agent's model was not applied: ${e?.message ?? e}`, "error");
+    }
+    send({ hook_event_name: "SessionStart", source: reason, ...ids(ctx) });
   });
+  // `/model X` and `/thinking L` sent from the Hub or by `tmm send` are typed
+  // as these (`pi::typed_command`): pi's own, given an argument, change the
+  // session only and open no picker to press Ctrl+S in. Refused, nothing changes.
+  pi.registerCommand("{CMD_MODEL}", { description: "TeamMux: switch the model and save it as this agent's default", handler: async (args: string, ctx: any) => {
+    try {
+      const want = args.trim().toLowerCase();
+      const all = ctx.modelRegistry.getAvailable();
+      const named = all.filter((m: any) => `${m.provider}/${m.id}`.toLowerCase() === want);
+      const hits = named.length ? named : all.filter((m: any) => m.id.toLowerCase() === want);
+      if (hits.length !== 1) throw new Error(hits.length ? `"${args.trim()}" is offered by ${hits.map((m: any) => m.provider).join(", ")}; name it provider/id` : `no model "${args.trim()}"; /model lists them`);
+      const [model] = hits;
+      if (!(await pi.setModel(model))) throw new Error(`No API key for ${model.provider}/${model.id}`);
+      const settings = await settingsOf(ctx);
+      settings.setDefaultModelAndProvider(model.provider, model.id);
+      await flushed(settings);
+      say(ctx, `Default model: ${model.provider}/${model.id}`, "info");
+    } catch (e: any) { say(ctx, `/model: ${e?.message ?? e}`, "error"); }
+  } });
+  pi.registerCommand("{CMD_THINKING}", { description: "TeamMux: set the thinking level and save it as this agent's default", handler: async (args: string, ctx: any) => {
+    try {
+      const level = args.trim().toLowerCase();
+      const before = pi.getThinkingLevel();
+      // pi clamps a level the model does not have; what it kept says so.
+      pi.setThinkingLevel(level);
+      if (pi.getThinkingLevel() !== level) {
+        pi.setThinkingLevel(before);
+        throw new Error(`"${args.trim()}" is not a level of ${ctx.model?.id ?? "this model"}`);
+      }
+      const settings = await settingsOf(ctx);
+      settings.setDefaultThinkingLevel(level);
+      await flushed(settings);
+      say(ctx, `Default thinking level: ${level}`, "info");
+    } catch (e: any) { say(ctx, `/thinking: ${e?.message ?? e}`, "error"); }
+  } });
 "#;
 
 /// The tool events and the hook's end, the same in every dialect.
@@ -261,7 +372,7 @@ mod tests {
             dir.join("driver.ts"),
             format!(
                 "import hook from './ext.ts';\nconst h: Record<string, any[]> = {{}};\n\
-                 hook({{ on: (e: string, f: any) => {{ (h[e] ??= []).push(f); }} }});\n\
+                 hook({{ on: (e: string, f: any) => {{ (h[e] ??= []).push(f); }}, registerCommand: () => {{}} }});\n\
                  const ctx = {{ sessionManager: {{ getSessionId: () => 'sess-1' }} }};\n\
                  const as = (c: any) => c ? {{ sessionManager: {{ getSessionId: () => c.id, getSessionFile: () => c.file, getHeader: () => c.header }} }} : ctx;\n\
                  for (const [e, p, c] of {events}) for (const f of h[e] ?? []) await f(p, as(c));\n"
