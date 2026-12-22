@@ -509,7 +509,7 @@ test('#292: how every read under docker/live takes its status (delivery B2c: eve
 const STATUS_B2C = {
   'capture-pane': { primitive: 1, 'assigned-read': 5, condition: 1 },
   capture_at: { returned: 1, condition: 5 },
-  screen_at: { condition: 25 },
+  screen_at: { condition: 26 },
   'display-message': { 'assigned-read': 13 },
   display: { condition: 1 },
 };
@@ -898,7 +898,8 @@ test('#292 B2b: the wrapper inventory classes each consumer, with its plants', (
 // The number of wrappers the parse derived on this tree (its own output). Board #258 (c): 46 + kiro-ctx.sh's three
 // (kctx_ready over agent_ready, kctx_ps over kv3_ps, kctx_main over step). Board #311: 50, team-fork's shows over screen_at.
 // Board #312: 52, pi-new's on over screen_at and again over state_wait.
-const WRAPPERS = 52;
+// Board #316: 53, pi-new's refusals over room_has.
+const WRAPPERS = 53;
 // The calls of screen_tail under docker/live (each inside a printed message), from the parse (B2c round 1).
 const SCREEN_TAIL_SITES = 13;
 // The calls that print a screen's fact in its place (screen_fact, slot_fact, text_fact, frames_fact; ruling 292-13
@@ -908,7 +909,9 @@ const SCREEN_FACT_SITES = 11;
 // The literals on this tree (delivery B2b), from the parse's own output; no deciding class.
 // Board #258 (c): kiro-ctx.sh adds 2 status-tested (kctx_ready's until, kctx_ps's '|| return') and 19 printed (its 18
 // step lines and kiro-v3.sh's call of kctx_main), from the parse.
-const WRAPPER_CALLS = { 'status-tested': 97, printed: 155, 'compared-whole': 2, 'assigned:got': 3, 'assigned:st': 1, 'assigned:j': 1, 'assigned:verdict_of': 1 };
+// Board #316: pi-new adds 1 status-tested (the read after a refused start's /new) and 12 printed (refusals' own, its
+// three calls and the on calls).
+const WRAPPER_CALLS = { 'status-tested': 98, printed: 167, 'compared-whole': 2, 'assigned:got': 3, 'assigned:st': 1, 'assigned:j': 1, 'assigned:verdict_of': 1 };
 // Every output of a wrapper ASSIGNED outside a status test: '<file>:<line> <wrapper> <variable>' from the parse, and
 // beside it ONE word for how the variable is then consumed, WRITTEN BY A PERSON who read the site on this sha (the
 // parse does not follow a variable, ruling 292-10 (3c)). This list turns red when such a site is added, moved or

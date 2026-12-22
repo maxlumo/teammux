@@ -248,6 +248,13 @@ const PI_SETTLE: &str = r#"  let ended: any[] | null = null;
 /// `resolveCliModel` is pi's reading of `--model`, so a definition names the
 /// same model it did on the line. `SettingsManager` is pi's own locked writer.
 /// Both are exported by pi 1.7.0 and 1.11.0.
+///
+/// pi reads a model's OWN saved level (`modelThinkingLevels`, its /settings)
+/// before the default one, so a level that becomes the agent's default, at a
+/// start or by a sent `/thinking`, is saved through `saveLevel`, which removes
+/// that entry for the model in use and the default model (board #316). A start
+/// whose model pi will not use carries `model_refused` on its SessionStart;
+/// the hub says it in the room (`agent_notifications/start_notice.rs`).
 const PI_SESSION: &str = r#"  const sdk = (): Promise<any> => import("@earendil-works/pi-coding-agent");
   const say = (ctx: any, text: string, kind: string): void => { try { ctx?.ui?.notify?.(text, kind); } catch {} };
   const settingsOf = async (ctx: any): Promise<any> => {
@@ -259,8 +266,16 @@ const PI_SESSION: &str = r#"  const sdk = (): Promise<any> => import("@earendil-
     const failed = settings.drainErrors?.() ?? [];
     if (failed.length) throw new Error(`the default was not saved: ${failed[0]?.error?.message ?? "settings.json was not written"}`);
   };
-  // The session on `model` and `level`; what `model` resolved to.
-  const use = async (ctx: any, model: string, level: string): Promise<any> => {
+  // `level` as the agent's default, which no model's own saved level outranks at the next /new.
+  const saveLevel = (settings: any, ctx: any, level: string): void => {
+    const saved = settings.getGlobalSettings();
+    if (saved.defaultThinkingLevel !== level) settings.setDefaultThinkingLevel(level);
+    for (const [p, m] of [[ctx.model?.provider, ctx.model?.id], [saved.defaultProvider, saved.defaultModel]]) {
+      if (settings.getGlobalSettings().modelThinkingLevels?.[`${p}/${m}`] !== undefined) settings.removeModelThinkingLevel(p, m);
+    }
+  };
+  // The session on `model` and `level`; what `model` resolved to, and the level, its own `:<level>` included.
+  const use = async (ctx: any, model: string, level: string): Promise<{ found: any; level: string }> => {
     let found: any;
     if (model) {
       const { resolveCliModel } = await sdk();
@@ -278,21 +293,25 @@ const PI_SESSION: &str = r#"  const sdk = (): Promise<any> => import("@earendil-
       }
     }
     if (level && pi.getThinkingLevel() !== level) pi.setThinkingLevel(level);
-    return found;
+    return { found, level };
   };
   pi.on("session_start", async (event: any, ctx: any) => {
     const reason = String(event?.reason ?? "startup");
+    const refused: Record<string, unknown> = {};
     try {
       if (reason === "startup" && process.env.{ENV_MODEL} !== undefined) {
         const model = process.env.{ENV_MODEL} ?? "";
         const level = process.env.{ENV_THINKING} ?? "";
         delete process.env.{ENV_MODEL};
         delete process.env.{ENV_THINKING};
-        const found = await use(ctx, model, level);
+        const { found, level: on } = await use(ctx, model, level).catch((e: any) => {
+          refused.model_refused = { asked: model, using: ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : "", reason: String(e?.message ?? e) };
+          throw e;
+        });
         const settings = await settingsOf(ctx);
         const saved = settings.getGlobalSettings();
         if (found && (saved.defaultProvider !== found.provider || saved.defaultModel !== found.id)) settings.setDefaultModelAndProvider(found.provider, found.id);
-        if (level && saved.defaultThinkingLevel !== level) settings.setDefaultThinkingLevel(level);
+        if (on) saveLevel(settings, ctx, on);
         await flushed(settings);
       } else if (reason === "new") {
         const saved = (await settingsOf(ctx)).getGlobalSettings();
@@ -304,7 +323,7 @@ const PI_SESSION: &str = r#"  const sdk = (): Promise<any> => import("@earendil-
     } catch (e: any) {
       say(ctx, `TeamMux: this agent's model was not applied: ${e?.message ?? e}`, "error");
     }
-    send({ hook_event_name: "SessionStart", source: reason, ...ids(ctx) });
+    send({ hook_event_name: "SessionStart", source: reason, ...refused, ...ids(ctx) });
   });
   // `/model X` and `/thinking L` sent from the Hub or by `tmm send` are typed
   // as these (`pi::typed_command`): pi's own, given an argument, change the
@@ -335,7 +354,7 @@ const PI_SESSION: &str = r#"  const sdk = (): Promise<any> => import("@earendil-
         throw new Error(`"${args.trim()}" is not a level of ${ctx.model?.id ?? "this model"}`);
       }
       const settings = await settingsOf(ctx);
-      settings.setDefaultThinkingLevel(level);
+      saveLevel(settings, ctx, level);
       await flushed(settings);
       say(ctx, `Default thinking level: ${level}`, "info");
     } catch (e: any) { say(ctx, `/thinking: ${e?.message ?? e}`, "error"); }

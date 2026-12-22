@@ -389,6 +389,19 @@ The process half of the incident is in
   emits claude-shaped `Stop`, and `StopFailure` for a refused turn, below) are
   read the same way.
 
+**A start on another model is said once, by the same road** (board #316,
+2026-12-22). pi, asked at a start for a model it has no login for or cannot
+find, goes on with another, and no turn fails. Its SessionStart then carries
+`model_refused: {asked, using, reason}`, and the hub posts one line to the
+person (`agent_notifications/start_notice.rs`) through #39's road
+(`post_final` with no end: typed into no pane, discharging nothing), for a
+managed window only, the texts redacted and bounded
+(`backends::shared::room_text`). It is a field of a hook that is no turn edge,
+not a hook of its own, and is posted after everything that SessionStart
+releases, so the status, the open turn, the held lines and the start hold are
+as without it. A room that cannot be written owes the line, and the pane's
+later hooks wait behind it, like a final reply's (#67).
+
 **A turn the provider refused for good is said once, at its end** (board #39,
 2026-11-06). The incident: builder-2's claude stopped at 20:10 on "Request too
 large (max 32MB)", then failed on "API Error: 402 insufficient credit; contact

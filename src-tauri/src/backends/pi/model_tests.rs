@@ -4,46 +4,56 @@
 use super::*;
 use std::path::PathBuf;
 
-/// pi's package as far as the extension uses it: `resolveCliModel` (an exact `provider/id`, else a custom id on a
-/// known provider, as pi 1.11.0's), `SettingsManager` over the home's settings.json, `getAgentDir`.
+/// pi's package as far as the extension uses it, as pi 1.11.0's: `resolveCliModel` (an exact `provider/id`, then one
+/// with a `:<level>` suffix, else a custom id on a known provider, which keeps the suffix when a level is named beside
+/// it), `SettingsManager` over the home's settings.json, `getAgentDir`.
 const SDK: &str = r#"
 import { readFileSync, writeFileSync } from "node:fs";
 export const getAgentDir = () => process.env.PI_CODING_AGENT_DIR;
-export function resolveCliModel({ cliModel, modelRuntime }) {
+export function resolveCliModel({ cliModel, cliThinking, modelRuntime }) {
   const all = modelRuntime.getModels();
-  const model = all.find((m) => `${m.provider}/${m.id}` === cliModel) ?? all.find((m) => m.id === cliModel);
-  if (model) return { model };
-  const [provider, id] = cliModel.split("/");
+  const exact = (t) => all.find((m) => `${m.provider}/${m.id}` === t) ?? all.find((m) => m.id === t);
+  if (exact(cliModel)) return { model: exact(cliModel) };
+  const [, base, thinkingLevel] = /^(.*):(off|minimal|low|medium|high|xhigh|max)$/.exec(cliModel) ?? [];
+  if (base && exact(base)) return { model: exact(base), thinkingLevel };
+  const custom = base && !cliThinking;
+  const [provider, id] = (custom ? base : cliModel).split("/");
   const near = all.find((m) => m.provider === provider);
-  return near ? { model: { ...near, id } } : { error: `Model "${cliModel}" not found.` };
+  return near ? { model: { ...near, id }, thinkingLevel: custom ? thinkingLevel : undefined } : { error: `Model "${cliModel}" not found.` };
 }
 export class SettingsManager {
   static create(_cwd, dir) { return new SettingsManager(`${dir}/settings.json`); }
   constructor(file) { this.file = file; this.set = {}; }
-  getGlobalSettings() { return JSON.parse(readFileSync(this.file, "utf8")); }
+  getGlobalSettings() { return { ...JSON.parse(readFileSync(this.file, "utf8")), ...this.set }; }
   setDefaultModelAndProvider(p, m) { Object.assign(this.set, { defaultProvider: p, defaultModel: m }); }
   setDefaultThinkingLevel(l) { this.set.defaultThinkingLevel = l; }
-  async flush() { writeFileSync(this.file, JSON.stringify({ ...this.getGlobalSettings(), ...this.set })); }
+  removeModelThinkingLevel(p, m) {
+    const { [`${p}/${m}`]: _, ...left } = this.getGlobalSettings().modelThinkingLevels ?? {};
+    this.set.modelThinkingLevels = Object.keys(left).length ? left : undefined;
+  }
+  async flush() { writeFileSync(this.file, JSON.stringify(this.getGlobalSettings())); }
   drainErrors() { return []; }
 }
 "#;
 
 /// One pi process around the generated extension. A step: `start:<model>:<level>` is a launch that RESUMED a session on
 /// that pair; `fresh` a launch on the saved defaults; `new` pi's `/new` (the saved defaults, by pi's own reading, which
-/// takes only a catalogue id); `pick:<model>` a session-only choice; anything else a typed line. After each step the
-/// session's model and level, the saved ones, and what the extension said.
+/// takes only a catalogue id, and a model's own saved level before the default one); `pick:<model>` a session-only
+/// choice; anything else a typed line. After each step the session's model and level, the saved ones, what the
+/// extension said, the environment's model, and the models' own saved levels.
 const DRIVER: &str = r#"
 import hook from "./ext.ts";
 import { readFileSync } from "node:fs";
 const file = `${process.env.PI_CODING_AGENT_DIR}/settings.json`;
 const saved = () => JSON.parse(readFileSync(file, "utf8"));
 const catalogue = [["p", "a"], ["p", "b"], ["p", "c"], ["q", "b"], ["p", "plain"], ["nokey", "x"]].map(([provider, id]) => ({ provider, id }));
+const levelOf = (m: any) => { const s = saved(); return s.modelThinkingLevels?.[`${m?.provider}/${m?.id}`] ?? s.defaultThinkingLevel; };
 let model: any, level = "medium", said: string[] = [];
 let on: Record<string, any[]> = {}, commands: Record<string, any> = {};
 const pi = {
   on: (e: string, f: any) => { (on[e] ??= []).push(f); },
   registerCommand: (n: string, c: any) => { commands[n] = c; },
-  setModel: async (m: any) => { if (m.provider === "nokey") return false; model = m; return true; },
+  setModel: async (m: any) => { if (m.provider === "nokey") return false; model = m; level = levelOf(m) ?? level; return true; },
   getThinkingLevel: () => level,
   setThinkingLevel: (l: string) => { level = model?.id === "plain" ? "off" : ["off", "low", "medium", "high"].includes(l) ? l : "high"; },
 };
@@ -55,7 +65,7 @@ const ctx = {
   ui: { notify: (t: string, k: string) => said.push(`${k}: ${t}`) },
 };
 const begin = async (reason: string) => { on = {}; commands = {}; hook(pi); for (const f of on.session_start) await f({ reason }, ctx); };
-const defaults = () => { const s = saved(); model = catalogue.find((m) => m.provider === s.defaultProvider && m.id === s.defaultModel) ?? catalogue[2]; level = s.defaultThinkingLevel ?? "medium"; };
+const defaults = () => { const s = saved(); model = catalogue.find((m) => m.provider === s.defaultProvider && m.id === s.defaultModel) ?? catalogue[2]; level = levelOf(model) ?? "medium"; };
 const out = [];
 for (const step of JSON.parse(process.argv[2])) {
   said = [];
@@ -65,20 +75,25 @@ for (const step of JSON.parse(process.argv[2])) {
   else if (step.startsWith("pick:")) model = catalogue.find((m) => m.id === step.slice(5));
   else { const at = step.indexOf(" "); await commands[step.slice(1, at)].handler(step.slice(at + 1), ctx); }
   const s = saved();
-  out.push([`${model.provider}/${model.id} ${level}`, `${s.defaultProvider}/${s.defaultModel} ${s.defaultThinkingLevel}`, said.join("; "), process.env.TMM_PI_MODEL ?? "gone"]);
+  out.push([`${model?.provider}/${model?.id} ${level}`, `${s.defaultProvider}/${s.defaultModel} ${s.defaultThinkingLevel}`, said.join("; "), process.env.TMM_PI_MODEL ?? "gone", JSON.stringify(s.modelThinkingLevels ?? {})]);
 }
 console.log(JSON.stringify(out));
 "#;
 
-/// The steps through node, launched with `env` and the settings `saved`: per step [session, saved, said, env].
-fn run(env: Option<(&str, &str)>, saved: Value, steps: &[&str]) -> Vec<[String; 4]> {
+/// The steps through node, launched with `env` and the settings `saved`: per step [session, saved, said, env, own].
+fn run(env: Option<(&str, &str)>, saved: Value, steps: &[&str]) -> Vec<[String; 5]> {
+    run_sent(env, saved, steps).0
+}
+
+/// `run`, and the SessionStart hooks the extension sent, by their `source`.
+fn run_sent(env: Option<(&str, &str)>, saved: Value, steps: &[&str]) -> (Vec<[String; 5]>, std::collections::BTreeMap<String, Value>) {
     let node = crate::backends::dsh::tests::which("node").expect("node is on PATH (skip_pin_tests holds the runner to it)");
     let dir = crate::config::test_scratch("tmm-pi-model");
     let sdk = dir.join("node_modules/@earendil-works/pi-coding-agent");
     std::fs::create_dir_all(&sdk).unwrap();
     std::fs::write(sdk.join("package.json"), r#"{"type":"module","main":"index.js"}"#).unwrap();
     std::fs::write(sdk.join("index.js"), SDK).unwrap();
-    std::fs::write(dir.join("ext.ts"), telemetry_extension("cat > /dev/null")).unwrap();
+    std::fs::write(dir.join("ext.ts"), telemetry_extension(&format!("cat > {}/$$.hook", crate::shell::quote(&dir.to_string_lossy())))).unwrap();
     std::fs::write(dir.join("driver.ts"), DRIVER).unwrap();
     std::fs::write(dir.join("settings.json"), saved.to_string()).unwrap();
     let mut cmd = std::process::Command::new(node);
@@ -88,8 +103,10 @@ fn run(env: Option<(&str, &str)>, saved: Value, steps: &[&str]) -> Vec<[String; 
     }
     let out = cmd.output().unwrap();
     assert!(out.status.success(), "driver failed: {}", String::from_utf8_lossy(&out.stderr));
+    let files = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path()).filter(|p| p.extension().is_some_and(|x| x == "hook"));
+    let hooks = files.map(|p| serde_json::from_slice::<Value>(&std::fs::read(p).unwrap()).unwrap()).map(|h| (h["source"].as_str().unwrap().to_string(), h)).collect();
     let _ = std::fs::remove_dir_all(&dir);
-    serde_json::from_slice(&out.stdout).unwrap()
+    (serde_json::from_slice(&out.stdout).unwrap(), hooks)
 }
 
 fn on(model: &str, level: &str) -> Value {
@@ -109,6 +126,67 @@ fn a_sent_choice_lasts_across_new_until_the_next_start() {
     // A start whose home was not rendered again (its definition is gone) still finds the choice saved: undone.
     let r = run(Some(("p/a", "low")), on("p/b", "high"), &["start:b:high", "new"]);
     assert_eq!((r[0][0].as_str(), r[0][1].as_str(), r[1][0].as_str()), ("p/a low", "p/a low", "p/a low"));
+}
+
+/// `on`, with levels the person saved for single models (pi's /settings).
+fn own(model: &str, level: &str, levels: Value) -> Value {
+    let mut s = on(model, level);
+    s["modelThinkingLevels"] = levels;
+    s
+}
+
+/// Board #316: pi reads a model's OWN saved level before the default one, at `/new` and when it switches. A sent
+/// `/thinking L` is the agent's default all the same: the model in use and the default model lose theirs, another keeps
+/// its own, and a sent `/model` (no level sent) leaves the one the person set for it.
+#[test]
+fn a_sent_level_outlasts_the_models_own_saved_level() {
+    let had = json!({ "p/b": "high", "p/c": "high", "q/b": "off" });
+    let r = run(Some(("p/a", "low")), own("p/a", "low", had.clone()), &["fresh", "/tmm-model p/b", "/tmm-thinking low", "new", "pick:c", "/tmm-thinking medium", "new"]);
+    assert_eq!((r[1][0].as_str(), serde_json::from_str::<Value>(&r[1][4]).unwrap()), ("p/b high", had), "a sent model comes with its own level");
+    assert_eq!((r[2][1].as_str(), r[3][0].as_str()), ("p/b low", "p/b low"), "/new keeps the sent level");
+    assert_eq!(serde_json::from_str::<Value>(&r[3][4]).unwrap(), json!({ "p/c": "high", "q/b": "off" }), "another model's is the person's");
+    assert_eq!((r[6][0].as_str(), r[6][4].as_str()), ("p/b medium", r#"{"q/b":"off"}"#), "sent on a model picked for the session only");
+    let r = run(Some(("p/a", "low")), own("p/b", "low", json!({ "p/b": "high" })), &["start:c:low", "/tmm-model p/b", "pick:c", "/tmm-thinking medium", "new"]);
+    assert_eq!(r[4][0], "p/b medium", "the default model's own level goes too: /new opens on it");
+}
+
+/// Board #316: `project up` and a restore replay the home as it is, a model's own saved level in it. The start and the
+/// next `/new` are on the definition's level; a definition that names a level only holds it for the saved model too.
+#[test]
+fn a_replayed_start_is_on_the_definitions_level_over_the_models_own() {
+    let r = run(Some(("p/a", "low")), own("p/a", "high", json!({ "p/a": "high" })), &["start:b:high", "new"]);
+    assert_eq!((r[0][0].as_str(), r[0][1].as_str(), r[1][0].as_str()), ("p/a low", "p/a low", "p/a low"));
+    let r = run(Some(("", "low")), own("p/b", "high", json!({ "p/b": "high" })), &["start:c:high", "new"]);
+    assert_eq!((r[0][0].as_str(), r[1][0].as_str()), ("p/c low", "p/b low"));
+}
+
+/// Board #316: a definition whose model carries its level (`p/a:high`) and that has no effort: the start and `/new`
+/// are both on it, also for an id outside pi's catalogue, over the user's own default level and the model's own.
+#[test]
+fn a_level_in_the_definitions_model_is_the_start_and_the_default() {
+    let user = on("p/b", "medium");
+    let launched = |model: &str, effort: &str| launch_env(&pi_settings(Some(&user), model, effort, &[])).map(|(_, v)| v);
+    for (named, want) in [("p/a:high", "p/a high"), ("a:high", "p/a high"), ("p/custom:high", "p/custom high")] {
+        let [model, level] = launched(named, "");
+        let r = run(Some((&model, &level)), own("p/b", "medium", json!({ "p/a": "low" })), &["start:c:low", "new"]);
+        assert_eq!((r[0][0].as_str(), r[0][1].as_str(), r[1][0].as_str()), (want, want, want), "{named}");
+    }
+    assert_eq!(launched("p/a:high", "low"), ["p/a:high", "low"], "an effort beside it decides, as --thinking did");
+    assert_eq!(launched("p/a-v1:0", ""), ["p/a-v1:0", "medium"], "a colon that names no level is the id's own");
+}
+
+/// Board #316: when a start cannot use the model asked for, its SessionStart says which, which one is in use and pi's
+/// reason, for the room. A start that can, one that names none, and a `/new` say nothing.
+#[test]
+fn a_start_reports_the_model_pi_would_not_use() {
+    let asked = |model: &str, on_disk: &str, steps: &[&str]| run_sent(Some((model, "low")), on(on_disk, "low"), steps).1;
+    let h = asked("nokey/x", "nokey/x", &["start:c:high", "new"]);
+    assert_eq!(h["startup"]["model_refused"], json!({ "asked": "nokey/x", "using": "p/c", "reason": "No API key for nokey/x" }));
+    assert!(h["new"].get("model_refused").is_none(), "once per start");
+    assert_eq!(asked("zz/x", "p/a", &["start:none:low"])["startup"]["model_refused"], json!({ "asked": "zz/x", "using": "", "reason": "Model \"zz/x\" not found." }), "no model to read: said as none");
+    for model in ["p/a", "p/custom", ""] {
+        assert!(asked(model, "p/a", &["start:c:high"])["startup"].get("model_refused").is_none(), "{model}");
+    }
 }
 
 /// The values belong to the ONE start: they leave the environment, so a `pi` the agent runs from its own shell (the

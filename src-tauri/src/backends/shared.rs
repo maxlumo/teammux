@@ -758,11 +758,17 @@ pub(crate) fn provider_failure(status: Option<u16>, kind: Option<&str>, text: &s
             out.push_str(": ");
         }
     }
-    out.push_str(&redact(text));
+    out.push_str(text);
+    Some(room_text(&out))
+}
+
+/// A CLI's own error words as the room may hold them: redacted, then bounded.
+pub(crate) fn room_text(text: &str) -> String {
+    let out = redact(text);
     if out.chars().count() > PROVIDER_ERROR_MAX_CHARS {
-        out = out.chars().take(PROVIDER_ERROR_MAX_CHARS).collect::<String>() + "…";
+        return out.chars().take(PROVIDER_ERROR_MAX_CHARS).collect::<String>() + "…";
     }
-    Some(out)
+    out
 }
 
 /// The words a status follows in the measured error texts: claude's

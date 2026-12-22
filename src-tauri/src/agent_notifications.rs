@@ -9,6 +9,7 @@ mod payload;
 pub(crate) mod replay;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod inbox_notes;
+#[cfg(not(any(target_os = "android", target_os = "ios")))] mod start_notice;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use inbox_notes::retain_note;
 #[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
@@ -577,11 +578,10 @@ impl AgentNotificationHub {
                     self.remember_session(&session, &window, &envelope.backend, id);
                 }
                 // Board #45: the effect a typed `/clear` or `/compact` waits for, so the lines held behind it go now.
-                #[cfg(not(any(target_os = "android", target_os = "ios")))]
                 if let Ok((session, window, _)) = envelope.pane() {
                     crate::projects::delivery::command_session_started(&session, &window, envelope.payload.get("source").and_then(Value::as_str), envelope.produced);
-                    // Board #88: pi's ready edge (a backend that declares it).
-                    crate::projects::delivery::session_start_ready(&session, &window, &envelope.pane_id, envelope.stamp);
+                    crate::projects::delivery::session_start_ready(&session, &window, &envelope.pane_id, envelope.stamp); // Board #88: pi's ready edge.
+                    self.say_refused_model(session, window, &envelope.payload)?;
                 }
             }
             return Ok(());

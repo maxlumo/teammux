@@ -133,6 +133,8 @@
 #                      with Ctrl+S in its two pickers, and what is sent as /model and /thinking, is there after /new;
 #                      a refused id changes and saves nothing; a restart, the project down and up, and a changed
 #                      definition each load the definition, in the conversation it had and after the next /new.
+#                      Board #316: a level saved for one model outranks neither a sent one nor the definition's; a
+#                      model with no key is said once in the room; each /new is shown by the next line's session file.
 #   live-check codex-picker  board #66: the footers of codex's menus are printed; a person opens
 #                      /new's picker in a git repo, then /experimental; a delivery sent while each is
 #                      open is held (the menu stays open, no worktree), and is typed and answered once
@@ -1150,6 +1152,13 @@ if [ "$check" = restore-pi ]; then
   round p
   for n in pa pb; do tmm send --project live "@$n /new" >/dev/null; done; sleep 6
   shows "after /new" pa claude-sonnet-5-5 high; shows "after /new" pb claude-haiku-5-5 low
+  # Board #316 (6): the footer was there before the /new too, so each /new is shown by the next line's own session file.
+  for n in pa pb; do
+    tmm send --project live "@$n reply with the single word new-$n" >/dev/null
+    answered "$n" "new-$n" || bad "p: $n did not answer after /new"
+    f=$(grep -rls "new-$n" /work/live/.tmm/agents/"$n" --include='*.jsonl' | head -1 || true)
+    if [ -n "$f" ] && ! grep -q "back-$n" "$f"; then say "p: the line after /new is in another conversation of $n"; else bad "p: the line after /new is not in another conversation of $n"; fi
+  done
   [ $rc = 0 ] && say "PASS" || say "FAIL"
   exit $rc
 fi
@@ -1213,8 +1222,14 @@ if [ "$check" = pi-new ]; then
   # so a restart right after /new would resume the one before; a window also comes back with its project only once settled.
   recorded() { local end=$((SECONDS + 240)) id; until id=$(slot) && [ -n "$id" ] && [[ $(with "$1") == *"$id"* ]]; do [ $SECONDS -ge $end ] && { bad "its conversation was not recorded"; return 0; }; sleep 3; done; }
   same() { local f; f=$(with "$2"); if [ -n "$f" ] && [ "$f" = "$(with "$1")" ]; then say "it is in the conversation it had"; else bad "it is not in the conversation it had"; fi; }
-  # fresh: /new, and pi says so before the footer is read again.
+  # fresh: /new. The footer read after it was there before it too, so moved says whether the /new happened.
   fresh() { send /new; sleep 5; }
+  # moved <word> <word>: the line sent after a /new is in another session file than the one before it (board #316 (6)).
+  moved() { local a b; a=$(with "$1"); b=$(with "$2"); if [ -n "$a" ] && [ -n "$b" ] && [ "$a" != "$b" ]; then say "the /new opened another conversation"; else bad "the /new opened no other conversation"; fi; }
+  # levelled <model>: the model in use (pi lists it first) has its OWN level high, set by real keys in pi's /settings (off, minimal, low, medium, high).
+  levelled() { local got; keys /settings Enter "level per model" Enter "$1" Enter Down Down Down Down Enter Escape Escape Escape; got=$(node -e 'const s=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));console.log(s.modelThinkingLevels?.[process.argv[2]]??"none")' "$H/settings.json" "ust/claude-$1") || got="not read"; [ "$got" = high ] && say "the own level of $1 is saved" || bad "the own level of $1 is $got"; }
+  # refusals <count>: the room holds that many lines on a model this agent was not started on.
+  refusals() { local r=0 e; room_has $tmm_secs 200 '] lnew: \[tmm\] lnew was not started on its model mistral/mistral-large-latest; it is on ust/claude-haiku-5-5 instead: ' || r=$?; e=$TMM_END; case $r in 0|1) [ "$COUNT" = "$1" ] && say "the room says the refused model: $COUNT" || bad "the room says the refused model $COUNT times" ;; *) bad "the refused model in the room was not counted: $(room_said "$r" "$tmm_secs" "$e")" ;; esac; }
   keys() { local pn; pn=$(gpane lnew) || { bad "its pane for the keys"; return 0; }; while [ $# -gt 0 ]; do tmux send-keys -t "$pn" "$1" || bad "a key was not sent"; sleep 1; shift; done; }
   again() { recorded "$1"; must "it was not restarted" tmm agent restart lnew --project live; state_wait lnew idle 180 2 || bad "after a restart: $(state_said idle)"; }
   define ust/claude-haiku-5-5 low
@@ -1228,6 +1243,7 @@ if [ "$check" = pi-new ]; then
   keys /model Enter fable-5-1 C-s; on "Ctrl+S in the model picker" claude-fable-5-1 low
   keys /thinking Enter high C-s; on "Ctrl+S in the thinking picker" claude-fable-5-1 high
   fresh; on "after /new" claude-fable-5-1 high
+  answers "reply with the single word other" other; moved first other
   # Sent from the room.
   send "/model ust/claude-sonnet-5-5"; on "/model sent" claude-sonnet-5-5 high
   send "/thinking medium"; on "/thinking sent" claude-sonnet-5-5 medium
@@ -1237,17 +1253,26 @@ if [ "$check" = pi-new ]; then
   screen_at lnew && grep -q 'no model "ust/no-such-model"' <<<"$SCREEN" && say "a refused id is said" || bad "a refused id is not said"
   saved ust/claude-sonnet-5-5 medium && say "a refused id is not saved" || bad "a refused id was saved"
   on "after the refused id" claude-sonnet-5-5 medium
-  answers "reply with the single word second" second
+  answers "reply with the single word second" second; moved other second
+  # Board #316 (1): a level saved for this one model does not outrank a sent one at /new.
+  levelled sonnet-5-5; on "its own level in the settings" claude-sonnet-5-5 high
+  send "/thinking low"; on "/thinking sent over its own level" claude-sonnet-5-5 low
+  fresh; on "after /new" claude-sonnet-5-5 low
+  answers "reply with the single word levels" levels; moved second levels
   # Every start loads the definition: unchanged, changed, and replayed by the project's up.
-  again second; on "a restart, the definition unchanged" claude-haiku-5-5 low
-  answers "reply with the single word back-second" back-second; same second back-second
+  again levels; on "a restart, the definition unchanged" claude-haiku-5-5 low
+  answers "reply with the single word back-second" back-second; same levels back-second
   fresh; on "after /new" claude-haiku-5-5 low
-  answers "reply with the single word third" third
+  answers "reply with the single word third" third; moved back-second third
   define ust/claude-sonnet-5-5 high
   again third; on "a restart, the definition changed" claude-sonnet-5-5 high
   answers "reply with the single word back-third" back-third; same third back-third
   fresh; on "after /new" claude-sonnet-5-5 high
-  answers "reply with the single word fourth" fourth
+  answers "reply with the single word fourth" fourth; moved back-third fourth
+  # (2): the project up will find a level saved for the model its definition then names.
+  send "/model ust/claude-haiku-5-5"; on "/model sent" claude-haiku-5-5 high
+  send "/thinking low"; on "/thinking sent" claude-haiku-5-5 low
+  levelled haiku-5-5; on "its own level in the settings" claude-haiku-5-5 high
   recorded fourth
   must "the project was not taken down" tmm project down live
   define ust/claude-haiku-5-5 medium
@@ -1257,6 +1282,17 @@ if [ "$check" = pi-new ]; then
   on "the project up, the definition changed while down" claude-haiku-5-5 medium
   answers "reply with the single word back-fourth" back-fourth; same fourth back-fourth
   fresh; on "after /new" claude-haiku-5-5 medium
+  answers "reply with the single word fifth" fifth; moved back-fourth fifth
+  # (4): a definition on a provider with no key: pi goes on with the conversation's own model, and the room says so, once.
+  refusals 0
+  define mistral/mistral-large-latest low
+  again fifth; on "a start on a model with no key" claude-haiku-5-5 medium
+  refusals 1
+  answers "reply with the single word back-fifth" back-fifth; same fifth back-fifth
+  # At the /new pi picks by its own rule (the saved default is the refused model), so its choice is printed, not judged.
+  fresh; screen_at lnew && say "after /new pi is on: $(grep -F '%/' <<<"$SCREEN" | tail -1 | sed 's/  */ /g' || true)" || bad "its screen was not read: $SCREEN_AT"
+  send "/model ust/claude-haiku-5-5"; answers "reply with the single word sixth" sixth; moved back-fifth sixth
+  refusals 1
   pane_note lnew pi "after the last /new"
   [ $rc = 0 ] && say "PASS" || say "FAIL"
   exit $rc

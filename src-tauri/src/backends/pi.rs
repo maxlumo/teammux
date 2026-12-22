@@ -318,7 +318,8 @@ pub(crate) fn startup_confirmation() -> Option<shared::StartupConfirmation> {
 /// The isolated home's settings: the user's model and thinking defaults
 /// (an empty definition runs on the user's own), the definition's model
 /// (`provider/id` splits at the first `/`) and effort over them, trust, the
-/// skills and no install telemetry. Nothing else of the user's settings
+/// skills and no install telemetry. No level when the definition's model
+/// carries it. Nothing else of the user's settings
 /// carries (UI prefs and packages are what isolation is for).
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub(crate) fn pi_settings(user: Option<&Value>, model: &str, effort: &str, skills: &[crate::projects::skills::ResolvedSkill]) -> Value {
@@ -343,6 +344,10 @@ pub(crate) fn pi_settings(user: Option<&Value>, model: &str, effort: &str, skill
     }
     if !effort.trim().is_empty() {
         out.insert("defaultThinkingLevel".into(), json!(effort.trim()));
+    } else if model.rsplit_once(':').is_some_and(|(_, level)| effort_values().contains(&level)) {
+        // `p/a:high` (board #316): the model names the level, which our extension reads with pi's own resolver at the
+        // start. A level beside it would beat it, and keep the suffix in the id of a model outside pi's catalogue.
+        out.remove("defaultThinkingLevel");
     }
     out.insert("defaultProjectTrust".into(), json!("trusted"));
     out.insert("enableInstallTelemetry".into(), json!(false));
