@@ -55,20 +55,21 @@ test('Start stopped on a team with nobody running starts every agent it counts, 
     return app.document.body.textContent!;
   };
   try {
-    assert.match(await start(), /qa, helper/, 'the ones that failed are named: the restart\'s and the start\'s');
+    assert.match(await start(), /Resume failed for: qa, helper(?! \()/, 'the ones that failed are named: the restart\'s and the start\'s, with no reason of the whole');
     assert.deepEqual(perAgent.sort(), ['dev-2', 'helper'], 'the fork and the joiner are started; what the restart answered for is not run again');
     perAgent.length = 0;
-    answer = async () => { throw new Error('gone'); };
-    assert.match(await start(), /dev, qa, dev-2, helper/, 'a restart that failed whole names everyone');
+    // The definition was deleted: its forks and joiners are still counted, and no retry can start them (board #318).
+    answer = async () => { throw new Error("no team named 'squad'"); };
+    assert.match(await start(), /Resume failed for: dev, qa, dev-2, helper \(no team named 'squad'\)/, 'a restart that failed whole names everyone, and the server\'s reason');
     assert.deepEqual(perAgent, []);
   } finally { await app.close(); }
 });
 
 // Leader's ruling on note 2: an idle team's restart runs at once, with no dialog; when the call itself failed, nothing was said.
-test('Restart team names everyone when the restart call itself fails (#313)', { timeout: 60000 }, async (context) => {
+test('Restart team names everyone and the reason when the restart call itself fails (#313, #318)', { timeout: 60000 }, async (context) => {
   const app = await mountTeam(context, {
     hubAgents: async () => ({ agents: ['lead', 'dev'].map((name, window) => ({ name, window, managed: true, agent: 'kiro', state: 'idle', team: 'squad' })), stopped_teams: {} }),
-    hubTeamRestart: async () => { throw new Error('gone'); },
+    hubTeamRestart: async () => { throw new Error('project already has 16 agents (cap 16)'); },
   });
   try {
     const label = () => app.document.querySelector<HTMLButtonElement>('.roster-cluster[data-team="squad"] .team-label');
@@ -77,6 +78,6 @@ test('Restart team names everyone when the restart call itself fails (#313)', { 
     await app.flush();
     app.choose('Restart team (2)');
     for (let i = 0; i < 10; i++) await app.flush();
-    assert.match(app.document.body.textContent!, /Restart failed for: lead, dev/);
+    assert.match(app.document.body.textContent!, /Restart failed for: lead, dev \(project already has 16 agents \(cap 16\)\)/);
   } finally { await app.close(); }
 });

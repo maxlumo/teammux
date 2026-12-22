@@ -2141,18 +2141,18 @@
     try {
       // Starting a team with nobody running is a team restart (board #287):
       // one alignment with the CURRENT definition, as `tmm spawn --team`
-      // would start it, never a replay of each stopped member alone; then
-      // the agents counted that it does not start (board #313).
+      // would start it, never a replay; then the agents counted that it does not start (board #313).
       const wholeTeam = action.verb === 'start' && !!targetTeam(target) && !targetMembers(target, agents).length;
       const startOne = (member) => hubAgentRestart(session, member);
-      // A team call that failed whole names everyone (board #313).
+      // A team call that failed whole names everyone (board #313), and why (#318).
+      let why = '';
       const failed = await (wholeTeam
         ? startStoppedTeam(action.names, () => hubTeamRestart(session, targetTeam(target)), startOne)
         : action.verb === 'restart' ? restartGroup(action.names, targetTeam(target), session)
-        : runGroup(action.names, startOne)).catch(() => [...action.names]);
+        : runGroup(action.names, startOne)).catch((e) => { why = ` (${e?.message ?? e})`; return [...action.names]; });
       if (failed.length && selected === session) commandFeedbackLifetime.update(feedbackToken, {
         kind: 'error',
-        message: t('hubGroupFailed').replace('{action}', t(action.verb === 'start' ? 'hubStartAgain' : 'hubRestart')).replace('{names}', failed.join(', ')),
+        message: t('hubGroupFailed').replace('{action}', t(action.verb === 'start' ? 'hubStartAgain' : 'hubRestart')).replace('{names}', failed.join(', ')) + why,
       });
       if (selected === session) await Promise.all([reload(), loadAgents(), loadFeed()]);
     } finally {
