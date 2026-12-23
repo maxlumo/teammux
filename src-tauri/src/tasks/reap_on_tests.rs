@@ -9,6 +9,25 @@
 use super::tests::reap_on;
 use crate::tmux::test_support::{GlobalSocket, PrivateTmux};
 
+/// The recorded calls on this row's own sockets. The recorder holds the whole process's, and a watcher another test
+/// left may call its own server meanwhile (leader's gate on 984cc436, 2026-12-22: red once on such a capture-pane).
+fn on(sockets: &[&str], calls: Vec<(Option<String>, Vec<String>)>) -> Vec<(Option<String>, Vec<String>)> {
+    calls.into_iter().filter(|(s, _)| s.as_deref().is_none_or(|s| sockets.contains(&s))).collect()
+}
+
+/// A stranger's call while a row records: on a socket whose directory does not exist, so it reaches nothing.
+fn stranger() {
+    let third = crate::config::test_scratch("tmm-317-third").join("none/s").to_string_lossy().to_string();
+    let _ = crate::tmux::run_tmux_on(Some(&third), &["list-sessions"]);
+}
+
+#[test]
+fn a_row_judges_the_calls_on_its_own_sockets_and_on_no_named_one() {
+    let call = |s: Option<&str>| (s.map(str::to_string), vec!["list-panes".to_string()]);
+    let all = vec![call(Some("/a")), call(Some("/third")), call(Some("/b")), call(None)];
+    assert_eq!(on(&["/a", "/b"], all), vec![call(Some("/a")), call(Some("/b")), call(None)]);
+}
+
 #[test]
 fn the_reaper_helper_fails_by_name_when_the_global_names_another_server() {
     let scope = GlobalSocket::hold();
@@ -20,9 +39,9 @@ fn the_reaper_helper_fails_by_name_when_the_global_names_another_server() {
     // recorder is taken in its own statement, so a missing one fails by name with the seam's lock
     // released (an expect under the lock poisoned it and aborted the run, measured).
     *crate::tmux::CALLS.lock().unwrap() = Some(Vec::new());
-    let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| reap_on(server.socket(), None)));
+    let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { stranger(); reap_on(server.socket(), None) }));
     let calls = crate::tmux::CALLS.lock().unwrap().take();
-    let calls = calls.expect("the tmux seam's recorder (tmux::CALLS) was set before the call and is still there");
+    let calls = on(&[server.socket(), other.socket()], calls.expect("the tmux seam's recorder (tmux::CALLS) was set before the call and is still there"));
     assert!(calls.is_empty(), "no tmux command ran before the refusal: {calls:?}");
     let why = failed.expect_err("a reaper aimed at a server the global does not name is a failure, never a run");
     let why = why.downcast_ref::<String>().cloned().unwrap_or_default();
@@ -35,7 +54,7 @@ fn the_reaper_helper_fails_by_name_when_the_global_names_another_server() {
     *crate::tmux::CALLS.lock().unwrap() = Some(Vec::new());
     let _ = crate::tmux::run_tmux_on(Some(other.socket()), &["list-sessions"]);
     let seen = crate::tmux::CALLS.lock().unwrap().take();
-    let seen = seen.expect("the tmux seam's recorder (tmux::CALLS) was set before the control and is still there");
+    let seen = on(&[server.socket(), other.socket()], seen.expect("the tmux seam's recorder (tmux::CALLS) was set before the control and is still there"));
     assert_eq!(seen, vec![(Some(other.socket().to_string()), vec!["list-sessions".to_string()])], "the recorder records the one control call");
 }
 
@@ -50,9 +69,9 @@ fn the_reaper_helper_refuses_a_socket_that_is_not_a_private_test_server() {
     scope.set(Some(not_private.clone()));
     assert_eq!(crate::tmux::get_socket().as_deref(), Some(not_private.as_str()), "the staging: the global names that path");
     *crate::tmux::CALLS.lock().unwrap() = Some(Vec::new());
-    let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| reap_on(&not_private, None)));
+    let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { stranger(); reap_on(&not_private, None) }));
     let calls = crate::tmux::CALLS.lock().unwrap().take();
-    let calls = calls.expect("the tmux seam's recorder (tmux::CALLS) was set before the call and is still there");
+    let calls = on(&[&not_private], calls.expect("the tmux seam's recorder (tmux::CALLS) was set before the call and is still there"));
     assert!(calls.is_empty(), "no tmux command ran before the refusal: {calls:?}");
     let why = failed.expect_err("a socket that is not a private test server is a failure, never a run");
     let why = why.downcast_ref::<String>().cloned().unwrap_or_default();

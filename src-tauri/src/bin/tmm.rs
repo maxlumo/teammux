@@ -187,7 +187,7 @@ USAGE (background tasks — LOCAL tmux only, no server needed, never exits 2):
                     [--wake [@who]]   when it ends by itself, wake @who (default: you)
                                       with its exit code and last lines (not on stop)
   tmm task list                       every task, in every session, + state
-  tmm task status <name>              running | exited:<code>  (exit 4 if gone)
+  tmm task status <name>              running | exited:<code|unknown> | killed:<signal>  (exit 4 if gone)
   tmm task logs <name> [--limit N] [--grep <text>]   default 50 lines, from the end
   tmm task stop <name> [--keep]       C-c, then TERM, then KILL; prints the last 20 lines
                                       and closes the window (--keep leaves it)
@@ -3468,7 +3468,7 @@ fn registry_text(r: &Value) -> String {
 /// long, and its last lines. An `@` in the output is defused (a zero-width
 /// space after it), so a log line never addresses someone (board #275).
 fn task_end_body(to: &str, name: &str, code: &str, signal: &str, age: Option<u64>, tail: &str) -> String {
-    let how = if !signal.is_empty() { format!("killed:{signal}") } else { format!("exited:{code}") };
+    let how = if !signal.is_empty() { format!("killed:{signal}") } else if !code.is_empty() { format!("exited:{code}") } else { format!("ended, {}", tasks::UNKNOWN_CODE) };
     let after = age.map(|a| format!(" after {}", tasks::fmt_age(Some(a)))).unwrap_or_default();
     let lines: Vec<String> = tail.lines().map(|l| l.chars().take(200).collect::<String>().replace('@', "@\u{200b}")).collect();
     let tail = lines.join("\n");
@@ -4333,7 +4333,7 @@ Availability is not known yet: this server has not checked its CLIs. A check has
     #[test]
     fn a_task_end_wake_says_how_it_ended_and_addresses_only_its_target() {
         let body = task_end_body("lead", "build", "7", "", Some(125), "ok\nmail dev@x and @all please\n");
-        assert!(body.starts_with("@lead task build exited:7 after 2m; last lines:\n```\n"), "{body}");
+        assert!(body.starts_with("@lead task build exited:7 after 2m; last lines:\n```\n"), "{body}"); assert!(task_end_body("lead", "build", "", "", None, "").starts_with("@lead task build ended, exit code unknown. "), "#317");
         assert_eq!(tmux_mobile::address::mention_names(&body), vec!["lead".to_string()], "the log's @all addresses nobody: {body}");
         assert_eq!(task_end_body("dev", "t", "", "15", None, ""), "@dev task t killed:15. Continue the work this task was for: read the output and post the result.");
         assert!(body.ends_with("```\nContinue the work this task was for: read the output and post the result."), "the instruction rides last, after the log: {body}");

@@ -5,7 +5,7 @@
 //! TeamMux server running, which is the whole point — the thing an agent
 //! most often wants to background *is* the server.
 //!
-//! Design contract (load-bearing, all three verified on tmux 3.7b):
+//! Design contract (load-bearing; these three verified on tmux 3.7b, the pipe's two, `DRAIN`, on 3.2a and 3.6a):
 //! - `remain-on-exit on` is what makes a task observable after it ends: the
 //!   pane goes `#{pane_dead}=1` with the exit code in `#{pane_dead_status}`,
 //!   and the scrollback stays readable. So status and log retention come from
@@ -63,11 +63,22 @@ const OPT_RUN: &str = "@tmm_run";
 /// A run id's prefix while `start` is still preparing the window (board #92
 /// round 4, orchestrator's rule note 35): no reaper acts on such a window.
 const STARTING: &str = "starting:";
+/// What the wake of a task that ended with neither a code nor a signal says (board #317). Its STATE stays one token of
+/// the `exited:` family, `exited:unknown`: a loop that waits for `exited:` or `killed:` must see it end.
+pub const UNKNOWN_CODE: &str = "exit code unknown";
 const WAKE_HOOK: &str = "run-shell -b \"#{E:@tmm_wake_cmd}\"";
 /// The pipe every run's pane has (board #314): not for what it carries, but because tmux reads all of a pane's output
 /// before it calls the pane dead ONLY when the pane has a pipe. Without one it closes the pty at the process's end and
 /// what it had not read is gone, for `logs` and the wake alike.
-const DRAIN: &str = "exec cat >/dev/null";
+///
+/// It also holds the task's tty open (board #317), so that tmux sees the process end BEFORE the pty does. The other
+/// way round, a tmux 3.2a built with libutempter loses the SIGCHLD: the process is never reaped, `pane-died` never
+/// fires, the exit code is unknown and the wake never comes, until some other child of that server ends.
+const DRAIN: &str = "exec cat >/dev/null 3<>#{pane_tty}";
+/// That other child, for a run that ends before its pipe has the tty (board #317): its end makes tmux look again.
+const NUDGE: &str = "sleep 1";
+/// And one at every task's own end, for the tasks that end in the same instant, whose SIGCHLD its closing pty takes.
+const DIED: &str = "run-shell -b true";
 
 /// How long a FINISHED task's window outlives its process before a `tmm task`
 /// verb reaps it (board #206). The env override exists for tests and for an
@@ -89,6 +100,9 @@ pub enum State {
     /// from `Exited` because reporting a signal death as an exit code is a lie
     /// an agent would then act on.
     Killed(String),
+    /// Ended, and tmux gives neither a code nor a signal (board #317): 3.2a names no signal, and has no code for a
+    /// process it has not reaped yet. Never a number, which an agent would act on.
+    Unknown,
 }
 
 /// Failures are typed rather than stringly, because the CLI maps them onto
@@ -153,6 +167,7 @@ impl Task {
             State::Running => "running".into(),
             State::Exited(code) => format!("exited:{code}"),
             State::Killed(sig) => format!("killed:{sig}"),
+            State::Unknown => "exited:unknown".into(),
         }
     }
 
@@ -335,6 +350,10 @@ mod reap_on_tests;
 #[cfg(test)]
 #[path = "tasks/last_output_tests.rs"]
 mod last_output_tests;
+/// Board #317: a task that ends has its code and its one wake.
+#[cfg(test)]
+#[path = "tasks/ended_tests.rs"]
+mod ended_tests;
 
 /// Test seam: inside `start`, right after the new run id is written and
 /// before anything else (validator note 27's boundary).
@@ -610,7 +629,7 @@ fn start_in(launch: &Launch<'_>, policy: Policy<'_>, respawned: &std::cell::Cell
             own(&["set-hook", "-p", "-t", &pane, "pane-died", WAKE_HOOK])?;
         }
         None => {
-            own(&["set-hook", "-p", "-u", "-t", &pane, "pane-died"])?;
+            own(&["set-hook", "-p", "-t", &pane, "pane-died", DIED])?;
             own(&["set-option", "-p", "-u", "-t", &pane, OPT_WAKE])?;
         }
     }
@@ -629,7 +648,7 @@ fn start_in(launch: &Launch<'_>, policy: Policy<'_>, respawned: &std::cell::Cell
     respawned.set(true);
     // One list, so tmux cannot see the run end before its pipe is there; a dead pane takes no pipe (3.6a), so it
     // cannot go first.
-    guarded(&pane, &transitional, name, &[&args, &["pipe-pane", "-t", &pane, DRAIN]])?;
+    guarded(&pane, &transitional, name, &[&args, &["pipe-pane", "-t", &pane, DRAIN], &["run-shell", "-b", NUDGE]])?;
     // The run is complete: publish its final id, only over our own
     // transitional one, through the same guard (reviewer note 37): a later
     // start that already wrote its own transition keeps it, and this one
@@ -922,9 +941,7 @@ fn parse_line(line: &str) -> Option<Task> {
     } else if !f[6].is_empty() {
         State::Killed(f[6].to_string())
     } else {
-        // Dead with neither a status nor a signal: tmux told us nothing, so say
-        // -1 rather than inventing a success.
-        State::Exited(f[5].parse().unwrap_or(-1))
+        f[5].parse().map_or(State::Unknown, State::Exited)
     };
     Some(Task {
         name: f[0].to_string(),
@@ -1432,7 +1449,7 @@ mod tests {
     #[test]
     fn dead_pane_without_a_status_is_not_reported_as_success() {
         let t = parse_line(&row(&["x", "s", "1", "%1", "1", "", "", "0", "0", "", "", "", "", "c"])).unwrap();
-        assert_eq!(t.state, State::Exited(-1));
+        assert_eq!((t.state.clone(), t.state_str()), (State::Unknown, "exited:unknown".to_string()));
     }
 
     #[test]

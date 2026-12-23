@@ -347,7 +347,7 @@ tmm task start <name> -- <cmd...>   # run detached in its own tmux window
       [--wake [@who]]               # wake @who (default: you) when it ends by
                                     #   itself — see "Wake later" above
 tmm task list                       # every task, in every session, + state
-tmm task status <name>              # running | exited:<code>  (exit 4 if gone)
+tmm task status <name>              # running | exited:<code|unknown> | killed:<signal>  (exit 4 if gone)
 tmm task logs <name> [--limit N] [--grep <text>]   # default 50 lines, tail
 tmm task stop <name> [--keep]       # C-c, then TERM, then KILL; prints the last
                                     # 20 lines and CLOSES the window (--keep keeps it)

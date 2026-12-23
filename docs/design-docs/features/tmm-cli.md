@@ -456,7 +456,7 @@ standalone shell wrapper was rejected because `tmux.rs` already solves socket
 discovery (`-S`), tmux binary location, and `capture-pane -J` wrap
 normalization — bash would duplicate all three, badly.
 
-### The four tmux facts it rests on (1 to 3 verified on tmux 3.7b, 4 on 3.2a and 3.6a)
+### The five tmux facts it rests on (1 to 3 verified on tmux 3.7b, 4 and 5 on 3.2a and 3.6a)
 
 1. **`remain-on-exit on` is what makes a finished task observable.** The pane
    goes `#{pane_dead}=1` with the code in `#{pane_dead_status}`, and the
@@ -479,7 +479,9 @@ normalization — bash would duplicate all three, badly.
    so no wait in `logs` or in the wake can bring it back. Incident: a test on
    2026-12-22 found a dead task without its output. Measured, 1,000 tasks that
    print 8,000 lines and end: the last line was missing 7 times on 3.2a and 29
-   on 3.6a (18 and 24 of 100 in an earlier round); with a pipe 0 and 1. So
+   on 3.6a; with a pipe 0 and 1. The rate varies with the load (the
+   validator's own loop: 175 and 365, with a pipe 3 and 0). On macOS with 3.7b
+   nothing was lost in 1,200 runs, with or without the pipe. So
    every run gets `pipe-pane 'exec cat >/dev/null'`, in the same command list as
    its `respawn-window`; exit code, signal and `pane-died` are as before. It
    costs one idle `cat` per task window, until the window goes. LIMIT: about 1
@@ -487,6 +489,25 @@ normalization — bash would duplicate all three, badly.
    kernel has not yet handed to the pty's reader when tmux looks; closing that
    too would take a wrapper around the command, and with it the task's own
    signals. Pinned by `tasks/last_output_tests.rs`.
+5. **A task's process must end before its pty does, or tmux 3.2a never learns
+   of it (board #317).** When the pty's end comes first, tmux calls libutempter,
+   which takes the process's SIGCHLD with it: the task stays an unreaped
+   zombie, its code is unknown, `pane-died` never fires and its WAKE NEVER
+   COMES, until some other child of that server ends. 3.6a sends itself a
+   SIGCHLD there and has no such loss. Incident: a validator's loop on
+   2026-12-22 saw `exited:-1` for `exit 5`. Measured on this host's 3.2a, each
+   task alone on its server, 1,000 each: no code and no wake 137 times for a
+   task that ends at once, 340 for one that ends after 1.5 s. Now 0 and 0, one
+   wake each, the slowest seen 1.03 s. Three parts, no poll and no wrapper: the
+   pipe holds the task's tty open (`3<>#{pane_tty}`), so the process is always
+   seen first; one `run-shell -b 'sleep 1'` per start covers a run that ends
+   before the pipe has the tty (24 of 1,000 without it), so a wake is at most
+   about a second late; and every task's `pane-died` runs a child, for tasks
+   that end in the same instant (66 of 500 without it). LIMIT, 3.2a only: a
+   window that is not a task and closes in the same instant can still take the
+   SIGCHLD (26 of 1,000 when made to coincide); that task reads `running` and
+   its wake is late, until the server's next window or child. Pinned by
+   `tasks/ended_tests.rs`.
 
 Task names are globally unique — the name is the handle — so lookups scan all
 sessions, and `start` refuses a name a live task holds (`--replace` to take it
@@ -630,11 +651,16 @@ view. So `logs` returns task output only (and only strips the marker for dead
 tasks), while `status` stays the single place that reports how it ended.
 
 **A signal death is not an exit code.** `State::Killed(String)` is fed from
-`#{pane_dead_signal}` (tmux names it: `kill`, `int`, `term`). The first cut
-reported a SIGKILL as `exited:-1`, which is a lie an agent would then act on;
-JSON now carries `exit_code` and `signal` as separate fields, one of which is
-always null. `Exited(-1)` survives only as the "dead and tmux told us nothing"
-fallback.
+`#{pane_dead_signal}` (3.7b names it `kill`, `int`, `term`; 3.6a gives the number;
+3.2a gives nothing). The first cut reported a SIGKILL as `exited:-1`, which is a
+lie an agent would then act on. JSON carries `exit_code` and `signal` as separate
+fields, at least one of which is null. A task that ended with neither is
+`exited:unknown` (board #317), both fields null, and its wake says "exit code
+unknown": never a number, and still one token of the `exited:` family, so a loop
+that waits for `exited:` or `killed:` ends (reviewer; the first cut printed three
+words, which such a loop never matches). On 3.2a that is every task a signal
+killed. A status read within about a second of a very short task's end can say it
+too, before the code is there (1 of 1,000 in the busy loop).
 
 ### Naming
 
