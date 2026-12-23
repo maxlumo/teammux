@@ -343,16 +343,22 @@
   default of 16; raise the bound with the cap if a project ever runs that
   many (builder, #178 note 5).
 
-- A conversation id learned less than 20 s before a gateway restart is lost
-  (board #177, leader's ruling R4; inferred, not measured). The hub keeps the
-  ids its hooks report in memory (`agent_notifications::remember_session`),
-  and the capture tick (20 s) copies them to `slots.agent_session_id`, which
-  keeps its previous id while the map has none. So an id CHANGE (omp `/new`,
-  claude `/clear`) followed within one tick by a redeploy leaves the slot on
-  the previous conversation, and the next restart resumes that. An unchanged
-  id survives (measured in the omp live rig). The shape of a fix:
+- A conversation id learned less than 20 s before a GATEWAY restart, or before
+  the tmux server is lost, is not used (board #177, leader's ruling R4; board
+  #315; inferred, not measured). The hub keeps the ids its hooks report in
+  memory (`agent_notifications/conversation.rs`), and the capture tick (20 s)
+  copies them to `slots.agent_session_id`. An agent restart, a team restart and
+  `project up` read the memory first (`capture::to_start`), so they are not
+  affected. Two roads cannot: a gateway restart loses the memory, so an id
+  CHANGE (`/new`, `/clear`) within the tick before it leaves the slot on the
+  previous conversation, and the next restart resumes that; and a restore after
+  a reboot or a lost tmux server reads the CHECKPOINT the same tick writes. An
+  unchanged id survives (measured in the omp live rig). The shape of a fix:
   `remember_session` writes the slot itself, which is a second writer of the
   slot beside the capture merge, so it waits for a decision.
+  Two smaller limits stay with it: an agent with no slot yet (its first tick
+  has not run) restarts on its CLI's own most recent conversation; and a
+  hand-started agent, whose line resumes any id unchecked, keeps the slot's.
 
 ## D. Five-Backend Inventory
 

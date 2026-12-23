@@ -770,7 +770,31 @@ pub fn set_agent_sessions(sessions: std::sync::Arc<dyn AgentSessions + Send + Sy
     let _ = SESSIONS.set(sessions);
 }
 
+/// The declaration as a START reads it (board #315): each managed agent's slot with the conversation its CLI last
+/// reported, which the hub has at once and the slot only from the next tick. Without it a restart within 20 s of a
+/// `/new` resumed the conversation before it. For the start alone, never written back: the tick stays the slot's one
+/// writer. The hub knows none after a gateway restart, and the slot's own stands.
+///
+/// Managed agents only: their relaunch checks that a conversation can be resumed, or starts fresh; a hand-started
+/// one's line resumes whatever id it is given.
+pub(crate) fn to_start(id: &str) -> Result<(store::Project, Vec<Slot>), String> {
+    let (project, mut slots) = super::projects::load(id)?;
+    for slot in slots.iter_mut().filter(|s| s.kind == SlotKind::Agent && is_managed_in(Some(&project.path), &s.window_name)) {
+        let latest = slot.command.as_deref().and_then(|backend| agent_sessions().agent_session_for(&project.session, &slot.window_name, backend));
+        slot.agent_session_id = latest.or(slot.agent_session_id.take());
+    }
+    Ok((project, slots))
+}
+
+/// Test seam: the hub this process reads from now on, in place of the first one set.
+#[cfg(test)]
+pub(crate) static TEST_SESSIONS: std::sync::Mutex<Option<&'static (dyn AgentSessions + Send + Sync)>> = std::sync::Mutex::new(None);
+
 pub fn agent_sessions() -> &'static (dyn AgentSessions + Send + Sync) {
+    #[cfg(test)]
+    if let Some(s) = *TEST_SESSIONS.lock().unwrap() {
+        return s;
+    }
     match SESSIONS.get() {
         Some(s) => s.as_ref(),
         None => &NoSessions,

@@ -135,6 +135,8 @@
 #                      definition each load the definition, in the conversation it had and after the next /new.
 #                      Board #316: a level saved for one model outranks neither a sent one nor the definition's; a
 #                      model with no key is said once in the room; each /new is shown by the next line's session file.
+#                      Board #315: a restart at once after a /new is in the new conversation, or in a fresh one when
+#                      the new one has no turn yet.
 #   live-check codex-picker  board #66: the footers of codex's menus are printed; a person opens
 #                      /new's picker in a git repo, then /experimental; a delivery sent while each is
 #                      open is held (the menu stays open, no worktree), and is typed and answered once
@@ -1217,9 +1219,9 @@ if [ "$check" = pi-new ]; then
   answers() { local end=$((SECONDS + 240)) r; send "$1"; while :; do r=0; room_has $tmm_secs 80 "] lnew: $2" || r=$?; [ $r = 0 ] && { say "it answered $2"; return 0; }; [ $SECONDS -ge $end ] && { bad "no answer $2"; return 0; }; sleep 2; done; }
   # with <word>: the session file whose typed line asked for it.
   with() { grep -rl "the single word $1\"" "$H/sessions" --include='*.jsonl' | head -1 || true; }
-  slot() { node --no-warnings -e 'const {DatabaseSync}=require("node:sqlite");const d=new DatabaseSync(process.argv[1],{readOnly:true});const r=d.prepare("SELECT agent_session_id AS id, settled_at AS at FROM slots WHERE window_name=?").get("lnew");console.log(r?.at?r.id??"":"")' "$cfg/state.db"; }
+  slot() { node --no-warnings -e 'const {DatabaseSync}=require("node:sqlite");const d=new DatabaseSync(process.argv[1],{readOnly:true});const r=d.prepare("SELECT agent_session_id AS id, settled_at AS at FROM slots WHERE window_name=?").get("lnew");console.log(r&&(r.at||process.argv[2])?r.id??"":"")' "$cfg/state.db" "${1:-}"; }
   # recorded <word>: the project's record names that conversation. The capture tick copies it there (20 s, docs/todo.md),
-  # so a restart right after /new would resume the one before; a window also comes back with its project only once settled.
+  # and a window comes back with its project only once settled, so the project down waits for it; a restart does not (#315).
   recorded() { local end=$((SECONDS + 240)) id; until id=$(slot) && [ -n "$id" ] && [[ $(with "$1") == *"$id"* ]]; do [ $SECONDS -ge $end ] && { bad "its conversation was not recorded"; return 0; }; sleep 3; done; }
   same() { local f; f=$(with "$2"); if [ -n "$f" ] && [ "$f" = "$(with "$1")" ]; then say "it is in the conversation it had"; else bad "it is not in the conversation it had"; fi; }
   # fresh: /new. The footer read after it was there before it too, so moved says whether the /new happened.
@@ -1231,7 +1233,9 @@ if [ "$check" = pi-new ]; then
   # refusals <count>: the room holds that many lines on a model this agent was not started on.
   refusals() { local r=0 e; room_has $tmm_secs 200 '] lnew: \[tmm\] lnew was not started on its model mistral/mistral-large-latest; it is on ust/claude-haiku-5-5 instead: ' || r=$?; e=$TMM_END; case $r in 0|1) [ "$COUNT" = "$1" ] && say "the room says the refused model: $COUNT" || bad "the room says the refused model $COUNT times" ;; *) bad "the refused model in the room was not counted: $(room_said "$r" "$tmm_secs" "$e")" ;; esac; }
   keys() { local pn; pn=$(gpane lnew) || { bad "its pane for the keys"; return 0; }; while [ $# -gt 0 ]; do tmux send-keys -t "$pn" "$1" || bad "a key was not sent"; sleep 1; shift; done; }
-  again() { recorded "$1"; must "it was not restarted" tmm agent restart lnew --project live; state_wait lnew idle 180 2 || bad "after a restart: $(state_said idle)"; }
+  # again <word>: a restart at once, the record behind its conversation or not (board #315: it used to wait for the record).
+  again() { local id; id=$(slot any); if [ -n "$id" ] && [[ $(with "$1") == *"$id"* ]]; then say "at the restart the record names its conversation"; else say "at the restart the record is behind its conversation"; fi; restarted; }
+  restarted() { must "it was not restarted" tmm agent restart lnew --project live; state_wait lnew idle 180 2 || bad "after a restart: $(state_said idle)"; }
   define ust/claude-haiku-5-5 low
   must "it was not started" tmm spawn lnew --project live
   state_wait lnew idle 180 2 || bad "after its start: $(state_said idle)"
@@ -1264,9 +1268,13 @@ if [ "$check" = pi-new ]; then
   answers "reply with the single word back-second" back-second; same levels back-second
   fresh; on "after /new" claude-haiku-5-5 low
   answers "reply with the single word third" third; moved back-second third
+  # Board #315: a /new with no turn yet, then a restart: neither the conversation before it nor a pane left at the shell.
+  had=$(slot any); fresh; [ "$(slot any)" = "$had" ] && say "at the restart the record is behind its conversation" || say "at the restart the record moved"
+  restarted; on "a restart after /new with no turn" claude-haiku-5-5 low
+  answers "reply with the single word empty" empty; moved third empty
   define ust/claude-sonnet-5-5 high
-  again third; on "a restart, the definition changed" claude-sonnet-5-5 high
-  answers "reply with the single word back-third" back-third; same third back-third
+  again empty; on "a restart, the definition changed" claude-sonnet-5-5 high
+  answers "reply with the single word back-third" back-third; same empty back-third
   fresh; on "after /new" claude-sonnet-5-5 high
   answers "reply with the single word fourth" fourth; moved back-third fourth
   # (2): the project up will find a level saved for the model its definition then names.

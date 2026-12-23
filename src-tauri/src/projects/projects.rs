@@ -301,7 +301,7 @@ pub fn up(id: &str) -> Result<Value, String> {
 /// unit: the down mark goes only when no slot reported an error; a window's
 /// Stop mark only when that window came up created/existing with no error.
 fn up_with(id: &str, reconcile: impl FnOnce(&store::Project, &[store::Slot]) -> Result<reconcile::UpReport, String>) -> Result<Value, String> {
-    let (project, slots) = load(id)?;
+    let (project, slots) = capture::to_start(id)?;
     let (down, stopped) = with_store(|store| {
         let down = store.project_down_version(id)?;
         let mut stopped = Vec::new();
@@ -338,7 +338,7 @@ fn up_with(id: &str, reconcile: impl FnOnce(&store::Project, &[store::Slot]) -> 
 /// recorded it). The caller judges the result, and clears a Stop only
 /// through `starting` (board #422).
 pub fn up_agent(id: &str, window_name: &str) -> Result<Option<reconcile::SlotResult>, String> {
-    let (project, slots) = load(id)?;
+    let (project, slots) = capture::to_start(id)?;
     Ok(reconcile::up_agent(&project, &slots, window_name))
 }
 

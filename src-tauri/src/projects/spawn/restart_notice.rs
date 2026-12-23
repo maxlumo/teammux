@@ -36,7 +36,7 @@ pub fn resume_notice(project_path: &str, window_name: &str, session_id: Option<&
 /// thread (board #74).
 pub fn resume_notice_for(session: &str, agent: &str) -> Option<String> {
     let project = crate::projects::project_for_session(session).ok()??;
-    let (project, slots) = crate::projects::projects::load(&project.id).ok()?;
+    let (project, slots) = crate::projects::capture::to_start(&project.id).ok()?;
     let slot = slots.iter().find(|s| s.kind == crate::projects::store::SlotKind::Agent && s.window_name == agent)?;
     resume_notice(&project.path, agent, slot.agent_session_id.as_deref(), slot.command.as_deref())
 }

@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+mod conversation;
 mod payload;
 pub(crate) mod replay;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -121,9 +122,8 @@ struct State {
     /// carried one. In memory only: the durable copy is the project slot that
     /// the capturer stamps with it (`src-tauri/src/projects`), because that is
     /// what has to survive the reboot which loses tmux in the first place.
-    /// The id is kept with the backend whose hook reported it (board #46
-    /// round 1): a window that now runs another CLI has no conversation here.
-    sessions: HashMap<String, (String, String)>,
+    /// Whose it is, is kept with it: `conversation.rs`.
+    sessions: HashMap<String, conversation::Reported>,
     /// window key → senders of every addressed request the current turn
     /// carries, in arrival order (#256: a later input JOINS the edge, it
     /// never replaces it). Parsed from the stamped input at
@@ -305,23 +305,6 @@ impl AgentNotificationHub {
             Some((built, targets)) if built == epoch => targets,
             _ => recovered_targets(session, window),
         }
-    }
-
-    /// The agent conversation id last reported by a hook in this tmux window,
-    /// if any. Used by the project capturer to stamp the slot, so `up` can
-    /// resume that conversation rather than open a fresh one. Only `backend`'s
-    /// own: after a switch the window's last id is the OLD CLI's until the new
-    /// one reports, and a capture in between stamped it under the new backend,
-    /// so the next restart resumed it there (validator-2 F1 on 3ae66da7:
-    /// `omp --resume <codex id>`, a bare shell).
-    pub fn agent_session_for(&self, session: &str, window: &str, backend: &str) -> Option<String> {
-        self.state
-            .lock()
-            .ok()?
-            .sessions
-            .get(&window_key(session, window))
-            .filter(|(b, _)| b == backend)
-            .map(|(_, id)| id.clone())
     }
 
     pub async fn run(self: Arc<Self>) {
@@ -858,13 +841,6 @@ impl AgentNotificationHub {
             self.remember_session(&session, &window, &backend, id);
         }
         Ok(())
-    }
-
-    /// The ONE place a window's conversation id is recorded (board #28): a
-    /// turn's end and a conversation's start. A restart resumes it.
-    /// Kept with the backend whose hook reported it (board #46 round 1).
-    fn remember_session(&self, session: &str, window: &str, backend: &str, id: String) {
-        self.state.lock().unwrap().sessions.insert(window_key(session, window), (backend.to_string(), id));
     }
 
     /// The body a managed agent's final reply is posted with, if any: only
@@ -2194,7 +2170,7 @@ mod tests {
             Some(vec!["claude".to_string()]),
             "the child's brief must not replace the parent's reply edge"
         );
-        assert!(!st.sessions.contains_key(&window_key(&session, &pane.window_name)) || st.sessions[&window_key(&session, &pane.window_name)].1 == "01a08e9b-root");
+        assert!(!st.sessions.contains_key(&window_key(&session, &pane.window_name)) || st.sessions[&window_key(&session, &pane.window_name)].id == "01a08e9b-root");
         drop(st);
         let events = crate::projects::telemetry::recent_events(&session, 0);
         let prompts: Vec<_> = events.iter().filter(|e| e.kind == "prompt").collect();

@@ -910,8 +910,8 @@ const SCREEN_FACT_SITES = 11;
 // Board #258 (c): kiro-ctx.sh adds 2 status-tested (kctx_ready's until, kctx_ps's '|| return') and 19 printed (its 18
 // step lines and kiro-v3.sh's call of kctx_main), from the parse.
 // Board #316: pi-new adds 1 status-tested (the read after a refused start's /new) and 12 printed (refusals' own, its
-// three calls and the on calls).
-const WRAPPER_CALLS = { 'status-tested': 98, printed: 167, 'compared-whole': 2, 'assigned:got': 3, 'assigned:st': 1, 'assigned:j': 1, 'assigned:verdict_of': 1 };
+// three calls and the on calls). Board #315: 2 more printed, its restart with no turn yet.
+const WRAPPER_CALLS = { 'status-tested': 98, printed: 169, 'compared-whole': 2, 'assigned:got': 3, 'assigned:st': 1, 'assigned:j': 1, 'assigned:verdict_of': 1 };
 // Every output of a wrapper ASSIGNED outside a status test: '<file>:<line> <wrapper> <variable>' from the parse, and
 // beside it ONE word for how the variable is then consumed, WRITTEN BY A PERSON who read the site on this sha (the
 // parse does not follow a variable, ruling 292-10 (3c)). This list turns red when such a site is added, moved or
